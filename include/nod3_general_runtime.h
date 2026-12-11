@@ -26,6 +26,44 @@
 #include <poll.h>
 #endif
 
+
+/* File paths are UTF-8 byte strings on every platform. POSIX fopen takes
+ * them as-is; Windows ANSI fopen would reinterpret them in the legacy
+ * codepage, so convert to UTF-16 and use the wide CRT/WinAPI variants.
+ * Invalid UTF-8 fails the open (errno=EINVAL) instead of mojibake. */
+#if defined(_WIN32)
+static inline wchar_t* n3g_utf8_to_wide(const char* text){
+    int needed=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text,-1,NULL,0);
+    if(needed<=0)return NULL;
+    wchar_t* wide=(wchar_t*)malloc((size_t)needed*sizeof(wchar_t));
+    if(!wide)return NULL;
+    if(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text,-1,wide,needed)<=0){
+        free(wide);return NULL;
+    }
+    return wide;
+}
+static inline FILE* n3g_fopen(const char* path,const char* mode){
+    wchar_t* wpath=n3g_utf8_to_wide(path);
+    wchar_t* wmode=n3g_utf8_to_wide(mode);
+    if(!wpath||!wmode){free(wpath);free(wmode);errno=EINVAL;return NULL;}
+    FILE* file=_wfopen(wpath,wmode);
+    int saved=errno;free(wpath);free(wmode);errno=saved;
+    return file;
+}
+static inline int n3g_remove(const char* path){
+    wchar_t* wpath=n3g_utf8_to_wide(path);
+    if(!wpath){errno=EINVAL;return -1;}
+    int result=_wremove(wpath);
+    int saved=errno;free(wpath);errno=saved;
+    return result;
+}
+#else
+static inline FILE* n3g_fopen(const char* path,const char* mode){
+    return fopen(path,mode);
+}
+static inline int n3g_remove(const char* path){return remove(path);}
+#endif
+
 #ifndef N3G_MAX_ALLOC
 #define N3G_MAX_ALLOC (64u * 1024u * 1024u)
 #endif
@@ -439,9 +477,12 @@ static inline N3GValue n3g_try_write_text_atomic(const char* destination,const c
         if(n<0||(size_t)n>=sizeof(temporary))
             return n3g_io_result(0,n3g_nil(),"invalid_path");
 #if defined(_WIN32)
-        errno_t opened=_sopen_s(&fd,temporary,
+        wchar_t* wtemporary=n3g_utf8_to_wide(temporary);
+        if(!wtemporary)return n3g_io_result(0,n3g_nil(),"invalid_path");
+        errno_t opened=_wsopen_s(&fd,wtemporary,
             _O_WRONLY|_O_CREAT|_O_EXCL|_O_BINARY|_O_NOINHERIT,
             _SH_DENYNO,_S_IREAD|_S_IWRITE);
+        free(wtemporary);
         if(opened==EEXIST)continue;
         if(opened!=0)return n3g_io_result(0,n3g_nil(),"temp_open_failed");
 #else
@@ -471,14 +512,18 @@ static inline N3GValue n3g_try_write_text_atomic(const char* destination,const c
     if(good && fsync(fd)!=0)good=0;
     if(close(fd)!=0)good=0;
 #endif
-    if(!good){remove(temporary);return n3g_io_result(0,n3g_nil(),"write_failed");}
+    if(!good){n3g_remove(temporary);return n3g_io_result(0,n3g_nil(),"write_failed");}
 #if defined(_WIN32)
-    int replaced=MoveFileExA(temporary,destination,
-        MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+    wchar_t* wtemporary=n3g_utf8_to_wide(temporary);
+    wchar_t* wdestination=n3g_utf8_to_wide(destination);
+    int replaced=wtemporary&&wdestination&&
+        MoveFileExW(wtemporary,wdestination,
+            MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+    free(wtemporary);free(wdestination);
 #else
     int replaced=rename(temporary,destination)==0;
 #endif
-    if(!replaced){remove(temporary);return n3g_io_result(0,n3g_nil(),"replace_failed");}
+    if(!replaced){n3g_remove(temporary);return n3g_io_result(0,n3g_nil(),"replace_failed");}
 #if !defined(_WIN32)
     /* The rename may be committed when fsync(directory) fails: no ACK. */
     if(!n3g_sync_parent_directory(destination))
@@ -510,8 +555,11 @@ static inline N3GValue n3g_try_claim_file_lock(const char* path,int wait_ms){
     const unsigned attempts=(unsigned)((wait_ms+9)/10)+1u;
     for(unsigned i=0;i<attempts;++i){
 #if defined(_WIN32)
-        HANDLE fd=CreateFileA(path,GENERIC_READ|GENERIC_WRITE,0,NULL,OPEN_ALWAYS,
+        wchar_t* wpath=n3g_utf8_to_wide(path);
+        if(!wpath)return n3g_io_result(0,n3g_nil(),"invalid_path");
+        HANDLE fd=CreateFileW(wpath,GENERIC_READ|GENERIC_WRITE,0,NULL,OPEN_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL,NULL);
+        free(wpath);
         if(fd!=INVALID_HANDLE_VALUE){n3g_db_lock_handle=fd;
             return n3g_io_result(1,n3g_nil(),NULL);}
         DWORD code=GetLastError();
@@ -547,9 +595,9 @@ static inline N3GValue n3g_builtin(const char* name,int argc,...) {
     if(!strcmp(name,"try_claim_file_lock")) {if(argc!=2)n3g_error("try_claim_file_lock arity");double ms=n3g_number(args[1]);if(floor(ms)!=ms||ms<0||ms>5000)return n3g_io_result(0,n3g_nil(),"invalid_timeout");return n3g_try_claim_file_lock(n3g_string(args[0]),(int)ms);}
     if(!strcmp(name,"try_parse_int")) {if(argc!=1)n3g_error("try_parse_int arity");return n3g_try_parse_int(n3g_string(args[0]));}
     if(!strcmp(name,"try_write_text_atomic")) {if(argc!=2)n3g_error("try_write_text_atomic arity");return n3g_try_write_text_atomic(n3g_string(args[0]),n3g_string(args[1]));}
-    if(!strcmp(name,"file_exists")) {if(argc!=1)n3g_error("file_exists arity");FILE* f=fopen(n3g_string(args[0]),"rb");if(!f)return n3g_bool(0);fclose(f);return n3g_bool(1);}
+    if(!strcmp(name,"file_exists")) {if(argc!=1)n3g_error("file_exists arity");FILE* f=n3g_fopen(n3g_string(args[0]),"rb");if(!f)return n3g_bool(0);fclose(f);return n3g_bool(1);}
     if(!strcmp(name,"env")) {if(argc!=1)n3g_error("env arity");const char* v=getenv(n3g_string(args[0]));return v?n3g_str(n3g_copy(v)):n3g_nil();}
-    if(!strcmp(name,"append_text")) {if(argc!=2)n3g_error("append_text arity");FILE* f=fopen(n3g_string(args[0]),"ab");if(!f)n3g_error("append open failed");const char* s=n3g_string(args[1]);size_t n=strlen(s),done=fwrite(s,1,n,f);int closed=fclose(f);if(done!=n||closed)n3g_error("append write failed");return n3g_num((double)n);}
+    if(!strcmp(name,"append_text")) {if(argc!=2)n3g_error("append_text arity");FILE* f=n3g_fopen(n3g_string(args[0]),"ab");if(!f)n3g_error("append open failed");const char* s=n3g_string(args[1]);size_t n=strlen(s),done=fwrite(s,1,n,f);int closed=fclose(f);if(done!=n||closed)n3g_error("append write failed");return n3g_num((double)n);}
     if(!strcmp(name,"read_stdin")) {if(argc!=0)n3g_error("read_stdin arity");size_t cap=1024*1024;char* s=(char*)n3g_malloc(cap+1);size_t i=0;int c;
         while((c=fgetc(stdin))!=EOF){if(i==cap)n3g_error("stdin exceeds 1 MiB");if(c==0)n3g_error("binary stdin not supported");s[i++]=(char)c;}s[i]=0;return n3g_str(s);}
     if(!strcmp(name,"print")) {for(int i=0;i<argc;++i){if(i)putchar(' ');n3g_printvalue(args[i]);}putchar('\n');return n3g_nil();}
@@ -570,7 +618,7 @@ static inline N3GValue n3g_builtin(const char* name,int argc,...) {
     if(!strcmp(name,"try_read_text")){
         if(argc!=1)n3g_error("try_read_text arity");
         const char* file=n3g_string(args[0]);
-        FILE* f=fopen(file,"rb");
+        FILE* f=n3g_fopen(file,"rb");
         if(!f)return n3g_io_result(0,n3g_nil(),errno==ENOENT?"not_found":"open_failed");
         if(fseek(f,0,SEEK_END)!=0){fclose(f);return n3g_io_result(0,n3g_nil(),"seek_failed");}
         long len=ftell(f);
@@ -597,16 +645,16 @@ static inline N3GValue n3g_builtin(const char* name,int argc,...) {
     if(!strcmp(name,"try_write_text")){
         if(argc!=2)n3g_error("try_write_text arity");
         const char* file=n3g_string(args[0]),*text=n3g_string(args[1]);
-        FILE* f=fopen(file,"wb");
+        FILE* f=n3g_fopen(file,"wb");
         if(!f)return n3g_io_result(0,n3g_nil(),"open_failed");
         size_t len=strlen(text),written=fwrite(text,1,len,f);
         int closed=fclose(f);
         if(written!=len||closed)return n3g_io_result(0,n3g_nil(),"write_failed");
         return n3g_io_result(1,n3g_num((double)len),NULL);
     }
-    if(!strcmp(name,"read_text")) {if(argc!=1)n3g_error("read_text arity");const char* f=n3g_string(args[0]);FILE* p=fopen(f,"rb");if(!p)n3g_error("cannot open file for reading");
+    if(!strcmp(name,"read_text")) {if(argc!=1)n3g_error("read_text arity");const char* f=n3g_string(args[0]);FILE* p=n3g_fopen(f,"rb");if(!p)n3g_error("cannot open file for reading");
         if(fseek(p,0,SEEK_END)!=0){fclose(p);n3g_error("file seek failed");}long len=ftell(p);if(len<0 || len>4*1024*1024){fclose(p);n3g_error("read_text max 4MB");}rewind(p);char* s=(char*)n3g_malloc((size_t)len+1);size_t got=fread(s,1,(size_t)len,p);fclose(p);if(got!=(size_t)len)n3g_error("file read failed");if(memchr(s,'\0',got))n3g_error("binary file: zero byte");s[got]='\0';return n3g_str(s);}
-    if(!strcmp(name,"write_text")) {if(argc!=2)n3g_error("write_text arity");const char* file=n3g_string(args[0]),*s=n3g_string(args[1]);FILE* p=fopen(file,"wb");if(!p)n3g_error("cannot open file for writing");size_t n=strlen(s),written=fwrite(s,1,n,p);int e=fclose(p);if(written!=n||e)n3g_error("file write failed");return n3g_num((double)n);}
+    if(!strcmp(name,"write_text")) {if(argc!=2)n3g_error("write_text arity");const char* file=n3g_string(args[0]),*s=n3g_string(args[1]);FILE* p=n3g_fopen(file,"wb");if(!p)n3g_error("cannot open file for writing");size_t n=strlen(s),written=fwrite(s,1,n,p);int e=fclose(p);if(written!=n||e)n3g_error("file write failed");return n3g_num((double)n);}
     if(!strcmp(name,"split")) {if(argc!=2)n3g_error("split arity");const char* src=n3g_string(args[0]),*sep=n3g_string(args[1]);size_t n=strlen(sep);
         if(!n)n3g_error("empty split delimiter");
         N3GValue l=n3g_list();const char* p=src;const char* q;

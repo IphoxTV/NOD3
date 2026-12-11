@@ -6,7 +6,8 @@
  * - lists/maps display <list:N>/<map:N>; other values use the exact
  *   15-significant-digit native str() formatter (no CRT).
  *
- * The original print() and print(value) emission paths are UNCHANGED.
+ * print(value) uses this same path (argc=1): exact %.15g numbers,
+ * matching General and multi-arg print. print() stays a bare newline.
  * Original arguments remain on the machine evaluation stack as GC roots
  * while temporary strings are allocated; only the final call drops them.
  */
@@ -42,7 +43,7 @@ static void n72_write_byte(Compiler*c,int ch){
 }
 static void n72_print_multi(Compiler*c,const N3IR31Module*m,int argc,
                             size_t*formatter_calls,int*formatter_count){
- if(argc<2||argc>GP_MAXARGS){bad(c,"invalid native print argument count");return;}
+ if(argc<1||argc>GP_MAXARGS){bad(c,"invalid native print argument count");return;}
  for(int i=0;i<argc&&!c->err;i++){
   /* RSP holds the original arguments, with the last argument on top.
    * Load the next oldest; the physical stack is restored every iteration.

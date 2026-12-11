@@ -277,12 +277,13 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
   formatter_calls[(*formatter_count)++]=at;break;
  }
  case N3B_PRINT:
-  if(o.value>=2){
+  if(o.value>=1){
+   /* Single-arg included: exact %.15g via the multi-arg path, which
+    * drops the arguments and pushes nil. */
    n72_print_multi(c,m,(int)o.value,formatter_calls,formatter_count);
    break;
   }
-  if(o.value==0)n43_print_empty(c);
-  else {emit8(c,0x58);n43_print_value(c,m);}
+  n43_print_empty(c);
   n43_emit_u64(c,N43_NIL);emit8(c,0x50);break;
  case N3B_TYPE:
   emit8(c,0x58);n43_type_name(c,m);emit8(c,0x50);break;
@@ -507,7 +508,10 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
    case I35_PRINT_TEXT:
     emit8(c,0x58);n43_print_string(c);break;
    case I38_PRINT:
-    emit8(c,0x58);n43_print_value(c,m);break;
+    /* Value on stack; exact-format path drops it and pushes nil,
+     * which the statement form then discards. */
+    n72_print_multi(c,m,1,formatter_calls,&nformatter);
+    emit8(c,0x58);break;
    case I38_BUILTIN:
     if(o.arg==N3B_GC){
      if(ngc>=N3IR31_MAX){bad(c,"native GC call patch overflow");break;}

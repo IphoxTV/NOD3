@@ -233,7 +233,7 @@ int main(int argc,char**argv){
   puts("  Native text ops max 32KiB except read_stdin, max 1MiB.");
   puts("  UTF-8 string operations count bytes, not codepoints.");
   puts("  str(value) formats finite numbers with C11 %.15g via embedded exact x64.");
-  puts("  print(value) retains historic six-decimal restrictions;");
+  puts("  print(value) uses the same exact str formatting as multi-arg;");
   puts("  print(a,b,...) uses exact str formatting, list/map counts, one newline.");
   puts("  assert(bool,message) reports message to stderr on failure.");
   puts("  Native WinAPI file I/O: read_text, write_text, append_text, file_exists.");

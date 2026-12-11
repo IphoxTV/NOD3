@@ -10,8 +10,7 @@
       "file": "tests/parity/cases/print_single_multi.n3",
       "expected_stdout": "2.5\n0.333333333333333\nthird 0.333333333333333\n0.3\nsum 0.3\n",
       "expected_exit": 0,
-      "parity": "declared_divergence",
-      "divergence_reason": "Native single-arg print(num) keeps historic <=6-decimal restriction; multi-arg print uses exact %.15g like General (src/nod3c_unified_entry.c help)."
+      "parity": "identical"
     },
     {
       "id": "division_mod",
@@ -109,8 +108,7 @@
       "fixtures": {
         "città.txt": "ciao"
       },
-      "divergence_reason": "IR79 rejects non-ASCII paths (invalid_path); General passes UTF-8 bytes to fopen: works on POSIX, fails not_found on Windows ANSI codepage (verified CI run #4). IR80 WinAPI-W / wide fopen is the fix.",
-      "general_expected_stdout_windows": "error not_found\n"
+      "divergence_reason": "IR79 rejects non-ASCII paths (invalid_path). General opens UTF-8 paths on every platform (wide _wfopen on Windows); IR80 is the native fix."
     },
     {
       "id": "assert_failure",

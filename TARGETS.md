@@ -59,28 +59,27 @@ be declared here, not discovered.
 
 ## Declared semantic divergences (today)
 
-1. **Single-arg numeric print.** Native `print(x)` for a lone `num` keeps
-   the historic restriction (exact values with ≤6 decimals within ±1e9);
-   `print(a, b, ...)` uses exact `%.15g` formatting like General.
-   Corpus case: `print_single_multi` (declared divergence).
-2. **Unicode filenames.** IR79 rejects non-ASCII paths (`invalid_path`
-   for `try_*`); General passes UTF-8 bytes to `fopen` (correct on
-   Linux/macOS; on Windows/MSVC the ANSI codepage makes it fail
-   `not_found`, verified CI run #4). IR80 / wide fopen is the fix.
-   Corpus case: `unicode_filename` (declared, platform-expected).
-3. **args/env encoding.** Native uses Windows ANSI APIs; General sees raw
+1. **Unicode filenames (native only).** IR79 rejects non-ASCII paths
+   (`invalid_path` for `try_*`). General opens UTF-8 paths on every
+   platform (wide `_wfopen`/WinAPI-W on Windows since this batch;
+   previously Windows General failed `not_found`, CI run #4). IR80 is
+   the native fix. Corpus case: `unicode_filename` (declared).
+   Single-arg numeric print is no longer divergent: native `print(x)`
+   uses the same exact `%.15g` formatter as multi-arg print
+   (corpus case `print_single_multi`, now identical).
+2. **args/env encoding.** Native uses Windows ANSI APIs; General sees raw
    argv/getenv bytes. ASCII values agree (corpus case `env_lookup`,
    `llm_cli_args`); non-ASCII is divergence class 2.
-4. **GC triggering.** General auto-collects at a threshold and on `gc()`;
+3. **GC triggering.** General auto-collects at a threshold and on `gc()`;
    IR79 auto-GC runs only at verified safepoints. Observable only via
    `gc()`/`memory_used()` return values and timing — corpus cases must
    not print them.
-5. **Graph seek precision.** Seek is a sampled search, not a proven
+4. **Graph seek precision.** Seek is a sampled search, not a proven
    optimum; the returned coordinate may differ in last digits between
    backends (General currently prints `4.99999996` for the parabola
    example). Corpus case `example_graph_bridge` is kept `identical` so
    CI produces evidence either way.
-6. **Legacy division.** The frozen legacy profile does exact integer
+5. **Legacy division.** The frozen legacy profile does exact integer
    division; General and tagged IR79 do IEEE-754 `/`. Only a divergence
    if someone uses a frozen profile as if it were the target.
 

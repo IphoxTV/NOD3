@@ -22,6 +22,8 @@ generare e compilare.
   errori definiti e localizzati. Push solo documentali non attivano la
   CI (`paths-ignore: **.md`); run superate cancellate (concurrency).
   Quota repo privato Free ~2.000 min Linux-eq/mese, macOS ~10x.
+  macOS non bloccante (decisione Dario 2026-12-11): continue-on-error,
+  la coda runner non deve far fallire la run; Linux/Windows bloccanti.
 
 ## Milestone
 
