@@ -44,17 +44,18 @@ token generati + giri di riparazione con `--check` fino a programma
 corretto, confronto con Python. Poi: spec/GBNF/diagnostiche ottimizzate
 sui fallimenti reali osservati. Target dichiarato dopo la prima misura.
 
-### M4 — Un linguaggio solo (passi 1-3 fatti, 2026-12-11)
+### M4 — Un linguaggio solo (fatto, 2026-12-11)
 Semantica unica: General come linguaggio; backend PE64 come target dello
 stesso sottoinsieme dichiarato, con test di parità General↔nativo.
 Limiti allineati o dichiarati per target, niente divergenze silenziose.
 Fatto: `TARGETS.md` dichiara General = riferimento, PE64 ufficiale =
 IR79, IR80 sperimentale, legacy congelati; corpus `tests/parity/`
-23 casi (15 mirati + 4 esempi + 4 candidati LLM), 2 divergenze
-dichiarate (print singolo, filename Unicode); harness differenziale
-verde lato General 23/23, nativo SKIPPED fuori da Windows.
-Manca: job CI Windows che esegue il lato IR79 (richiede modifica
-workflow via browser di Dario), poi fix/divergenze dai risultati.
+24 casi, harness differenziale in CI Windows. CI run #8 verde 4/4:
+General 24/24, nativo IR79 22 PASS + 2 divergenze dichiarate
+(print singolo, filename Unicode), 0 FAIL. Il gate ha trovato e fatto
+correggere un crash del compilatore su `env()` (stack buffer overrun
+in n68_emit_env, commit 9edb8c5) e la divergenza filename Unicode
+anche lato General su Windows.
 
 ### M5 — Efficacia: libreria e limiti
 Libreria standard vera (testo, collezioni, file, tempo, processo),
