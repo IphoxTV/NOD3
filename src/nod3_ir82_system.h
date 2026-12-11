@@ -918,6 +918,15 @@ static void n82_emit_try_list_dir(Compiler*c,const N3IR31Module*m){
 static void n82_mov_rsp_imm32(Compiler*c,uint32_t disp,uint32_t imm){
  N82_BYTES(c,0xC7,0x84,0x24);u32(c,disp);u32(c,imm);
 }
+/* Qword variant: a dword store leaves the high bytes as stack garbage.
+ * Slots later loaded as qwords (idx/captured) and WinAPI stack
+ * arguments read as pointers (CreateProcess env/cwd, ReadFile
+ * overlapped, PeekNamedPipe bytes-left) must use this form; a
+ * zero-initialised emulator stack masked the bug, real Windows
+ * crashed with 0xC0000005 (CI #19 system_run). */
+static void n82_mov_rsp_imm64(Compiler*c,uint32_t disp,uint32_t imm){
+ N82_BYTES(c,0x48,0xC7,0x84,0x24);u32(c,disp);u32(c,imm);
+}
 static void n82_mov_eax_rsp(Compiler*c,uint32_t disp){
  N82_BYTES(c,0x8B,0x84,0x24);u32(c,disp);
 }
@@ -986,11 +995,11 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0x48,0x89,0x9C,0x24);u32(c,216); /* seg=head rbx */
  N82_BYTES(c,0x48,0x8B,0x83);u32(c,N48_LIST_TOTAL_OFFSET);
  n82_mov_rsp_rax(c,232);                    /* remaining */
- n82_mov_rsp_imm32(c,224,0);                /* idx=0 */
- n82_mov_rsp_imm32(c,208,1);                /* first=1 */
+ n82_mov_rsp_imm64(c,224,0);                /* idx=0 */
+ n82_mov_rsp_imm64(c,208,1);                /* first=1 */
  n82_lea_rcx_rsp(c,1024);
  n82_mov_rsp_rcx(c,240);                    /* write ptr */
- n82_mov_rsp_imm32(c,200,0);                /* captured=0 */
+ n82_mov_rsp_imm64(c,200,0);                /* captured=0 */
  const size_t elem_loop=c->n;
  /* if idx >= seg used: advance segment */
  n82_mov_rax_rsp(c,216);
@@ -1002,7 +1011,7 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0x48,0x8B,0x40,0x08);          /* rax=tagged next */
  n45_untag_list(c);
  n82_mov_rsp_rax(c,216);
- n82_mov_rsp_imm32(c,224,0);
+ n82_mov_rsp_imm64(c,224,0);
  rel(c,have_cell,c->n);
  /* cell = [seg+16+idx*8] */
  n82_mov_rax_rsp(c,216);
@@ -1063,7 +1072,7 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0xC6,0x00,0x20,0x48,0xFF,0xC0);
  n82_mov_rsp_rax(c,240);
  rel(c,first_elem,c->n);
- n82_mov_rsp_imm32(c,208,0);
+ n82_mov_rsp_imm64(c,208,0);
  /* capacity: write + len + 2 < cmdline+8192 */
  n82_mov_rax_rsp(c,240);
  n82_lea_rcx_rsp(c,1024+8192);
@@ -1115,11 +1124,11 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  n82_run_error(c,m,N65_INVALID_ARGV,jumps,&nj);
  rel(c,built,c->n);
  /* security attributes at 248: nLength=24, descriptor=NULL, inherit=1 */
- n82_mov_rsp_imm32(c,248,24);
- n82_mov_rsp_imm32(c,252,0);
- n82_mov_rsp_imm32(c,256,0);
- n82_mov_rsp_imm32(c,260,0);
- n82_mov_rsp_imm32(c,264,1);
+ n82_mov_rsp_imm64(c,248,24);
+ n82_mov_rsp_imm64(c,252,0);
+ n82_mov_rsp_imm64(c,256,0);
+ n82_mov_rsp_imm64(c,260,0);
+ n82_mov_rsp_imm64(c,264,1);
  n82_lea_rcx_rsp(c,152);                    /* &read */
  n82_lea_rdx_rsp(c,160);                    /* &write */
  n82_lea_r8_rsp(c,248);
@@ -1132,14 +1141,14 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0x45,0x31,0xC0);               /* r8d=0 clear */
  n3ir34_call(c,F82_SET_HANDLE_INFO);
  /* devnull stdin: CreateFileA("NUL",GENERIC_READ,3,&sec,3,0,NULL) */
- n82_mov_rsp_imm32(c,448,0x004C554E);       /* "NUL\0" */
+ n82_mov_rsp_imm64(c,448,0x004C554E);       /* "NUL\0" */
  n82_lea_rcx_rsp(c,448);
  emit8(c,0xBA);u32(c,0x80000000u);
  N82_BYTES(c,0x41,0xB8,0x03,0x00,0x00,0x00);
  n82_lea_r9_rsp(c,248);
- n82_mov_rsp_imm32(c,32,3);                 /* OPEN_EXISTING */
- n82_mov_rsp_imm32(c,40,0);
- n82_mov_rsp_imm32(c,48,0);
+ n82_mov_rsp_imm64(c,32,3);                 /* OPEN_EXISTING */
+ n82_mov_rsp_imm64(c,40,0);
+ n82_mov_rsp_imm64(c,48,0);
  n3ir34_call(c,F34_CREATE);
  n82_mov_rsp_rax(c,168);
  N82_BYTES(c,0x48,0x83,0xF8,0xFF);
@@ -1155,8 +1164,8 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0xC6,0x04,0x08,0x00,0x48,0xFF,0xC1,
              0x48,0x83,0xF9,0x68);
  size_t zero_more=jcc(c,0x82);rel(c,zero_more,zero_si);
- n82_mov_rsp_imm32(c,272,104);              /* cb */
- n82_mov_rsp_imm32(c,272+60,0x100);         /* dwFlags=USESTDHANDLES */
+ n82_mov_rsp_imm64(c,272,104);              /* cb */
+ n82_mov_rsp_imm64(c,272+60,0x100);         /* dwFlags=USESTDHANDLES */
  n82_mov_rax_rsp(c,168);n82_mov_rsp_rax(c,272+80);
  n82_mov_rax_rsp(c,160);n82_mov_rsp_rax(c,272+88);
  n82_mov_rax_rsp(c,456);n82_mov_rsp_rax(c,272+96);
@@ -1178,10 +1187,10 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0x31,0xC9);
  n82_lea_rdx_rsp(c,1024);
  N82_BYTES(c,0x45,0x31,0xC0,0x45,0x31,0xC9);
- n82_mov_rsp_imm32(c,32,1);
- n82_mov_rsp_imm32(c,40,0x08000000u);
- n82_mov_rsp_imm32(c,48,0);
- n82_mov_rsp_imm32(c,56,0);
+ n82_mov_rsp_imm64(c,32,1);
+ n82_mov_rsp_imm64(c,40,0x08000000u);
+ n82_mov_rsp_imm64(c,48,0);
+ n82_mov_rsp_imm64(c,56,0);
  n82_lea_rcx_rsp(c,272);
  n82_mov_rsp_rcx(c,64);
  n82_lea_rcx_rsp(c,384);
@@ -1202,7 +1211,7 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0x31,0xD2,0x45,0x31,0xC0,0x45,0x31,0xC9);
  n82_lea_rcx_rsp(c,416);
  n82_mov_rsp_rcx(c,32);
- n82_mov_rsp_imm32(c,40,0);
+ n82_mov_rsp_imm64(c,40,0);
  n82_mov_rcx_rsp(c,152);
  n3ir34_call(c,F82_PEEK_PIPE);
  N82_BYTES(c,0x85,0xC0);
@@ -1224,7 +1233,7 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  n82_mov_rax_rsp(c,200);
  N82_BYTES(c,0x48,0x01,0xC2);               /* rdx+=captured */
  n82_lea_r9_rsp(c,424);
- n82_mov_rsp_imm32(c,32,0);
+ n82_mov_rsp_imm64(c,32,0);
  n82_mov_rcx_rsp(c,152);
  n3ir34_call(c,F34_READ);
  N82_BYTES(c,0x85,0xC0);
@@ -1276,7 +1285,7 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0x31,0xD2,0x45,0x31,0xC0,0x45,0x31,0xC9);
  n82_lea_rcx_rsp(c,416);
  n82_mov_rsp_rcx(c,32);
- n82_mov_rsp_imm32(c,40,0);
+ n82_mov_rsp_imm64(c,40,0);
  n82_mov_rcx_rsp(c,152);
  n3ir34_call(c,F82_PEEK_PIPE);
  N82_BYTES(c,0x85,0xC0);
@@ -1296,7 +1305,7 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  n82_mov_rax_rsp(c,200);
  N82_BYTES(c,0x48,0x01,0xC2);
  n82_lea_r9_rsp(c,424);
- n82_mov_rsp_imm32(c,32,0);
+ n82_mov_rsp_imm64(c,32,0);
  n82_mov_rcx_rsp(c,152);
  n3ir34_call(c,F34_READ);
  N82_BYTES(c,0x85,0xC0);
