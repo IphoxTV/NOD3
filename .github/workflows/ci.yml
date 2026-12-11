@@ -1,0 +1,86 @@
+# CI for the NOD3 General C11 compiler (nod3c).
+#
+# Every job builds nod3c from src/nod3c.c with the platform compiler and
+# then runs tests/general_regression.py. The regression rebuilds
+# build_general/nod3c itself, using $CC when set (else cc/gcc/clang/cl),
+# so each job sets CC to its matrix compiler: the regression then validates
+# the same compiler as the build (on Windows, CC=cl forces MSVC even if a
+# MinGW gcc is also present on the runner).
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux GCC
+            os: ubuntu-latest
+            cc: gcc
+          - name: Linux Clang
+            os: ubuntu-latest
+            cc: clang
+          - name: macOS Clang
+            os: macos-latest
+            cc: clang
+          - name: Windows MSVC
+            os: windows-latest
+            cc: cl
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      # ---- Unix (Linux GCC / Linux Clang / macOS Clang) ----
+      - name: Build nod3c (CMake, Unix)
+        if: runner.os != 'Windows'
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          mkdir -p build_general
+          cp build/nod3c build_general/nod3c
+          ./build_general/nod3c --version
+
+      - name: General regression (Unix)
+        if: runner.os != 'Windows'
+        env:
+          CC: ${{ matrix.cc }}
+        run: python3 tests/general_regression.py
+
+      # ---- Windows MSVC ----
+      - name: Set up MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build nod3c (CMake, MSVC)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          cmake -S . -B build -A x64
+          cmake --build build --config Release
+          if not exist build_general mkdir build_general
+          copy /Y build\Release\nod3c.exe build_general\nod3c.exe
+          build_general\nod3c.exe --version
+          build_general\nod3c.exe --general examples\general\mod_main.n3 build_general\nod3_program.c
+
+      - name: General regression (Windows MSVC)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          CC: cl
+        run: python tests\general_regression.py
