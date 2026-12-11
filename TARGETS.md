@@ -1,0 +1,101 @@
+# NOD3 targets and parity contract
+
+Status: declared 2026-12-11 (M4, steps 1-3). This document names **one**
+reference language and **one** official native profile, so "parity" has a
+referent. Everything else is historical or experimental.
+
+## Declared targets
+
+| Target | Role | Entry point |
+|---|---|---|
+| **General C11** | The language. Reference semantics; portable to Linux/macOS/Windows via any C11 compiler. | `nod3c --general source.n3 program.c`, then `cc program.c` |
+| **PE64 IR79** | Official native target: tagged values + auto-GC + ASLR + unwind, direct Win64 PE, no C compiler needed. | `nod3c_unified --ir79-native-auto-gc-aslr-unwind source.n3 program.exe` |
+| PE64 IR80 | Experimental: IR79 + strict UTF-8→UTF-16 WinAPI-W file paths. Not the contract until promoted here. | `--ir80-native-unicode-files` |
+| Legacy GP36 / IR42 / IR43 / IR74-76 / IR59 | Frozen historical profiles. Byte-identity and old receipts are preserved; new semantics work does **not** go here. | various `--irNN-*` flags |
+
+General and the IR37 native lowering are two body-compilers over a shared
+tokenizer/import/signature front-end, so parity is a continuously tested
+property, not a structural one. The corpus in `tests/parity/` is that test.
+
+## Definition of parity
+
+For a corpus case, General and IR79 are at parity when all of these match:
+
+1. **stdout**, after CRLF→LF normalization;
+2. **exit code** (runtime errors exit 2 on both);
+3. **declared output files** (exact bytes, listed in the manifest).
+
+Not part of parity: stderr/error message text, compile-time diagnostic
+wording, performance, binary size, GC timing. A case that is known to
+differ is marked `declared_divergence` in `tests/parity/manifest.json`
+with a reason; it is reported, never silently counted as PASS. Every
+other case must match exactly, or the harness fails.
+
+The oracle is the General backend of the **same revision** — no frozen
+executables, no historical receipts. (The R2.D 10/10 native gate proved
+parity once on a Windows PC, but it depends on `build_general/` artifacts
+excluded from the repo, so it is not reproducible from a clean checkout.
+This corpus replaces it as the repeatable gate.)
+
+## Limits: General vs IR79
+
+Same language, different ceilings. Exceeding a native ceiling is a
+compile-time rejection on IR79, not a semantic difference — but it must
+be declared here, not discovered.
+
+| Limit | General C11 | PE64 IR79 |
+|---|---|---|
+| Functions | 128 | 32 (unwind profiles) |
+| Parameters per function | 24 | 4 |
+| Locals per function | 2048 slots | 64 |
+| String literals | <1024 bytes each, no declared count cap | 32 slots default (48 with `try_*`, 64 with atomic/lock/graph), 512 bytes each; record labels share the slots |
+| Record types × fields | 32 × 24 | bounded by label slots above |
+| Graph modules / nodes / inputs | 12 modules | 4 modules, 16 nodes, 4 inputs/seek axes |
+| File read / text ops | 4 MiB | **32 KiB** (stdin 1 MiB on both) |
+| List / map size | up to ~1M entries | segments of 128 / 32 with checked growth |
+| Recursion | explicit cap 256, clean runtime error | no declared cap (Windows stack) |
+| Heap budget | 64 MiB | 64 MiB |
+| Builtins | 37 | same 37 names known to the IR (help/docs still say "36/36" — doc bug, tracked below) |
+
+## Declared semantic divergences (today)
+
+1. **Single-arg numeric print.** Native `print(x)` for a lone `num` keeps
+   the historic restriction (exact values with ≤6 decimals within ±1e9);
+   `print(a, b, ...)` uses exact `%.15g` formatting like General.
+   Corpus case: `print_single_multi` (declared divergence).
+2. **Unicode filenames.** IR79 rejects non-ASCII paths (`invalid_path`
+   for `try_*`); General passes UTF-8 bytes to `fopen` (correct on
+   Linux/macOS, ANSI codepage on Windows/MSVC). IR80 WinAPI-W is the
+   experimental fix. Corpus case: `unicode_filename` (declared).
+3. **args/env encoding.** Native uses Windows ANSI APIs; General sees raw
+   argv/getenv bytes. ASCII values agree (corpus case `env_lookup`,
+   `llm_cli_args`); non-ASCII is divergence class 2.
+4. **GC triggering.** General auto-collects at a threshold and on `gc()`;
+   IR79 auto-GC runs only at verified safepoints. Observable only via
+   `gc()`/`memory_used()` return values and timing — corpus cases must
+   not print them.
+5. **Graph seek precision.** Seek is a sampled search, not a proven
+   optimum; the returned coordinate may differ in last digits between
+   backends (General currently prints `4.99999996` for the parabola
+   example). Corpus case `example_graph_bridge` is kept `identical` so
+   CI produces evidence either way.
+6. **Legacy division.** The frozen legacy profile does exact integer
+   division; General and tagged IR79 do IEEE-754 `/`. Only a divergence
+   if someone uses a frozen profile as if it were the target.
+
+## What parity is NOT
+
+Passing this corpus does not qualify: GC root completeness, ABI/SEH
+unwind on all paths, ASLR/PE hardening, clean-Windows acceptance, or the
+1.0 release. Those remain separate NO-GO gates
+(`NOD3_1_0_RELEASE_GATES.md`, `PROJECT_CURRENT_STATUS.md`). M4 closes
+when the corpus runs green on both backends in CI with only declared
+divergences — nothing more is claimed.
+
+## Known doc debt
+
+- Unified help and several reports say "36/36 builtins"; the real count
+  is 37 (`memory_used` is the 37th). Fix in the profile-declared docs,
+  not by renumbering history.
+- README/STATUS still describe IR79 as "opt-in experimental"; promoting
+  it to official target here should be reflected there when M4 closes.

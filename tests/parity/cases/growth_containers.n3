@@ -1,0 +1,10 @@
+fn main() -> int {
+    let xs: list = list();
+    var i: int = 0;
+    while (i < 200) { push(xs, i); i = i + 1; }
+    let m: map = map();
+    var j: int = 0;
+    while (j < 50) { set(m, "k" + str(j), j * 2); j = j + 1; }
+    print(len(xs), xs[199], len(m), get(m, "k49"));
+    return 0;
+}

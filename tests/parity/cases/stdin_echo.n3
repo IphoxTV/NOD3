@@ -1,0 +1,5 @@
+fn main() -> int {
+    let text: str = read_stdin();
+    print(len(text), lower(text));
+    return 0;
+}

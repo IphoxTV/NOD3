@@ -1,0 +1,6 @@
+fn main() -> int {
+    print("before");
+    assert(1 == 2, "parity assert");
+    print("after");
+    return 0;
+}

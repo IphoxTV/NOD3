@@ -1,0 +1,13 @@
+fn show(s: str) -> int {
+    let r: map = try_parse_int(s);
+    if (r["ok"]) { print(s, r["value"]); }
+    else { print(s, "error", r["error"]); }
+    return 0;
+}
+fn main() -> int {
+    show("42");
+    show("-7");
+    show("4x");
+    show("");
+    return 0;
+}

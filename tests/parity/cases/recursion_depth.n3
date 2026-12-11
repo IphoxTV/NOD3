@@ -1,0 +1,12 @@
+fn sum_to(n: int) -> int {
+    if (n <= 0) { return 0; }
+    return n + sum_to(n - 1);
+}
+fn fib(n: int) -> int {
+    if (n <= 1) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+fn main() -> int {
+    print(sum_to(100), fib(15));
+    return 0;
+}

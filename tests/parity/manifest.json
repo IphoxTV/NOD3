@@ -1,0 +1,193 @@
+{
+  "version": 1,
+  "reference": "General C11 (nod3c --general)",
+  "native_profile": "IR79",
+  "native_flag": "--ir79-native-auto-gc-aslr-unwind",
+  "parity_definition": "stdout CRLF-normalized + exit code + expected_files; error text excluded",
+  "cases": [
+    {
+      "id": "print_single_multi",
+      "file": "tests/parity/cases/print_single_multi.n3",
+      "expected_stdout": "2.5\n0.333333333333333\nthird 0.333333333333333\n0.3\nsum 0.3\n",
+      "expected_exit": 0,
+      "parity": "declared_divergence",
+      "divergence_reason": "Native single-arg print(num) keeps historic <=6-decimal restriction; multi-arg print uses exact %.15g like General (src/nod3c_unified_entry.c help)."
+    },
+    {
+      "id": "division_mod",
+      "file": "tests/parity/cases/division_mod.n3",
+      "expected_stdout": "3.5 -3.5 0.25\n1 -1 1\n5 14\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "recursion_depth",
+      "file": "tests/parity/cases/recursion_depth.n3",
+      "expected_stdout": "5050 610\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "collections_record",
+      "file": "tests/parity/cases/collections_record.n3",
+      "expected_stdout": "pen 2 5 2\ntrue false nil\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "strings_split_join",
+      "file": "tests/parity/cases/strings_split_join.n3",
+      "expected_stdout": "5 Alpha [] []\na-b-c\nabc true lang\n6\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "try_parse",
+      "file": "tests/parity/cases/try_parse.n3",
+      "expected_stdout": "42 42\n-7 -7\n4x error invalid_integer\n error invalid_integer\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "file_roundtrip",
+      "file": "tests/parity/cases/file_roundtrip.n3",
+      "expected_stdout": "true 16 true 19\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "fixtures": {
+        "input.txt": "alpha beta gamma"
+      },
+      "expected_files": {
+        "output.txt": "words=3 first=alpha"
+      }
+    },
+    {
+      "id": "stdin_echo",
+      "file": "tests/parity/cases/stdin_echo.n3",
+      "expected_stdout": "5 hello\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "stdin": "HELLO"
+    },
+    {
+      "id": "dynamic_any",
+      "file": "tests/parity/cases/dynamic_any.n3",
+      "expected_stdout": "num 3.5\nbool true\nnil nil true\nyes <list> <map>\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "short_circuit",
+      "file": "tests/parity/cases/short_circuit.n3",
+      "expected_stdout": "false\ntrue\ntrue\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "gc_cycle",
+      "file": "tests/parity/cases/gc_cycle.n3",
+      "expected_stdout": "3 3\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "env_lookup",
+      "file": "tests/parity/cases/env_lookup.n3",
+      "expected_stdout": "parity-value\nnil\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "env": {
+        "NOD3_PARITY_ENV": "parity-value"
+      }
+    },
+    {
+      "id": "unicode_filename",
+      "file": "tests/parity/cases/unicode_filename.n3",
+      "expected_stdout": "ok ciao\n",
+      "expected_exit": 0,
+      "parity": "declared_divergence",
+      "fixtures": {
+        "città.txt": "ciao"
+      },
+      "divergence_reason": "IR79 rejects non-ASCII paths (invalid_path); General passes UTF-8 bytes to fopen. IR80 WinAPI-W is the experimental fix."
+    },
+    {
+      "id": "assert_failure",
+      "file": "tests/parity/cases/assert_failure.n3",
+      "expected_stdout": "before\n",
+      "expected_exit": 2,
+      "parity": "identical"
+    },
+    {
+      "id": "growth_containers",
+      "file": "tests/parity/cases/growth_containers.n3",
+      "expected_stdout": "200 199 50 98\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "example_records",
+      "file": "examples/general/records.n3",
+      "expected_stdout": "Player Astra 100 100\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "example_recursion_collection",
+      "file": "examples/general/recursive_and_collection.n3",
+      "expected_stdout": "fib7=13\ncounts 3 5\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "example_mod_main",
+      "file": "examples/general/mod_main.n3",
+      "expected_stdout": "red 3 distinct 3\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "example_graph_bridge",
+      "file": "examples/general/graph_bridge.n3",
+      "expected_stdout": "2 16 true\n4.99999996 25 true\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "llm_fizzbuzz",
+      "file": "bench/llm/candidates/claude-baseline/02_fizzbuzz.n3",
+      "expected_stdout": "1\n2\nFizz\n4\nBuzz\nFizz\n7\n8\nFizz\nBuzz\n11\nFizz\n13\n14\nFizzBuzz\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "llm_file_io_try",
+      "file": "bench/llm/candidates/claude-baseline/07_file_io_try.n3",
+      "expected_stdout": "ok 11\nerror not_found\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "fixtures": {
+        "data.txt": "hello nod3!"
+      }
+    },
+    {
+      "id": "llm_cli_args",
+      "file": "bench/llm/candidates/claude-baseline/10_cli_args.n3",
+      "expected_stdout": "12\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "args": [
+        "3",
+        "4",
+        "5"
+      ]
+    },
+    {
+      "id": "llm_sort_list",
+      "file": "bench/llm/candidates/claude-baseline/08_sort_list.n3",
+      "expected_stdout": "1,2,3,5,7,9\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    }
+  ]
+}

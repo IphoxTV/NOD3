@@ -1,0 +1,6 @@
+fn main() -> int {
+    let r: map = try_read_text("città.txt");
+    if (r["ok"]) { print("ok", r["value"]); }
+    else { print("error", r["error"]); }
+    return 0;
+}

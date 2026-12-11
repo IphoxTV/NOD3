@@ -1,0 +1,14 @@
+fn pick(flag: bool) -> any {
+    if (flag) { return "yes"; }
+    return nil;
+}
+fn main() -> int {
+    var v: any = 3.5;
+    print(type(v), v);
+    v = true;
+    print(type(v), v);
+    v = pick(false);
+    print(type(v), v, v == nil);
+    print(pick(true), str(list(1, 2)), str(map()));
+    return 0;
+}

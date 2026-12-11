@@ -1,0 +1,15 @@
+fn main() -> int {
+    var i: int = 0;
+    while (i < 50) {
+        let a: map = map();
+        let b: map = map();
+        set(a, "peer", b);
+        set(b, "peer", a);
+        set(a, "n", i);
+        i = i + 1;
+    }
+    gc();
+    let keep: list = list(1, 2, 3);
+    print(len(keep), keep[2]);
+    return 0;
+}

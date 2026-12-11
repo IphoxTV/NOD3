@@ -1,0 +1,10 @@
+fn boom() -> bool {
+    print("boom-called");
+    return true;
+}
+fn main() -> int {
+    print(false and boom());
+    print(true or boom());
+    print(true and not false);
+    return 0;
+}

@@ -1,0 +1,16 @@
+type Item { name: str; qty: int; }
+fn main() -> int {
+    let items: list = list(Item("pen", 3), Item("book", 2));
+    var total: int = 0;
+    var i: int = 0;
+    while (i < len(items)) {
+        total = total + items[i].qty;
+        i = i + 1;
+    }
+    let stock: map = map();
+    set(stock, "pen", 3);
+    set(stock, "book", 2);
+    print(items[0].name, get(stock, "book"), total, len(keys(stock)));
+    print(has(stock, "pen"), has(stock, "ruler"), get(stock, "ruler"));
+    return 0;
+}

@@ -1,0 +1,9 @@
+fn main() -> int {
+    let r: map = try_read_text("input.txt");
+    if (not r["ok"]) { print("error", r["error"]); return 1; }
+    let words: list = split(r["value"], " ");
+    let out: str = "words=" + str(len(words)) + " first=" + words[0];
+    let w: map = try_write_text("output.txt", out);
+    print(r["ok"], len(r["value"]), w["ok"], w["value"]);
+    return 0;
+}
