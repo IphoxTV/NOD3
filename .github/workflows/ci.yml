@@ -74,6 +74,14 @@ jobs:
           CC: ${{ matrix.cc }}
         run: python3 tests/general_regression.py
 
+      # Diagnostics once per run (Linux GCC only, quota-friendly):
+      # anti-drift consistency + deterministic parser fuzz.
+      - name: Consistency and parser fuzz (Linux GCC)
+        if: matrix.name == 'Linux GCC'
+        run: |
+          python3 tests/check_consistency.py
+          python3 tests/fuzz_parser.py
+
       # ---- Windows MSVC ----
       - name: Set up MSVC environment
         if: runner.os == 'Windows'
