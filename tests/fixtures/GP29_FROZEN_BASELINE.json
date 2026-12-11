@@ -1,0 +1,14 @@
+{
+  "status": "PASS",
+  "source": "examples/gp29_shared_ir/typed.n3",
+  "source_sha256": "eeb24552be3fca4676b42b15ca48429d7e6a1e6cf6d2663dc913227ce8f0f151",
+  "legacy_gp28_source_sha256": "77ef5b140c651bca847832c95f4c05567121d97f71170b1144d1e22e216e0dea",
+  "general_c11_sha256": "bf4903789cdfbdf4b01382bf191427295c354cc648b90094f981fe43f5263ad9",
+  "general_c11_bytes": 2457,
+  "native_pe64_sha256": "5af8a4c204ca06f2bce33d5ecf5fbd23265b0a2097002bc0d2d160557773c68f",
+  "native_pe64_bytes": 1536,
+  "gp28_vs_gp29_general_identical": true,
+  "gp28_vs_gp29_pe_identical": true,
+  "exe_exit": 0,
+  "exe_stdout": "7"
+}

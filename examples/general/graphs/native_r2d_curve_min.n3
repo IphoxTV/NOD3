@@ -1,0 +1,7 @@
+app "R2D independent minimization"
+in! t : num[0..6] = 0
+v! loss = (t - 2) * (t - 2) + 1
+v! shifted = loss / 2 + t
+prove t >= 1
+prove t <= 4
+seek min(loss) by t

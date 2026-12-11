@@ -1,0 +1,44 @@
+fn main() -> int {
+  let m: map = map();
+  set(m, "aa", 11);
+  set(m, "hz", 22);
+  var current: str = "a";
+  var i: int = 0;
+  while (i < 140) {
+    current = current + "x";
+    set(m, current, i);
+    i = i + 1;
+  }
+  let all: list = keys(m);
+  print(type(all));
+  print(len(all));
+  print(all[0]);
+  print(all[1]);
+  print(all[2]);
+  print(len(all[33]));
+  print(len(all[129]));
+  print(len(all[141]));
+  let alias: map = m;
+  let prefix: str = "a";
+  set(alias, prefix + prefix, 99);
+  print(len(m));
+  print(m["aa"]);
+  print(m["hz"]);
+  print(all[0] == "aa");
+  print(has(m, all[1]));
+  var j: int = 0;
+  while (j < 30) {
+    {
+      let orphan: list = list("temporary" + "string");
+    }
+    j = j + 1;
+  }
+  let before: num = memory_used();
+  let reclaimed: num = gc();
+  print(reclaimed > 0);
+  print(memory_used() < before);
+  print(all[0]);
+  print(len(keys(m)));
+  print(len(all));
+  return 0;
+}

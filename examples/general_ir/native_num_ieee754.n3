@@ -1,0 +1,41 @@
+fn average(a: num, b: num) -> num {
+  return (a + b) / 2.0;
+}
+fn series(n: int) -> num {
+  var i: int = 0;
+  var result: num = 0.0;
+  while (i < n) {
+    result = result + 0.125;
+    i = i + 1;
+  }
+  return result;
+}
+fn decision(x: num) -> int {
+  if (x > 3.0 and x < 4.0) { return 7; }
+  return 1;
+}
+fn main() -> int {
+  let half: num = 7.0 / 2.0;
+  print(half);
+  print(average(2.0, 5.0));
+  print(-2.25);
+  print(series(6));
+  print(0.125);
+  print(decision(half));
+  if (half == 3.5 and not false) {
+    print(42);
+  } else {
+    print(0);
+  }
+  var i: int = 0;
+  var total: int = 0;
+  while (i < 4) {
+    total = total + i;
+    i = i + 1;
+  }
+  print(total);
+  print(-0.125);
+  print(11 % 4);
+  print(-11 % 4);
+  return 0;
+}

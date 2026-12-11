@@ -1,0 +1,21 @@
+fn main() -> int {
+  let first: map = try_write_text_atomic("value.txt", "NEW");
+  print(first["ok"]);
+  print(first["value"]);
+  print(first["error"]);
+  let second: map = try_write_text_atomic("value.txt", "E🙂");
+  print(second["ok"]);
+  print(second["value"]);
+  print(second["error"]);
+  print(read_text("value.txt"));
+  let missing: map = try_write_text_atomic("no_parent/x.txt", "DANGER");
+  print(missing["ok"]);
+  print(missing["error"]);
+  print(missing["value"] == nil);
+  let bad: map = try_write_text_atomic("", "DANGER");
+  print(bad["ok"]);
+  print(bad["error"]);
+  print(bad["value"] == nil);
+  print(read_text("value.txt"));
+  return 0;
+}

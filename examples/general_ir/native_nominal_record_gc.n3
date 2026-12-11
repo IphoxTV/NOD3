@@ -1,0 +1,68 @@
+type Person {
+  name: str;
+  age: int;
+  active: bool;
+}
+type Envelope {
+  owner: Person;
+  tags: list;
+  payload: any;
+}
+type Other {
+  active: bool;
+  name: str;
+  age: int;
+}
+fn increase(p: Person) -> Person {
+  p.age = p.age + 1;
+  return p;
+}
+fn protect(e: Envelope) -> Envelope {
+  gc();
+  return e;
+}
+fn typename(v: any) -> str {
+  return type(v);
+}
+fn main() -> int {
+  var p: Person = Person("A" + "da", 29, true);
+  print(p);
+  print(type(p));
+  print(p.name);
+  print(p.age);
+  let e: Envelope = Envelope(p, list("sa" + "fe"), nil);
+  p = increase(p);
+  print(e.owner.age);
+  print(e.tags[0]);
+  let o: Other = Other(false, "B", 8);
+  print(o);
+  print(o.age);
+  print(o.name);
+  o.age = 12;
+  print(o.age);
+  let dynamic: any = o;
+  print(dynamic.active);
+  print(dynamic.name);
+  print(e.owner.name);
+  let m: map = map();
+  set(m, "item", e);
+  let box: list = list(m);
+  e.payload = box;
+  print(e.payload[0]["item"].owner.name);
+  var i: int = 0;
+  while (i < 70) {
+    {
+      let transient: Person = Person("T" + "mp", i, false);
+    }
+    i = i + 1;
+  }
+  let before: num = memory_used();
+  let released: num = gc();
+  print(released > 0);
+  print(memory_used() < before);
+  print(e.owner.name);
+  print(e.payload[0]["item"] == e);
+  print(protect(e).owner.age);
+  print(typename(o));
+  return 0;
+}

@@ -1,0 +1,40 @@
+type Vault {
+  values: list;
+  table: map;
+}
+fn establish() -> Vault {
+  let values: list = list("permanent");
+  let table: map = map();
+  set(table, "primary", values);
+  set(table, "loop", table);
+  return Vault(values, table);
+}
+fn churn(count: int) -> nil {
+  var i: int = 0;
+  while (i < count) {
+    let temporary: list = list("left" + "right");
+    i = i + 1;
+  }
+  return nil;
+}
+fn main() -> int {
+  let vault: Vault = establish();
+  var cycle: int = 0;
+  while (cycle < 6) {
+    churn(6000);
+    let before: num = memory_used();
+    let freed: num = gc();
+    print(freed > 0);
+    print(memory_used() < before);
+    print(memory_used() < 1000000);
+    print(vault.values[0]);
+    print(vault.table["loop"] == vault.table);
+    let again: num = gc();
+    print(vault.table["primary"] == vault.values);
+    cycle = cycle + 1;
+  }
+  print(len(vault.values));
+  print(len(vault.table));
+  print(type(vault));
+  return 0;
+}

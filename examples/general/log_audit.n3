@@ -1,0 +1,28 @@
+import "lib/log_helpers.n3" as Log;
+
+fn main()->int {
+    let parameters:list = args();
+    if (len(parameters) != 2) {
+        print("usage: log_audit <input.txt> <report.txt>");
+        return 1;
+    }
+    let input_path:str = parameters[0];
+    let output_path:str = parameters[1];
+    let read_result:map = try_read_text(input_path);
+    if (not read_result["ok"]) {
+        print("read error", read_result["error"]);
+        return 2;
+    }
+    let stats:Log.Summary = Log.analyze(read_result["value"]);
+    let report:str = "errors=" + str(stats.errors) + ",warnings=" +
+        str(stats.warnings) + ",infos=" + str(stats.infos) +
+        ",lines=" + str(stats.lines);
+    let write_result:map = try_write_text(output_path, report);
+    if (not write_result["ok"]) {
+        print("write error", write_result["error"]);
+        return 3;
+    }
+    gc();
+    print("NOD3 log audit", report);
+    return 0;
+}

@@ -1,0 +1,26 @@
+fn churn(n: int) -> nil {
+  var i: int = 0;
+  while (i < n) {
+    { let garbage: list = list(1, 2, 3); }
+    i = i + 1;
+  }
+  return nil;
+}
+fn main() -> int {
+  let absent: map = try_read_text("unknown.txt");
+  let saved: map = try_write_text("persist.txt", "Caffè🙂");
+  let loaded: map = try_read_text("persist.txt");
+  let results: list = list(absent, saved, loaded);
+  churn(88000);
+  print(results[0]["ok"]);
+  print(results[0]["error"]);
+  print(results[0]["value"] == nil);
+  print(results[1]["ok"]);
+  print(results[1]["value"]);
+  print(results[1]["error"] == nil);
+  print(results[2]["ok"]);
+  print(results[2]["value"]);
+  print(results[2]["error"] == nil);
+  print(memory_used() < 3000000);
+  return 0;
+}

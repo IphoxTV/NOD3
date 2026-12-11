@@ -1,0 +1,21 @@
+fn main() -> int {
+  let bad1: map = try_claim_file_lock("untouched.lock", -1);
+  print(bad1["ok"]);
+  print(bad1["error"]);
+  let bad2: map = try_claim_file_lock("untouched.lock", 5001);
+  print(bad2["ok"]);
+  print(bad2["error"]);
+  let bad3: map = try_claim_file_lock("untouched.lock", 0.5);
+  print(bad3["ok"]);
+  print(bad3["error"]);
+  let bad4: map = try_claim_file_lock("", 0);
+  print(bad4["ok"]);
+  print(bad4["error"]);
+  let valid: map = try_claim_file_lock("owned.lock", 0);
+  print(valid["ok"]);
+  print(valid["error"]);
+  let second: map = try_claim_file_lock("another.lock", 0);
+  print(second["ok"]);
+  print(second["error"]);
+  return 0;
+}

@@ -1,0 +1,21 @@
+graph "graphs/parabola.n3" as physics;
+
+fn churn(n: int) -> nil {
+  var index: int = 0;
+  while (index < n) {
+    { let temporary: list = list(1, 2, 3); }
+    index = index + 1;
+  }
+  return nil;
+}
+fn main() -> int {
+  let initial: map = physics(2);
+  let optimum: map = physics_seek(0);
+  let roots: list = list(initial, optimum);
+  churn(88000);
+  print("roots", roots[0]["y"], roots[1]["y"], roots[0]["proofs_ok"], roots[1]["seek_found"]);
+  let subsequent: map = physics(5);
+  print("after", subsequent["y"], subsequent["proofs_ok"]);
+  print(memory_used() < 4194304);
+  return 0;
+}

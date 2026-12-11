@@ -1,0 +1,613 @@
+/* NOD3 General runtime v0.1 (C11). Dynamic values, scoped program lifetime.
+   This is deliberately separate from the numerical graph runtime; both live
+   in the same compiler distribution. No platform-specific dependencies. */
+#ifndef NOD3_GENERAL_RUNTIME_H
+#define NOD3_GENERAL_RUNTIME_H
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <stdarg.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdint.h>
+#if defined(_WIN32)
+#include <io.h>
+#include <fcntl.h>
+#include <share.h>
+#include <sys/stat.h>
+#include <windows.h>
+#include <process.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/file.h>
+#include <poll.h>
+#endif
+
+#ifndef N3G_MAX_ALLOC
+#define N3G_MAX_ALLOC (64u * 1024u * 1024u)
+#endif
+
+typedef enum { N3G_NIL, N3G_NUMBER, N3G_BOOLEAN, N3G_STRING, N3G_LIST, N3G_MAP, N3G_RECORD } N3GKind;
+typedef struct N3GValue N3GValue;
+typedef struct N3GList { size_t len, cap; N3GValue* data; } N3GList;
+typedef struct N3GMap { size_t len, cap; char** keys; N3GValue* values; } N3GMap;
+typedef struct N3GRecord { const char* nominal_type; size_t len; const char** fields; const char** types; N3GValue* values; } N3GRecord;
+struct N3GValue { N3GKind kind; union { double number; int boolean; const char* str; N3GList* list; N3GMap* map; N3GRecord* record; } as; };
+typedef struct N3GAlloc { void* ptr; size_t bytes; int mark; struct N3GAlloc* next; } N3GAlloc;
+typedef struct N3GFrame { N3GValue *locals,*temps; size_t nl,nt; } N3GFrame;
+static N3GFrame n3g_frames[256];
+static N3GAlloc* n3g_allocations = NULL;
+static size_t n3g_total_allocation = 0;
+static int n3g_call_depth = 0;
+static const char* n3g_callstack[256];
+static N3GValue n3g_program_args;
+
+_Noreturn static inline void n3g_error(const char* message) {
+    fprintf(stderr, "[NOD3 runtime] %s\n", message);
+    for(int i=n3g_call_depth-1;i>=0&&i>=n3g_call_depth-12;--i)
+        if(i<256&&n3g_callstack[i])fprintf(stderr,"  at %s()\n",n3g_callstack[i]);
+    exit(2);
+}
+static inline void* n3g_malloc(size_t count) {
+    /* Charge allocator bookkeeping to the same managed-memory budget.
+     * This is still not a precise process-RSS limit (libc overhead/GC scratch
+     * are external), but tiny allocations cannot bypass the configured cap. */
+    if (!count || count > N3G_MAX_ALLOC ||
+        sizeof(N3GAlloc) > N3G_MAX_ALLOC - count)
+        n3g_error("memory budget exceeded");
+    const size_t charged = count + sizeof(N3GAlloc);
+    if (n3g_total_allocation > N3G_MAX_ALLOC - charged)
+        n3g_error("memory budget exceeded");
+    void* p = malloc(count);
+    N3GAlloc* h = (N3GAlloc*)malloc(sizeof(*h));
+    if (!p || !h) { free(p); free(h); n3g_error("out of memory"); }
+    h->ptr = p; h->bytes=charged; h->mark=0; h->next = n3g_allocations; n3g_allocations = h;
+    n3g_total_allocation += charged; return p;
+}
+static inline char* n3g_copy(const char* s) { size_t n = strlen(s); char* p=(char*)n3g_malloc(n+1); memcpy(p,s,n+1); return p; }
+static inline void n3g_cleanup(void) { while(n3g_allocations) { N3GAlloc* h = n3g_allocations; n3g_allocations=h->next; free(h->ptr); free(h); } n3g_total_allocation=0; }
+static inline N3GValue n3g_nil(void) { N3GValue v = {0}; v.kind=N3G_NIL; return v; }
+static inline N3GValue n3g_num(double d) { if(!isfinite(d)) n3g_error("non-finite numeric result"); N3GValue v=n3g_nil(); v.kind=N3G_NUMBER;v.as.number=d;return v; }
+static inline N3GValue n3g_bool(int b) { N3GValue v=n3g_nil();v.kind=N3G_BOOLEAN;v.as.boolean=!!b;return v; }
+static inline N3GValue n3g_str(const char* s) { N3GValue v=n3g_nil();v.kind=N3G_STRING;v.as.str=s;return v; }
+static inline N3GValue n3g_list(void) { N3GValue v=n3g_nil();v.kind=N3G_LIST;v.as.list=(N3GList*)n3g_malloc(sizeof(N3GList));memset(v.as.list,0,sizeof(N3GList));return v; }
+static inline N3GValue n3g_map(void) { N3GValue v=n3g_nil();v.kind=N3G_MAP;v.as.map=(N3GMap*)n3g_malloc(sizeof(N3GMap));memset(v.as.map,0,sizeof(N3GMap));return v; }
+static inline double n3g_number(N3GValue a) { if(a.kind != N3G_NUMBER) n3g_error("expected a number");return a.as.number; }
+static inline const char* n3g_string(N3GValue a) { if(a.kind != N3G_STRING) n3g_error("expected a string");return a.as.str; }
+static inline int n3g_truth(N3GValue a) { if(a.kind!=N3G_BOOLEAN)n3g_error("condition must be bool");return a.as.boolean; }
+static inline size_t n3g_index(N3GValue a) {
+    double n=n3g_number(a); if(n<0 || n>10000000 || floor(n)!=n) n3g_error("invalid index");return (size_t)n;
+}
+static inline void n3g_enter(const char* name){
+    if(n3g_call_depth>=256)n3g_error("recursion depth exceeded");
+    n3g_frames[n3g_call_depth]=(N3GFrame){0};
+    n3g_callstack[n3g_call_depth++]=name;
+}
+/* GP04: automatic tracing is performed only at generated statement/loop
+ * boundaries, after transient expression roots have been reset. Never trigger
+ * collection inside n3g_malloc: an in-flight value might not be rooted yet. */
+static size_t n3g_gc_collect(void);
+#ifndef N3G_AUTOGC_THRESHOLD
+#define N3G_AUTOGC_THRESHOLD (N3G_MAX_ALLOC / 2u)
+#endif
+static size_t n3g_next_autogc = N3G_AUTOGC_THRESHOLD;
+static inline void n3g_tmps_reset(N3GValue* values,size_t n){
+    for(size_t i=0;i<n;++i)values[i]=n3g_nil();
+    if(n3g_call_depth>0 && n3g_total_allocation>=n3g_next_autogc){
+        (void)n3g_gc_collect();
+        /* Grow the next trigger with reachable memory; avoid repeated scans
+           at every instruction when a large live heap cannot be reclaimed. */
+        size_t live=n3g_total_allocation;
+        size_t gap=live/4u;
+        size_t minimum=N3G_MAX_ALLOC/128u;
+        if(minimum<4096u)minimum=4096u;
+        if(gap<minimum)gap=minimum;
+        size_t ceiling=N3G_MAX_ALLOC-(N3G_MAX_ALLOC/16u);
+        size_t next=(live>=ceiling)?N3G_MAX_ALLOC:
+            ((gap>=ceiling-live)?ceiling:live+gap);
+        n3g_next_autogc=next<N3G_AUTOGC_THRESHOLD?N3G_AUTOGC_THRESHOLD:next;
+    }
+}
+static inline void n3g_roots_register(N3GValue* locals,size_t nl,N3GValue* temps,size_t nt){
+    if(n3g_call_depth<=0)n3g_error("GC roots outside function");
+    n3g_frames[n3g_call_depth-1]=(N3GFrame){locals,temps,nl,nt};
+}
+static inline N3GValue n3g_return(N3GValue v,const char* type);
+static inline N3GValue n3g_typed(N3GValue v, const char* type) {
+    if(!strcmp(type,"any")) return v;
+    int ok=(!strcmp(type,"num") && v.kind==N3G_NUMBER) || (!strcmp(type,"int") && v.kind==N3G_NUMBER && floor(v.as.number)==v.as.number && fabs(v.as.number)<=9007199254740991.0)
+        || (!strcmp(type,"bool") && v.kind==N3G_BOOLEAN) || (!strcmp(type,"str") && v.kind==N3G_STRING)
+        || (!strcmp(type,"list") && v.kind==N3G_LIST) || (!strcmp(type,"map") && v.kind==N3G_MAP)
+        || (!strcmp(type,"nil") && v.kind==N3G_NIL)
+        || (v.kind==N3G_RECORD && !strcmp(type,v.as.record->nominal_type));
+    if(!ok) {char buf[160];snprintf(buf,sizeof(buf),"type mismatch: expected %s",type);n3g_error(buf);}
+    return v;
+}
+static inline N3GValue n3g_return(N3GValue v,const char* type){
+    N3GValue result=n3g_typed(v,type);
+    if(n3g_call_depth<=0)n3g_error("return outside function");
+    n3g_frames[--n3g_call_depth]=(N3GFrame){0};return result;
+}
+static inline const char* n3g_type(N3GValue v) { const char* names[]={"nil","num","bool","str","list","map","record"};
+    return v.kind==N3G_RECORD?v.as.record->nominal_type:names[v.kind]; }
+static inline void n3g_printvalue(N3GValue v) {
+    switch(v.kind) {case N3G_NIL: fputs("nil",stdout);break;case N3G_NUMBER:printf("%.15g",v.as.number);break;
+    case N3G_BOOLEAN:fputs(v.as.boolean?"true":"false",stdout);break;case N3G_STRING:fputs(v.as.str,stdout);break;
+    case N3G_LIST:printf("<list:%zu>",v.as.list->len);break;case N3G_MAP:printf("<map:%zu>",v.as.map->len);break;
+    case N3G_RECORD:printf("<%s>",v.as.record->nominal_type);break;}
+}
+static inline char* n3g_text(N3GValue v) {
+    if(v.kind==N3G_STRING) return n3g_copy(v.as.str);
+    char buf[96];
+    if(v.kind==N3G_NUMBER) snprintf(buf,sizeof(buf),"%.15g",v.as.number);
+    else if(v.kind==N3G_BOOLEAN) snprintf(buf,sizeof(buf),"%s",v.as.boolean?"true":"false");
+    else if(v.kind==N3G_NIL) snprintf(buf,sizeof(buf),"nil");
+    else snprintf(buf,sizeof(buf),"<%s>",n3g_type(v));
+    return n3g_copy(buf);
+}
+static inline int n3g_equal(N3GValue a,N3GValue b) {
+    if(a.kind!=b.kind)return 0;
+    switch(a.kind) {case N3G_NIL:return 1;case N3G_NUMBER:return a.as.number==b.as.number;case N3G_BOOLEAN:return a.as.boolean==b.as.boolean;
+    case N3G_STRING:return strcmp(a.as.str,b.as.str)==0;case N3G_LIST:return a.as.list==b.as.list;case N3G_MAP:return a.as.map==b.as.map;
+    case N3G_RECORD:return a.as.record==b.as.record;}
+    return 0;
+}
+static inline N3GValue n3g_unary(const char* op,N3GValue a) {
+    if(!strcmp(op,"!"))return n3g_bool(!n3g_truth(a));
+    if(!strcmp(op,"-"))return n3g_num(-n3g_number(a));
+    n3g_error("unknown unary operator");
+}
+static inline N3GValue n3g_binary(const char* op,N3GValue a,N3GValue b) {
+    if(!strcmp(op,"=="))return n3g_bool(n3g_equal(a,b));
+    if(!strcmp(op,"!="))return n3g_bool(!n3g_equal(a,b));
+    if(!strcmp(op,"+") && a.kind==N3G_STRING && b.kind==N3G_STRING) {
+        size_t x=strlen(a.as.str),y=strlen(b.as.str);
+        if(x>SIZE_MAX-y-1)n3g_error("string size overflow");
+        char* p=(char*)n3g_malloc(x+y+1);memcpy(p,a.as.str,x);memcpy(p+x,b.as.str,y+1);return n3g_str(p);
+    }
+    if((!strcmp(op,"<")||!strcmp(op,"<=")||!strcmp(op,">")||!strcmp(op,">="))&&a.kind==N3G_STRING&&b.kind==N3G_STRING) {
+        int c=strcmp(a.as.str,b.as.str);
+        return n3g_bool(!strcmp(op,"<")?c<0:!strcmp(op,"<=")?c<=0:!strcmp(op,">")?c>0:c>=0);
+    }
+    double x=n3g_number(a),y=n3g_number(b);
+    if(!strcmp(op,"+"))return n3g_num(x+y);
+    if(!strcmp(op,"-"))return n3g_num(x-y);
+    if(!strcmp(op,"*"))return n3g_num(x*y);
+    if(!strcmp(op,"/")) { if(y==0)n3g_error("division by zero");return n3g_num(x/y); }
+    if(!strcmp(op,"%")) {if(y==0)n3g_error("modulo by zero");if(floor(x)!=x||floor(y)!=y)n3g_error("modulo needs integers");return n3g_num(fmod(x,y));}
+    if(!strcmp(op,"<"))return n3g_bool(x<y);
+    if(!strcmp(op,"<="))return n3g_bool(x<=y);
+    if(!strcmp(op,">"))return n3g_bool(x>y);
+    if(!strcmp(op,">="))return n3g_bool(x>=y);
+    n3g_error("unknown binary operator");
+}
+static inline void n3g_push(N3GValue list,N3GValue item) {
+    if(list.kind!=N3G_LIST)n3g_error("push requires list");
+    N3GList* l=list.as.list;
+    if(l->len>=1000000u)n3g_error("list too large");
+    if(l->len==l->cap) {size_t cap=l->cap?l->cap*2:8;if(cap>1000000u)cap=1000000u;N3GValue* p=(N3GValue*)n3g_malloc(cap*sizeof(N3GValue));if(l->len)memcpy(p,l->data,l->len*sizeof(N3GValue));l->data=p;l->cap=cap;}
+    l->data[l->len++]=item;
+}
+static inline N3GValue n3g_get(N3GValue collection,N3GValue key) {
+    if(collection.kind==N3G_LIST) {size_t i=n3g_index(key);if(i>=collection.as.list->len)n3g_error("list index out of bounds");return collection.as.list->data[i];}
+    if(collection.kind==N3G_MAP) {const char* k=n3g_string(key);for(size_t i=0;i<collection.as.map->len;++i)if(!strcmp(collection.as.map->keys[i],k))return collection.as.map->values[i];return n3g_nil();}
+    n3g_error("indexing requires list or map");
+}
+static inline void n3g_set(N3GValue collection,N3GValue key,N3GValue value) {
+    if(collection.kind==N3G_LIST) {size_t i=n3g_index(key);if(i>=collection.as.list->len)n3g_error("list index out of bounds");collection.as.list->data[i]=value;return;}
+    if(collection.kind==N3G_MAP) {
+        const char* k=n3g_string(key);N3GMap* m=collection.as.map;
+        for(size_t i=0;i<m->len;++i)if(!strcmp(m->keys[i],k)){m->values[i]=value;return;}
+        if(m->len>=1000000u)n3g_error("map too large");
+        if(m->len==m->cap) {size_t cap=m->cap?m->cap*2:8;if(cap>1000000u)cap=1000000u;char** ks=(char**)n3g_malloc(cap*sizeof(char*));N3GValue* vs=(N3GValue*)n3g_malloc(cap*sizeof(N3GValue));if(m->len){memcpy(ks,m->keys,m->len*sizeof(char*));memcpy(vs,m->values,m->len*sizeof(N3GValue));}m->keys=ks;m->values=vs;m->cap=cap;}
+        m->keys[m->len]=n3g_copy(k);m->values[m->len]=value;m->len++;return;
+    }
+    n3g_error("set requires list or map");
+}
+static inline N3GValue n3g_record_create(const char* nominal,int count,const char*const* names,const char*const* types,const N3GValue* values){
+    if(count<1||count>24)n3g_error("invalid record constructor size");
+    N3GValue v=n3g_nil();v.kind=N3G_RECORD;
+    v.as.record=(N3GRecord*)n3g_malloc(sizeof(N3GRecord));
+    N3GRecord* r=v.as.record;r->nominal_type=nominal;r->len=(size_t)count;
+    r->fields=(const char**)n3g_malloc((size_t)count*sizeof(const char*));
+    r->types=(const char**)n3g_malloc((size_t)count*sizeof(const char*));
+    r->values=(N3GValue*)n3g_malloc((size_t)count*sizeof(N3GValue));
+    for(int i=0;i<count;++i){r->fields[i]=names[i];r->types[i]=types[i];r->values[i]=n3g_typed(values[i],types[i]);}
+    return v;
+}
+static inline size_t n3g_record_index(N3GValue v,const char* field){
+    if(v.kind!=N3G_RECORD)n3g_error("field access requires record");
+    for(size_t i=0;i<v.as.record->len;++i)if(!strcmp(v.as.record->fields[i],field))return i;
+    n3g_error("unknown record field");
+}
+static inline N3GValue n3g_record_get(N3GValue v,const char* field){
+    size_t i=n3g_record_index(v,field); /* validate BEFORE dereferencing record */
+    return v.as.record->values[i];
+}
+static inline void n3g_record_set(N3GValue v,const char* field,N3GValue value){
+    size_t i=n3g_record_index(v,field);
+    v.as.record->values[i]=n3g_typed(value,v.as.record->types[i]);
+}
+/* Explicit root-aware mark/sweep collector. Runs only at user safepoints via gc().
+ * Not invoked from n3g_malloc because new values could still be unrooted while
+ * a constructor is in progress. Roots are GP locals and expression temporaries.
+ */
+static int n3g_alloc_compare(const void* a,const void* b){
+    uintptr_t x=(uintptr_t)(*(N3GAlloc*const*)a)->ptr;
+    uintptr_t y=(uintptr_t)(*(N3GAlloc*const*)b)->ptr;
+    return x<y?-1:x>y?1:0;
+}
+static N3GAlloc* n3g_alloc_find(N3GAlloc*const* index,size_t n,const void* ptr){
+    uintptr_t target=(uintptr_t)ptr;size_t lo=0,hi=n;
+    while(lo<hi){size_t mid=lo+(hi-lo)/2;uintptr_t value=(uintptr_t)index[mid]->ptr;
+        if(value<target)lo=mid+1;else hi=mid;}
+    return lo<n && index[lo]->ptr==ptr?index[lo]:NULL;
+}
+typedef struct N3GQueue {N3GValue* items;size_t size,cap;} N3GQueue;
+static void n3g_queue_push(N3GQueue* q,N3GValue v){
+    /* Scalar values contain no managed pointers. Skip them rather than
+     * allocating a worklist entry for every numeric element in large lists. */
+    if(v.kind==N3G_NIL || v.kind==N3G_NUMBER || v.kind==N3G_BOOLEAN)return;
+    if(q->size>=q->cap){
+        const size_t maximum=N3G_MAX_ALLOC/sizeof(N3GValue);
+        size_t cap=q->cap?q->cap*2:256;
+        if(cap>maximum)cap=maximum;
+        if(q->size>=cap || cap>SIZE_MAX/sizeof(N3GValue))n3g_error("GC traversal budget exceeded");
+        void* next=realloc(q->items,cap*sizeof(N3GValue));if(!next)n3g_error("GC traversal out of memory");
+        q->items=(N3GValue*)next;q->cap=cap;
+    }
+    q->items[q->size++]=v;
+}
+static int n3g_mark_ptr(N3GAlloc*const* index,size_t n,const void* ptr){
+    if(!ptr)return 0;
+    N3GAlloc* h=n3g_alloc_find(index,n,ptr);
+    if(!h || h->mark)return 0;
+    h->mark=1;return 1;
+}
+static size_t n3g_gc_collect(void){
+    size_t n=0;for(N3GAlloc* h=n3g_allocations;h;h=h->next)n++;
+    if(n>SIZE_MAX/sizeof(N3GAlloc*))n3g_error("GC allocation index too large");
+    N3GAlloc** index=n?(N3GAlloc**)malloc(n*sizeof(*index)):NULL;
+    if(n&&!index)n3g_error("GC index out of memory");
+    size_t k=0;for(N3GAlloc* h=n3g_allocations;h;h=h->next){h->mark=0;index[k++]=h;}
+    if(n)qsort(index,n,sizeof(*index),n3g_alloc_compare);
+    N3GQueue q={0};
+    n3g_queue_push(&q,n3g_program_args);
+    for(int frame=0;frame<n3g_call_depth;++frame){
+        const N3GFrame* f=&n3g_frames[frame];
+        for(size_t i=0;i<f->nl;++i)n3g_queue_push(&q,f->locals[i]);
+        for(size_t i=0;i<f->nt;++i)n3g_queue_push(&q,f->temps[i]);
+    }
+    while(q.size){
+        N3GValue v=q.items[--q.size];
+        switch(v.kind){
+        case N3G_STRING:n3g_mark_ptr(index,n,v.as.str);break;
+        case N3G_LIST:
+            if(n3g_mark_ptr(index,n,v.as.list)){
+                N3GList* l=v.as.list;
+                n3g_mark_ptr(index,n,l->data);
+                for(size_t i=0;i<l->len;++i)n3g_queue_push(&q,l->data[i]);
+            }break;
+        case N3G_MAP:
+            if(n3g_mark_ptr(index,n,v.as.map)){
+                N3GMap* m=v.as.map;
+                n3g_mark_ptr(index,n,m->keys);n3g_mark_ptr(index,n,m->values);
+                for(size_t i=0;i<m->len;++i){n3g_mark_ptr(index,n,m->keys[i]);n3g_queue_push(&q,m->values[i]);}
+            }break;
+        case N3G_RECORD:
+            if(n3g_mark_ptr(index,n,v.as.record)){
+                N3GRecord* r=v.as.record;
+                n3g_mark_ptr(index,n,r->fields);n3g_mark_ptr(index,n,r->types);
+                n3g_mark_ptr(index,n,r->values);
+                for(size_t i=0;i<r->len;++i)n3g_queue_push(&q,r->values[i]);
+            }break;
+        default:break;
+        }
+    }
+    free(q.items);free(index);
+    size_t freed=0;
+    N3GAlloc** cursor=&n3g_allocations;
+    while(*cursor){
+        N3GAlloc* h=*cursor;
+        if(!h->mark){*cursor=h->next;freed+=h->bytes; n3g_total_allocation-=h->bytes;
+            free(h->ptr);free(h);
+        }else {h->mark=0;cursor=&h->next;}
+    }
+    return freed;
+}
+static inline void n3g_set_program_args(int argc,char** argv){
+    N3GValue result=n3g_list();
+    for(int i=1;i<argc;++i)n3g_push(result,n3g_str(n3g_copy(argv[i])));
+    n3g_program_args=result;
+}
+/* Structured, non-throwing results for expected I/O failures.
+ * Shape: {"ok": bool, "value": any, "error": str|nil}. */
+static inline N3GValue n3g_io_result(int ok,N3GValue value,const char* error){
+    N3GValue result=n3g_map();
+    n3g_set(result,n3g_str("ok"),n3g_bool(ok));
+    n3g_set(result,n3g_str("value"),ok?value:n3g_nil());
+    n3g_set(result,n3g_str("error"),ok?n3g_nil():n3g_str(error));
+    return result;
+}
+/* GP13: strict locale-independent integer parsing. Shape follows the I/O
+ * result map; all values remain exact in NOD3's IEEE-754 number representation. */
+static inline N3GValue n3g_try_parse_int(const char* value){
+    const unsigned char* s=(const unsigned char*)value;
+    int negative=0;
+    if(*s=='-' || *s=='+'){negative=(*s=='-');++s;}
+    if(!*s)return n3g_io_result(0,n3g_nil(),"invalid_integer");
+    const uint64_t limit=9007199254740991ULL;
+    uint64_t number=0;
+    while(*s){
+        if(*s<'0'||*s>'9')return n3g_io_result(0,n3g_nil(),"invalid_integer");
+        unsigned digit=(unsigned)(*s-'0');
+        if(number>(limit-digit)/10u)return n3g_io_result(0,n3g_nil(),"out_of_range");
+        number=number*10u+digit;
+        ++s;
+    }
+    double n=(double)number;
+    return n3g_io_result(1,n3g_num(negative?-n:n),NULL);
+}
+/* GP22: synchronize the containing directory after POSIX rename.
+ * A rename is not considered durably acknowledged until directory fsync succeeds.
+ * If directory fsync fails, the replacement MAY already have happened. The
+ * caller must retry only using the SAME persistent operation ID. */
+#if !defined(_WIN32)
+static inline int n3g_sync_parent_directory(const char* destination) {
+    char parent[4096];
+    const char* slash=strrchr(destination,'/');
+    if(!slash) {
+        parent[0]='.'; parent[1]='\0';
+    } else if(slash==destination) {
+        parent[0]='/'; parent[1]='\0';
+    } else {
+        size_t n=(size_t)(slash-destination);
+        if(n>=sizeof(parent))return 0;
+        memcpy(parent,destination,n); parent[n]='\0';
+    }
+    int flags=O_RDONLY;
+#ifdef O_DIRECTORY
+    flags|=O_DIRECTORY;
+#endif
+#ifdef O_CLOEXEC
+    flags|=O_CLOEXEC;
+#endif
+    int fd=open(parent,flags);
+    if(fd<0)return 0;
+    int sync_ok=fsync(fd)==0;
+    int close_ok=close(fd)==0;
+    return sync_ok && close_ok;
+}
+#endif
+/* GP13/GP22: same-directory, exclusively created temporary file followed by
+ * replacement. A handled pre-rename failure preserves the old destination.
+ * Post-rename directory-sync failure is an ambiguous commit: fail closed.
+ * This is not a multi-process transaction, sandbox or physical power-loss proof. */
+static inline N3GValue n3g_try_write_text_atomic(const char* destination,const char* data){
+    size_t path_len=strlen(destination),data_len=strlen(data);
+    if(path_len==0||path_len>4000u)
+        return n3g_io_result(0,n3g_nil(),"invalid_path");
+    char temporary[4096];
+#if defined(_WIN32)
+    unsigned long pid=(unsigned long)_getpid();
+#else
+    unsigned long pid=(unsigned long)getpid();
+#endif
+    int fd=-1;
+    for(unsigned attempt=0;attempt<64u;++attempt){
+        int n=snprintf(temporary,sizeof(temporary),"%s.nod3tmp.%lu.%u",
+                       destination,pid,attempt);
+        if(n<0||(size_t)n>=sizeof(temporary))
+            return n3g_io_result(0,n3g_nil(),"invalid_path");
+#if defined(_WIN32)
+        errno_t opened=_sopen_s(&fd,temporary,
+            _O_WRONLY|_O_CREAT|_O_EXCL|_O_BINARY|_O_NOINHERIT,
+            _SH_DENYNO,_S_IREAD|_S_IWRITE);
+        if(opened==EEXIST)continue;
+        if(opened!=0)return n3g_io_result(0,n3g_nil(),"temp_open_failed");
+#else
+        fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL,0666);
+        if(fd<0 && errno==EEXIST)continue;
+        if(fd<0)return n3g_io_result(0,n3g_nil(),"temp_open_failed");
+#endif
+        break;
+    }
+    if(fd<0)return n3g_io_result(0,n3g_nil(),"temp_open_failed");
+    size_t written=0;int good=1;
+    while(written<data_len){
+        size_t remaining=data_len-written;
+        unsigned chunk=(unsigned)(remaining>1048576u?1048576u:remaining);
+#if defined(_WIN32)
+        int result=_write(fd,data+written,chunk);
+#else
+        ssize_t result=write(fd,data+written,chunk);
+#endif
+        if(result<=0){good=0;break;}
+        written+=(size_t)result;
+    }
+#if defined(_WIN32)
+    if(good && _commit(fd)!=0)good=0;
+    if(_close(fd)!=0)good=0;
+#else
+    if(good && fsync(fd)!=0)good=0;
+    if(close(fd)!=0)good=0;
+#endif
+    if(!good){remove(temporary);return n3g_io_result(0,n3g_nil(),"write_failed");}
+#if defined(_WIN32)
+    int replaced=MoveFileExA(temporary,destination,
+        MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+#else
+    int replaced=rename(temporary,destination)==0;
+#endif
+    if(!replaced){remove(temporary);return n3g_io_result(0,n3g_nil(),"replace_failed");}
+#if !defined(_WIN32)
+    /* The rename may be committed when fsync(directory) fails: no ACK. */
+    if(!n3g_sync_parent_directory(destination))
+        return n3g_io_result(0,n3g_nil(),"directory_sync_failed");
+#endif
+    return n3g_io_result(1,n3g_num((double)data_len),NULL);
+}
+/* GP18: Cooperative database lock held until process exit. A writer must
+ * acquire the SAME stable lock-file pathname BEFORE reading shared state.
+ * File replacement alone does not serialize read-modify-write transactions.
+ * This is one lock per process, for local trusted directories only. */
+#if defined(_WIN32)
+static HANDLE n3g_db_lock_handle=INVALID_HANDLE_VALUE;
+#else
+static int n3g_db_lock_fd=-1;
+#endif
+static inline N3GValue n3g_try_claim_file_lock(const char* path,int wait_ms){
+    if(!path || !*path || strlen(path)>4000u)
+        return n3g_io_result(0,n3g_nil(),"invalid_path");
+    if(wait_ms<0 || wait_ms>5000)
+        return n3g_io_result(0,n3g_nil(),"invalid_timeout");
+#if defined(_WIN32)
+    if(n3g_db_lock_handle!=INVALID_HANDLE_VALUE)
+        return n3g_io_result(0,n3g_nil(),"lock_already_held");
+#else
+    if(n3g_db_lock_fd>=0)
+        return n3g_io_result(0,n3g_nil(),"lock_already_held");
+#endif
+    const unsigned attempts=(unsigned)((wait_ms+9)/10)+1u;
+    for(unsigned i=0;i<attempts;++i){
+#if defined(_WIN32)
+        HANDLE fd=CreateFileA(path,GENERIC_READ|GENERIC_WRITE,0,NULL,OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL,NULL);
+        if(fd!=INVALID_HANDLE_VALUE){n3g_db_lock_handle=fd;
+            return n3g_io_result(1,n3g_nil(),NULL);}
+        DWORD code=GetLastError();
+        if(code!=ERROR_SHARING_VIOLATION && code!=ERROR_LOCK_VIOLATION)
+            return n3g_io_result(0,n3g_nil(),"lock_open_failed");
+#else
+        int fd=open(path,O_RDWR|O_CREAT,0666);
+        if(fd<0)return n3g_io_result(0,n3g_nil(),"lock_open_failed");
+        (void)fcntl(fd,F_SETFD,FD_CLOEXEC);
+        if(flock(fd,LOCK_EX|LOCK_NB)==0){n3g_db_lock_fd=fd;
+            return n3g_io_result(1,n3g_nil(),NULL);}
+        int code=errno;
+        close(fd);
+        if(code!=EWOULDBLOCK && code!=EAGAIN)
+            return n3g_io_result(0,n3g_nil(),"lock_open_failed");
+#endif
+        if(i+1u<attempts){
+#if defined(_WIN32)
+            Sleep(10);
+#else
+            (void)poll(NULL,0,10);
+#endif
+        }
+    }
+    return n3g_io_result(0,n3g_nil(),"lock_busy");
+}
+static inline N3GValue n3g_builtin(const char* name,int argc,...) {
+    if(argc<0||argc>128)n3g_error("invalid builtin arity");
+    N3GValue args[128];va_list va;va_start(va,argc);for(int i=0;i<argc;++i)args[i]=va_arg(va,N3GValue);va_end(va);
+    if(!strcmp(name,"gc")) {if(argc!=0)n3g_error("gc arity");return n3g_num((double)n3g_gc_collect());}
+    if(!strcmp(name,"memory_used")){if(argc!=0)n3g_error("memory_used arity");return n3g_num((double)n3g_total_allocation);}
+    if(!strcmp(name,"args")) {if(argc!=0)n3g_error("args arity");return n3g_program_args;}
+    if(!strcmp(name,"try_claim_file_lock")) {if(argc!=2)n3g_error("try_claim_file_lock arity");double ms=n3g_number(args[1]);if(floor(ms)!=ms||ms<0||ms>5000)return n3g_io_result(0,n3g_nil(),"invalid_timeout");return n3g_try_claim_file_lock(n3g_string(args[0]),(int)ms);}
+    if(!strcmp(name,"try_parse_int")) {if(argc!=1)n3g_error("try_parse_int arity");return n3g_try_parse_int(n3g_string(args[0]));}
+    if(!strcmp(name,"try_write_text_atomic")) {if(argc!=2)n3g_error("try_write_text_atomic arity");return n3g_try_write_text_atomic(n3g_string(args[0]),n3g_string(args[1]));}
+    if(!strcmp(name,"file_exists")) {if(argc!=1)n3g_error("file_exists arity");FILE* f=fopen(n3g_string(args[0]),"rb");if(!f)return n3g_bool(0);fclose(f);return n3g_bool(1);}
+    if(!strcmp(name,"env")) {if(argc!=1)n3g_error("env arity");const char* v=getenv(n3g_string(args[0]));return v?n3g_str(n3g_copy(v)):n3g_nil();}
+    if(!strcmp(name,"append_text")) {if(argc!=2)n3g_error("append_text arity");FILE* f=fopen(n3g_string(args[0]),"ab");if(!f)n3g_error("append open failed");const char* s=n3g_string(args[1]);size_t n=strlen(s),done=fwrite(s,1,n,f);int closed=fclose(f);if(done!=n||closed)n3g_error("append write failed");return n3g_num((double)n);}
+    if(!strcmp(name,"read_stdin")) {if(argc!=0)n3g_error("read_stdin arity");size_t cap=1024*1024;char* s=(char*)n3g_malloc(cap+1);size_t i=0;int c;
+        while((c=fgetc(stdin))!=EOF){if(i==cap)n3g_error("stdin exceeds 1 MiB");if(c==0)n3g_error("binary stdin not supported");s[i++]=(char)c;}s[i]=0;return n3g_str(s);}
+    if(!strcmp(name,"print")) {for(int i=0;i<argc;++i){if(i)putchar(' ');n3g_printvalue(args[i]);}putchar('\n');return n3g_nil();}
+    if(!strcmp(name,"str")) {if(argc!=1)n3g_error("str arity");return n3g_str(n3g_text(args[0]));}
+    if(!strcmp(name,"type")) {if(argc!=1)n3g_error("type arity");return n3g_str(n3g_type(args[0]));}
+    if(!strcmp(name,"list")) {N3GValue l=n3g_list();for(int i=0;i<argc;++i)n3g_push(l,args[i]);return l;}
+    if(!strcmp(name,"map")) {if(argc!=0)n3g_error("map arity");return n3g_map();}
+    if(!strcmp(name,"push")) {if(argc!=2)n3g_error("push arity");n3g_push(args[0],args[1]);return args[0];}
+    if(!strcmp(name,"get")) {if(argc!=2)n3g_error("get arity");return n3g_get(args[0],args[1]);}
+    if(!strcmp(name,"set")) {if(argc!=3)n3g_error("set arity");n3g_set(args[0],args[1],args[2]);return args[0];}
+    if(!strcmp(name,"len")) {if(argc!=1)n3g_error("len arity");
+        if(args[0].kind==N3G_LIST)return n3g_num((double)args[0].as.list->len);
+        if(args[0].kind==N3G_MAP)return n3g_num((double)args[0].as.map->len);
+        if(args[0].kind==N3G_STRING)return n3g_num((double)strlen(args[0].as.str));
+        n3g_error("len requires str/list/map");}
+    if(!strcmp(name,"has")) {if(argc!=2 || args[0].kind!=N3G_MAP)n3g_error("has requires map and key");const char* key=n3g_string(args[1]);for(size_t i=0;i<args[0].as.map->len;++i)if(!strcmp(args[0].as.map->keys[i],key))return n3g_bool(1);return n3g_bool(0);}
+    if(!strcmp(name,"assert")) {if(argc!=1 && argc!=2)n3g_error("assert arity");if(!n3g_truth(args[0]))n3g_error(argc==2?n3g_string(args[1]):"assertion failed");return n3g_nil();}
+    if(!strcmp(name,"try_read_text")){
+        if(argc!=1)n3g_error("try_read_text arity");
+        const char* file=n3g_string(args[0]);
+        FILE* f=fopen(file,"rb");
+        if(!f)return n3g_io_result(0,n3g_nil(),errno==ENOENT?"not_found":"open_failed");
+        if(fseek(f,0,SEEK_END)!=0){fclose(f);return n3g_io_result(0,n3g_nil(),"seek_failed");}
+        long len=ftell(f);
+        if(len<0){fclose(f);return n3g_io_result(0,n3g_nil(),"seek_failed");}
+        if(len>4*1024*1024){fclose(f);return n3g_io_result(0,n3g_nil(),"too_large");}
+        /* Preserve the fallible-I/O contract when the data cannot fit in
+         * the managed heap. Reserve space for the structured error map. */
+        const size_t available=n3g_total_allocation<=N3G_MAX_ALLOC?
+            N3G_MAX_ALLOC-n3g_total_allocation:0u;
+        const size_t reserve=2048u;
+        if((size_t)len+1u>available || available<reserve ||
+           (size_t)len+1u>available-reserve){
+            fclose(f);return n3g_io_result(0,n3g_nil(),"memory_budget");
+        }
+        if(fseek(f,0,SEEK_SET)!=0){fclose(f);return n3g_io_result(0,n3g_nil(),"seek_failed");}
+        char* text=(char*)n3g_malloc((size_t)len+1);
+        size_t got=fread(text,1,(size_t)len,f);int read_error=ferror(f);
+        int closed=fclose(f);
+        if(got!=(size_t)len||read_error||closed)return n3g_io_result(0,n3g_nil(),"read_failed");
+        if(memchr(text,'\0',got))return n3g_io_result(0,n3g_nil(),"binary_unsupported");
+        text[got]=0;
+        return n3g_io_result(1,n3g_str(text),NULL);
+    }
+    if(!strcmp(name,"try_write_text")){
+        if(argc!=2)n3g_error("try_write_text arity");
+        const char* file=n3g_string(args[0]),*text=n3g_string(args[1]);
+        FILE* f=fopen(file,"wb");
+        if(!f)return n3g_io_result(0,n3g_nil(),"open_failed");
+        size_t len=strlen(text),written=fwrite(text,1,len,f);
+        int closed=fclose(f);
+        if(written!=len||closed)return n3g_io_result(0,n3g_nil(),"write_failed");
+        return n3g_io_result(1,n3g_num((double)len),NULL);
+    }
+    if(!strcmp(name,"read_text")) {if(argc!=1)n3g_error("read_text arity");const char* f=n3g_string(args[0]);FILE* p=fopen(f,"rb");if(!p)n3g_error("cannot open file for reading");
+        if(fseek(p,0,SEEK_END)!=0){fclose(p);n3g_error("file seek failed");}long len=ftell(p);if(len<0 || len>4*1024*1024){fclose(p);n3g_error("read_text max 4MB");}rewind(p);char* s=(char*)n3g_malloc((size_t)len+1);size_t got=fread(s,1,(size_t)len,p);fclose(p);if(got!=(size_t)len)n3g_error("file read failed");if(memchr(s,'\0',got))n3g_error("binary file: zero byte");s[got]='\0';return n3g_str(s);}
+    if(!strcmp(name,"write_text")) {if(argc!=2)n3g_error("write_text arity");const char* file=n3g_string(args[0]),*s=n3g_string(args[1]);FILE* p=fopen(file,"wb");if(!p)n3g_error("cannot open file for writing");size_t n=strlen(s),written=fwrite(s,1,n,p);int e=fclose(p);if(written!=n||e)n3g_error("file write failed");return n3g_num((double)n);}
+    if(!strcmp(name,"split")) {if(argc!=2)n3g_error("split arity");const char* src=n3g_string(args[0]),*sep=n3g_string(args[1]);size_t n=strlen(sep);
+        if(!n)n3g_error("empty split delimiter");
+        N3GValue l=n3g_list();const char* p=src;const char* q;
+        while((q=strstr(p,sep))!=NULL){size_t k=(size_t)(q-p);char* v=(char*)n3g_malloc(k+1);memcpy(v,p,k);v[k]=0;n3g_push(l,n3g_str(v));p=q+n;}
+        n3g_push(l,n3g_str(n3g_copy(p)));return l;}
+    if(!strcmp(name,"join")) {if(argc!=2||args[0].kind!=N3G_LIST)n3g_error("join requires list,separator");const char* sep=n3g_string(args[1]);size_t total=1,dl=strlen(sep);
+        N3GList* l=args[0].as.list;for(size_t i=0;i<l->len;++i){if(l->data[i].kind!=N3G_STRING)n3g_error("join requires a list of strings");size_t n=strlen(l->data[i].as.str);
+            if(n>SIZE_MAX-total || (i && dl>SIZE_MAX-(total+n)))n3g_error("join size overflow");
+            total+=n+(i?dl:0);}
+        char* out=(char*)n3g_malloc(total);size_t pos=0;
+        for(size_t i=0;i<l->len;++i){if(i){memcpy(out+pos,sep,dl);pos+=dl;}size_t n=strlen(l->data[i].as.str);memcpy(out+pos,l->data[i].as.str,n);pos+=n;}
+        out[pos]=0;return n3g_str(out);}
+    if(!strcmp(name,"lower")) {if(argc!=1)n3g_error("lower arity");char* s=n3g_copy(n3g_string(args[0]));for(char* p=s;*p;++p)if(*p>='A'&&*p<='Z')*p=(char)(*p-'A'+'a');return n3g_str(s);}
+    if(!strcmp(name,"contains")) {if(argc!=2)n3g_error("contains arity");return n3g_bool(strstr(n3g_string(args[0]),n3g_string(args[1]))!=NULL);}
+    if(!strcmp(name,"slice")) {if(argc!=3)n3g_error("slice arity");const char* s=n3g_string(args[0]);size_t from=n3g_index(args[1]),end=n3g_index(args[2]),len=strlen(s);
+        if(from>end||end>len)n3g_error("slice bounds error");
+        size_t n=end-from;char* p=(char*)n3g_malloc(n+1);memcpy(p,s+from,n);p[n]=0;return n3g_str(p);}
+    if(!strcmp(name,"keys")) {if(argc!=1||args[0].kind!=N3G_MAP)n3g_error("keys requires map");N3GValue l=n3g_list();N3GMap* m=args[0].as.map;
+        for(size_t i=0;i<m->len;++i)n3g_push(l,n3g_str(m->keys[i]));
+        return l;}
+    if(!strcmp(name,"range")) {
+        if(argc!=2)n3g_error("range arity");
+        double raw_from=n3g_number(args[0]),raw_to=n3g_number(args[1]);
+        if(floor(raw_from)!=raw_from || floor(raw_to)!=raw_to ||
+           raw_from < -10000000.0 || raw_from > 10000000.0 ||
+           raw_to < -10000000.0 || raw_to > 10000000.0)
+            n3g_error("range bounds error");
+        int64_t from=(int64_t)raw_from,to=(int64_t)raw_to;
+        if(to<from || to-from>100000)n3g_error("range bounds error");
+        N3GValue l=n3g_list();
+        for(int64_t i=from;i<to;++i)n3g_push(l,n3g_num((double)i));
+        return l;
+    }
+    if(!strcmp(name,"sqrt")) {if(argc!=1)n3g_error("sqrt arity");double x=n3g_number(args[0]);if(x<0)n3g_error("sqrt negative");return n3g_num(sqrt(x));}
+    if(!strcmp(name,"abs")) {if(argc!=1)n3g_error("abs arity");return n3g_num(fabs(n3g_number(args[0])));}
+    if(!strcmp(name,"floor")) {if(argc!=1)n3g_error("floor arity");return n3g_num(floor(n3g_number(args[0])));}
+    if(!strcmp(name,"ceil")) {if(argc!=1)n3g_error("ceil arity");return n3g_num(ceil(n3g_number(args[0])));}
+    n3g_error("unknown builtin");
+}
+#endif

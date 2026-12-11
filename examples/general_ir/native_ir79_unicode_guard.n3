@@ -1,0 +1,7 @@
+fn main() -> int {
+  let outcome: map = try_write_text("café.txt", "not_written");
+  print(outcome["ok"]);
+  print(outcome["error"]);
+  print(file_exists("café.txt"));
+  return 0;
+}

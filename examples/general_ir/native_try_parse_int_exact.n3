@@ -1,0 +1,12 @@
+fn main() -> int {
+  let samples: list = list("0", "-0", "+42", "-9007199254740991", "9007199254740991", "9007199254740992", "-9007199254740992", "abc", " 1", "", "+", "12a", "00012");
+  var i: int = 0;
+  while (i < len(samples)) {
+    let result: map = try_parse_int(samples[i]);
+    print(result["ok"]);
+    print(str(result["value"]));
+    print(result["error"]);
+    i = i + 1;
+  }
+  return 0;
+}

@@ -1,0 +1,10 @@
+fn main() -> int {
+  let values: list = args();
+  print(len(values));
+  var i: int = 0;
+  while (i < len(values)) {
+    print(values[i]);
+    i = i + 1;
+  }
+  return 0;
+}

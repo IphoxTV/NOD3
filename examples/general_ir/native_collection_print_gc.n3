@@ -1,0 +1,56 @@
+type Capsule {
+  elements: list;
+  values: map;
+}
+fn show(v: any) -> nil {
+  print(v);
+  return nil;
+}
+fn main() -> int {
+  let empty: list = list();
+  let empty_map: map = map();
+  print(empty);
+  print(empty_map);
+  let nums: list = list(1, 2, 3);
+  print(nums);
+  let values: map = map();
+  set(values, "first", nums);
+  set(values, "second", empty);
+  print(values);
+  let holder: Capsule = Capsule(nums, values);
+  print(holder);
+  print(holder.elements);
+  print(holder.values);
+  var i: int = 0;
+  while (i < 140) {
+    push(nums, i);
+    i = i + 1;
+  }
+  print(nums);
+  print(values);
+  let alias: any = nums;
+  print(alias);
+  let mapalias: any = values;
+  print(mapalias);
+  show(alias);
+  show(mapalias);
+  var key: str = "k";
+  i = 0;
+  while (i < 136) {
+    key = key + "x";
+    set(values, key, i);
+    i = i + 1;
+  }
+  print(values);
+  print(keys(values));
+  let before: num = memory_used();
+  let reclaimed: num = gc();
+  print(reclaimed > 0);
+  print(memory_used() < before);
+  print(nums);
+  print(values);
+  print(keys(values));
+  print(type(nums));
+  print(type(values));
+  return 0;
+}

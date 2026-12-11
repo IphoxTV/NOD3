@@ -1,0 +1,1 @@
+fn normalize(s: str) -> str { return lower(s); }

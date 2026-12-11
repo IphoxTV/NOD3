@@ -1,0 +1,11 @@
+# NOD3 Native v2.2 — std/physics_kinematics.n3
+in mass      : num[0.1..5000]:kg = 75.0
+in distance  : num[0..10000]:m = 100.0
+in duration  : num[0.5..3600]:s = 9.58
+
+v! velocity       <~ distance = distance / duration
+v! kinetic_energy <~ duration = 0.5 * mass * (velocity * velocity)
+v! momentum                   = mass * velocity
+
+prove kinetic_energy >= 0.0:J
+seek max(kinetic_energy) by mass, duration

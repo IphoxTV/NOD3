@@ -1,0 +1,24 @@
+fn churn(n: int) -> nil {
+  var i: int = 0;
+  while (i < n) {
+    {
+      let temp: list = list(1, 2, 3);
+    }
+    i = i + 1;
+  }
+  return nil;
+}
+fn main() -> int {
+  let original: str = "xYzAbC";
+  let lowered: str = lower(original);
+  let piece: str = slice(lowered, 1, 5);
+  let roots: list = list(lowered, piece);
+  churn(88000);
+  print(roots[0]);
+  print(roots[1]);
+  print(contains(roots[0], "zab"));
+  print(contains(roots[1], "yzab"));
+  print(original);
+  print(memory_used() < 3000000);
+  return 0;
+}

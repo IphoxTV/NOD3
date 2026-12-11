@@ -1,0 +1,2 @@
+fn echo(x:str)->str{return x;}
+fn main()->int{print(echo("hello"));return 0;}

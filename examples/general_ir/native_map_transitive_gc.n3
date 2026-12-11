@@ -1,0 +1,56 @@
+fn preserve(m: map) -> map {
+  gc();
+  return m;
+}
+fn main() -> int {
+  let bag: map = map();
+  let key: str = "name";
+  let secret: str = "secret";
+  let listkey: str = "children";
+  print(type(bag));
+  print(len(bag));
+  set(bag, key, "Ad" + "a");
+  print(bag["na" + "me"]);
+  print(has(bag, key));
+  print(has(bag, "missing"));
+  print(bag["missing"]);
+  print(len(bag));
+  set(bag, key, "E" + "ve");
+  print(get(bag, key));
+  print(len(bag));
+  let alias: map = bag;
+  print(bag == alias);
+  set(bag, "count", 9);
+  print(alias["count"]);
+
+  let nested: map = map();
+  set(nested, secret, "in" + "ner");
+  let row: list = list(nested);
+  let outer: map = map();
+  set(outer, listkey, row);
+  let dynamic: any = outer;
+  print(type(dynamic));
+  print(type(dynamic[listkey]));
+  print(dynamic[listkey][0][secret]);
+  set(nested, "parent", outer);
+  print(nested["parent"] == outer);
+  let stable: map = preserve(outer);
+  print(stable[listkey][0][secret]);
+
+  var i: int = 0;
+  while (i < 70) {
+    {
+      let temporary: map = map();
+      set(temporary, "junk", "t" + "mp");
+    }
+    i = i + 1;
+  }
+  let before: num = memory_used();
+  let freed: num = gc();
+  print(freed > 0);
+  print(memory_used() < before);
+  print(stable[listkey][0][secret]);
+  print(alias[key]);
+  print(i);
+  return 0;
+}

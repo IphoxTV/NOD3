@@ -1,0 +1,13 @@
+fn main() -> int {
+  var cycles: int = 0;
+  while (memory_used() < 67075000) {
+    { let garbage: list = list(1, 2, 3); }
+    cycles = cycles + 1;
+  }
+  let status: map = try_read_text("budget.txt");
+  print(status["ok"]);
+  print(status["error"]);
+  print(status["value"] == nil);
+  print(memory_used() < 67108864);
+  return 0;
+}

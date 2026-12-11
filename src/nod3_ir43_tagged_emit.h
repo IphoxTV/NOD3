@@ -1,0 +1,689 @@
+/* N3TIR47 opt-in tagged PE64. General typed IR emits direct x64:
+ * scalars plus managed strings/lists/maps/nominal records.
+ * Explicit conservative transitive GC follows all container contents.
+ * This is not full General and is not a hardened PE release. */
+#ifndef NOD3_IR43_TAGGED_EMIT_H
+#define NOD3_IR43_TAGGED_EMIT_H
+#include "nod3_ir44_gc.h"
+#include "nod3_ir43_tagged_core.h"
+#include "nod3_ir45_list.h"
+#include "nod3_ir51_hash_map.h"
+#include "nod3_ir52_map_enumeration.h"
+#include "nod3_ir53_collection_print.h"
+#include "nod3_ir54_native_range.h"
+#include "nod3_ir47_record.h"
+#include "nod3_ir57_gc_index.h"
+#include "nod3_ir45_gc.h"
+#include "nod3_ir59_auto_gc.h"
+#include "nod3_ir59_safepoint_verify.h"
+#include "nod3_ir60_native_math.h"
+#include "nod3_ir61_native_strings.h"
+#include "nod3_ir62_native_split_join.h"
+#include "nod3_ir63_native_str.h"
+#include "nod3_ir64_native_file_io.h"
+#include "nod3_ir65_try_file_io.h"
+#include "nod3_ir66_try_parse_int.h"
+#include "nod3_ir67_native_stdin.h"
+#include "nod3_ir68_native_env.h"
+#include "nod3_ir69_native_args.h"
+#include "nod3_ir70_native_lock.h"
+#include "nod3_ir71_native_atomic.h"
+#include "nod3_ir72_native_multi_print.h"
+#include "nod3_ir73_native_graph.h"
+
+static int n43_supported_value_type(int t){
+ return t==T_INT||t==T_BOOL||t==T_STR||t==N3T_NUM||
+        t==N3T_NIL||t==N3T_ANY||t==N3T_LIST||t==N3T_MAP||
+        (t>=N3T_RECORD_BASE&&t<N3T_RECORD_BASE+GP_MAXTYPE);
+}
+static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
+ if(m->graph_count&&!n73_validate_graphs(m,error,capacity))
+  return 0;
+ if(m->text_files||m->record_count>GP_MAXTYPE||
+    m->text_literals+N43_PRIVATE_LITERALS+2*m->record_count+
+     n65_literal_budget(m)+
+     (m->graph_count?n73_graph_node_slot(m,m->graph_count-1,
+       m->graph_parser->graphs[m->graph_count-1].mod->node_count+1)-
+       (m->text_literals+N43_PRIVATE_LITERALS+2*m->record_count+
+        n65_literal_budget(m))+1:0)>
+       (m->graph_count||n65_uses_b4(m)?N35_TEXT_LITERALS:n65_uses_try(m)?48:32)||
+    m->count<1||
+    m->count>(n3ir75_unwind_active?N3IR31_MAX_FUNCTIONS:16)||
+    m->main_index<0||
+    m->return_types[m->main_index]!=T_INT){
+  snprintf(error,capacity,
+   n3ir75_unwind_active?
+   "native-unwind: 1..32 funcs, literal slots 32(default)/48(try)/64(atomic or lock); legacy GP35 fixed-file IR not supported":
+   "native-tagged: 1..16 funcs, literal slots 32(default)/48(try)/64(atomic or lock); legacy GP35 fixed-file IR not supported");
+  return 0;
+ }
+ for(int ri=0;ri<m->record_count;ri++){
+  const GPType*def=&m->record_defs[ri];
+  if(def->fields<1||def->fields>24){
+   snprintf(error,capacity,"native record must have 1..24 fields");
+   return 0;
+  }
+  for(int fi=0;fi<def->fields;fi++)
+   if(!n43_supported_value_type(n47_rec_type(m,def->types[fi]))){
+    snprintf(error,capacity,"unsupported native record field type");
+    return 0;
+   }
+ }
+ for(int fn=0;fn<m->count;fn++){
+  const N3IR31*b=&m->functions[fn];
+  if(m->argc[fn]>4||b->vars>64){
+   snprintf(error,capacity,"native-tagged v1 max 4 arguments, 64 locals");
+   return 0;
+  }
+  if(!n43_supported_value_type(m->return_types[fn])){
+   snprintf(error,capacity,"native-tagged unsupported function result");
+   return 0;
+  }
+  for(int j=0;j<b->vars;j++)
+   if(!n43_supported_value_type(b->local[j].type)){
+    snprintf(error,capacity,"native-tagged unsupported local type");return 0;
+   }
+  for(int j=0;j<m->argc[fn];j++)
+   if(!n43_supported_value_type(m->arg_types[fn][j])){
+    snprintf(error,capacity,"native-tagged unsupported parameter type");return 0;
+   }
+  for(int i=0;i<b->count;i++){
+   const N3IR31Op o=b->ops[i];
+   switch(o.op){
+    case I31_LABEL:case I31_CONST:case I31_LOCAL:case I31_SET:
+    case I31_SETCONST:case I31_MOVLOCAL:case I31_NEG:case I31_NOT:
+    case I31_ADD:case I31_SUB:case I31_MUL:case I31_DIV:case I31_MOD:
+    case I31_LT:case I31_LE:case I31_GT:case I31_GE:
+    case I31_EQ:case I31_NE:case I31_CMPC:case I31_CALL:
+    case I31_ADDC:case I31_SUBC:case I31_MULC:case I31_MODC:
+    case I31_IADD:case I31_ISUB:case I31_IMUL:case I31_IMOD:
+    case I31_JUMP:case I31_JZERO:case I31_PRINT:case I31_RETURN:
+    case I35_LITERAL:case I35_PRINT_TEXT:case I35_CONCAT:
+    case I35_EQ:case I35_NE:case I35_STRLEN:
+    case I38_NUM_CONST:case I38_BOOL_CONST:case I38_NIL_CONST:
+    case I38_BIN:case I38_UNARY:case I38_PRINT:case I38_DROP:
+    case I38_INDEX:case I39_CLEAR:case I41_GRAPH:
+    case I39_RECORD_NEW:case I39_RECORD_GET:case I39_RECORD_SET:break;
+    case I38_BUILTIN:
+     if(!((o.arg==N3B_PRINT&&o.value>=0&&o.value<=GP_MAXARGS)||
+          (o.arg==N3B_TYPE&&o.value==1)||
+          (o.arg==N3B_ASSERT&&(o.value==1||o.value==2))||
+          (o.arg==N3B_LEN&&o.value==1)||
+          (o.arg==N3B_GC&&o.value==0)||
+          (o.arg==N3B_ARGS&&o.value==0)||
+          (o.arg==N3B_READ_STDIN&&o.value==0)||
+          (o.arg==N3B_ENV&&o.value==1)||
+          (o.arg==N3B_MEMORY_USED&&o.value==0)||
+          (o.arg==N3B_LIST&&o.value<=GP_MAXARGS)||
+          (o.arg==N3B_MAP&&o.value==0)||
+          (o.arg==N3B_KEYS&&o.value==1)||
+          (o.arg==N3B_RANGE&&o.value==2)||
+          (o.arg>=N3B_SQRT&&o.arg<=N3B_CEIL&&o.value==1)||
+          (o.arg==N3B_LOWER&&o.value==1)||
+          (o.arg==N3B_CONTAINS&&o.value==2)||
+          (o.arg==N3B_SLICE&&o.value==3)||
+          (o.arg==N3B_STR&&o.value==1)||
+          ((o.arg==N3B_READ_TEXT||o.arg==N3B_FILE_EXISTS||
+             o.arg==N3B_TRY_READ_TEXT||o.arg==N3B_TRY_PARSE_INT)&&o.value==1)||
+          ((o.arg==N3B_WRITE_TEXT||o.arg==N3B_APPEND_TEXT||
+             o.arg==N3B_TRY_WRITE_TEXT||
+             o.arg==N3B_TRY_CLAIM_FILE_LOCK||
+             o.arg==N3B_TRY_WRITE_TEXT_ATOMIC)&&o.value==2)||
+          ((o.arg==N3B_SPLIT||o.arg==N3B_JOIN)&&o.value==2)||
+          ((o.arg==N3B_PUSH||o.arg==N3B_GET||o.arg==N3B_HAS)&&o.value==2)||
+          (o.arg==N3B_SET&&o.value==3))){
+      snprintf(error,capacity,
+       "native-tagged v1 builtin %s/%lld unsupported",
+       n3ir38_builtin_name(o.arg), (long long)o.value);return 0;
+     }break;
+    default:
+     snprintf(error,capacity,"native-tagged v1 opcode %s unsupported",
+       n3ir31_name(o.op));return 0;
+   }
+   if(o.op==I39_RECORD_NEW &&
+      (o.arg<0||o.arg>=m->record_count||
+       o.value!=m->record_defs[o.arg].fields)){
+    snprintf(error,capacity,"invalid record constructor metadata");return 0;
+   }
+   if((o.op==I39_RECORD_GET||o.op==I39_RECORD_SET)&&
+      (o.arg<0||o.arg>=m->field_name_count)){
+    snprintf(error,capacity,"invalid record field metadata");return 0;
+   }
+   if(o.op==I38_BIN &&
+     (o.arg<I31_ADD||o.arg>I31_NE)){
+    snprintf(error,capacity,"native-tagged invalid binary operation");return 0;
+   }
+   if(o.op==I38_UNARY&&(o.arg!=1&&o.arg!=2)){
+    snprintf(error,capacity,"native-tagged invalid unary operation");return 0;
+   }
+   if(o.op==I31_CALL&&(o.value<0||o.value>4||
+       o.arg<0||o.arg>=m->count)){
+    snprintf(error,capacity,"native-tagged invalid call ABI");return 0;
+   }
+  }
+ }
+ return 1;
+}
+static void n43_init_static_literals(Compiler*c,const N3IR31Module*m){
+ static const char* const private_names[N43_PRIVATE_LITERALS]={
+  "false","true","nil","num","bool","str","list","map"
+ };
+ c->text_enabled=1;c->state_io_enabled=1;
+ c->text_literals=m->text_literals+N43_PRIVATE_LITERALS+
+                  2*m->record_count;
+ c->text_files=0;c->text_buffers=0;
+ for(int i=0;i<m->text_literals;i++){
+  c->text_literal[i].len=m->text_literal[i].len;
+  memcpy(c->text_literal[i].bytes,m->text_literal[i].bytes,
+         m->text_literal[i].len);
+ }
+ for(int i=0;i<N43_PRIVATE_LITERALS;i++){
+  const int slot=n43_static_id(m,i);
+  const char*name=private_names[i];
+  const size_t count=strlen(name);
+  c->text_literal[slot].len=(uint32_t)count;
+  memcpy(c->text_literal[slot].bytes,name,count);
+ }
+ for(int ri=0;ri<m->record_count;ri++){
+  const char*name=m->record_defs[ri].name;
+  const size_t count=strlen(name);
+  const int slot=n43_static_id(m,N43_PRIVATE_LITERALS+ri);
+  c->text_literal[slot].len=(uint32_t)count;
+  memcpy(c->text_literal[slot].bytes,name,count);
+  const int display_slot=n43_static_id(m,N43_PRIVATE_LITERALS+
+                                     m->record_count+ri);
+  c->text_literal[display_slot].len=(uint32_t)(count+2);
+  c->text_literal[display_slot].bytes[0]='<';
+  memcpy(c->text_literal[display_slot].bytes+1,name,count);
+  c->text_literal[display_slot].bytes[count+1]='>';
+ }
+ n65_register_literals(c,m);
+ n73_register_literals(c,m);
+ if(n67_uses_stdin(m))c->file_try_enabled=1; /* GetLastError for pipe EOF */
+ if(n68_uses_env(m)){
+  c->file_try_enabled=1; /* missing vs empty environment variable */
+  c->process_env_enabled=1;
+ }
+ if(n69_uses_args(m))c->process_args_enabled=1;
+ if(n70_uses_lock(m)){
+  c->native_lock_enabled=1;
+  c->file_try_enabled=1;
+ }
+ if(n71_uses_atomic(m)){
+  c->native_atomic_enabled=1;
+  c->file_try_enabled=1;
+ }
+}
+/* Convert print() with no arguments to a single newline via static
+ * empty string. n35_print() always emits the terminal newline. */
+static void n43_print_empty(Compiler*c){
+ const unsigned char empty[]={
+  0x48,0x8D,0x3D /* lea rdi,[rip+F_END] */
+ };seq(c,empty,sizeof(empty));fix(c,F_END,0);
+ const unsigned char nl[]={
+  0x48,0xFF,0xCF,0xC6,0x07,0x0A /* write newline before F_END */
+ };seq(c,nl,sizeof(nl));
+ emit8(c,0xB9);u32(c,0xFFFFFFF5u);
+ n35_io_frame_enter(c);
+ call_import(c,F_STD);
+ const unsigned char args[]={
+  0x48,0x89,0xC1,
+  0x48,0x8D,0x15 /* lea rdx,[rip+newline data] */
+ };seq(c,args,sizeof(args));fix(c,F35_NEWLINE,0);
+ const unsigned char rest[]={
+  0x41,0xB8,0x01,0,0,0, /* mov r8d,1 */
+  0x4C,0x8D,0x0D /* lea r9,[rip+F_COUNT] */
+ };seq(c,rest,sizeof(rest));fix(c,F34_COUNT,0);
+ n35_arg5_null(c);call_import(c,F_WRITE);
+ n35_test_ok(c);n35_io_frame_leave(c);
+}
+static void n43_emit_call_with_patch(Compiler*c,size_t*at){
+ emit8(c,0xE8);*at=c->n;u32(c,0);
+}
+static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
+ size_t*formatter_calls,int*formatter_count,
+ size_t*args_calls,int*args_count){
+ switch(o.arg){
+ case N3B_LIST:n45_new_list(c,(int)o.value);break;
+ case N3B_MAP:n46_new_map(c);break;
+ case N3B_PUSH:n45_list_push(c);break;
+ case N3B_GET:n46_dispatch_get(c);break;
+ case N3B_SET:n46_dispatch_set(c);break;
+ case N3B_HAS:n46_map_has(c);break;
+ case N3B_KEYS:n52_map_enumerate(c);break;
+ case N3B_RANGE:n54_range(c);break;
+ case N3B_SQRT:case N3B_ABS:case N3B_FLOOR:case N3B_CEIL:
+  n60_emit_math(c,o.arg);break;
+ case N3B_LOWER:n61_emit_lower(c);break;
+ case N3B_CONTAINS:n61_emit_contains(c);break;
+ case N3B_SLICE:n61_emit_slice(c);break;
+ case N3B_SPLIT:n62_emit_split(c);break;
+ case N3B_JOIN:n62_emit_join(c);break;
+ case N3B_READ_TEXT:n64_emit_read(c);break;
+ case N3B_WRITE_TEXT:n64_emit_write(c,0);break;
+ case N3B_APPEND_TEXT:n64_emit_write(c,1);break;
+ case N3B_FILE_EXISTS:n64_emit_exists(c);break;
+ case N3B_TRY_READ_TEXT:n65_emit_try_read(c,m);break;
+ case N3B_TRY_WRITE_TEXT:n65_emit_try_write(c,m);break;
+ case N3B_TRY_PARSE_INT:n66_emit_try_parse_int(c,m);break;
+ case N3B_READ_STDIN:n67_emit_stdin(c);break;
+ case N3B_ENV:n68_emit_env(c);break;
+ case N3B_ARGS:n69_emit_args(c,args_calls,args_count);break;
+ case N3B_TRY_CLAIM_FILE_LOCK:n70_emit_lock(c,m);break;
+ case N3B_TRY_WRITE_TEXT_ATOMIC:n71_emit_atomic(c,m);break;
+ case N3B_STR:{
+  if(*formatter_count>=N3IR31_MAX){bad(c,"native formatter call capacity");break;}
+  size_t at=0;n63_emit_str(c,m,&at);
+  formatter_calls[(*formatter_count)++]=at;break;
+ }
+ case N3B_PRINT:
+  if(o.value>=2){
+   n72_print_multi(c,m,(int)o.value,formatter_calls,formatter_count);
+   break;
+  }
+  if(o.value==0)n43_print_empty(c);
+  else {emit8(c,0x58);n43_print_value(c,m);}
+  n43_emit_u64(c,N43_NIL);emit8(c,0x50);break;
+ case N3B_TYPE:
+  emit8(c,0x58);n43_type_name(c,m);emit8(c,0x50);break;
+ case N3B_ASSERT:
+  if(o.value==2){n72_assert_with_message(c);break;}
+  emit8(c,0x58);n43_checked_boolean(c);
+  {const unsigned char yes[]={0xA8,0x01};seq(c,yes,sizeof(yes));}
+  failure(c,0x84);
+  n43_emit_u64(c,N43_NIL);emit8(c,0x50);break;
+ case N3B_MEMORY_USED:{
+  const unsigned char read[]={0x48,0x8B,0x05};
+  seq(c,read,sizeof(read));fix(c,F36_USED,0);
+  const unsigned char tofloat[]={
+   0xF2,0x48,0x0F,0x2A,0xC0,
+   0x66,0x48,0x0F,0x7E,0xC0
+  };seq(c,tofloat,sizeof(tofloat));
+  emit8(c,0x50);break;
+ }
+ case N3B_LEN:{
+  emit8(c,0x58);
+  n46_dispatch_len(c);
+  emit8(c,0x50);break;
+ }
+ default:bad(c,"invalid tagged scalar builtin");break;
+ }
+}
+static int n43_emit_pe(const N3IR31Module*m,const char*destination){
+ char error[220]={0};
+ if(!n43_validate(m,error,sizeof(error))){
+  fprintf(stderr,"[NOD3 native-tagged] %s\n",error);
+  return 0;
+ }
+ if(n3ir75_unwind_active){
+  /* Keep bounded function tracking, but no longer confuse a 512-byte
+   * PE section with a semantic limit of 24 runtime-function entries.
+   */
+  if(m->count<1||m->count>N3IR31_MAX_FUNCTIONS||
+     m->count+2*m->graph_count>N75_MAX_FRAMES){
+   fprintf(stderr,"[NOD3 IR78] too many native function/graph frames\n");
+   return 0;
+  }
+  for(int fn=0;fn<m->count;fn++){
+   if(align_to((uint32_t)(m->functions[fn].vars*8+48),16)>240u){
+    fprintf(stderr,"[NOD3 IR75] function %d frame exceeds 240 bytes\n",fn);
+    return 0;
+   }
+  }
+ }
+ int n59_verified=0,n59_joins=0;
+ if(n3ir59_auto_gc_active&&
+    !n59_verify_safepoints(m,error,sizeof(error),
+     &n59_verified,&n59_joins)){
+  fprintf(stderr,"[NOD3 auto-GC verifier] %s\n",error);
+  return 0;
+ }
+ Compiler*c=(Compiler*)calloc(1,sizeof(*c));
+ if(!c)return 0;
+ c->line=1;c->src="";c->hot_a=-1;c->hot_b=-1;
+ n43_init_static_literals(c,m);
+ struct {size_t at;int fn,label;} patches[N3IR31_MAX];
+ struct {size_t at;int target;} calls[N3IR31_MAX];
+ size_t positions[N3IR31_MAX_FUNCTIONS][N3IR31_LABELS]={{0}};
+ size_t entries[N3IR31_MAX_FUNCTIONS]={0};
+ size_t gc_calls[N3IR31_MAX]={0};
+ size_t formatter_calls[N3IR31_MAX]={0};
+ size_t args_calls[N3IR31_MAX]={0};
+ struct {size_t at;int graph,seeking,argc;} graph_calls[N3IR31_MAX];
+ int nb=0,nc=0,ngc=0,nformatter=0,nargs=0,ngraph=0,n59_safepoints=0;
+ for(int fn=0;fn<m->count&&!c->err;fn++){
+  const N3IR31*b=&m->functions[fn];
+  c->in_main=fn==m->main_index;
+  if(c->in_main)c->entry=c->n;
+  entries[fn]=c->n;
+  c->nvars=b->vars;c->hot_a=-1;c->hot_b=-1;
+  if(n3ir75_unwind_active){
+   c->n75_count=m->count;
+   /* Restricted canonical Win64 prologue:
+    * push RBX,RDI,R12,RBP,R13; sub RSP, frame (16 aligned);
+    * lea RBP,[RSP+frame]. RBP is a fixed unwind frame register.
+    * Entry RSP is 8 mod16; five pushes align the caller stack.
+    */
+   const uint32_t frame=align_to((uint32_t)(b->vars*8+48),16);
+   c->n75_begin[fn]=c->n;c->n75_frame[fn]=frame;
+   const unsigned char pro[]={
+    0x53,0x57,0x41,0x54,0x55,0x41,0x55,
+    0x48,0x81,0xEC
+   };seq(c,pro,sizeof(pro));u32(c,frame);
+   const unsigned char fp[]={0x48,0x8D,0xAC,0x24};
+   seq(c,fp,sizeof(fp));u32(c,frame);
+  }else{
+   const unsigned char pro[]={
+    0x53,0x57,0x41,0x54,0x55,0x48,0x89,0xE5,
+    0x48,0x83,0xE4,0xF0,0x48,0x81,0xEC
+   };seq(c,pro,sizeof(pro));
+   u32(c,align_to((uint32_t)(b->vars*8+48),16));
+  }
+  if(n3ir59_auto_gc_active){
+   /* All local root slots are initialized BEFORE any auto-GC label.
+    * The typed frontend forbids reading locals before assignment. */
+   for(int j=0;j<b->vars;j++){
+    n43_emit_u64(c,N43_NIL);store(c,j);
+   }
+  }
+  if(c->in_main)n44_store_main_stack_top(c);
+  for(int j=0;j<m->argc[fn];j++){
+   const unsigned char param[]={0x48,0x8B,0x85};
+   seq(c,param,sizeof(param));
+   u32(c,(uint32_t)((n3ir75_unwind_active?48:40)+
+      8*(m->argc[fn]-j-1)));
+   n43_checked_value(c,m->arg_types[fn][j]);
+   store(c,j);
+  }
+  for(int i=0;i<b->count&&!c->err;i++){
+   const N3IR31Op o=b->ops[i];
+   switch(o.op){
+   case I31_LABEL:
+    positions[fn][o.arg]=c->n;
+    if(n3ir59_auto_gc_active){
+     if(o.value==1){
+      if(ngc>=N3IR31_MAX){bad(c,"auto-GC safepoint patch capacity exceeded");break;}
+      size_t at=0;n59_emit_auto_gc_safepoint(c,&at);
+      gc_calls[ngc++]=at;n59_safepoints++;
+     }else if(o.value!=0)bad(c,"uncertified IR safepoint marker");
+    }break;
+   case I31_CONST:
+    if(o.type==T_BOOL)n43_emit_bconst(c,o.value!=0);
+    else n43_emit_u64(c,n42_double_bits((double)o.value));
+    emit8(c,0x50);break;
+   case I38_BOOL_CONST:n43_emit_bconst(c,o.value!=0);
+    emit8(c,0x50);break;
+   case I38_NIL_CONST:n43_push_u64(c,N43_NIL);break;
+   case I38_NUM_CONST:movimm(c,o.value);emit8(c,0x50);break;
+   case I35_LITERAL:
+    n43_string_literal_ptr(c,o.arg);emit8(c,0x50);break;
+   case I31_LOCAL:load(c,o.arg);emit8(c,0x50);break;
+   case I31_SET:
+    emit8(c,0x58);n43_checked_value(c,b->local[o.arg].type);
+    store(c,o.arg);break;
+   case I31_SETCONST:
+    if(b->local[o.arg].type==T_BOOL)n43_emit_bconst(c,o.value!=0);
+    else n43_emit_u64(c,n42_double_bits((double)o.value));
+    store(c,o.arg);break;
+   case I31_MOVLOCAL:
+    load(c,(int)o.value);n43_checked_value(c,b->local[o.arg].type);
+    store(c,o.arg);break;
+   case I31_NEG:case I38_UNARY:
+    emit8(c,0x58);
+    if(o.op==I31_NEG||o.arg==1){
+     n42_finite(c);n42_negate(c);
+    }else{
+     n43_checked_boolean(c);
+     const unsigned char flip[]={0x48,0x83,0xF0,0x01};
+     seq(c,flip,sizeof(flip));
+    }
+    emit8(c,0x50);break;
+   case I31_NOT:
+    emit8(c,0x58);n43_checked_boolean(c);
+    {const unsigned char flip[]={0x48,0x83,0xF0,0x01};
+     seq(c,flip,sizeof(flip));}
+    emit8(c,0x50);break;
+   case I35_CONCAT:n43_str_concat(c);emit8(c,0x50);break;
+   case I35_EQ:case I35_NE:
+    n43_str_equal(c,o.op==I35_NE);emit8(c,0x50);break;
+   case I35_STRLEN:
+    emit8(c,0x58);n43_untag_string(c);
+    {const unsigned char len[]={0x48,0x8B,0x00,
+      0xF2,0x48,0x0F,0x2A,0xC0,0x66,0x48,0x0F,0x7E,0xC0};
+     seq(c,len,sizeof(len));}emit8(c,0x50);break;
+   case I31_EQ:case I31_NE:
+    n43_equals(c,o.op==I31_NE);emit8(c,0x50);break;
+   case I31_ADD:case I31_SUB:case I31_MUL:case I31_DIV:
+   case I31_MOD:case I31_LT:case I31_LE:case I31_GT:case I31_GE:
+   case I38_BIN:
+    if(o.op==I38_BIN&&(o.arg==I31_EQ||o.arg==I31_NE)){
+     n43_equals(c,o.arg==I31_NE);emit8(c,0x50);
+    }else if(o.op==I38_BIN&&o.arg==I31_ADD){
+     n43_dynamic_add(c);
+    }else{
+     n43_numeric_bin(c,o.op==I38_BIN?o.arg:o.op,1,0);
+     emit8(c,0x50);
+    }break;
+   case I31_ADDC:case I31_SUBC:case I31_MULC:case I31_MODC:
+   case I31_CMPC:
+    emit8(c,0x58);
+    n43_numeric_bin(c,o.op==I31_ADDC?I31_ADD:
+      o.op==I31_SUBC?I31_SUB:o.op==I31_MULC?I31_MUL:
+      o.op==I31_MODC?I31_MOD:o.arg,0,o.value);
+    emit8(c,0x50);break;
+   case I31_IADD:case I31_ISUB:case I31_IMUL:case I31_IMOD:
+    load(c,o.arg);
+    n43_numeric_bin(c,o.op==I31_IADD?I31_ADD:
+      o.op==I31_ISUB?I31_SUB:o.op==I31_IMUL?I31_MUL:
+      I31_MOD,0,o.value);
+    n43_checked_value(c,b->local[o.arg].type);
+    store(c,o.arg);break;
+   case I31_CALL:{
+    if(nc>=N3IR31_MAX){bad(c,"native-tagged call patch overflow");break;}
+    size_t at=0;n43_emit_call_with_patch(c,&at);
+    calls[nc].at=at;calls[nc].target=o.arg;nc++;
+    if(o.value){
+     const unsigned char adjust[]={0x48,0x83,0xC4,(unsigned char)(o.value*8)};
+     seq(c,adjust,sizeof(adjust));
+    }
+    emit8(c,0x50);break;
+   }
+   case I31_JUMP:case I31_JZERO:{
+    if(nb>=N3IR31_MAX){bad(c,"native-tagged branch patch overflow");break;}
+    if(o.op==I31_JZERO){
+     emit8(c,0x58);n43_checked_boolean(c);
+     const unsigned char test[]={0xA8,0x01};seq(c,test,sizeof(test));
+    }
+    size_t at=0;
+    if(o.op==I31_JUMP){emit8(c,0xE9);at=c->n;u32(c,0);}
+    else at=jcc(c,0x84);
+    patches[nb].at=at;patches[nb].fn=fn;patches[nb].label=o.arg;nb++;
+    break;
+   }
+   case I31_PRINT:
+    emit8(c,0x58);n42_to_signed_integer(c);print_int(c);break;
+   case I35_PRINT_TEXT:
+    emit8(c,0x58);n43_print_string(c);break;
+   case I38_PRINT:
+    emit8(c,0x58);n43_print_value(c,m);break;
+   case I38_BUILTIN:
+    if(o.arg==N3B_GC){
+     if(ngc>=N3IR31_MAX){bad(c,"native GC call patch overflow");break;}
+     size_t at=0;n43_emit_call_with_patch(c,&at);
+     gc_calls[ngc++]=at;emit8(c,0x50);
+    }else n43_emit_builtin(c,m,o,formatter_calls,&nformatter,
+      args_calls,&nargs);
+    break;
+   case I38_INDEX:n46_dispatch_get(c);break;
+   case I41_GRAPH:{
+    if(ngraph>=N3IR31_MAX){bad(c,"native graph call capacity exceeded");break;}
+    const int count=(int)(o.value&65535);
+    size_t at=0;n43_emit_call_with_patch(c,&at);
+    graph_calls[ngraph].at=at;
+    graph_calls[ngraph].graph=o.arg;
+    graph_calls[ngraph].seeking=(int)((o.value>>16)&1);
+    graph_calls[ngraph].argc=count;ngraph++;
+    if(count){
+     const unsigned char drop[]={0x48,0x83,0xC4,(unsigned char)(count*8)};
+     seq(c,drop,sizeof(drop));
+    }
+    emit8(c,0x50); /* graph thunk returns map in RAX */
+    break;
+   }
+   case I39_RECORD_NEW:
+    n47_new_record(c,m,o.arg,(int)o.value);break;
+   case I39_RECORD_GET:
+    n47_record_get(c,m,o.arg);break;
+   case I39_RECORD_SET:
+    n47_record_set(c,m,o.arg);break;
+   case I38_DROP:emit8(c,0x58);break;
+   case I39_CLEAR:
+    n43_emit_u64(c,N43_NIL);store(c,o.arg);break;
+   case I31_RETURN:
+    emit8(c,0x58);
+    n43_checked_value(c,m->return_types[fn]);
+    if(c->in_main){
+     n42_to_signed_integer(c);
+     const unsigned char limit[]={0x48,0x3D,0xFF,0,0,0};
+     seq(c,limit,sizeof(limit));failure(c,0x87);
+     exit_process(c,0);
+    }else{
+     if(n3ir75_unwind_active){
+      /* LEA RSP,[RBP] is a valid Win64 epilogue opener, MOV is not. */
+      const unsigned char ep[]={
+       0x48,0x8D,0x65,0x00,0x41,0x5D,0x5D,0x41,0x5C,0x5F,0x5B,0xC3
+      };seq(c,ep,sizeof(ep));
+     }else{
+      const unsigned char ep[]={0x48,0x89,0xEC,0x5D,0x41,0x5C,
+                                 0x5F,0x5B,0xC3};
+      seq(c,ep,sizeof(ep));
+     }
+    }break;
+   default:bad(c,"native-tagged opcode unavailable");break;
+   }
+  }
+  if(!c->err){
+   const unsigned char reset[]={
+    0x48,0x89,0xEC,0x48,0x83,0xE4,0xF0,0x48,0x83,0xEC,0x30
+   };seq(c,reset,sizeof(reset));exit_process(c,2);
+  }
+  if(n3ir75_unwind_active)c->n75_end[fn]=c->n;
+ }
+ for(int i=0;i<nb&&!c->err;i++)
+  rel(c,patches[i].at,positions[patches[i].fn][patches[i].label]);
+ for(int i=0;i<nc&&!c->err;i++)
+  rel(c,calls[i].at,entries[calls[i].target]);
+ /* One out-of-line graph thunk per imported module and per operation
+  * (evaluate vs sampled seek). Many graph calls in a loop share code.
+  * User-visible .exe generation remains direct PE64 with no C runtime.
+  */
+ for(int gi=0;gi<m->graph_count&&!c->err;gi++)
+  for(int seeking=0;seeking<=1&&!c->err;seeking++){
+   int used=0;
+   for(int i=0;i<ngraph;i++)
+    if(graph_calls[i].graph==gi&&graph_calls[i].seeking==seeking)used++;
+   if(!used)continue;
+   const size_t entry=c->n;
+   int unwind_slot=-1;
+   if(n3ir75_unwind_active){
+    if(c->n75_count>=N75_MAX_FRAMES){bad(c,"IR78 graph frame tracking capacity exceeded");break;}
+    unwind_slot=c->n75_count++;
+    c->n75_begin[unwind_slot]=entry;
+    c->n75_frame[unwind_slot]=N73_FRAME;
+   }
+   N3IR31Op graph_op={0};
+   graph_op.op=I41_GRAPH;
+   graph_op.arg=gi;
+   graph_op.value=(int64_t)(m->graph_parser->graphs[gi].inputs|(seeking<<16));
+   n73_emit_graph(c,m,graph_op);
+   if(unwind_slot>=0)c->n75_end[unwind_slot]=c->n;
+   for(int i=0;i<ngraph&&!c->err;i++)
+    if(graph_calls[i].graph==gi&&graph_calls[i].seeking==seeking)
+     rel(c,graph_calls[i].at,entry);
+  }
+ const size_t gc_entry=c->n;
+ if(!c->err&&ngc){
+  int unwind_slot=-1;
+  if(n3ir75_unwind_active){
+   if(c->n75_count>=N75_MAX_FRAMES)bad(c,"IR78 GC frame tracking capacity exceeded");
+   else{
+    unwind_slot=c->n75_count++;
+    c->n75_begin[unwind_slot]=gc_entry;
+    c->n75_frame[unwind_slot]=0xFFFFFFFFu; /* GC RBP frame */
+   }
+  }
+  if(!c->err)n45_emit_gc_machine(c);
+  if(unwind_slot>=0)c->n75_end[unwind_slot]=c->n;
+ }
+ for(int i=0;i<ngc&&!c->err;i++)rel(c,gc_calls[i],gc_entry);
+ if(!c->err&&nformatter){
+  const size_t decimal_blob=c->n;
+  if(n3ir75_unwind_active){
+   /* IR77: reuse every MSVC COFF RUNTIME_FUNCTION + UNWIND_INFO
+    * from the exact frozen decimal15 blob. Includes chained unwind
+    * records; no fabricated one-size-fits-all frame is permitted.
+    */
+   if(c->n75_count+N77_PDATA_COUNT>N75_MAX_ENTRIES||
+      sizeof(n63_decimal15_code)!=6754u||
+      n63_decimal15_offset!=1824u){
+    bad(c,"IR77 decimal helper metadata/capacity mismatch");
+   }else{
+    c->n77_formatter_begin=decimal_blob;
+    c->n77_formatter_active=1;
+   }
+  }
+  if(!c->err)seq(c,n63_decimal15_code,sizeof(n63_decimal15_code));
+  for(int i=0;i<nformatter&&!c->err;i++)
+   rel(c,formatter_calls[i],decimal_blob+n63_decimal15_offset);
+ }
+ if(!c->err&&nargs){
+  const size_t args_blob=c->n;
+  if(n3ir75_unwind_active){
+   /* The N69 MSVC freestanding parser is a single stack-neutral
+    * function with two five-byte home-slot saves:
+    * mov [rsp+8],rbx; mov [rsp+16],rdi. It restores both before
+    * every RET. Describe those exact SAVE_NONVOL operations rather
+    * than pretending the helper has the General function prologue.
+    * No byte in the already-audited parser blob is modified.
+    */
+   const unsigned char pro[]={0x48,0x89,0x5C,0x24,0x08,
+                              0x48,0x89,0x7C,0x24,0x10};
+   if(c->n75_count>=N75_MAX_FRAMES||
+      c->n75_count+(c->n77_formatter_active?N77_PDATA_COUNT:0u)>=N75_MAX_ENTRIES){
+    bad(c,"IR78 unwind record tracking capacity exceeded: args() needs another");
+   }else if(n69_args_parser_offset!=0u||
+             sizeof(n69_args_parser_code)<11u||
+             memcmp(n69_args_parser_code,pro,sizeof(pro))!=0){
+    bad(c,"IR75 N69 args helper prologue is not qualified");
+   }else{
+    const int slot=c->n75_count++;
+    c->n75_begin[slot]=args_blob;
+    c->n75_frame[slot]=0u; /* N69 home-slot save unwind kind */
+   }
+  }
+  if(!c->err)seq(c,n69_args_parser_code,sizeof(n69_args_parser_code));
+  if(!c->err&&n3ir75_unwind_active)
+   c->n75_end[c->n75_count-1]=c->n;
+  for(int i=0;i<nargs&&!c->err;i++)
+   rel(c,args_calls[i],args_blob+n69_args_parser_offset);
+ }
+ /* IR77 carries the original formatter's complete COFF unwind
+  * metadata, including chained records and leaf subroutines.
+  */
+ const size_t fail_target=c->n;
+ const unsigned char reset[]={
+  0x48,0x89,0xEC,0x48,0x83,0xE4,0xF0,0x48,0x83,0xEC,0x30
+ };seq(c,reset,sizeof(reset));exit_process(c,2);
+ for(int i=0;i<c->nfail&&!c->err;i++)rel(c,c->fail[i],fail_target);
+ const int ok=!c->err&&image_pe(c,destination);
+ if(ok&&n3ir59_auto_gc_active)
+  fprintf(stderr,"[NOD3 auto-GC] parser-certified safepoints=%d; "
+   "CFG-verified reachable=%d; unmarked joins=%d; "
+   "initial threshold=%u; post-collection margin=%u; "
+   "GC only at empty-stack IR labels\n",n59_safepoints,
+   n59_verified,n59_joins,
+   (unsigned)N59_AUTO_INITIAL,(unsigned)N59_AUTO_MARGIN);
+ if(c->err)fprintf(stderr,"[NOD3 native-tagged] %s\n",c->msg);
+ free(c);return ok;
+}
+#endif

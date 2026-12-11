@@ -1,0 +1,76 @@
+fn main() -> any {
+  print("general", "unified", 40, true);
+  print();
+  print(add6(1, 2, 3, 4, 5, 6));
+  print(get(list(1, 2, 3), 1));
+  print(list(11, 22, 33)[2]);
+  print(split("first|second", "|")[1]);
+  print((range(10, 13))[0]);
+  print(array_result()[1]);
+  print(map()["missing"]);
+  "standalone";
+  split("standalone|value", "|")[0];
+  let twenty_four: list = list(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23);
+  print(len(twenty_four), get(twenty_four, 23));
+  let pieces: list = split("Alpha|BETA|Gamma", "|");
+  print(join(pieces, "-"));
+  push(pieces, "Delta");
+  print(join(pieces, ";"));
+  print(lower("HeLLo"), contains("abcdef", "cd"), slice("abcdef", 1, 4));
+  let map_value: map = map();
+  set(map_value, "first", 10);
+  set(map_value, "second", 20);
+  print(join(keys(map_value), ","));
+  print(has(map_value, "second"), str(5));
+  print(len(range(3, 7)), get(range(3, 7), 3));
+  print(sqrt(81), abs(-4.5), floor(2.9), ceil(2.1));
+  print(len(args()), file_exists("not_created_here.faux"));
+  let ambient: any = env("NOD3_UNUSED_ENV_VAR_2047");
+  assert(type(ambient) == "nil" or type(ambient) == "str");
+  let parsed: map = try_parse_int("0042");
+  print(get(parsed, "ok"), get(parsed, "value"));
+  let missing: map = try_read_text("missing_file_nonexistent_2047.txt");
+  print(get(missing, "ok"));
+  let filename: str = "general_ir_compat.txt";
+  let written: map = try_write_text(filename, "abc");
+  print(get(written, "ok"), read_text(filename));
+  append_text(filename, "!");
+  print(read_text(filename));
+  write_text(filename, "OVER");
+  print(read_text(filename));
+  let atomic: map = try_write_text_atomic(filename, "ATOM");
+  print(get(atomic, "ok"), read_text(filename));
+  print(file_exists(filename));
+  let lock: map = try_claim_file_lock("general_ir_compat.lock", 0);
+  print(get(lock, "ok"));
+  let s: str = read_stdin();
+  print(s);
+  if (false) { print("wrong-branch"); } else if (true) { print("branch-ok"); } else { print("wrong-else"); }
+  print(type(default_nil()));
+  print(tail());
+  assert(memory_used() > 0);
+  print(gc() >= 0);
+  return;
+}
+fn add6(a:num, b:num, c:num, d:num, e:num, f:num) -> num { return a + b + c + d + e + f; }
+fn array_result() -> list { return list(7, 8); }
+fn default_nil() -> nil { let value: int = 1; }
+fn tail() -> str { return "tail"; }
+fn unused_1() -> int { return 1; }
+fn unused_2() -> int { return 2; }
+fn unused_3() -> int { return 3; }
+fn unused_4() -> int { return 4; }
+fn unused_5() -> int { return 5; }
+fn unused_6() -> int { return 6; }
+fn unused_7() -> int { return 7; }
+fn unused_8() -> int { return 8; }
+fn unused_9() -> int { return 9; }
+fn unused_10() -> int { return 10; }
+fn unused_11() -> int { return 11; }
+fn unused_12() -> int { return 12; }
+fn unused_13() -> int { return 13; }
+fn unused_14() -> int { return 14; }
+fn unused_15() -> int { return 15; }
+fn unused_16() -> int { return 16; }
+fn unused_17() -> int { return 17; }
+fn unused_18() -> int { return 18; }

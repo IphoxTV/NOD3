@@ -1,0 +1,8 @@
+fn main() -> int {
+  let ignored: str = read_stdin();
+  let input: list = args();
+  let result: map = try_write_text_atomic("collision.txt", input[0]);
+  print(result["ok"]);
+  print(result["error"]);
+  return 0;
+}

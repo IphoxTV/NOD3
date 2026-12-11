@@ -1,0 +1,15 @@
+fn make_half() -> str {
+  var value: str = "a";
+  var i: int = 0;
+  while (i < 14) {
+    value = value + value;
+    i = i + 1;
+  }
+  return value;
+}
+fn main() -> int {
+  let s: str = make_half();
+  let too_long: str = join(list(s, s, s, s), "");
+  print(len(too_long));
+  return 0;
+}

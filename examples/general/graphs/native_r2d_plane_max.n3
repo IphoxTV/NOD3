@@ -1,0 +1,9 @@
+app "R2D two dimensional maximization"
+in! x : num[-4..4] = 0
+in! y : num[-2..8] = 1
+v! score = x * 2 + y / 2
+v! offset = score - 3
+prove x >= -1
+prove y <= 6
+prove y >= x
+seek max(score) by x, y

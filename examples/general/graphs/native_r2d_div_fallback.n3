@@ -1,0 +1,5 @@
+app "R2D safe division and fallback"
+in! divisor : num[-5..5] = 0
+v! ratio = (12 /? divisor) ?: 7
+v! doubled = ratio * 2
+prove ratio >= 0

@@ -1,0 +1,13 @@
+type Player { name: str; hp: num; active: bool; }
+type Battle { player: Player; hits: list; }
+fn heal(p: Player, amount: num)->num {
+    p.hp = p.hp + amount;
+    return p.hp;
+}
+fn main()->int {
+    let p: Player = Player("Astra",90,true);
+    let b: Battle = Battle(p,list(12,14));
+    print(type(p), b.player.name, heal(p, 10), p.hp);
+    assert(b.player == p);
+    return 0;
+}

@@ -1,0 +1,7 @@
+import "lib/text_utils.n3";
+fn main()->int {
+  let counts: map = tally("RED green red blue red");
+  assert(get(counts,"red") == 3);
+  print("red",get(counts,"red"),"distinct",len(keys(counts)));
+  return 0;
+}

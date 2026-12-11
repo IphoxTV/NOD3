@@ -1,0 +1,10 @@
+fn main()->int {
+  var text: str = "x";
+  var i: int = 0;
+  while (i < 17000) {
+    text = text + "x";
+    i = i + 1;
+  }
+  print(len(text));
+  return 0;
+}

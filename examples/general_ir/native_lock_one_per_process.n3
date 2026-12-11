@@ -1,0 +1,12 @@
+fn main() -> int {
+  let got: map = try_claim_file_lock("shared.lock", 0);
+  print(got["ok"]);
+  print(got["value"] == nil);
+  print(got["error"]);
+  let again: map = try_claim_file_lock("other.lock", 0);
+  print(again["ok"]);
+  print(again["error"]);
+  print(file_exists("shared.lock"));
+  print(file_exists("other.lock"));
+  return 0;
+}

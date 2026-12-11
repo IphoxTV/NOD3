@@ -1,0 +1,36 @@
+fn preserve(v: str) -> str {
+  let recovered: num = gc();
+  assert(recovered >= 0);
+  return v;
+}
+fn combine_with_gc(a: str, b: str) -> str {
+  gc();
+  return a + b;
+}
+fn transient(n: int) -> str {
+  return "part-" + "x";
+}
+fn main() -> int {
+  let kept: str = preserve("K" + "-live");
+  let joined: str = combine_with_gc("a" + "b", "c" + "d");
+  print(kept);
+  print(joined);
+  var i: int = 0;
+  while (i < 180) {
+    {
+      let ephemeral: str = transient(i);
+      assert(len(ephemeral) == 6);
+    }
+    i = i + 1;
+  }
+  let before: num = memory_used();
+  let released: num = gc();
+  print(released > 0);
+  print(memory_used() < before);
+  print(memory_used() > 0);
+  print(kept);
+  print(joined);
+  print(gc() >= 0);
+  print(i);
+  return 0;
+}

@@ -1,0 +1,26 @@
+fn churn(n: int) -> nil {
+  var i: int = 0;
+  while (i < n) {
+    { let garbage: list = list(1, 2, 3); }
+    i = i + 1;
+  }
+  return nil;
+}
+fn main() -> int {
+  let owner: map = try_claim_file_lock("session.lock", 0);
+  let written: map = try_write_text_atomic("state.txt", "VALUE🙂");
+  let duplicate: map = try_claim_file_lock("another.lock", 0);
+  let results: list = list(owner, written, duplicate);
+  churn(88000);
+  print(results[0]["ok"]);
+  print(results[0]["value"] == nil);
+  print(results[0]["error"] == nil);
+  print(results[1]["ok"]);
+  print(results[1]["value"]);
+  print(results[1]["error"] == nil);
+  print(results[2]["ok"]);
+  print(results[2]["error"]);
+  print(read_text("state.txt"));
+  print(memory_used() < 4194304);
+  return 0;
+}

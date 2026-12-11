@@ -1,0 +1,4 @@
+fn main() -> int {
+  let values: list = args();
+  return len(values);
+}

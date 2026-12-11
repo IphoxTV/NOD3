@@ -1,0 +1,11 @@
+# NOD3 Native v2.2 — std/core_math.n3
+in principal   : num[100..1000000]:eur = 10000.0
+in annual_rate : num[0.01..0.25] = 0.05
+in years       : num[1..50]:yr = 10.0
+
+v! simple_interest <~ annual_rate = principal * annual_rate * years
+v! total_balance                  = principal + simple_interest
+v! monthly_payout                 = total_balance / (years * 12.0)
+
+prove total_balance >= principal
+seek max(monthly_payout) by principal, annual_rate

@@ -1,0 +1,28 @@
+// GP31: synthetic telemetry pipeline with actual typed helper calls.
+fn reading(tick:int)->int{
+  return (tick*37+13)%1009;
+}
+fn update_digest(current:int,value:int)->int{
+  return (current*31+value)%1000003;
+}
+fn high_alarm(value:int)->int{
+  if(value>950){return 1;}
+  return 0;
+}
+fn main()->int{
+  var tick:int=0;
+  var peak:int=0;
+  var alarms:int=0;
+  var digest:int=0;
+  while(tick<120000){
+    var sample:int=reading(tick);
+    if(sample>peak){peak=sample;}
+    alarms=alarms+high_alarm(sample);
+    digest=update_digest(digest,sample);
+    tick=tick+1;
+  }
+  print(peak);
+  print(alarms);
+  print(digest);
+  return 0;
+}

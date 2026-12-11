@@ -1,0 +1,30 @@
+# A general-purpose NOD3 program: recursion, strings, lists, maps, branches and loops.
+fn fib(n: int) -> int {
+    if (n <= 1) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn main() -> int {
+    var i: int = 0;
+    let items: list = list();
+    let counts: map = map();
+    set(counts, "even", 0);
+    set(counts, "odd", 0);
+    while (i < 8) {
+        let value: int = fib(i);
+        push(items, value);
+        if (value % 2 == 0) {
+            set(counts, "even", get(counts, "even") + 1);
+        } else {
+            set(counts, "odd", get(counts, "odd") + 1);
+        }
+        i = i + 1;
+    }
+    assert(len(items) == 8, "wrong list length");
+    assert(items[7] == 13);
+    assert(get(counts, "even") == 3);
+    assert(get(counts, "odd") == 5);
+    print("fib7=" + str(items[7]));
+    print("counts", get(counts, "even"), get(counts, "odd"));
+    return 0;
+}

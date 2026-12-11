@@ -1,0 +1,22 @@
+fn main() -> int {
+  let source: str = "AaBbZz 123";
+  let lowered: str = lower(source);
+  print(lowered);
+  print(source);
+  print(contains(lowered, "bb"));
+  print(contains("ababac", "abac"));
+  print(contains("aaaaa", "aaab"));
+  print(contains("abc", ""));
+  print(contains("", ""));
+  print(contains("", "a"));
+  print(slice(lowered, 2, 6));
+  print(slice("abcde", 0, 0));
+  print(slice("abcde", 5, 5));
+  print(slice("abcde", 1, 4));
+  let keeper: list = list(lower("HELLO"), slice("012345", 1, 4));
+  gc();
+  print(keeper[0]);
+  print(keeper[1]);
+  print(memory_used() > 0);
+  return 0;
+}

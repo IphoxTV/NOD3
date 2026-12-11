@@ -1,0 +1,61 @@
+type Bundle {
+  chain: list;
+  table: map;
+}
+fn make_chain(depth: int) -> list {
+  let root: list = list();
+  var tail: list = root;
+  var i: int = 0;
+  while (i < depth) {
+    let link: list = list();
+    push(tail, link);
+    tail = link;
+    i = i + 1;
+  }
+  push(tail, root);
+  return root;
+}
+fn follow(root: list, steps: int) -> list {
+  var current: list = root;
+  var i: int = 0;
+  while (i < steps) {
+    current = current[0];
+    i = i + 1;
+  }
+  return current;
+}
+fn churn(count: int) -> nil {
+  var i: int = 0;
+  while (i < count) {
+    let dead: list = list("a" + "b");
+    i = i + 1;
+  }
+  return nil;
+}
+fn main() -> int {
+  let root: list = make_chain(768);
+  let m: map = map();
+  set(m, "root", root);
+  set(m, "self", m);
+  let bundle: Bundle = Bundle(root, m);
+  print(follow(bundle.chain, 769) == bundle.chain);
+  print(bundle.table["root"] == bundle.chain);
+  print(bundle.table["self"] == bundle.table);
+  churn(10000);
+  let before: num = memory_used();
+  let released: num = gc();
+  print(released > 0);
+  print(memory_used() < before);
+  print(follow(bundle.chain, 769) == bundle.chain);
+  print(bundle.table["root"] == bundle.chain);
+  print(len(bundle.chain));
+  let one: list = bundle.chain[0];
+  push(one, "alive");
+  print(len(one));
+  print(one[1]);
+  let second: num = gc();
+  print(follow(bundle.chain, 769) == bundle.chain);
+  print(one[1]);
+  print(len(bundle.table));
+  return 0;
+}

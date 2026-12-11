@@ -1,0 +1,17 @@
+graph "graphs/native_r2d_div_fallback.n3" as safe;
+
+fn main() -> int {
+  let z:map = safe(0);
+  let a:map = safe(3);
+  let b:map = safe(-4);
+  let near:map = safe(0.0000000000001);
+  print("zero", z["ratio"], z["doubled"], z["proofs_ok"], z["seek_found"]);
+  print("normal", a["ratio"], a["doubled"], a["proofs_ok"]);
+  print("negative", b["ratio"], b["doubled"], b["proofs_ok"]);
+  print("near", near["ratio"], near["doubled"], near["proofs_ok"]);
+  assert(z["ratio"] == 7);
+  assert(a["ratio"] == 4);
+  assert(b["ratio"] == -3);
+  assert(near["ratio"] == 7);
+  return 0;
+}

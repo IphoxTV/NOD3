@@ -1,0 +1,45 @@
+type State {
+  entries: map;
+  values: list;
+}
+fn construct() -> State {
+  let numbers: list = range(-100, 201);
+  let entries: map = map();
+  var key: str = "a";
+  var i: int = 0;
+  while (i < 70) {
+    key = key + "b";
+    set(entries, key, i);
+    i = i + 1;
+  }
+  set(entries, "nums", numbers);
+  return State(entries, numbers);
+}
+fn main() -> int {
+  let state: State = construct();
+  print(state);
+  print(state.values);
+  print(state.entries);
+  print(len(keys(state.entries)));
+  print(keys(state.entries)[0]);
+  print(keys(state.entries)[70]);
+  set(state.entries, "self", state);
+  print(len(state.entries));
+  print(keys(state.entries)[71]);
+  print(state.entries["self"] == state);
+  print(state.entries["nums"]);
+  print(state.values[0]);
+  print(state.values[127]);
+  print(state.values[300]);
+  let dynamic: any = state.entries;
+  print(dynamic);
+  print(state.values);
+  let before: num = memory_used();
+  let reclaimed: num = gc();
+  print(reclaimed > 0);
+  print(memory_used() < before);
+  print(state.entries);
+  print(keys(state.entries));
+  print(type(state));
+  return 0;
+}

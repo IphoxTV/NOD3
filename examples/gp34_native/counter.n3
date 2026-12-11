@@ -1,0 +1,9 @@
+// NOD3 GP34 — actual Windows PE64 persisted counter, no C target compiler.
+// Filename is a fixed safe local basename. State format is binary int64.
+fn main()->int{
+  var counter:int=state_load("counter.bin");
+  counter=counter+1;
+  state_save("counter.bin",counter);
+  print(counter);
+  return 0;
+}

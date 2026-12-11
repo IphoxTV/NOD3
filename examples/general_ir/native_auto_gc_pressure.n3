@@ -1,0 +1,28 @@
+type Holder {
+  contents: list;
+  index: map;
+}
+fn consume(holder: Holder) -> str {
+  var i: int = 0;
+  while (i < 88000) {
+    {
+      let discarded: list = list(1, 2, 3);
+    }
+    i = i + 1;
+  }
+  print(holder.index["key"]);
+  return holder.contents[0];
+}
+fn main() -> int {
+  let prefix: str = "kee" + "p";
+  let contents: list = list("AL" + "IVE");
+  let index: map = map();
+  set(index, "key", "ok");
+  let holder: Holder = Holder(contents, index);
+  let result: str = prefix + consume(holder);
+  print(result);
+  print(holder.contents[0]);
+  print(holder.index["key"]);
+  print(memory_used() < 3000000);
+  return 0;
+}

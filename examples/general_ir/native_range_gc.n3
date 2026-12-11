@@ -1,0 +1,46 @@
+type Batch {
+  data: list;
+}
+fn retain(x: list) -> list {
+  gc();
+  return x;
+}
+fn main() -> int {
+  let empty: list = range(4, 4);
+  print(empty);
+  let low: list = range(-3, 4);
+  print(low);
+  print(low[0]);
+  print(low[6]);
+  let high: list = range(0, 4097);
+  print(high);
+  print(len(high));
+  print(high[127]);
+  print(high[128]);
+  print(high[4096]);
+  let negedge: list = range(-10000000, -9999996);
+  print(negedge[0]);
+  print(negedge[3]);
+  let upper: list = range(9999997, 10000000);
+  print(upper[0]);
+  print(upper[2]);
+  let box: Batch = Batch(high);
+  let copy: list = box.data;
+  print(copy == high);
+  set(high, 256, 77);
+  print(copy[256]);
+  var j: int = 0;
+  while (j < 32) {
+    {
+      let unused: list = range(0, 300);
+    }
+    j = j + 1;
+  }
+  let before: num = memory_used();
+  let released: num = gc();
+  print(released > 0);
+  print(memory_used() < before);
+  print(retain(box.data)[4096]);
+  print(len(box.data));
+  return 0;
+}

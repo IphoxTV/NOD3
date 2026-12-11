@@ -1,0 +1,27 @@
+fn deep(depth: int, path: str) -> str {
+  if (depth == 0) {
+    let base: str = "win:" + str(sqrt(2.0));
+    write_text(path, base);
+    append_text(path, "|ok");
+    return read_text(path);
+  }
+  return deep(depth - 1, path);
+}
+fn churn(n: int) -> nil {
+  var i: int = 0;
+  while (i < n) {
+    { let tmp: list = list(1, 2, 3); }
+    i = i + 1;
+  }
+  return nil;
+}
+fn main() -> int {
+  let file: str = lower("AUTO_") + "file.txt";
+  let kept: str = deep(24, file);
+  churn(88000);
+  print(kept);
+  print(file_exists(file));
+  print(len(read_text(file)));
+  print(memory_used() < 3000000);
+  return 0;
+}

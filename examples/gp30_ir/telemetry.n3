@@ -1,0 +1,22 @@
+// Synthetic deterministic telemetry analytics, one stream consumer.
+fn main()->int{
+  var tick:int=0;
+  var reading:int=0;
+  var peak:int=0;
+  var alarms:int=0;
+  var low:int=0;
+  var digest:int=0;
+  while(tick<120000){
+    reading=(tick*37+13)%1009;
+    if(reading>950){alarms=alarms+1;}
+    else{if(reading<20){low=low+1;}}
+    if(reading>peak){peak=reading;}
+    digest=(digest*31+reading)%1000003;
+    tick=tick+1;
+  }
+  print(peak);
+  print(alarms);
+  print(low);
+  print(digest);
+  return 0;
+}

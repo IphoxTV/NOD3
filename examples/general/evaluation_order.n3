@@ -1,0 +1,12 @@
+fn record(xs: list, token: str) -> str {
+  push(xs, token);
+  return token;
+}
+fn main() -> int {
+  let xs: list = list();
+  print(record(xs, "first"), record(xs, "second"), record(xs, "third"));
+  assert(xs[0] == "first");
+  assert(xs[1] == "second");
+  assert(xs[2] == "third");
+  return 0;
+}

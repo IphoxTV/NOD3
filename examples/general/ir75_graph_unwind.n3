@@ -1,0 +1,9 @@
+graph "graphs/parabola.n3" as physics;
+fn main() -> int {
+  let direct: map = physics(2);
+  let found: map = physics_seek(0);
+  assert(direct["y"] == 16);
+  assert(found["y"] == 25);
+  print("GRAPH_UNWIND");
+  return 0;
+}

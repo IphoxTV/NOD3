@@ -1,0 +1,10 @@
+fn main() -> int {
+  let key: str = "NOD3_R2B3_VISIBLE";
+  print(env(key));
+  print(type(env("NOD3_R2B3_EMPTY")));
+  print(len(env("NOD3_R2B3_EMPTY")));
+  print(env("NOD3_R2B3_MISSING") == nil);
+  print(env("") == nil);
+  print(env("NOD3_R2B3_VISIBLE"));
+  return 0;
+}

@@ -1,0 +1,22 @@
+fn churn(n: int) -> nil {
+  var i: int = 0;
+  while (i < n) {
+    { let garbage: list = list(1, 2, 3); }
+    i = i + 1;
+  }
+  return nil;
+}
+fn main() -> int {
+  let arguments: list = args();
+  let name: any = env("NOD3_R2B3_E2E");
+  let input: str = read_stdin();
+  let parsed: map = try_parse_int(input);
+  churn(88000);
+  print(len(arguments));
+  print(arguments[0]);
+  print(name);
+  print(parsed["ok"]);
+  print(parsed["value"]);
+  print(memory_used() < 4194304);
+  return 0;
+}

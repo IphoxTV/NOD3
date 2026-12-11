@@ -1,0 +1,80 @@
+type Vault {
+  numbers: list;
+  labels: map;
+}
+fn build() -> Vault {
+  let numbers: list = list();
+  var i: int = 0;
+  while (i < 310) {
+    push(numbers, i);
+    i = i + 1;
+  }
+  let labels: map = map();
+  var key: str = "p";
+  var j: int = 0;
+  while (j < 90) {
+    key = key + "x";
+    set(labels, key, numbers);
+    j = j + 1;
+  }
+  return Vault(numbers, labels);
+}
+fn main() -> int {
+  let v: Vault = build();
+  print(v);
+  print(len(v.numbers));
+  print(len(v.labels));
+  print(v.numbers[0]);
+  print(v.numbers[127]);
+  print(v.numbers[128]);
+  print(v.numbers[129]);
+  print(v.numbers[255]);
+  print(v.numbers[256]);
+  print(v.numbers[309]);
+  let alias: list = v.numbers;
+  push(alias, 999);
+  print(alias == v.numbers);
+  print(len(v.numbers));
+  print(v.numbers[310]);
+  set(v.numbers, 128, 777);
+  print(alias[128]);
+  set(v.numbers, 256, 888);
+  print(alias[256]);
+  var lookup: str = "p";
+  var j: int = 0;
+  while (j < 64) {
+    lookup = lookup + "x";
+    j = j + 1;
+  }
+  print(has(v.labels, lookup));
+  print(len(get(v.labels, lookup)));
+  print(v.labels[lookup][300]);
+  let mapalias: map = v.labels;
+  set(mapalias, lookup, "updated");
+  print(v.labels[lookup]);
+  print(len(v.labels));
+  print(has(v.labels, "missing"));
+  set(v.labels, "self", v);
+  print(v.labels["self"] == v);
+  print(len(v.labels));
+
+  var t: int = 0;
+  while (t < 90) {
+    {
+      let temporary: list = list("u" + "v");
+      let discard: map = map();
+      set(discard, "gone", temporary);
+    }
+    t = t + 1;
+  }
+  let before: num = memory_used();
+  let freed: num = gc();
+  print(freed > 0);
+  print(memory_used() < before);
+  print(v.numbers[128]);
+  print(v.numbers[256]);
+  print(v.labels["self"] == v);
+  print(type(v));
+  print(t);
+  return 0;
+}

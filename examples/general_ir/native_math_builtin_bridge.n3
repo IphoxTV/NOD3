@@ -1,0 +1,17 @@
+fn main() -> int {
+  print(sqrt(144));
+  print(abs(-12.5));
+  print(floor(2.75));
+  print(floor(-2.25));
+  print(ceil(2.25));
+  print(ceil(-2.75));
+  print(abs(-0.0));
+  print(sqrt(-0.0));
+  let a: any = -3.5;
+  print(abs(a));
+  let r: num = sqrt(2.0);
+  print(abs(r * r - 2.0) < 0.000000001);
+  print(floor(9007199254740991.0) == 9007199254740991.0);
+  print(ceil(-9007199254740991.0) == -9007199254740991.0);
+  return 0;
+}

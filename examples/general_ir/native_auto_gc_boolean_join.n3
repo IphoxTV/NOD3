@@ -1,0 +1,32 @@
+type Holder {
+  contents: list;
+  index: map;
+}
+fn churn(holder: Holder) -> bool {
+  var i: int = 0;
+  while (i < 88000) {
+    {
+      let temporary: list = list(1, 2, 3);
+    }
+    i = i + 1;
+  }
+  return holder.index["key"] == "ok";
+}
+fn choose(prefix: str, accepted: bool) -> str {
+  if (accepted) {
+    return prefix + "YES";
+  }
+  return prefix + "NO";
+}
+fn main() -> int {
+  let contents: list = list("alive");
+  let index: map = map();
+  set(index, "key", "ok");
+  let holder: Holder = Holder(contents, index);
+  let output: str = choose("a" + "b", false || (true && churn(holder)));
+  print(output);
+  print(contents[0]);
+  print(index["key"]);
+  print(memory_used() < 3000000);
+  return 0;
+}

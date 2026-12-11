@@ -1,0 +1,29 @@
+type Vault {
+  graph: list;
+  index: map;
+}
+fn explore(depth: int, root: Vault) -> str {
+  if (depth == 0) {
+    var i: int = 0;
+    while (i < 88000) {
+      {
+        let gone: list = list(1, 2, 3);
+      }
+      i = i + 1;
+    }
+    return root.graph[0];
+  }
+  return explore(depth - 1, root);
+}
+fn main() -> int {
+  let graph: list = list("alive");
+  let index: map = map();
+  set(index, "anchor", graph);
+  let root: Vault = Vault(graph, index);
+  let word: str = "pre" + explore(24, root);
+  print(word);
+  print(root.index["anchor"] == root.graph);
+  print(root.graph[0]);
+  print(memory_used() < 3000000);
+  return 0;
+}

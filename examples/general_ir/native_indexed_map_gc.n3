@@ -1,0 +1,78 @@
+type Vault {
+  index: map;
+  roots: list;
+}
+fn key(n:int) -> str {
+  var s: str = "";
+  var i: int = 0;
+  var current: int = n;
+  while (i < 5) {
+    let digit: int = current % 10;
+    if (digit == 0) { s = "0" + s; }
+    if (digit == 1) { s = "1" + s; }
+    if (digit == 2) { s = "2" + s; }
+    if (digit == 3) { s = "3" + s; }
+    if (digit == 4) { s = "4" + s; }
+    if (digit == 5) { s = "5" + s; }
+    if (digit == 6) { s = "6" + s; }
+    if (digit == 7) { s = "7" + s; }
+    if (digit == 8) { s = "8" + s; }
+    if (digit == 9) { s = "9" + s; }
+    current = (current - digit) / 10;
+    i = i + 1;
+  }
+  return "k" + s;
+}
+fn build() -> Vault {
+  let m: map = map();
+  set(m, "aa", 11);
+  set(m, "hz", 22);
+  let roots: list = list(m);
+  set(m, "self", roots);
+  return Vault(m, roots);
+}
+fn main() -> int {
+  let vault: Vault = build();
+  let alias: map = vault.index;
+  let k1: str = "aa";
+  let k2: str = "hz";
+  let part: str = "a";
+  print(vault.index[k1]);
+  print(get(alias, k2));
+  print(vault.roots[0] == alias);
+  set(alias, part + part, "new");
+  print(get(vault.index, k1));
+  print(vault.index[k2]);
+  var i: int = 0;
+  while (i < 196) {
+    set(vault.index, key(i), i);
+    i = i + 1;
+  }
+  let before: num = memory_used();
+  let reclaimed: num = gc();
+  print(reclaimed > 0);
+  print(memory_used() < before);
+  print(get(alias, key(0)));
+  print(get(alias, key(195)));
+  while (i < 2048) {
+    set(vault.index, key(i), i);
+    i = i + 1;
+  }
+  print(len(vault.index));
+  print(get(alias, key(0)));
+  print(get(alias, key(2047)));
+  var checksum: int = 0;
+  i = 0;
+  while (i < 2048) {
+    checksum = checksum + get(alias, key(i));
+    i = i + 1;
+  }
+  print(checksum);
+  set(alias, key(1024), -7);
+  print(len(vault.index));
+  print(get(vault.index, key(1024)));
+  print(has(alias, "absent"));
+  print(type(alias));
+  print(type(vault));
+  return 0;
+}

@@ -1,0 +1,31 @@
+fn keep_many(count: int) -> list {
+  let roots: list = list();
+  var i: int = 0;
+  while (i < count) {
+    push(roots, range(0, 50000));
+    i = i + 1;
+  }
+  return roots;
+}
+fn churn(count: int) -> nil {
+  var i: int = 0;
+  while (i < count) {
+    {
+      let dead: list = list(1, 2, 3);
+    }
+    i = i + 1;
+  }
+  return nil;
+}
+fn main() -> int {
+  let roots: list = keep_many(25);
+  print(len(roots));
+  print(roots[0][49999]);
+  print(roots[24][49999]);
+  print(memory_used() > 5000000);
+  churn(12000);
+  print(roots[0][49999]);
+  print(roots[24][49999]);
+  print(memory_used() < 67108864);
+  return 0;
+}

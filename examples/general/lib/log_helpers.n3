@@ -1,0 +1,17 @@
+type Summary { errors:int; warnings:int; infos:int; lines:int; }
+
+fn analyze(content:str)->Summary {
+    let rows:list = split(content, "\n");
+    var i:int = 0;
+    var errors:int = 0;
+    var warnings:int = 0;
+    var infos:int = 0;
+    while (i < len(rows)) {
+        let line:str = rows[i];
+        if (contains(line, "ERROR")) { errors = errors + 1; }
+        if (contains(line, "WARN")) { warnings = warnings + 1; }
+        if (contains(line, "INFO")) { infos = infos + 1; }
+        i = i + 1;
+    }
+    return Summary(errors, warnings, infos, len(rows));
+}

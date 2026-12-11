@@ -1,0 +1,6 @@
+fn main() -> int {
+  let result: map = try_claim_file_lock("contended.lock", 50);
+  print(result["ok"]);
+  print(result["error"]);
+  return 0;
+}

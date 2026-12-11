@@ -1,0 +1,12 @@
+type Agent { name: str; ready: bool; }
+fn main() -> int {
+  let values: list = list(1, 2, 3);
+  let data: map = map();
+  set(data, "x", 4);
+  print("row", 42, true, nil, values, data, Agent("Neo", true));
+  print("decimal", 0.0000001, -0.0, "end");
+  print();
+  print("single");
+  assert(len(values) == 3, "list must contain 3 items");
+  return 0;
+}

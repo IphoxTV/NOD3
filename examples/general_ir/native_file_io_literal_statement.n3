@@ -1,0 +1,6 @@
+fn main() -> int {
+  write_text("r2b_literal.txt", "A");
+  append_text("r2b_literal.txt", "B");
+  print(read_text("r2b_literal.txt"));
+  return 0;
+}

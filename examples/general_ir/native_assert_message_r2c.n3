@@ -1,0 +1,8 @@
+fn main() -> int {
+  let unused: any = 123;
+  assert(true, unused);
+  print("before-failure", 7);
+  assert(false, "R2C_ASSERT_MESSAGE_SENTINEL");
+  print("unreachable");
+  return 0;
+}

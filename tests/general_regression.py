@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Independent integration checks for additive NOD3 general-purpose frontend."""
+from __future__ import annotations
+import os, pathlib, subprocess, sys, tempfile
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+COMPILER = ROOT / 'build_general' / ('nod3c.exe' if os.name=='nt' else 'nod3c')
+
+def run(cmd, *, cwd=ROOT, timeout=12):
+    return subprocess.run([str(x) for x in cmd], cwd=cwd, text=True,
+                          encoding='utf-8', errors='replace',
+                          capture_output=True, timeout=timeout)
+
+def test_compile(src: str, temp: pathlib.Path, name: str,
+                 expected_stdout: str | None = '',
+                 expected_fail: str | None = None,
+                 stdin_file: str | None = None,
+                 runtime_fail: str | None = None,
+                 cli_args: tuple[str, ...] = (), expected_exit: int = 0):
+    source = temp/(name+'.n3'); c = temp/(name+'.c'); exe=temp/(name+'.exe')
+    source.write_text(src, encoding='utf8')
+    p=run([COMPILER,'--general',source,c])
+    if expected_fail is not None:
+        assert p.returncode!=0, (name, 'ACCEPTED INVALID SOURCE',p.stdout,p.stderr)
+        assert expected_fail in p.stderr, (name,p.stderr)
+        assert not c.exists(), (name,'invalid source wrote C')
+        return
+    assert p.returncode==0 and c.exists(),(name,p.stdout,p.stderr)
+    p=run(['gcc','-O2','-std=c11','-Wall','-Wextra','-Werror','-I'+str(ROOT/'include'),c,'-lm','-o',exe])
+    assert p.returncode==0,(name,'generated C failed to compile',p.stdout,p.stderr)
+    if stdin_file:
+        (temp/'sample.txt').write_text(stdin_file,encoding='utf8')
+    p=run([exe,*cli_args],cwd=temp,timeout=12)
+    if runtime_fail is not None:
+        assert p.returncode!=0 and runtime_fail in p.stderr,(name,'runtime did not reject',p.stdout,p.stderr)
+        return
+    assert p.returncode==expected_exit,(name,'runtime failed',p.stdout,p.stderr)
+    assert p.stdout==expected_stdout,(name,p.stdout,expected_stdout)
+
+def main():
+    COMPILER.parent.mkdir(exist_ok=True)
+    p=run(['gcc','-O2','-std=c11','-Wall','-Wextra','-Werror','-I'+str(ROOT/'include'),ROOT/'src/nod3c.c','-lm','-o',COMPILER])
+    assert p.returncode==0,('frontend compilation failed',p.stdout,p.stderr)
+    tests=0
+    with tempfile.TemporaryDirectory(prefix='n3g_tests_') as t:
+        d=pathlib.Path(t)
+        fixtures={
+            'recursion_and_structures': (ROOT/'examples/general/recursive_and_collection.n3').read_text(), 'text_file': (ROOT/'examples/general/text_report.n3').read_text(),
+        }
+        test_compile(fixtures['recursion_and_structures'],d,'recursion_and_structures','fib7=13\ncounts 3 5\n');tests+=1
+        test_compile(fixtures['text_file'],d,'text_file','red=3, blue=2\n',stdin_file='RED blue red green Blue red');tests+=1
+        test_compile((ROOT/'examples/general/evaluation_order.n3').read_text(),d,'evaluation_order','first second third\n');tests+=1
+        assert (d/'result.txt').read_text()=='red=3, blue=2';tests+=1
+        cli=(ROOT/'examples/general/cli_summary.n3').read_text()
+        test_compile(cli,d,'cli_no_args','usage: summary <file>\n',expected_exit=2);tests+=1
+        test_compile(cli,d,'cli_with_args','file: sample.txt\nlines: 1\nbytes: 27\n',cli_args=('sample.txt',));tests+=1
+
+        # Multi-module compilation: nested imports, cycles, duplicate imports and diagnostics.
+        module_ex=(ROOT/'examples/general/mod_main.n3').read_text()
+        (d/'lib').mkdir()
+        (d/'lib/common.n3').write_text((ROOT/'examples/general/lib/common.n3').read_text())
+        (d/'lib/text_utils.n3').write_text((ROOT/'examples/general/lib/text_utils.n3').read_text())
+        test_compile(module_ex,d,'modules_nested','red 3 distinct 3\n');tests+=1
+        test_compile('import "lib/common.n3"; import "lib/text_utils.n3";\n'+module_ex.split('\n',1)[1],d,'modules_repeated','red 3 distinct 3\n');tests+=1
+        (d/'module_a.n3').write_text('import "module_b.n3";\nfn helper()->int{return 9;}\n')
+        (d/'module_b.n3').write_text('import "module_a.n3";\nfn other()->int{return 3;}\n')
+        test_compile('import "module_a.n3"; fn main(){print(helper()+other());}',d,'module_cycle','12\n');tests+=1
+        test_compile('import "missing.n3"; fn main(){}',d,'modules_missing',expected_fail='cannot import source');tests+=1
+        test_compile('import "../secret.n3"; fn main(){}',d,'modules_traversal',expected_fail='unsafe import path');tests+=1
+        (d/'badmodule.n3').write_text('fn broken(){print(unknown_name);}')
+        test_compile('import "badmodule.n3"; fn main(){}',d,'modules_invalid',expected_fail='badmodule.n3');tests+=1
+        (d/'dup.n3').write_text('fn main(){}')
+        test_compile('import "dup.n3"; fn main(){}',d,'modules_duplicate_function',expected_fail='duplicate function');tests+=1
+
+        success=[
+            ('mutual_recursion', 'fn even(n: int) -> bool {if(n==0){return true;}return odd(n-1);} fn odd(n: int)->bool {if(n==0){return false;}return even(n-1);} fn main(){print(even(10),odd(10));}', 'true false\n'),
+            ('short_circuit','fn main(){let a = false and (1/0>1); assert(a == false);}', ''),
+            ('short_circuit_or','fn main(){assert(true or (1 / 0 > 1));}', ''),
+            ('nested_scopes','fn main(){var x=1;{let x=2;print(x);}print(x);}', '2\n1\n'),
+            ('empty_list_map','fn main(){let xs=list();let m=map();print(len(xs),len(m),get(m,"no"));}', '0 0 nil\n'),
+            ('branches_break_continue','fn main(){var k=0;var sum=0;while(k<9){k=k+1;if(k==4){continue;}if(k==7){break;}sum=sum+k;}print(sum);}', '17\n'),
+            ('text_ops','fn main(){let xs=split("ab:BC:d",":");assert(len(xs)==3);print(join(xs,"+"),lower(xs[1]),contains("hello","ell"),slice("abcde",1,4));}', 'ab+BC+d bc true bcd\n'),
+            ('str_lists','fn main(){let l=list("first","second");set(l,0,"new");print(l[0],l[1],type(l));}', 'new second list\n'),
+            ('safe_math','fn main(){print(sqrt(16),abs(-3),floor(2.9),ceil(2.1),5%2);}', '4 3 2 3 1\n'),
+            ('range_keys','fn main(){let xs=range(2,5);let obj=map();set(obj,"foo",10);set(obj,"bar",20);print(len(xs),xs[0],xs[2],join(keys(obj),"-"));}', '3 2 4 foo-bar\n'),
+            ('conditional_return','fn f(n:int)->int{if(n>2){return 1;}else{return 2;}}fn main(){print(f(3),f(1));}', '1 2\n'),
+        ]
+        for name,src,expect in success:
+            test_compile(src,d,name,expect);tests+=1
+        negative=[
+            ('undefined','fn main(){print(missing);}', 'unknown variable'),
+            ('badname','fn main(){var bad-name=1;}',"expected '='"),
+            ('reserved','fn main(){let for=1;}', 'reserved identifier'),
+            ('bad_type','fn main(){let x: imaginary=1;}', 'unknown type'),
+            ('immutable','fn main(){let a=1;a=2;}', 'immutable let'),
+            ('duplicate','fn main(){var a=1;let a=2;}', 'duplicate local'),
+            ('missing_fn','fn other(){return 0;}', 'required: fn main()'),
+            ('wrong_arity','fn foo(a){} fn main(){foo();}', 'wrong function arity'),
+            ('missing_brace','fn main(){while(true){print("x");}', 'unterminated function'),
+            ('break','fn main(){break;}', 'break outside loop'),
+            ('bad_lex','fn main(){print($);}', 'unexpected character'),
+            ('unsupported_legacy','fn main(){type Foo = 2;}', 'unknown variable'),
+            ('unknown_fn','fn main(){launch_program();}', 'undefined function'),
+            ('bad_escape',r'fn main(){print("bad\q");}', 'unsupported string escape'),
+            ('nan','fn main(){print(1e9999);}', 'invalid number'),
+            ('injection','fn main(){print(1);system("rm");}', 'undefined function'),
+            # GP05 detects provable type mismatches before C generation.
+            ('wrong_value_type','fn main(){let n:int="text";}', 'static type mismatch'),
+            ('condition_bool','fn main(){if(1){print("bad");}}', 'static type mismatch'),
+            ('return_type','fn wrong()->int{return "oops";}fn main(){wrong();}', 'static type mismatch'),
+        ]
+        for name,src,msg in negative:
+            test_compile(src,d,name,expected_fail=msg);tests+=1
+        runtime_errors=[
+            ('division_by_zero','fn main(){print(10/0);}', 'division by zero'),
+            ('out_of_bounds','fn main(){let l=list(1);print(l[5]);}', 'out of bounds'),
+            ('assert_fail','fn main(){assert(false,"bad config");}', 'bad config'),
+            ('recursion_guard','fn recurse(n:int)->int{if(n<0){return n;}return recurse(n+1);}fn main(){recurse(0);}', 'recursion depth exceeded'),
+            ('modulo_type','fn main(){print(5.5 % 2);}', 'modulo needs integers'),
+        ]
+        for name,src,msg in runtime_errors:
+            test_compile(src,d,name,runtime_fail=msg);tests+=1
+        nul=d/'nul.n3';nul.write_bytes(b'fn main(){}\x00fn xyz(){}')
+        c=d/'nul.c';p=run([COMPILER,'--general',nul,c]);assert p.returncode and 'embedded NUL' in p.stderr and not c.exists();tests+=1
+    print(f'[PASS] General preview GP01: {tests} checks (source -> NOD3 -> C11 -> native runtime; diagnostics and file IO)')
+    return 0
+if __name__=='__main__':
+    try:sys.exit(main())
+    except Exception as e:
+        print('[FAIL] General regression:',repr(e),file=sys.stderr)
+        raise

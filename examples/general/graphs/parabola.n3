@@ -1,0 +1,6 @@
+app "General-to-graph bridge"
+in! x : num[0..10] = 2
+v! y = x * (10 - x)
+prove x >= 1
+prove y >= 0
+seek max(y) by x

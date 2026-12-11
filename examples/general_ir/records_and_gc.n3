@@ -1,0 +1,58 @@
+type Person {
+ name: str;
+ age: int;
+ active: bool;
+}
+type Bundle {
+ owner: Person;
+ tags: list;
+ note: any;
+}
+fn celebrate(p: Person) -> Person {
+ p.age = p.age + 1;
+ return p;
+}
+fn label(p: Person) -> str {
+ return p.name;
+}
+fn main() -> int {
+ var p: Person = Person("Ada", 29, true);
+ print(p.name);
+ print(Person("Temp", 4, false).name);
+ print(celebrate(Person("Mini", 9, false)).age);
+ print(p.age);
+ p = celebrate(p);
+ print(p.age);
+ print(label(p));
+ let b: Bundle = Bundle(p, list("one", "two"), nil);
+ print(b.owner.age);
+ print(b.tags[1]);
+ print(b.note);
+ print(type(p));
+ print(type(b));
+ var i: int = 0;
+ var recovered: int = 0;
+ while (i < 30) {
+  i = i + 1;
+  {
+   let ephemeral: Person = Person("transient", i, false);
+   if (ephemeral.age == 100) { print("unreachable"); }
+  }
+  if (gc() > 0) { recovered = recovered + 1; }
+ }
+ print(recovered);
+ i = 0;
+ var exits: int = 0;
+ while (i < 8) {
+  i = i + 1;
+  {
+   let ephemeral: Person = Person("transient", i, false);
+   if (i == 2) { continue; }
+   if (i == 5) { break; }
+  }
+  if (gc() > 0) { exits = exits + 1; }
+ }
+ print(exits);
+ print(i);
+ return 0;
+}

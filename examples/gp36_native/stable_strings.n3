@@ -1,0 +1,33 @@
+// GP36 — stable heap strings and function-returned text in direct Windows PE64.
+// Each repeated read/concat has independent storage until process exit.
+fn suffix(text:str)->str{
+  return text+"!";
+}
+fn fetch()->str{
+  return read_text("memo.txt");
+}
+fn combine(left:str,right:str)->str{
+  return left+right;
+}
+fn main()->int{
+  write_text("memo.txt","first");
+  var older:str=fetch();
+  write_text("memo.txt","second");
+  var newer:str=fetch();
+  print(older);
+  print(newer);
+  var seed:str="origin";
+  var saved:str=suffix(seed);
+  var current:str=saved;
+  var n:int=0;
+  while(n<100){
+    current=suffix(current);
+    n=n+1;
+  }
+  print(seed);
+  print(saved);
+  print(len(current));
+  print(combine(">",saved));
+  if(older=="first"){print(1);}else{print(0);}
+  return 0;
+}

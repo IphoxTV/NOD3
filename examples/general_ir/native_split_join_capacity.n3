@@ -1,0 +1,19 @@
+fn make_half() -> str {
+  var value: str = "a";
+  var i: int = 0;
+  while (i < 14) {
+    value = value + value;
+    i = i + 1;
+  }
+  return value;
+}
+fn main() -> int {
+  let half: str = make_half();
+  let data: str = join(list(half, half), "");
+  let parts: list = split(data, "a");
+  print(len(data));
+  print(len(parts));
+  print(len(join(parts, "a")));
+  print(len(join(list(data), "")));
+  return 0;
+}

@@ -1,0 +1,21 @@
+// NOD3 GP35 native text notes: direct PE64, no C target compiler.
+// Piped or console input, append to notes.txt, read, copy, print.
+fn main()->int{
+  var input:str="> "+read_stdin();
+  append_text("notes.txt",input);
+  var current:str=read_text("notes.txt");
+  write_text("copy.txt",current);
+  print(current);
+  print(len(current));
+  if(current!=""){
+    print(1);
+  }else{
+    print(0);
+  }
+  if(current==""){
+    print(0);
+  }else{
+    print(1);
+  }
+  return 0;
+}

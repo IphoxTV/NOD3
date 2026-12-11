@@ -1,0 +1,18 @@
+{
+  "schema": "GP32-app-frozen-reference-v1",
+  "independently_verified_with_GP31": true,
+  "applications": [
+    {
+      "name": "telemetry_functions",
+      "events": 120000,
+      "stdout": "1008\n6897\n622803",
+      "source_sha256": "74c120910d0d9e3ebb854897b21dff50c5a314cbfb7ab30ad513d9b420dd94f8"
+    },
+    {
+      "name": "ledger_functions",
+      "events": 50000,
+      "stdout": "-4883031\n47104\n-833373",
+      "source_sha256": "42044df910045a77544befab6fa2760c4bcd0517165e3e27d1e529a2065ca8bb"
+    }
+  ]
+}

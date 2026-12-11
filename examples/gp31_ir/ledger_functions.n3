@@ -1,0 +1,27 @@
+// GP31: deterministic typed ledger; four function arguments and nested calls.
+fn signed_delta(event:int)->int{
+  if(event%9==0){return 91;}
+  return -((event*17+23)%257);
+}
+fn accumulate(balance:int,change:int)->int{
+  return balance+change;
+}
+fn ledger_hash(old:int,balance:int,tick:int,base:int)->int{
+  return (old+(balance%base)+tick%3)%1000003;
+}
+fn main()->int{
+  var balance:int=300000;
+  var event:int=0;
+  var warning:int=0;
+  var checksum:int=0;
+  while(event<50000){
+    balance=accumulate(balance,signed_delta(event));
+    if(balance<0){warning=warning+1;}
+    checksum=ledger_hash(checksum,balance,event,997);
+    event=event+1;
+  }
+  print(balance);
+  print(warning);
+  print(checksum);
+  return 0;
+}

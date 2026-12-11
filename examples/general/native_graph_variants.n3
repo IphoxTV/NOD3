@@ -1,0 +1,20 @@
+graph "graphs/native_r2d_curve_min.n3" as curve;
+graph "graphs/native_r2d_plane_max.n3" as plane;
+
+fn main() -> int {
+  let before: map = curve(-7);
+  let first: map = curve_seek(0);
+  let ordinary: map = plane(3, 2);
+  let second: map = plane_seek(0, 1);
+  print("curve", get(before, "t"), get(before, "loss"),
+        get(before, "proofs_ok"), get(before, "seek_found"));
+  print("curve-seek", get(first, "t"), get(first, "loss"),
+        get(first, "proofs_ok"), get(first, "seek_found"));
+  print("plane", get(ordinary, "x"), get(ordinary, "y"), get(ordinary, "score"),
+        get(ordinary, "proofs_ok"), get(ordinary, "seek_found"));
+  print("plane-seek", get(second, "x"), get(second, "y"), get(second, "score"),
+        get(second, "proofs_ok"), get(second, "seek_found"));
+  assert(get(first, "loss") < 1.01);
+  assert(get(second, "seek_found") and get(second, "proofs_ok"));
+  return 0;
+}

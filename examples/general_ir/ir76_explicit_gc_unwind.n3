@@ -1,0 +1,14 @@
+fn main() -> int {
+  let live: list = list("alive");
+  var i: int = 0;
+  while (i < 800) {
+    let temporary: list = list("a" + "b");
+    i = i + 1;
+  }
+  let before: num = memory_used();
+  let freed: num = gc();
+  assert(freed >= 0);
+  assert(memory_used() <= before);
+  assert(live[0] == "alive");
+  return 0;
+}

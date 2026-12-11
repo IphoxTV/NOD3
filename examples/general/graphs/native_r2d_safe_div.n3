@@ -1,0 +1,6 @@
+app "R2D safe division and fallback"
+in! numerator : num[-100..100] = 0
+in! denominator : num[-2..2] = 0
+v! quotient = (numerator /? denominator) ?: 17
+v! guarded = quotient + 1
+v! doubled = guarded * 2

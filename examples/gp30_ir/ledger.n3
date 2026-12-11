@@ -1,0 +1,20 @@
+// Synthetic account-event ledger. Values are integer units; not real money.
+fn main()->int{
+  var balance:int=300000;
+  var event:int=0;
+  var charge:int=0;
+  var checkpoint:int=0;
+  var warning:int=0;
+  while(event<50000){
+    charge=(event*17+23)%257;
+    if(event%9==0){balance=balance+91;}
+    else{balance=balance-charge;}
+    if(balance<0){warning=warning+1;}
+    checkpoint=(checkpoint+(balance%997))%1000003;
+    event=event+1;
+  }
+  print(balance);
+  print(warning);
+  print(checkpoint);
+  return 0;
+}

@@ -1,0 +1,7 @@
+fn main() -> int {
+  let acquired: map = try_claim_file_lock("blocked.txt", 0);
+  print(acquired["ok"]);
+  let ignored: str = read_stdin();
+  print(len(ignored));
+  return 0;
+}

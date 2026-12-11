@@ -1,0 +1,8 @@
+fn main() -> int {
+  let first: str = read_stdin();
+  print(len(first));
+  print(contains(first, "🙂"));
+  let second: str = read_stdin();
+  print(len(second));
+  return 0;
+}

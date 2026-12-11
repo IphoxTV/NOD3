@@ -1,0 +1,71 @@
+type Payload {
+  values: list;
+  index: map;
+}
+fn produce() -> Payload {
+  let values: list = list();
+  var i: int = 0;
+  while (i < 8193) {
+    push(values, i);
+    i = i + 1;
+  }
+  let index: map = map();
+  var k: str = "k";
+  var j: int = 0;
+  while (j < 129) {
+    k = k + "x";
+    set(index, k, values);
+    j = j + 1;
+  }
+  return Payload(values, index);
+}
+fn main() -> int {
+  let p: Payload = produce();
+  print(len(p.values));
+  print(len(p.index));
+  print(p.values[127]);
+  print(p.values[128]);
+  print(p.values[8192]);
+  let alias: list = p.values;
+  push(alias, 8193);
+  print(alias == p.values);
+  print(len(p.values));
+  print(p.values[8193]);
+  set(alias, 8192, 888);
+  print(p.values[8192]);
+
+  var key: str = "k";
+  var j: int = 0;
+  while (j < 65) {
+    key = key + "x";
+    j = j + 1;
+  }
+  print(has(p.index, key));
+  print(len(p.index[key]));
+  let m: map = p.index;
+  set(m, key, "changed");
+  print(p.index[key]);
+  print(len(p.index));
+  set(p.index, "self", p);
+  print(len(m));
+  print(p.index["self"] == p);
+
+  var z: int = 0;
+  while (z < 20) {
+    {
+      let temporary: list = list("a" + "b");
+      let orphan: map = map();
+      set(orphan, "child", temporary);
+    }
+    z = z + 1;
+  }
+  let before: num = memory_used();
+  let reclaimed: num = gc();
+  print(reclaimed > 0);
+  print(memory_used() < before);
+  print(p.values[8192]);
+  print(p.values[8193]);
+  print(p.index["self"] == p);
+  print(type(p));
+  return 0;
+}

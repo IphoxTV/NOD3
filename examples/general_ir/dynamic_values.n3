@@ -1,0 +1,39 @@
+fn choose(flag: bool) -> any {
+  if (flag) { return "ok"; }
+  return nil;
+}
+fn sum(a: num, b: num) -> num {
+  return a + b;
+}
+fn main() -> int {
+  var a: any = true;
+  print(a);
+  a = false;
+  print(a);
+  a = nil;
+  print(a);
+  let items: list = list(2, 4, 6);
+  print(len(items));
+  print(items[1]);
+  print(get(items, 2));
+  push(items, 8);
+  print(len(items));
+  print(items);
+  var mapping: map = map();
+  set(mapping, "x", 7);
+  set(mapping, "y", true);
+  print(mapping["x"]);
+  print(has(mapping, "y"));
+  print(type(mapping));
+  print(str(12.25));
+  print(sum(1.25, 2.5));
+  print(choose(false));
+  print(choose(true));
+  let number: num = 3.5;
+  print(number + 0.5);
+  assert(get(items, 0) == 2);
+  assert(mapping["y"] == true);
+  if (choose(false) == nil) { print("nil-match"); }
+  if (true and has(mapping, "x")) { print("has-x"); }
+  return 0;
+}

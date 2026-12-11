@@ -1,0 +1,38 @@
+type Root {
+  values: list;
+  index: map;
+}
+fn churn(n: int) -> nil {
+  var i: int = 0;
+  while (i < n) {
+    let temporary: list = list("x" + "y");
+    i = i + 1;
+  }
+  return nil;
+}
+fn main() -> int {
+  let values: list = range(0, 300);
+  let index: map = map();
+  set(index, "values", values);
+  set(index, "self", index);
+  let root: Root = Root(values, index);
+  var cycle: int = 0;
+  while (cycle < 12) {
+    churn(6000);
+    let before: num = memory_used();
+    let freed: num = gc();
+    assert(freed > 0);
+    assert(memory_used() < before);
+    assert(memory_used() < 500000);
+    assert(root.values[299] == 299);
+    assert(root.index["self"] == root.index);
+    assert(root.index["values"] == root.values);
+    gc();
+    cycle = cycle + 1;
+  }
+  print(cycle);
+  print(root.values[299]);
+  print(len(root.index));
+  print(type(root));
+  return 0;
+}

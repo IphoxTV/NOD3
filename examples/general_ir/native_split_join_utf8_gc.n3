@@ -1,0 +1,25 @@
+fn churn(n: int) -> nil {
+  var i: int = 0;
+  while (i < n) {
+    {
+      let discarded: list = list(1, 2, 3);
+    }
+    i = i + 1;
+  }
+  return nil;
+}
+fn main() -> int {
+  let text: str = "Città🙂|CAFÉ|漢字||";
+  let parts: list = split(text, "|");
+  print(len(parts));
+  print(parts[0]);
+  print(parts[1]);
+  print(parts[2]);
+  print(join(parts, "/"));
+  print(slice("à🙂漢", 0, 2));
+  print(contains(parts[0], "à"));
+  churn(88000);
+  print(join(parts, "-"));
+  print(memory_used() < 3000000);
+  return 0;
+}

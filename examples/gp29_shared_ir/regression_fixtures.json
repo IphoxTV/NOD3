@@ -1,0 +1,195 @@
+{
+  "schema": "GP29-native-e2e-fixtures-v1",
+  "frozen_from": "GP28",
+  "gp28_source_sha256": "77ef5b140c651bca847832c95f4c05567121d97f71170b1144d1e22e216e0dea",
+  "cases": [
+    {
+      "name": "zero",
+      "source": "fn main()->int{print(0);return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "0\n"
+    },
+    {
+      "name": "negative",
+      "source": "fn main()->int{print(-9007199254740991);return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "-9007199254740991\n"
+    },
+    {
+      "name": "one_hot",
+      "source": "fn main()->int{var a:int=4;print(a);print(a);return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "4\n4\n"
+    },
+    {
+      "name": "two_hot",
+      "source": "fn main()->int{var i:int=0;var s:int=0;while(i<1000){s=s+(i%17);i=i+1;}print(s);return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "7979\n"
+    },
+    {
+      "name": "prints_inside_loop",
+      "source": "fn main()->int{var i:int=0;var s:int=0;while(i<4){s=s+i;print(-s);i=i+1;}print(s);return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "0\n-1\n-3\n-6\n6\n"
+    },
+    {
+      "name": "select_else",
+      "source": "fn main()->int{var a:bool=false;var b:int=42;if(a){print(1);}else{print(b);}return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "42\n"
+    },
+    {
+      "name": "three_vars",
+      "source": "fn main()->int{var a:int=3;var b:int=5;var c:int=6;print(a+b+c);return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "14\n"
+    },
+    {
+      "name": "twenty_vars",
+      "source": "fn main()->int{var a0:int=1;var a1:int=2;var a2:int=3;var a3:int=4;var a4:int=5;var a5:int=6;var a6:int=7;var a7:int=8;var a8:int=9;var a9:int=10;var a10:int=11;var a11:int=12;var a12:int=13;var a13:int=14;var a14:int=15;var a15:int=16;var a16:int=17;var a17:int=18;var a18:int=19;var a19:int=20;print(a0+a17+a19);return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "39\n"
+    },
+    {
+      "name": "direct_recursive",
+      "source": "fn fact(n:int)->int{if(n<=1){return 1;}return n*fact(n-1);}fn main()->int{print(fact(8));return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "40320\n"
+    },
+    {
+      "name": "recursive_fib",
+      "source": "fn fib(n:int)->int{if(n<=1){return n;}return fib(n-1)+fib(n-2);}fn main()->int{print(fib(11));return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "89\n"
+    },
+    {
+      "name": "calls",
+      "source": "fn f(x:int)->int{return x+1;}fn g(y:int)->int{return f(y)+f(y+2);}fn main()->int{print(g(11));return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "26\n"
+    },
+    {
+      "name": "param4",
+      "source": "fn f(a:int,b:int,c:int,d:int)->int{return a*1000+b*100+c*10+d;}fn main()->int{print(f(1,2,3,4));return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "1234\n"
+    },
+    {
+      "name": "param4_bool",
+      "source": "fn choose(x:bool,a:int,b:int,c:int)->int{if(x){return a+b;}return c;}fn main()->int{print(choose(true,4,5,6));print(choose(false,4,5,6));return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "9\n6\n"
+    },
+    {
+      "name": "mutual_calls_ordered",
+      "source": "fn inc(x:int)->int{return x+1;}fn twice(y:int)->int{return inc(y)+inc(y);}fn main()->int{print(twice(12));return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "26\n"
+    },
+    {
+      "name": "recursion_with_print",
+      "source": "fn count(n:int)->int{if(n==0){return 0;}print(n);return count(n-1)+1;}fn main()->int{print(count(4));return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "4\n3\n2\n1\n4\n"
+    },
+    {
+      "name": "hot_r12_print",
+      "source": "fn main()->int{var a:int=-13;var b:int=24;print(a);print(b);print(a+b);return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "-13\n24\n11\n"
+    },
+    {
+      "name": "mod_var",
+      "source": "fn main()->int{var d:int=13;var s:int=0;var n:int=9;while(n<200){s=s+n%d;n=n+1;}print(s);return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "1144\n"
+    },
+    {
+      "name": "mod_zero",
+      "source": "fn main()->int{var d:int=0;print(9%d);return 0;}",
+      "expected_exit": 2,
+      "expected_stdout": ""
+    },
+    {
+      "name": "overflow",
+      "source": "fn main()->int{var x:int=9007199254740991;print(x+1);return 0;}",
+      "expected_exit": 2,
+      "expected_stdout": ""
+    },
+    {
+      "name": "underflow",
+      "source": "fn main()->int{var x:int=-9007199254740991;print(x-1);return 0;}",
+      "expected_exit": 2,
+      "expected_stdout": ""
+    },
+    {
+      "name": "noninteger_div",
+      "source": "fn main()->int{var x:int=9;print(x/2);return 0;}",
+      "expected_exit": 2,
+      "expected_stdout": ""
+    },
+    {
+      "name": "divide_by_zero",
+      "source": "fn main()->int{var x:int=9;var d:int=0;print(x/d);return 0;}",
+      "expected_exit": 2,
+      "expected_stdout": ""
+    },
+    {
+      "name": "no_args_fn",
+      "source": "fn constant()->int{return 91;}fn main()->int{print(constant());return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "91\n"
+    },
+    {
+      "name": "branching",
+      "source": "fn value(n:int)->int{if(n>0){return 7;}else{return -7;}}fn main()->int{print(value(2));print(value(-1));return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "7\n-7\n"
+    },
+    {
+      "name": "loop_function",
+      "source": "fn adjust(x:int)->int{return x%17;}fn main()->int{var i:int=0;var a:int=0;while(i<5000){a=(a+adjust(i))%1000003;i=i+1;}print(a);return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "39985\n"
+    },
+    {
+      "name": "reentry",
+      "source": "fn calc(n:int)->int{var s:int=0;var i:int=0;while(i<n){s=s+i;i=i+1;}return s;}fn main()->int{print(calc(11));print(calc(20));return 0;}",
+      "expected_exit": 0,
+      "expected_stdout": "55\n190\n"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "wrong_type",
+      "source": "fn f(x:int)->int{return x+1;}fn main()->int{print(f(true));return 0;}",
+      "compile_exit": 2
+    },
+    {
+      "name": "missing_var",
+      "source": "fn main()->int{print(unknown);return 0;}",
+      "compile_exit": 2
+    },
+    {
+      "name": "bad_fn",
+      "source": "fn main()->int{print(nosuch(1));return 0;}",
+      "compile_exit": 2
+    },
+    {
+      "name": "immutable",
+      "source": "fn main()->int{let a:int=2;a=3;return 0;}",
+      "compile_exit": 2
+    },
+    {
+      "name": "invalid_parameter",
+      "source": "fn f(x:int)->int{x=5;return x;}fn main()->int{return 0;}",
+      "compile_exit": 2
+    },
+    {
+      "name": "bad_arity",
+      "source": "fn f(x:int)->int{return x;}fn main()->int{print(f(1,2));return 0;}",
+      "compile_exit": 2
+    }
+  ]
+}

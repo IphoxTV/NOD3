@@ -1,0 +1,25 @@
+type Vault {
+  values: list;
+}
+fn churn(n: int) -> nil {
+  var i: int = 0;
+  while (i < n) {
+    {
+      let temp: list = list(1, 2, 3);
+    }
+    i = i + 1;
+  }
+  return nil;
+}
+fn main() -> int {
+  let values: list = list(str(sqrt(2.0)), str(1e308), str(-0.0), str(0.3333333333333333));
+  let keeper: Vault = Vault(values);
+  churn(88000);
+  print(keeper.values[0]);
+  print(keeper.values[1]);
+  print(keeper.values[2]);
+  print(keeper.values[3]);
+  print(join(keeper.values, "|"));
+  print(memory_used() < 3000000);
+  return 0;
+}

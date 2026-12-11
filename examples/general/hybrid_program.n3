@@ -1,0 +1,22 @@
+graph "graphs/parabola.n3" as physics;
+type Candidate { position: num; score: num; feasible: bool; }
+fn evaluate(x: num) -> Candidate {
+    let v = physics(x);
+    return Candidate(v["x"],v["y"],v["proofs_ok"]);
+}
+fn temporary_cycle() {
+    let items = list();
+    push(items,items);
+}
+fn main() -> int {
+    let c: Candidate = evaluate(2);
+    assert(c.position == 2 and c.score == 16 and c.feasible);
+    let opt = physics_seek(0);
+    assert(opt["x"] > 4.9 and opt["x"] < 5.1);
+    assert(opt["y"] == 25 and opt["seek_found"]);
+    temporary_cycle();
+    let reclaimed: num = gc();
+    assert(reclaimed > 0);
+    print("NOD3 hybrid",c.score,opt["y"],opt["seek_found"],reclaimed>0);
+    return 0;
+}

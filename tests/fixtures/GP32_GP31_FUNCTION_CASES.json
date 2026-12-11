@@ -1,0 +1,129 @@
+{
+  "schema": "GP32-GP31-source-oracle-v1",
+  "cases": [
+    {
+      "name": "nested_calls",
+      "source": "fn inc(x:int)->int{return x+1;}fn twice(x:int)->int{return inc(inc(x));}fn main()->int{print(twice(5));return 0;}",
+      "stdout": "7\n",
+      "exit": 0
+    },
+    {
+      "name": "four_args",
+      "source": "fn digits(a:int,b:int,c:int,d:int)->int{return a*1000+b*100+c*10+d;}fn main()->int{print(digits(1,2,3,4));return 0;}",
+      "stdout": "1234\n",
+      "exit": 0
+    },
+    {
+      "name": "zero_args",
+      "source": "fn fetchval()->int{return 99;}fn main()->int{print(fetchval());return 0;}",
+      "stdout": "99\n",
+      "exit": 0
+    },
+    {
+      "name": "bool_param",
+      "source": "fn choose(flag:bool,a:int,b:int)->int{if(flag){return a;}return b;}fn main()->int{print(choose(true,23,19));print(choose(false,23,19));return 0;}",
+      "stdout": "23\n19\n",
+      "exit": 0
+    },
+    {
+      "name": "forward_call",
+      "source": "fn first(x:int)->int{return second(x)+1;}fn second(x:int)->int{return x*2;}fn main()->int{print(first(7));return 0;}",
+      "stdout": "15\n",
+      "exit": 0
+    },
+    {
+      "name": "fact_recursive",
+      "source": "fn fac(n:int)->int{if(n<=1){return 1;}return n*fac(n-1);}fn main()->int{print(fac(12));return 0;}",
+      "stdout": "479001600\n",
+      "exit": 0
+    },
+    {
+      "name": "fibonacci",
+      "source": "fn fib(n:int)->int{if(n<2){return n;}return fib(n-1)+fib(n-2);}fn main()->int{print(fib(12));return 0;}",
+      "stdout": "144\n",
+      "exit": 0
+    },
+    {
+      "name": "mutual_recursive",
+      "source": "fn even(n:int)->int{if(n==0){return 1;}return odd(n-1);}fn odd(n:int)->int{if(n==0){return 0;}return even(n-1);}fn main()->int{print(even(19));print(odd(19));return 0;}",
+      "stdout": "0\n1\n",
+      "exit": 0
+    },
+    {
+      "name": "deep_stack",
+      "source": "fn sum(n:int)->int{if(n==0){return 0;}return n+sum(n-1);}fn main()->int{print(sum(300));return 0;}",
+      "stdout": "45150\n",
+      "exit": 0
+    },
+    {
+      "name": "nested_stack",
+      "source": "fn f(x:int)->int{return x*7;}fn main()->int{print(2+f(3)*4);print(f(f(2)));return 0;}",
+      "stdout": "86\n98\n",
+      "exit": 0
+    },
+    {
+      "name": "helper_print",
+      "source": "fn announce(x:int)->int{print(x);return x+2;}fn main()->int{print(announce(5));return 0;}",
+      "stdout": "5\n7\n",
+      "exit": 0
+    },
+    {
+      "name": "function_overflow",
+      "source": "fn overflow(x:int)->int{return x+1;}fn main()->int{print(overflow(9007199254740991));return 0;}",
+      "stdout": "",
+      "exit": 2
+    },
+    {
+      "name": "call_error",
+      "source": "fn divide(x:int)->int{return 9/x;}fn outer(x:int)->int{return divide(x)+4;}fn main()->int{print(3);print(outer(2));return 0;}",
+      "stdout": "3\n",
+      "exit": 2
+    },
+    {
+      "name": "zero_return",
+      "source": "fn twice(x:int)->int{return x*2;}fn main()->int{var y:int=1;while(y<25){y=twice(y);}print(y);return 0;}",
+      "stdout": "32\n",
+      "exit": 0
+    },
+    {
+      "name": "main_exit",
+      "source": "fn fetchval()->int{return 7;}fn main()->int{return fetchval();}",
+      "stdout": "",
+      "exit": 7
+    }
+  ],
+  "invalid": [
+    [
+      "arg_count",
+      "fn id(x:int)->int{return x;}fn main()->int{print(id());return 0;}"
+    ],
+    [
+      "bad_type",
+      "fn id(x:int)->int{return x;}fn main()->int{print(id(true));return 0;}"
+    ],
+    [
+      "no_fn",
+      "fn main()->int{print(unknown(1));return 0;}"
+    ],
+    [
+      "missing_return",
+      "fn id(x:int)->int{print(x);}fn main()->int{print(id(2));return 0;}"
+    ],
+    [
+      "main_not_last",
+      "fn main()->int{print(0);return 0;}fn id(x:int)->int{return x;}"
+    ],
+    [
+      "dynamic",
+      "fn text(x:str)->int{return 1;}fn main()->int{print(text(1));return 0;}"
+    ],
+    [
+      "call_main",
+      "fn main()->int{print(main());return 0;}"
+    ],
+    [
+      "five_args",
+      "fn f(a:int,b:int,c:int,d:int,e:int)->int{return a;}fn main()->int{print(f(1,2,3,4,5));return 0;}"
+    ]
+  ]
+}

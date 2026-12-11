@@ -1,0 +1,15 @@
+fn main() -> int {
+  let path: str = lower("R2B_") + "data.txt";
+  print(file_exists(path));
+  print(write_text(path, "Hello"));
+  print(file_exists(path));
+  print(read_text(path));
+  print(append_text(path, " 🙂"));
+  print(read_text(path));
+  print(write_text(path, ""));
+  print(len(read_text(path)));
+  print(append_text(path, "abc"));
+  print(read_text(path));
+  print(file_exists("r2b_nonexistent.txt"));
+  return 0;
+}

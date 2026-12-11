@@ -1,0 +1,12 @@
+build_general/
+build/
+*.obj
+*.exe
+*.zip
+*.tlog
+*.recipe
+*.lastbuildstate
+*.log
+.vs/
+bin/
+obj/

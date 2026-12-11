@@ -1,0 +1,20 @@
+fn main() -> int {
+  let miss: map = try_read_text("missing.txt");
+  print(miss["ok"]);
+  print(miss["error"]);
+  print(miss["value"] == nil);
+  let wrote: map = try_write_text("status.txt", "Hello 🙂");
+  print(wrote["ok"]);
+  print(wrote["value"]);
+  print(wrote["error"] == nil);
+  let read: map = try_read_text("status.txt");
+  print(read["ok"]);
+  print(read["value"]);
+  print(read["error"] == nil);
+  let denied: map = try_write_text("no_parent/file.txt", "x");
+  print(denied["ok"]);
+  print(denied["error"]);
+  print(denied["value"] == nil);
+  print(file_exists("no_parent/file.txt"));
+  return 0;
+}

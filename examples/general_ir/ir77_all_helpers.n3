@@ -1,0 +1,20 @@
+graph "graphs/parabola.n3" as parabola;
+fn main() -> int {
+  let cli: list = args();
+  let g: map = parabola(2);
+  let best: map = parabola_seek(0);
+  let live: list = list("alive");
+  var i: int = 0;
+  while(i < 40) {
+    let scratch: list = list("tmp" + "data");
+    i = i + 1;
+  }
+  let freed: num = gc();
+  assert(freed >= 0);
+  assert(get(g, "y") == 16);
+  assert(get(best, "y") == 25);
+  assert(live[0] == "alive");
+  let decimal: str = str(0.1 + 0.2);
+  print(decimal);
+  return len(cli);
+}

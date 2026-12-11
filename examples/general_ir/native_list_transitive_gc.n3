@@ -1,0 +1,52 @@
+fn preserve(v: list) -> list {
+  gc();
+  return v;
+}
+fn make_pair(n: int) -> list {
+  return list("item" + "-text", n);
+}
+fn main() -> int {
+  let outer: list = list(list("inner" + "-text"));
+  print(type(outer));
+  print(type(outer[0]));
+  print(outer[0][0]);
+  print(len(outer));
+  print(len(outer[0]));
+
+  let first: list = make_pair(7);
+  let alias: list = first;
+  set(first, 1, 9);
+  push(first, "tail");
+  print(len(alias));
+  print(get(alias, 1));
+  print(get(alias, 2));
+  print(type(first[0]));
+  print(first == alias);
+  print(first == outer);
+
+  let cycle: list = list();
+  push(cycle, cycle);
+  print(get(cycle, 0) == cycle);
+
+  let stable: list = preserve(outer);
+  print(stable[0][0]);
+
+  var i: int = 0;
+  while (i < 80) {
+    {
+      let temporary: list = make_pair(i);
+      assert(len(temporary) == 2);
+    }
+    i = i + 1;
+  }
+  let before: num = memory_used();
+  let freed: num = gc();
+  print(freed > 0);
+  print(memory_used() < before);
+  print(outer[0][0]);
+  print(first[0]);
+  print(alias[1]);
+  print(cycle[0] == cycle);
+  print(i);
+  return 0;
+}

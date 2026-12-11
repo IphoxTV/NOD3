@@ -1,0 +1,27 @@
+fn main() -> int {
+  let parts: list = split("a::b::::", "::");
+  print(len(parts));
+  print(join(parts, "|"));
+  print(parts[0]);
+  print(parts[1]);
+  print(parts[2]);
+  print(parts[3]);
+  print(join(split("", ","), "-"));
+  print(join(split("xyz", ","), "-"));
+  print(join(split("aaaa", "aa"), "X"));
+  print(join(list(), ","));
+  print(join(list("Solo"), ","));
+  gc();
+  print(join(parts, "::"));
+  var source: str = "";
+  var i: int = 0;
+  while (i < 300) {
+    source = source + "a";
+    i = i + 1;
+  }
+  let pieces: list = split(source, "a");
+  print(len(pieces));
+  print(len(join(pieces, ",")));
+  print(contains(join(pieces, "."), ".."));
+  return 0;
+}

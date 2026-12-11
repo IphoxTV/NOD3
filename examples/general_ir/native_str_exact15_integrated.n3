@@ -1,0 +1,31 @@
+type Label {
+  name: str;
+}
+fn main() -> int {
+  print(str(0));
+  print(str(-0.0));
+  print(str(0.1));
+  print(str(1.2345678901234567));
+  print(str(3.141592653589793));
+  print(str(sqrt(2.0)));
+  print(str(0.00001));
+  print(str(-0.00001));
+  print(str(1e20));
+  print(str(1e-20));
+  print(str(1e308));
+  print(str(1e-300));
+  print(str(true));
+  print(str(false));
+  print(str(nil));
+  print(str(list(1, 2)));
+  print(str(map()));
+  let card: Label = Label("A");
+  print(str(card));
+  let s: str = "Hello";
+  print(str(s));
+  let value: any = 123.456789123456;
+  print(str(value));
+  print(str(str(0.3333333333333333)));
+  print(type(str(card)));
+  return 0;
+}
