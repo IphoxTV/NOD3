@@ -503,13 +503,15 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
     patches[nb].at=at;patches[nb].fn=fn;patches[nb].label=o.arg;nb++;
     break;
    }
-   case I31_PRINT:
-    emit8(c,0x58);n42_to_signed_integer(c);print_int(c);break;
    case I35_PRINT_TEXT:
     emit8(c,0x58);n43_print_string(c);break;
+   case I31_PRINT:
    case I38_PRINT:
     /* Value on stack; exact-format path drops it and pushes nil,
-     * which the statement form then discards. */
+     * which the statement form then discards. I31_PRINT is the
+     * statically-int statement form, but int/int division yields a
+     * non-integral num at runtime (print(1/3)), so it must not use
+     * the legacy signed-integer printer that rejects fractions. */
     n72_print_multi(c,m,1,formatter_calls,&nformatter);
     emit8(c,0x58);break;
    case I38_BUILTIN:
