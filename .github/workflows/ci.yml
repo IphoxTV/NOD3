@@ -11,12 +11,22 @@ name: CI
 
 on:
   push:
+    paths-ignore:
+    - "**.md"
   pull_request:
+    paths-ignore:
+      - "**.md"
+
+# One run at a time per ref: a newer push cancels the superseded run.
+concurrency: 
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
