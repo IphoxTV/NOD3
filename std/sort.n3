@@ -1,0 +1,67 @@
+# std/sort.n3 - sorting for lists of num or str.
+# All functions return a NEW list; the input list is never modified.
+# Insertion sort: O(n^2), stable, fine for small/medium lists.
+# Import: import "std/sort.n3";  (path relative to the importing file)
+
+# Ascending copy of a list of num. Non-num elements are a runtime error.
+fn sort_num(xs: list) -> list {
+    let out: list = list();
+    var i: int = 0;
+    while (i < len(xs)) { push(out, xs[i]); i = i + 1; }
+    var a: int = 1;
+    while (a < len(out)) {
+        let key: num = out[a];
+        var b: int = a - 1;
+        while (b >= 0) {
+            let cur: num = out[b];
+            if (cur <= key) { break; }
+            set(out, b + 1, cur);
+            b = b - 1;
+        }
+        set(out, b + 1, key);
+        a = a + 1;
+    }
+    return out;
+}
+
+# Descending copy of a list of num.
+fn sort_num_desc(xs: list) -> list {
+    let out: list = sort_num(xs);
+    let rev: list = list();
+    var i: int = len(out) - 1;
+    while (i >= 0) { push(rev, out[i]); i = i - 1; }
+    return rev;
+}
+
+# Ascending copy of a list of str (byte order, like < on str).
+fn sort_str(xs: list) -> list {
+    let out: list = list();
+    var i: int = 0;
+    while (i < len(xs)) { push(out, xs[i]); i = i + 1; }
+    var a: int = 1;
+    while (a < len(out)) {
+        let key: str = out[a];
+        var b: int = a - 1;
+        while (b >= 0) {
+            let cur: str = out[b];
+            if (cur <= key) { break; }
+            set(out, b + 1, cur);
+            b = b - 1;
+        }
+        set(out, b + 1, key);
+        a = a + 1;
+    }
+    return out;
+}
+
+# True when every element is <= the next (empty/singleton: true).
+fn is_sorted_num(xs: list) -> bool {
+    var i: int = 1;
+    while (i < len(xs)) {
+        let prev: num = xs[i - 1];
+        let cur: num = xs[i];
+        if (cur < prev) { return false; }
+        i = i + 1;
+    }
+    return true;
+}

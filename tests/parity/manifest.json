@@ -200,6 +200,13 @@
         "NOD3_R2B3_VISIBLE": "visible",
         "NOD3_R2B3_EMPTY": ""
       }
+    },
+    {
+      "id": "std_sort",
+      "file": "std/parity_sort_case.n3",
+      "expected_stdout": "sorted -2 0 1 3 3 7 8 9\noriginal-first 7 is_sorted true\nwords apple kiwi pear\n",
+      "expected_exit": 0,
+      "parity": "identical"
     }
   ]
 }

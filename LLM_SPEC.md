@@ -126,6 +126,26 @@ try_claim_file_lock(str, int) -> map // cooperative lock, one per process, held 
 try_parse_int(str) -> map            // strict [+-]digits, safe-int range; invalid_integer
 ```
 
+## Standard library modules (import, do not reinvent)
+Written in NOD3 itself, in `std/`. `import "std/sort.n3";` resolves
+relative to the importing file, then `$NOD3_HOME/std/`, then `std/`,
+`../std/`, `../../std/`, `../../../std/` from the working directory, so
+programs in subdirectories can use it. Plain import merges names;
+qualified `import "std/sort.n3" as Sort;` also works. All functions typed,
+lists are never mutated (sort/reverse return new lists).
+```text
+std/sort.n3  sort_num(list)->list  sort_num_desc(list)->list
+             sort_str(list)->list  is_sorted_num(list)->bool
+std/text.n3  trim(str)->str  starts_with(str,str)->bool  ends_with(str,str)->bool
+             replace(str,str,str)->str  repeat_str(str,int)->str
+             pad_left(str,int,str)->str  pad_right(str,int,str)->str
+std/list.n3  sum_num(list)->num  average_num(list)->num  min_num(list)->any (nil if empty)
+             max_num(list)->any (nil if empty)  contains_value(list,any)->bool
+             count_value(list,any)->int  reverse_list(list)->list
+std/math.n3  clamp(num,num,num)->num  sign(num)->int  pow_int(num,int)->num
+             gcd(int,int)->int  lcm(int,int)->int
+```
+
 ## Limits (hard; exceeding = compile or runtime error)
 Source <=512 KiB/module, <=2 MiB total imported, <=32 modules, import depth <=12,
 <=16000 tokens total, <=128 functions, <=32 record types, <=24 fields/type,

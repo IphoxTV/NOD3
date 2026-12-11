@@ -1,0 +1,21 @@
+# Parity corpus case (tests/parity/manifest.json: std_sort).
+# Lives in std/ because imports cannot use ../ to reach std/sort.n3
+# from tests/parity/cases/. Imports only sort: few literals, few
+# functions, inside the IR79 ceilings declared in TARGETS.md.
+import "sort.n3";
+
+fn main() -> int {
+    let nums: list = list(7, 3, 9, 3, 1, 8, -2, 0);
+    let sorted: list = sort_num(nums);
+    var line: str = "sorted";
+    var i: int = 0;
+    while (i < len(sorted)) {
+        line = line + " " + str(sorted[i]);
+        i = i + 1;
+    }
+    print(line);
+    print("original-first", nums[0], "is_sorted", is_sorted_num(sorted));
+    let words: list = sort_str(list("pear", "apple", "kiwi"));
+    print("words", words[0], words[1], words[2]);
+    return 0;
+}

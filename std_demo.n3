@@ -1,0 +1,46 @@
+# Demo of the std/ library. Lives at repo root because imports cannot
+# use ../ : from here "std/sort.n3" etc. resolve. Run:
+#   python3 tools/nod3.py run std_demo.n3
+import "std/sort.n3";
+import "std/text.n3";
+import "std/list.n3";
+import "std/math.n3";
+
+fn print_nums(label: str, xs: list) -> nil {
+    var line: str = label;
+    var i: int = 0;
+    while (i < len(xs)) {
+        line = line + " " + str(xs[i]);
+        i = i + 1;
+    }
+    print(line);
+    return nil;
+}
+
+fn main() -> int {
+    let nums: list = list(7, 3, 9, 3, 1, 8);
+    print_nums("sorted", sort_num(nums));
+    print_nums("desc", sort_num_desc(nums));
+    print_nums("original", nums);
+    print("is_sorted", is_sorted_num(sort_num(nums)), is_sorted_num(nums));
+    let words: list = list("pear", "apple", "kiwi", "apple");
+    let sorted_words: list = sort_str(words);
+    print("words", sorted_words[0], sorted_words[1], sorted_words[2], sorted_words[3]);
+
+    print("trim", "[" + trim("  ciao mondo \n") + "]");
+    print("starts/ends", starts_with("nod3-lang", "nod3"), ends_with("nod3-lang", "lang"));
+    print("replace", replace("a-b-a-b", "a", "x"));
+    print("pad", pad_left("42", 5, "0"), pad_right("ab", 5, "."));
+    print("repeat", repeat_str("ha", 3));
+
+    print("sum/avg", sum_num(nums), average_num(nums));
+    print("min/max", min_num(nums), max_num(nums), min_num(list()));
+    print("contains/count", contains_value(nums, 9), contains_value(nums, 4), count_value(nums, 3));
+    print_nums("reversed", reverse_list(list(1, 2, 3)));
+
+    print("clamp", clamp(15, 0, 10), clamp(-3, 0, 10), clamp(5, 0, 10));
+    print("sign", sign(-2.5), sign(0), sign(7));
+    print("pow", pow_int(2, 10), pow_int(2, -2), pow_int(5, 0));
+    print("gcd/lcm", gcd(48, 36), gcd(-12, 18), lcm(4, 6));
+    return 0;
+}

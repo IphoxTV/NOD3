@@ -831,6 +831,25 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
     gp_copy_checked(p,p->filenames[file_id],sizeof(p->filenames[0]),path);
     gp_copy_checked(p,p->file_ns[file_id],sizeof(p->file_ns[0]),ns);
     FILE* f=fopen(path,"rb");
+    if(!f){
+        /* Standard library lookup: import "std/x.n3" also resolves against
+           $NOD3_HOME/std/x.n3 and ../std, ../../std, ../../../std relative
+           to the working directory, so programs in subdirectories can use
+           the stdlib without unsafe ../ import paths. Shared by General
+           and native unified (same resolver), preserving parity. */
+        const char* stdpart=strstr(path,"/std/");
+        if(!strncmp(path,"std/",4))stdpart=path-1;
+        if(stdpart){
+            char candidate[GP_MAXPATH];
+            const char* home=getenv("NOD3_HOME");
+            if(home&&snprintf(candidate,sizeof(candidate),"%s/%s",home,stdpart+1)<(int)sizeof(candidate))
+                f=fopen(candidate,"rb");
+            static const char* const ups[]={"","../","../../","../../../"};
+            for(int u=0;!f&&u<4;++u)
+                if(snprintf(candidate,sizeof(candidate),"%s%s",ups[u],stdpart+1)<(int)sizeof(candidate))
+                    f=fopen(candidate,"rb");
+        }
+    }
     if(!f) {char msg[180];snprintf(msg,sizeof(msg),"cannot import source: %.140s",path);gp_fail(p,msg);}
     if(fseek(f,0,SEEK_END)!=0){fclose(f);gp_fail(p,"cannot seek module");}
     long length=ftell(f);if(length<0||length>GP_MAXSOURCE||ctx->total_bytes+(size_t)length>2u*1024u*1024u){fclose(f);gp_fail(p,"module size limit exceeded");}

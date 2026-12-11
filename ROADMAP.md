@@ -57,11 +57,14 @@ correggere un crash del compilatore su `env()` (stack buffer overrun
 in n68_emit_env, commit 9edb8c5) e la divergenza filename Unicode
 anche lato General su Windows.
 
-### M5 — Efficacia: libreria e limiti
-Libreria standard vera (testo, collezioni, file, tempo, processo),
-limiti alzati dove non proteggono nulla (funzioni, ricorsione, file),
-Unicode nei filename e nelle stringhe. Target: programmi reali non banali
-scrivibili senza workaround.
+### M5 — Efficacia: libreria e limiti (libreria fatta, 2026-12-11)
+Stdlib in NOD3 stesso: `std/sort.n3`, `std/text.n3`, `std/list.n3`,
+`std/math.n3` (24 funzioni tipizzate, sottoinsieme IR79), demo
+`std_demo.n3`, caso di parità `std_sort`, sezione in LLM_SPEC.
+Import `std/...` con fallback `$NOD3_HOME` e `std/`..`../../../std/`
+dal cwd (resolver condiviso General/nativo).
+Resta: limiti alzati dove non proteggono, Unicode filename (IR80),
+tempo/processo.
 
 ### M6 — Gate 1.0
 Contratto pubblico congelato, matrice completa verde, fuzz/property test

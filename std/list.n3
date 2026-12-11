@@ -1,0 +1,76 @@
+# std/list.n3 - concrete list helpers (no closures in NOD3, so no
+# map/filter: these cover the common numeric/search cases).
+# Import: import "std/list.n3";  (path relative to the importing file)
+
+# Sum of a list of num; empty list sums to 0.
+fn sum_num(xs: list) -> num {
+    var total: num = 0;
+    var i: int = 0;
+    while (i < len(xs)) {
+        let v: num = xs[i];
+        total = total + v;
+        i = i + 1;
+    }
+    return total;
+}
+
+# Mean of a list of num; empty list gives 0.
+fn average_num(xs: list) -> num {
+    if (len(xs) == 0) { return 0; }
+    return sum_num(xs) / len(xs);
+}
+
+# Smallest num, or nil for an empty list.
+fn min_num(xs: list) -> any {
+    if (len(xs) == 0) { return nil; }
+    var best: num = xs[0];
+    var i: int = 1;
+    while (i < len(xs)) {
+        let v: num = xs[i];
+        if (v < best) { best = v; }
+        i = i + 1;
+    }
+    return best;
+}
+
+# Largest num, or nil for an empty list.
+fn max_num(xs: list) -> any {
+    if (len(xs) == 0) { return nil; }
+    var best: num = xs[0];
+    var i: int = 1;
+    while (i < len(xs)) {
+        let v: num = xs[i];
+        if (v > best) { best = v; }
+        i = i + 1;
+    }
+    return best;
+}
+
+# True when some element == value (scalars by value, collections by identity).
+fn contains_value(xs: list, value: any) -> bool {
+    var i: int = 0;
+    while (i < len(xs)) {
+        if (xs[i] == value) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+# How many elements == value.
+fn count_value(xs: list, value: any) -> int {
+    var n: int = 0;
+    var i: int = 0;
+    while (i < len(xs)) {
+        if (xs[i] == value) { n = n + 1; }
+        i = i + 1;
+    }
+    return n;
+}
+
+# New list with the elements in reverse order; input untouched.
+fn reverse_list(xs: list) -> list {
+    let out: list = list();
+    var i: int = len(xs) - 1;
+    while (i >= 0) { push(out, xs[i]); i = i - 1; }
+    return out;
+}
