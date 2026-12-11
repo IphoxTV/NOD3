@@ -1,0 +1,65 @@
+# NOD3 — roadmap verso l'obiettivo
+
+Obiettivo (Dario, 2026-12-11): linguaggio **universale** per tutti i sistemi
+operativi, **più veloce ed efficace**, **meno dispendioso per gli LLM** da
+generare e compilare.
+
+## Come si lavora
+
+- Muse sviluppa in autonomia nella copia locale; Dario non scarica niente.
+- GitHub (`IphoxTV/NOD3`, privato, già esistente) è l'unico canale di
+  consegna: si carica **solo a milestone verificate** (regressione verde,
+  benchmark registrati, report della milestone), mai lavoro a metà.
+- Ogni sprint: un obiettivo misurabile, test prima/dopo, niente cambi di
+  semantica non dichiarati. Un gate FAIL è lavoro interno da rifare.
+- Niente attività programmata: si procede in sessione, ora (Dario 2026-12-11).
+- A Dario arrivano solo: milestone caricata su GitHub, blocco reale che
+  richiede una sua decisione, o cambio di direzione proposto.
+
+## Milestone
+
+### M0 — Fondazione (fatto in locale, 2026-12-11, da caricare)
+Codegen numerico unboxed (loop 10M 3,1→0,74 s), `nod3c --check` ~3 ms,
+`LLM_SPEC.md` ~2.400 token, GBNF General, runner universale, CMake/Makefile/
+build.bat, CI Linux GCC+Clang / macOS / Windows MSVC, regressione 49/49.
+Dettagli: `UNIVERSAL_SPRINT_2026-12-11.md`.
+Caricata insieme a M1 il 2026-12-11 per attivare la CI.
+
+### M1 — Velocità: locali native (fatto in locale, 2026-12-11)
+Variabili e parametri `int`/`num`/`bool` come locali C native (`double`/`int`),
+boxing solo ai confini generici. Loop 10M: 0,74 → **0,076 s** (totale da M0:
+3,1 → 0,076 s, ~40x; Node stesso ambiente 0,224 s); fib(25) **0,011 s**;
+regressione 49/49. Resta da fare in seguito: firme native per funzioni
+interamente tipizzate.
+
+### M2 — Universalità provata
+CI verde su tutte le piattaforme della matrice; correzioni che emergono;
+build riproducibile documentata; esempi che girano identici ovunque.
+Target: stessa revisione, stessi 49 check, 4 toolchain.
+
+### M3 — Costo LLM misurato
+Benchmark LLM veri: task fissi, modello con sola `LLM_SPEC.md`, misura di
+token generati + giri di riparazione con `--check` fino a programma
+corretto, confronto con Python. Poi: spec/GBNF/diagnostiche ottimizzate
+sui fallimenti reali osservati. Target dichiarato dopo la prima misura.
+
+### M4 — Un linguaggio solo
+Semantica unica: General come linguaggio; backend PE64 come target dello
+stesso sottoinsieme dichiarato, con test di parità General↔nativo.
+Limiti allineati o dichiarati per target, niente divergenze silenziose.
+
+### M5 — Efficacia: libreria e limiti
+Libreria standard vera (testo, collezioni, file, tempo, processo),
+limiti alzati dove non proteggono nulla (funzioni, ricorsione, file),
+Unicode nei filename e nelle stringhe. Target: programmi reali non banali
+scrivibili senza workaround.
+
+### M6 — Gate 1.0
+Contratto pubblico congelato, matrice completa verde, fuzz/property test
+sul parser, documentazione unica coerente, decisione di release basata su
+evidenze. Fino ad allora: preview, NO-GO dichiarato.
+
+## Stato
+
+- 2026-12-11: M0 e M1 completate in locale e caricate su GitHub su
+  decisione di Dario; CI multipiattaforma da verificare (M2).

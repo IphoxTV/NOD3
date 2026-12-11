@@ -95,6 +95,11 @@ static size_t n3g_gc_collect(void);
 #endif
 static size_t n3g_next_autogc = N3G_AUTOGC_THRESHOLD;
 static inline void n3g_tmps_reset(N3GValue* values,size_t n){
+    /* Fast path (2026-12-11): below the auto-GC threshold nothing is freed,
+       so stale temporaries are harmless extra roots; clearing 88 slots at
+       every statement boundary dominated numeric loops. The full clear
+       still happens immediately before any collection. */
+    if(n3g_total_allocation<n3g_next_autogc)return;
     for(size_t i=0;i<n;++i)values[i]=n3g_nil();
     if(n3g_call_depth>0 && n3g_total_allocation>=n3g_next_autogc){
         (void)n3g_gc_collect();
@@ -130,6 +135,37 @@ static inline N3GValue n3g_return(N3GValue v,const char* type){
     N3GValue result=n3g_typed(v,type);
     if(n3g_call_depth<=0)n3g_error("return outside function");
     n3g_frames[--n3g_call_depth]=(N3GFrame){0};return result;
+}
+/* Fast typed checks: emitted when the frontend knows the expected type
+ * statically, avoiding strcmp dispatch in n3g_typed on hot paths. */
+static inline N3GValue n3g_check_int(N3GValue v){
+    if(v.kind!=N3G_NUMBER||floor(v.as.number)!=v.as.number||fabs(v.as.number)>9007199254740991.0)
+        n3g_error("type mismatch: expected int");
+    return v;
+}
+static inline N3GValue n3g_check_num(N3GValue v){
+    if(v.kind!=N3G_NUMBER)n3g_error("type mismatch: expected num");
+    return v;
+}
+static inline N3GValue n3g_check_bool(N3GValue v){
+    if(v.kind!=N3G_BOOLEAN)n3g_error("type mismatch: expected bool");
+    return v;
+}
+static inline N3GValue n3g_return_fast(N3GValue v){
+    if(n3g_call_depth<=0)n3g_error("return outside function");
+    n3g_frames[--n3g_call_depth]=(N3GFrame){0};return v;
+}
+static inline N3GValue n3g_return_int(N3GValue v){
+    return n3g_return_fast(n3g_check_int(v));
+}
+static inline double n3g_div_fast(double x,double y){
+    if(y==0)n3g_error("division by zero");
+    return x/y;
+}
+static inline double n3g_mod_fast(double x,double y){
+    if(y==0)n3g_error("modulo by zero");
+    if(floor(x)!=x||floor(y)!=y)n3g_error("modulo needs integers");
+    return fmod(x,y);
 }
 static inline const char* n3g_type(N3GValue v) { const char* names[]={"nil","num","bool","str","list","map","record"};
     return v.kind==N3G_RECORD?v.as.record->nominal_type:names[v.kind]; }

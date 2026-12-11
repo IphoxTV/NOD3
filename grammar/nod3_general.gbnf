@@ -1,0 +1,61 @@
+# NOD3 General grammar (GBNF, llama.cpp) for constrained LLM decoding.
+# This is the --general language (fn/let/var/if/while/records), NOT the legacy
+# graph DSL in nod3_v220.gbnf. Pair with LLM_SPEC.md for semantics.
+# Limits: syntax only. It cannot enforce declared names, reserved words, types,
+# builtin/function arity, exactly-one-main, import paths, or size limits, and
+# whitespace/comment handling is approximate. Always run nod3c --general after
+# generation; its file:line:col diagnostics are the source of truth.
+
+root ::= ws top-level+ ws
+top-level ::= import-decl | graph-decl | type-decl | fn-decl
+
+import-decl ::= "import" ws string ws ("as" ws ident ws)? ";" ws
+graph-decl ::= "graph" ws string ws "as" ws ident ws ";" ws
+type-decl ::= "type" ws ident ws "{" ws field-decl+ "}" ws
+field-decl ::= ident ws ":" ws type-name ws ";" ws
+fn-decl ::= "fn" ws ident ws "(" ws params? ")" ws ("->" ws type-name ws)? block ws
+params ::= param (ws "," ws param)*
+param ::= ident ws (":" ws type-name)?
+
+type-name ::= "any" | "num" | "int" | "bool" | "str" | "list" | "map" | "nil" | ident
+
+block ::= "{" ws statement* "}" ws
+statement ::= decl-stmt | if-stmt | while-stmt | return-stmt | break-stmt
+            | continue-stmt | field-assign | assign-stmt | expr-stmt
+decl-stmt ::= ("let" | "var") ws ident ws (":" ws type-name ws)? "=" ws expr ws ";" ws
+if-stmt ::= "if" ws "(" ws expr ws ")" ws block ("else" ws (if-stmt | block))?
+while-stmt ::= "while" ws "(" ws expr ws ")" ws block
+return-stmt ::= "return" ws expr? ws ";" ws
+break-stmt ::= "break" ws ";" ws
+continue-stmt ::= "continue" ws ";" ws
+field-assign ::= ident ws "." ws ident ws "=" ws expr ws ";" ws
+assign-stmt ::= ident ws "=" ws expr ws ";" ws
+expr-stmt ::= expr ws ";" ws
+
+expr ::= or-expr
+or-expr ::= and-expr (ws ("or" | "||") ws and-expr)*
+and-expr ::= eq-expr (ws ("and" | "&&") ws eq-expr)*
+eq-expr ::= cmp-expr (ws ("==" | "!=") ws cmp-expr)*
+cmp-expr ::= add-expr (ws ("<=" | ">=" | "<" | ">") ws add-expr)*
+add-expr ::= mul-expr (ws ("+" | "-") ws mul-expr)*
+mul-expr ::= unary-expr (ws ("*" | "/" | "%") ws unary-expr)*
+unary-expr ::= ("-" | "!" | "not") ws unary-expr | postfix-expr
+postfix-expr ::= primary (ws ("[" ws expr ws "]" | "." ws ident))*
+primary ::= number | string | "true" | "false" | "nil"
+          | "(" ws expr ws ")" | call | ident
+call ::= (builtin-name | ident) ws "(" ws args? ")" 
+args ::= expr (ws "," ws expr)*
+
+builtin-name ::= "print" | "str" | "type" | "list" | "map" | "push" | "get"
+               | "set" | "len" | "has" | "assert" | "read_text" | "write_text"
+               | "try_read_text" | "try_write_text" | "split" | "join" | "lower"
+               | "contains" | "slice" | "keys" | "range" | "sqrt" | "abs"
+               | "floor" | "ceil" | "args" | "file_exists" | "env"
+               | "append_text" | "read_stdin" | "gc" | "memory_used"
+               | "try_parse_int" | "try_write_text_atomic" | "try_claim_file_lock"
+
+ident ::= [a-zA-Z_] [a-zA-Z0-9_]*
+number ::= ([0-9]+ ("." [0-9]+)? | "." [0-9]+) ([eE] [+-]? [0-9]+)?
+string ::= "\"" ([^"\\] | "\\" [nrt\\"])* "\""
+comment ::= ("#" | "//") [^\n]*
+ws ::= ([ \t\n] | comment)*

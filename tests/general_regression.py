@@ -1,11 +1,26 @@
 #!/usr/bin/env python3
 """Independent integration checks for additive NOD3 general-purpose frontend."""
 from __future__ import annotations
-import os, pathlib, subprocess, sys, tempfile
+import os, pathlib, shutil, subprocess, sys, tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 COMPILER = ROOT / 'build_general' / ('nod3c.exe' if os.name=='nt' else 'nod3c')
+TIMEOUT = int(os.environ.get('NOD3_TEST_TIMEOUT', '60'))
 
-def run(cmd, *, cwd=ROOT, timeout=12):
+def cc_command(source, output):
+    """Portable C11 compile command: $CC, else cc/gcc/clang, else MSVC cl."""
+    cc = os.environ.get('CC') or next(
+        (c for c in ('cc', 'gcc', 'clang', 'cl') if shutil.which(c)), None)
+    assert cc, 'no C11 compiler found (set CC)'
+    if pathlib.Path(cc).name.lower() in ('cl', 'cl.exe'):
+        return [cc, '/nologo', '/O2', '/std:c11', '/W4',
+                '/I' + str(ROOT / 'include'), source, '/Fe:' + str(output)]
+    cmd = [cc, '-O2', '-std=c11', '-Wall', '-Wextra', '-Werror',
+           '-I' + str(ROOT / 'include'), source, '-o', output]
+    if os.name != 'nt':
+        cmd.append('-lm')
+    return cmd
+
+def run(cmd, *, cwd=ROOT, timeout=TIMEOUT):
     return subprocess.run([str(x) for x in cmd], cwd=cwd, text=True,
                           encoding='utf-8', errors='replace',
                           capture_output=True, timeout=timeout)
@@ -25,11 +40,11 @@ def test_compile(src: str, temp: pathlib.Path, name: str,
         assert not c.exists(), (name,'invalid source wrote C')
         return
     assert p.returncode==0 and c.exists(),(name,p.stdout,p.stderr)
-    p=run(['gcc','-O2','-std=c11','-Wall','-Wextra','-Werror','-I'+str(ROOT/'include'),c,'-lm','-o',exe])
+    p=run(cc_command(c, exe))
     assert p.returncode==0,(name,'generated C failed to compile',p.stdout,p.stderr)
     if stdin_file:
         (temp/'sample.txt').write_text(stdin_file,encoding='utf8')
-    p=run([exe,*cli_args],cwd=temp,timeout=12)
+    p=run([exe,*cli_args],cwd=temp)
     if runtime_fail is not None:
         assert p.returncode!=0 and runtime_fail in p.stderr,(name,'runtime did not reject',p.stdout,p.stderr)
         return
@@ -38,7 +53,7 @@ def test_compile(src: str, temp: pathlib.Path, name: str,
 
 def main():
     COMPILER.parent.mkdir(exist_ok=True)
-    p=run(['gcc','-O2','-std=c11','-Wall','-Wextra','-Werror','-I'+str(ROOT/'include'),ROOT/'src/nod3c.c','-lm','-o',COMPILER])
+    p=run(cc_command(ROOT/'src/nod3c.c', COMPILER))
     assert p.returncode==0,('frontend compilation failed',p.stdout,p.stderr)
     tests=0
     with tempfile.TemporaryDirectory(prefix='n3g_tests_') as t:

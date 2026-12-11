@@ -34,12 +34,12 @@
 enum { GP_END, GP_IDENT, GP_NUMBER, GP_STRING, GP_PUNCT };
 typedef struct { char s[1024]; int kind,line,col,file_id; } GPToken;
 typedef struct {char name[64],ret[64],params[GP_MAXARGS][64],types[GP_MAXARGS][64];int nargs,body,local_slots;} GPFunc;
-typedef struct {char name[64],cname[48],type[64];int depth,mutable;} GPVar;
+typedef struct {char name[64],cname[48],type[64];int depth,mutable,native;} GPVar; /* native: 0 boxed slot, 1 double, 2 bool int */
 typedef struct {char name[64];int fields;char names[GP_MAXFIELDS][64], types[GP_MAXFIELDS][64];} GPType;
 typedef struct {char alias[64];char path[GP_MAXPATH];N3Module* mod;int inputs;} GPGraph;
 typedef struct {char* data;size_t len,cap;} GPBuffer;
 typedef struct {int owner_file;char alias[64],target_ns[64];} GPImportAlias;
-typedef struct {GPToken* ts;int size,pos;GPFunc funcs[GP_MAXFUNC];int nf;GPGraph graphs[GP_MAXGRAPH];int ng;GPType types[GP_MAXTYPE];int nt;GPVar vars[GP_MAXVAR];int nv,depth,loops,serial,slot_used,loop_slot_floor[GP_MAXDEPTH],current_function,temp_count,current_file,files; char filenames[GP_MAXMOD][GP_MAXPATH]; GPBuffer out; jmp_buf abort; char error[512];void** temps;int ntemps,maxtemps;char file_ns[GP_MAXMOD][64];GPImportAlias aliases[GP_MAXMOD*4];int alias_count;char import_stack[12][GP_MAXPATH];int import_stack_size;void* pending_allocation;} GPParser;
+typedef struct {GPToken* ts;int size,pos;GPFunc funcs[GP_MAXFUNC];int nf;GPGraph graphs[GP_MAXGRAPH];int ng;GPType types[GP_MAXTYPE];int nt;GPVar vars[GP_MAXVAR];int nv,depth,loops,serial,slot_used,loop_slot_floor[GP_MAXDEPTH],current_function,temp_count,current_file,files; unsigned char slot_native[GP_MAXVAR]; char filenames[GP_MAXMOD][GP_MAXPATH]; GPBuffer out; jmp_buf abort; char error[512];void** temps;int ntemps,maxtemps;char file_ns[GP_MAXMOD][64];GPImportAlias aliases[GP_MAXMOD*4];int alias_count;char import_stack[12][GP_MAXPATH];int import_stack_size;void* pending_allocation;} GPParser;
 
 static void gp_fail(GPParser* p,const char* detail) {
     int k=p->pos<p->size?p->pos:p->size-1;
@@ -202,10 +202,15 @@ static GPGraph* gp_findgraph(GPParser* p,const char* name,int* seeking) {
 }
 static GPFunc* gp_findfunc(GPParser* p,const char* name){for(int i=0;i<p->nf;++i)if(!strcmp(name,p->funcs[i].name))return &p->funcs[i];return NULL;}
 static GPVar* gp_findvar(GPParser* p,const char* name){for(int i=p->nv-1;i>=0;--i)if(!strcmp(name,p->vars[i].name))return &p->vars[i];return NULL;}
-static void gp_addvar(GPParser* p,const char* name,const char* cname,const char* type,int mutable){
+static int gp_native_kind(const char* type){
+    if(!strcmp(type,"int")||!strcmp(type,"num"))return 1;
+    if(!strcmp(type,"bool"))return 2;
+    return 0;
+}
+static void gp_addvar(GPParser* p,const char* name,const char* cname,const char* type,int mutable,int native){
     if(p->nv>=GP_MAXVAR)gp_fail(p,"too many variables");
     for(int i=p->nv-1;i>=0&&p->vars[i].depth==p->depth;--i)if(!strcmp(p->vars[i].name,name))gp_fail(p,"duplicate local variable");
-    GPVar* v=&p->vars[p->nv++];gp_copy_checked(p,v->name,sizeof(v->name),name);gp_copy_checked(p,v->cname,sizeof(v->cname),cname);gp_copy_checked(p,v->type,sizeof(v->type),type);v->mutable=mutable;v->depth=p->depth;
+    GPVar* v=&p->vars[p->nv++];gp_copy_checked(p,v->name,sizeof(v->name),name);gp_copy_checked(p,v->cname,sizeof(v->cname),cname);gp_copy_checked(p,v->type,sizeof(v->type),type);v->mutable=mutable;v->depth=p->depth;v->native=native;
 }
 static void gp_collect_types(GPParser* p){
     p->pos=0;
@@ -315,6 +320,34 @@ static int gp_prec(const char* s){
 }
 /* GP05: deliberately conservative static inference. Only reject when an
  * expression has a known type; dynamic 'any' values retain runtime checks. */
+/* 2026-12-11: an expression built only from numeric literals, numeric
+ * variables, numeric-returning calls and arithmetic operators is numeric.
+ * This lets the emitter use unboxed arithmetic instead of n3g_binary. */
+static int gp_all_numeric(GPParser* p,int begin,int end){
+    int saw_value=0;
+    for(int i=begin;i<end;++i){
+        GPToken* t=&p->ts[i];
+        if(t->kind==GP_NUMBER){saw_value=1;continue;}
+        if(t->kind==GP_IDENT){
+            if(i+1<end&&!strcmp(p->ts[i+1].s,"(")){
+                GPFunc* f=gp_findfunc(p,t->s);
+                if(f&&(!strcmp(f->ret,"int")||!strcmp(f->ret,"num"))){saw_value=1;continue;}
+                const char* num[]={"len","gc","memory_used","sqrt","abs","floor","ceil","write_text","append_text",NULL};
+                int ok=0;for(int j=0;num[j];++j)if(!strcmp(t->s,num[j]))ok=1;
+                if(!ok)return 0;
+                saw_value=1;continue;
+            }
+            GPVar* v=gp_findvar(p,t->s);
+            if(!v||(strcmp(v->type,"int")&&strcmp(v->type,"num")))return 0;
+            saw_value=1;continue;
+        }
+        if(!strcmp(t->s,"+")||!strcmp(t->s,"-")||!strcmp(t->s,"*")||
+           !strcmp(t->s,"/")||!strcmp(t->s,"%")||!strcmp(t->s,"(")||
+           !strcmp(t->s,")")||!strcmp(t->s,","))continue;
+        return 0;
+    }
+    return saw_value;
+}
 static const char* gp_known_type(GPParser* p,int begin,int end){
     if(begin>=end)return "nil";
     if(end==begin+1){
@@ -379,6 +412,7 @@ static const char* gp_known_type(GPParser* p,int begin,int end){
              !strcmp(op,"and")||!strcmp(op,"or")||!strcmp(op,"&&")||!strcmp(op,"||")))
             return "bool";
     }
+    if(gp_all_numeric(p,begin,end))return "num";
     return "any";
 }
 static int gp_type_accepts(const char* expected,const char* actual){
@@ -439,8 +473,14 @@ static char* gp_primary(GPParser* p,int level){
     else if(!strcmp(t->s,"(") ){out=gp_expr(p,1,level+1);gp_expect(p,")");}
     else if(!strcmp(t->s,"-")||!strcmp(t->s,"!")||!strcmp(t->s,"not")){
         int operand_begin=p->pos;char* a=gp_expr(p,7,level+1);
-        gp_check_unary_operand(p,t->s,gp_known_type(p,operand_begin,p->pos));
-        out=gp_fmt(p,"n3g_unary(\"%s\",%s)",!strcmp(t->s,"not")?"!":t->s,a);
+        const char* operand_type=gp_known_type(p,operand_begin,p->pos);
+        gp_check_unary_operand(p,t->s,operand_type);
+        if(!strcmp(t->s,"-")&&gp_known_numeric(operand_type))
+            out=gp_fmt(p,"n3g_num(-(%s).as.number)",a);
+        else if(strcmp(t->s,"-")&&!strcmp(operand_type,"bool"))
+            out=gp_fmt(p,"n3g_bool(!(%s).as.boolean)",a);
+        else
+            out=gp_fmt(p,"n3g_unary(\"%s\",%s)",!strcmp(t->s,"not")?"!":t->s,a);
     } else if(t->kind==GP_IDENT) {
         if(gp_take(p,"(")){
             char* args[GP_MAXARGS];int n=0;int arg_start[GP_MAXARGS],arg_end[GP_MAXARGS];
@@ -488,7 +528,10 @@ static char* gp_primary(GPParser* p,int level){
                     out=gp_fmt(p,"%s)",out);}
                 out=gp_fmt(p,"%s)",out);
             }
-        }else {GPVar* v=gp_findvar(p,t->s);if(!v)gp_fail(p,"unknown variable");out=gp_fmt(p,"%s",v->cname);}
+        }else {GPVar* v=gp_findvar(p,t->s);if(!v)gp_fail(p,"unknown variable");
+            if(v->native==1)out=gp_fmt(p,"n3g_num(%s)",v->cname);
+            else if(v->native==2)out=gp_fmt(p,"n3g_bool(%s)",v->cname);
+            else out=gp_fmt(p,"%s",v->cname);}
     }else gp_fail(p,"expected expression");
     for(;;){
         if(gp_take(p,"[")){char* idx=gp_expr(p,1,level+1);gp_expect(p,"]");int a=gp_slot(p),b=gp_slot(p);
@@ -514,12 +557,29 @@ static char* gp_expr(GPParser* p,int minprec,int level){
         int left_end=p->pos;
         char* s=p->ts[p->pos++].s;int right_begin=p->pos;
         char* right=gp_expr(p,op+1,level+1);
-        gp_check_binary_operands(p,s,gp_known_type(p,left_begin,left_end),
-                                    gp_known_type(p,right_begin,p->pos));
+        const char* left_type=gp_known_type(p,left_begin,left_end);
+        const char* right_type=gp_known_type(p,right_begin,p->pos);
+        gp_check_binary_operands(p,s,left_type,right_type);
         if(!strcmp(s,"and")||!strcmp(s,"&&"))left=gp_fmt(p,"(n3g_truth(%s)?n3g_bool(n3g_truth(%s)):n3g_bool(0))",left,right);
         else if(!strcmp(s,"or")||!strcmp(s,"||"))left=gp_fmt(p,"(n3g_truth(%s)?n3g_bool(1):n3g_bool(n3g_truth(%s)))",left,right);
         else {int a=gp_slot(p),b=gp_slot(p);
-            left=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_binary(\"%s\",n3g_tmp[%d],n3g_tmp[%d]))",a,left,b,right,s,a,b);}
+            /* Fast path: both operands statically numeric -> unboxed C
+               arithmetic, no strcmp dispatch, no kind checks. Operand
+               evaluation order is preserved through the temp slots. */
+            if(gp_known_numeric(left_type)&&gp_known_numeric(right_type)){
+                if(!strcmp(s,"+")||!strcmp(s,"-")||!strcmp(s,"*"))
+                    left=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_num(n3g_tmp[%d].as.number%s n3g_tmp[%d].as.number))",a,left,b,right,a,s,b);
+                else if(!strcmp(s,"/"))
+                    left=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_num(n3g_div_fast(n3g_tmp[%d].as.number,n3g_tmp[%d].as.number)))",a,left,b,right,a,b);
+                else if(!strcmp(s,"%"))
+                    left=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_num(n3g_mod_fast(n3g_tmp[%d].as.number,n3g_tmp[%d].as.number)))",a,left,b,right,a,b);
+                else
+                    left=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_bool(n3g_tmp[%d].as.number%s n3g_tmp[%d].as.number))",a,left,b,right,a,s,b);
+            }else if(!strcmp(left_type,"bool")&&!strcmp(right_type,"bool")&&
+                     (!strcmp(s,"==")||!strcmp(s,"!=")))
+                left=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_bool(n3g_tmp[%d].as.boolean%s n3g_tmp[%d].as.boolean))",a,left,b,right,a,s,b);
+            else
+                left=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_binary(\"%s\",n3g_tmp[%d],n3g_tmp[%d]))",a,left,b,right,s,a,b);}
     }
     return left;
 }
@@ -541,6 +601,24 @@ static void gp_emit_source_line(GPParser* p){
  gp_emit(p,"\n#line %d \"%s\"\n",t->line,escaped);
 }
 static int gp_block(GPParser* p,int level);
+/* Wrap expr with the cheapest correct type enforcement: nothing when the
+ * static type already proves the annotation, a direct check when only the
+ * numeric/bool shape needs validating, full n3g_typed otherwise. */
+static char* gp_typed_expr(GPParser* p,const char* type,char* expr,const char* known){
+    if(!strcmp(type,"any"))return expr;
+    if(!strcmp(type,"int")){
+        if(!strcmp(known,"int"))return expr;
+        return gp_fmt(p,"n3g_check_int(%s)",expr);
+    }
+    if(!strcmp(type,"num")&&gp_known_numeric(known))return expr;
+    if(!strcmp(type,"bool")){
+        if(!strcmp(known,"bool"))return expr;
+        return gp_fmt(p,"n3g_check_bool(%s)",expr);
+    }
+    if(!strcmp(type,known))return expr;
+    if(!strcmp(type,"num"))return gp_fmt(p,"n3g_check_num(%s)",expr);
+    return gp_fmt(p,"n3g_typed(%s,\"%s\")",expr,type);
+}
 static void gp_statement(GPParser* p,int level){
     gp_emit_source_line(p);
     gp_expr_start(p);
@@ -551,19 +629,36 @@ static void gp_statement(GPParser* p,int level){
         char type[64]="any";if(gp_take(p,":"))gp_type(p,type);gp_expect(p,"=");
         int expr_begin=p->pos;char* expr=gp_expr(p,1,0);int expr_end=p->pos;
         gp_static_check(p,type,expr_begin,expr_end);gp_expect(p,";");
-        char cname[48];snprintf(cname,sizeof(cname),"n3g_slots[%d]",p->slot_used++);
-        gp_emit(p,"%s=n3g_typed(%s,\"%s\");\n",cname,expr,type);gp_addvar(p,name,cname,type,mutable);return;
+        int native=gp_native_kind(type);int slot=p->slot_used++;
+        if(slot<GP_MAXVAR)p->slot_native[slot]=(unsigned char)native;
+        char cname[48];
+        char* typed=gp_typed_expr(p,type,expr,gp_known_type(p,expr_begin,expr_end));
+        if(native){
+            snprintf(cname,sizeof(cname),"n3g_v_%d",slot);
+            gp_emit(p,"%s %s=(%s).as.%s;\n",native==1?"double":"int",cname,typed,
+                    native==1?"number":"boolean");
+        }else{
+            snprintf(cname,sizeof(cname),"n3g_slots[%d]",slot);
+            gp_emit(p,"%s=%s;\n",cname,typed);
+        }
+        gp_addvar(p,name,cname,type,mutable,native);return;
     }
     if(gp_take(p,"if")){
         gp_expect(p,"(");int cb=p->pos;char* cond=gp_expr(p,1,0);
         gp_static_check(p,"bool",cb,p->pos);
-        gp_expect(p,")");gp_emit(p,"if(n3g_truth(%s))",cond);gp_block(p,level+1);
+        gp_expect(p,")");
+        if(!strcmp(gp_known_type(p,cb,p->pos-1),"bool"))gp_emit(p,"if((%s).as.boolean)",cond);
+        else gp_emit(p,"if(n3g_truth(%s))",cond);
+        gp_block(p,level+1);
         if(gp_take(p,"else")){gp_emit(p,"else ");if(gp_is(p,"if"))gp_statement(p,level+1);else gp_block(p,level+1);}return;
     }
     if(gp_take(p,"while")){
         gp_expect(p,"(");int cb=p->pos;char* cond=gp_expr(p,1,0);
         gp_static_check(p,"bool",cb,p->pos);gp_expect(p,")");
-        gp_emit(p,"while((n3g_tmps_reset(n3g_tmp,%d),n3g_truth(%s)))",GP_MAXTEMP+GP_MAXARGS,cond);
+        if(!strcmp(gp_known_type(p,cb,p->pos-1),"bool"))
+            gp_emit(p,"while((n3g_tmps_reset(n3g_tmp,%d),(%s).as.boolean))",GP_MAXTEMP+GP_MAXARGS,cond);
+        else
+            gp_emit(p,"while((n3g_tmps_reset(n3g_tmp,%d),n3g_truth(%s)))",GP_MAXTEMP+GP_MAXARGS,cond);
         if(p->loops>=GP_MAXDEPTH)gp_fail(p,"loop nesting limit exceeded");
         p->loop_slot_floor[p->loops]=p->slot_used;p->loops++;gp_block(p,level+1);p->loops--;return;
     }
@@ -571,14 +666,25 @@ static void gp_statement(GPParser* p,int level){
         int expr_begin=p->pos;
         char* out=gp_is(p,";")?gp_fmt(p,"n3g_nil()"):gp_expr(p,1,0);
         gp_static_check(p,p->funcs[p->current_function].ret,expr_begin,p->pos);
+        const char* ret_type=p->funcs[p->current_function].ret;
+        const char* known=gp_known_type(p,expr_begin,p->pos);
         gp_expect(p,";");
-        gp_emit(p,"return n3g_return(%s,\"%s\");\n",out,p->funcs[p->current_function].ret);return;
+        if(!strcmp(ret_type,"any")||
+           (!strcmp(ret_type,"int")&&!strcmp(known,"int"))||
+           (!strcmp(ret_type,"num")&&gp_known_numeric(known))||
+           (!strcmp(ret_type,known)))
+            gp_emit(p,"return n3g_return_fast(%s);\n",out);
+        else if(!strcmp(ret_type,"int"))
+            gp_emit(p,"return n3g_return_int(%s);\n",out);
+        else
+            gp_emit(p,"return n3g_return(%s,\"%s\");\n",out,ret_type);
+        return;
     }
     if(gp_take(p,"break")||gp_take(p,"continue")){
         int is_continue=!strcmp(p->ts[p->pos-1].s,"continue");
         if(!p->loops)gp_fail(p,is_continue?"continue outside loop":"break outside loop");
         gp_expect(p,";");
-        for(int i=p->loop_slot_floor[p->loops-1];i<p->slot_used;++i)gp_emit(p,"n3g_slots[%d]=n3g_nil();\n",i);
+        for(int i=p->loop_slot_floor[p->loops-1];i<p->slot_used;++i)if(!p->slot_native[i])gp_emit(p,"n3g_slots[%d]=n3g_nil();\n",i);
         gp_emit(p,is_continue?"continue;\n":"break;\n");return;
     }
     if(p->ts[p->pos].kind==GP_IDENT && !strcmp(p->ts[p->pos+1].s,".") &&
@@ -600,10 +706,14 @@ static void gp_statement(GPParser* p,int level){
         char name[64];gp_copy_checked(p,name,sizeof(name),p->ts[p->pos].s);p->pos+=2;GPVar* v=gp_findvar(p,name);
         if(!v)gp_fail(p,"assignment to unknown variable");
         if(!v->mutable)gp_fail(p,"assignment to immutable let");
-        char c[48],type[64];gp_copy_checked(p,c,sizeof(c),v->cname);gp_copy_checked(p,type,sizeof(type),v->type);
+        char c[48],type[64];int native=v->native;
+        gp_copy_checked(p,c,sizeof(c),v->cname);gp_copy_checked(p,type,sizeof(type),v->type);
         int rhs_begin=p->pos;char* rhs=gp_expr(p,1,0);
         gp_static_check(p,type,rhs_begin,p->pos);gp_expect(p,";");
-        gp_emit(p,"%s=n3g_typed(%s,\"%s\");\n",c,rhs,type);return;
+        char* typed=gp_typed_expr(p,type,rhs,gp_known_type(p,rhs_begin,p->pos));
+        if(native)gp_emit(p,"%s=(%s).as.%s;\n",c,typed,native==1?"number":"boolean");
+        else gp_emit(p,"%s=%s;\n",c,typed);
+        return;
     }
     char* expr=gp_expr(p,1,0);gp_expect(p,";");gp_emit(p,"(void)(%s);\n",expr);
 }
@@ -620,7 +730,7 @@ static int gp_block(GPParser* p,int level){
        their active slot range before break/continue; return releases the frame. */
     /* On a direct return, the runtime releases the frame itself.
        On break/continue, loop slots were cleared at the jump site. */
-    if(!last_terminal)for(int i=start_slot;i<p->slot_used;++i)gp_emit(p,"n3g_slots[%d]=n3g_nil();\n",i);
+    if(!last_terminal)for(int i=start_slot;i<p->slot_used;++i)if(!p->slot_native[i])gp_emit(p,"n3g_slots[%d]=n3g_nil();\n",i);
     p->nv=save;p->depth--;gp_emit(p,"}\n");return last_terminal==2;
 }
 static void gp_generate(GPParser* p){
@@ -670,16 +780,28 @@ static void gp_generate(GPParser* p){
         gp_emit(p,");\n");}
     gp_emit(p,"\n");
     for(int f=0;f<p->nf;++f){GPFunc* fn=&p->funcs[f];p->current_function=f;p->pos=fn->body;p->nv=0;p->depth=0;p->loops=0;
-        p->slot_used=0;
+        p->slot_used=0;memset(p->slot_native,0,sizeof(p->slot_native));
         gp_emit(p,"static N3GValue n3g_fn_%s(",fn->name);
         if(!fn->nargs)gp_emit(p,"void");
         for(int j=0;j<fn->nargs;++j)gp_emit(p,"%sN3GValue n3g_p_%d_%d",j?",":"",f,j);
         gp_emit(p,"){\nN3GValue n3g_tmp[%d]={0};\nN3GValue n3g_slots[%d]={0};\n"
                 "n3g_enter(\"%s\");n3g_roots_register(n3g_slots,%d,n3g_tmp,%d);\n",
                 GP_MAXTEMP+GP_MAXARGS,fn->local_slots?fn->local_slots:1,fn->name,fn->local_slots?fn->local_slots:1,GP_MAXTEMP+GP_MAXARGS);
-        for(int j=0;j<fn->nargs;++j){char cname[48];snprintf(cname,sizeof(cname),"n3g_slots[%d]",p->slot_used++);
-            gp_addvar(p,fn->params[j],cname,fn->types[j],1);
-            gp_emit(p,"%s=n3g_typed(n3g_p_%d_%d,\"%s\");\n",cname,f,j,fn->types[j]);}
+        for(int j=0;j<fn->nargs;++j){
+            int native=gp_native_kind(fn->types[j]);int slot=p->slot_used++;
+            if(slot<GP_MAXVAR)p->slot_native[slot]=(unsigned char)native;
+            char cname[48],param[48];
+            snprintf(param,sizeof(param),"n3g_p_%d_%d",f,j);
+            char* typed=gp_typed_expr(p,fn->types[j],gp_fmt(p,"%s",param),"any");
+            if(native){
+                snprintf(cname,sizeof(cname),"n3g_v_%d",slot);
+                gp_emit(p,"%s %s=(%s).as.%s;\n",native==1?"double":"int",cname,typed,
+                        native==1?"number":"boolean");
+            }else{
+                snprintf(cname,sizeof(cname),"n3g_slots[%d]",slot);
+                gp_emit(p,"%s=%s;\n",cname,typed);
+            }
+            gp_addvar(p,fn->params[j],cname,fn->types[j],1,native);}
         const int already_returned=gp_block(p,0);
         if(!already_returned)gp_emit(p,"return n3g_return(n3g_nil(),\"%s\");\n}\n\n",fn->ret);
         else gp_emit(p,"}\n\n");
@@ -937,7 +1059,15 @@ static int n3_general_compile(const char* source,const char* output) {
         GPToken* eof=&p->ts[p->size++];eof->kind=GP_END;
         eof->line=1;eof->col=1;eof->file_id=0;gp_copy_checked(p,eof->s,sizeof(eof->s),"<eof>");
         p->pos=0;gp_signatures(p);gp_generate(p);
-        if(gp_same_existing_file(source,output))
+        if(!output){
+            /* --check: full parse, static checks and code generation,
+               but no file written and no C compiler invoked. This is the
+               fast feedback loop for humans and LLM repair cycles. */
+            result=0;
+            printf("[NOD3 General] OK %s (%d functions, %d modules)\n",
+                   source,p->nf,p->files);
+        }
+        else if(gp_same_existing_file(source,output))
             snprintf(p->error,sizeof(p->error),"source and output refer to the same file");
         else if(gp_write_output_atomic(p,output)){
             result=0;

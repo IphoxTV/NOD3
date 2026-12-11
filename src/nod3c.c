@@ -1836,12 +1836,17 @@ int main(int argc, char** argv) {
         puts("NOD3 2.3.0-rc.7-dev - general C11 and legacy numeric graph compiler");
         puts("Usage:");
         puts("  nod3c --general source.n3 output.c");
+        puts("  nod3c --check source.n3                 (validate only, no output file)");
         puts("  nod3c source.n3 output.c output.wasm    (legacy numeric graph)");
         puts("  nod3c                                   (build bundled numerical examples)");
         puts("  nod3c --help");
         puts("  nod3c --version");
-        puts("Release candidate; consult GENERAL_RELEASE_SCOPE.md and GP07_LANGUAGE_CONTRACT.md.");
+        puts("Release candidate; consult LLM_SPEC.md and GENERAL_LANGUAGE.md.");
         return 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "--check") == 0) {
+        if (argc != 3) {fprintf(stderr, "Usage: nod3c --check source.n3\n"); return 2;}
+        return n3_general_compile(argv[2], NULL);
     }
     if (argc >= 2 && strcmp(argv[1], "--general") == 0) {
         if (argc != 4) {fprintf(stderr, "Usage: nod3c --general source.n3 output.c\n"); return 2;}

@@ -12,7 +12,7 @@ Il prodotto principale è il **compilatore NOD3 General verso C11**, invocato tr
 nod3c --general programma.n3 programma.c
 ```
 
-Il C11 generato è compilato con un toolchain nativo supportato (MSVC x64 su Windows, GCC o Clang su Linux). I programmi NOD3 eseguono funzioni, ricorsione, condizioni, cicli, moduli, record nominali, liste, mappe, operazioni sui file e possono richiamare i grafi numerici NOD3. La semantica delle funzioni e dei valori è definita dal contratto GP07 e dalle limitazioni pubblicate in `GP05_LANGUAGE.md`.
+Il C11 generato è compilato con un toolchain nativo supportato (MSVC x64 su Windows, GCC o Clang su Linux). I programmi NOD3 eseguono funzioni, ricorsione, condizioni, cicli, moduli, record nominali, liste, mappe, operazioni sui file e possono richiamare i grafi numerici NOD3. La semantica delle funzioni e dei valori è descritta in `GENERAL_LANGUAGE.md` e, in forma compatta per LLM, in `LLM_SPEC.md` (i documenti storici GP05/GP07 non sono inclusi in questo pacchetto).
 
 **Non verranno aggiunti nuovi backend o dipendenze come prerequisito della prima release stabile del nucleo generale.** La generazione di C11 è parte dell'implementazione; non è promessa la compatibilità del codice C generato come ABI pubblica tra versioni.
 
@@ -37,4 +37,4 @@ Il C11 generato è compilato con un toolchain nativo supportato (MSVC x64 su Win
 
 Il gate GP08 multipiattaforma è **PASS** (49/49 MSVC, 49/49 GCC, 49/49 Clang; 20 ripetizioni Windows). L'incoerenza della CLI è risolta, e 33 builtin hanno firme controllate fra parser, runtime e contratto. Una modifica futura del compilatore richiede una nuova matrice Windows/Linux.
 
-**Decisione:** congelare il perimetro del linguaggio generale C11 e non fare dell'unificazione con Live Studio un blocco indiscriminato. La release 1.0 resta **HOLD**: i criteri di supporto e compatibilità sono documentati in `GP08_PUBLIC_API.md`, ma il contratto è ancora candidato e la sicurezza generale dei programmi non è dimostrata. La release candidate 2.3.0-rc.1 è verificata sul codice effettivamente distribuito.
+**Decisione:** congelare il perimetro del linguaggio generale C11 e non fare dell'unificazione con Live Studio un blocco indiscriminato. La release 1.0 resta **HOLD**: il contratto è ancora candidato (il documento storico GP08 non è incluso in questo pacchetto) e la sicurezza generale dei programmi non è dimostrata. La release candidate 2.3.0-rc.1 è verificata sul codice effettivamente distribuito.
