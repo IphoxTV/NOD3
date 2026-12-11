@@ -153,7 +153,7 @@ def run_native(case: dict, source: pathlib.Path, work: pathlib.Path,
     if p.returncode != 0 or not exe.exists():
         result = {"status": "FAIL", "stage": f"unified {NATIVE_FLAG}",
                   "stdout": "", "exit": None,
-                  "stderr": normalize(p.stdout + p.stderr), "files": {}}
+                  "stderr": normalize(p.stdout + p.stderr) or f"(unified silent, exit={p.returncode}, exe_exists={exe.exists()})", "files": {}}
     else:
         result = execute(case, exe, work / "run")
         result["stage"] = "run"

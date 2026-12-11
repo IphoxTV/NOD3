@@ -189,6 +189,17 @@
       "expected_stdout": "1,2,3,5,7,9\n",
       "expected_exit": 0,
       "parity": "identical"
+    },
+    {
+      "id": "native_env_example",
+      "file": "examples/general_ir/native_env_integration.n3",
+      "expected_stdout": "visible\nstr\n0\ntrue\ntrue\nvisible\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "env": {
+        "NOD3_R2B3_VISIBLE": "visible",
+        "NOD3_R2B3_EMPTY": ""
+      }
     }
   ]
 }
