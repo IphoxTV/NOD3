@@ -108,8 +108,13 @@ def execute(case: dict, exe: pathlib.Path, work: pathlib.Path) -> dict:
             "stderr": normalize(p.stderr), "files": collect_files(case, work)}
 
 
-def matches(case: dict, result: dict) -> bool:
-    if result["stdout"] != case["expected_stdout"]:
+def matches(case: dict, result: dict, side: str = "general") -> bool:
+    expected = case["expected_stdout"]
+    if side == "general" and os.name == "nt":
+        # Platform-declared General behavior (e.g. UTF-8 filename via fopen
+        # on Windows ANSI codepage). Native keeps the canonical expected.
+        expected = case.get("general_expected_stdout_windows", expected)
+    if result["stdout"] != expected:
         return False
     if result["exit"] != case.get("expected_exit", 0):
         return False
@@ -218,7 +223,7 @@ def main() -> int:
                 print(f"  actual   stdout={res['stdout']!r} exit={res['exit']} "
                       f"files={res['files']!r}")
                 if res["stderr"]:
-                    print(f"  stderr: {res['stderr'][:500]!r}")
+                    print(f"  stderr: {res['stderr'][:2000]!r}")
 
     report = {"profile_native": "IR79", "native_flag": NATIVE_FLAG,
               "unified": str(unified) if unified else None,

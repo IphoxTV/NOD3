@@ -109,7 +109,8 @@
       "fixtures": {
         "città.txt": "ciao"
       },
-      "divergence_reason": "IR79 rejects non-ASCII paths (invalid_path); General passes UTF-8 bytes to fopen. IR80 WinAPI-W is the experimental fix."
+      "divergence_reason": "IR79 rejects non-ASCII paths (invalid_path); General passes UTF-8 bytes to fopen: works on POSIX, fails not_found on Windows ANSI codepage (verified CI run #4). IR80 WinAPI-W / wide fopen is the fix.",
+      "general_expected_stdout_windows": "error not_found\n"
     },
     {
       "id": "assert_failure",
