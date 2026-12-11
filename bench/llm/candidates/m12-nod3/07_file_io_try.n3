@@ -1,0 +1,9 @@
+fn main() -> int {
+    let r: map = try_read_text("data.txt");
+    if (r["ok"]) { print("ok", len(r["value"])); }
+    else { print("error", r["error"]); }
+    let missing: map = try_read_text("missing.txt");
+    if (missing["ok"]) { print("ok", len(missing["value"])); }
+    else { print("error", missing["error"]); }
+    return 0;
+}

@@ -1,0 +1,21 @@
+# M10 parity: deterministic TCP error results (no live peer needed
+# beyond the harness closed-port fixture). DNS failure is covered by
+# tests/network_integration.py instead: resolver wildcarding makes it
+# non-deterministic across environments.
+capabilities network, env;
+
+fn main() -> int {
+    let closed: int = try_parse_int(env("NOD3_CLOSED_PORT"))["value"];
+    print(try_tcp_connect("127.0.0.1", closed, 5000)["error"]);
+    print(try_tcp_connect("bad host!", 80, 1000)["error"]);
+    print(try_tcp_connect("-bad-.example", 80, 1000)["error"]);
+    print(try_tcp_connect("127.0.0.1", 0, 1000)["error"]);
+    print(try_tcp_connect("127.0.0.1", 70000, 1000)["error"]);
+    print(try_tcp_connect("127.0.0.1", 80, 0)["error"]);
+    print(try_tcp_connect("127.0.0.1", 80, 600001)["error"]);
+    print(try_tcp_send(999999, "x", 1000)["error"]);
+    print(try_tcp_recv(999999, 16, 1000)["error"]);
+    print(try_tcp_close(999999)["error"]);
+    print(try_tcp_close(0)["error"]);
+    return 0;
+}

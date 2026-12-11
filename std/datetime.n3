@@ -1,0 +1,232 @@
+# std/datetime.n3 - civil date/time <-> epoch seconds, pure (M8).
+# Import: import "std/datetime.n3";
+#
+# No clock builtin exists yet (M9): every function here is pure and
+# works on epoch seconds (UTC, no leap seconds, proleptic Gregorian
+# calendar). Civil values travel as lists because IR79 allows at most
+# 4 parameters: [year, month, day, hour, minute, second].
+# Algorithms: Howard Hinnant's days-from-civil / civil-from-days.
+# Exact while |epoch| < 2^53. format_iso/parse_iso cover years
+# 0000..9999; the list conversions accept any year.
+
+import "bytes.n3";
+
+fn dt_err() -> map {
+    return result_err("invalid_date");
+}
+
+# Floor division for b > 0, exact for |a| < 2^53 (via fmod, so no
+# quotient-rounding surprise near a boundary at large magnitudes).
+fn dt_floor_div(a: int, b: int) -> int {
+    let r: int = a % b;
+    var q: int = (a - r) / b;
+    if (r < 0) { q = q - 1; }
+    return q;
+}
+
+fn is_leap_year(year: int) -> bool {
+    if (year % 4 != 0) { return false; }
+    if (year % 100 != 0) { return true; }
+    return year % 400 == 0;
+}
+
+# Days in month (month 1..12); 0 for an invalid month.
+fn days_in_month(year: int, month: int) -> int {
+    if (month < 1 or month > 12) { return 0; }
+    if (month == 2) {
+        if (is_leap_year(year)) { return 29; }
+        return 28;
+    }
+    if (month == 4 or month == 6 or month == 9 or month == 11) { return 30; }
+    return 31;
+}
+
+# Days since 1970-01-01 for a civil date. Assumes a valid date
+# (civil_to_epoch validates); out-of-range fields give a defined but
+# meaningless number, never an error.
+fn days_from_civil(year: int, month: int, day: int) -> int {
+    var y: int = year;
+    if (month <= 2) { y = y - 1; }
+    let era: int = dt_floor_div(y, 400);
+    let yoe: int = y - era * 400;
+    var mp: int = month - 3;
+    if (month <= 2) { mp = month + 9; }
+    let doy: int = floor((153 * mp + 2) / 5) + day - 1;
+    let doe: int = yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doy;
+    return era * 146097 + doe - 719468;
+}
+
+# Inverse: list(year, month, day) for days since 1970-01-01.
+fn civil_from_days(z: int) -> list {
+    let zz: int = z + 719468;
+    let era: int = dt_floor_div(zz, 146097);
+    let doe: int = zz - era * 146097;
+    let yoe: int = floor((doe - floor(doe / 1460) + floor(doe / 36524) -
+                          floor(doe / 146096)) / 365);
+    var y: int = yoe + era * 400;
+    let doy: int = doe - (365 * yoe + floor(yoe / 4) - floor(yoe / 100));
+    let mp: int = floor((5 * doy + 2) / 153);
+    let d: int = doy - floor((153 * mp + 2) / 5) + 1;
+    var m: int = mp + 3;
+    if (mp >= 10) { m = mp - 9; }
+    if (m <= 2) { y = y + 1; }
+    return list(y, m, d);
+}
+
+# Weekday for days since epoch: 0 = Monday .. 6 = Sunday
+# (1970-01-01 was a Thursday, so weekday_from_days(0) = 3).
+fn weekday_from_days(z: int) -> int {
+    var w: int = (z + 3) % 7;
+    if (w < 0) { w = w + 7; }
+    return w;
+}
+
+# Epoch seconds -> list(year, month, day, hour, minute, second), UTC.
+fn epoch_to_civil(epoch: int) -> list {
+    let days: int = dt_floor_div(epoch, 86400);
+    let secs: int = epoch - days * 86400;
+    let date: list = civil_from_days(days);
+    return list(date[0], date[1], date[2], floor(secs / 3600),
+                floor(secs / 60) % 60, secs % 60);
+}
+
+# list(year, month, day, hour, minute, second) -> result epoch seconds.
+# Validates every field (including leap days); error "invalid_date".
+fn civil_to_epoch(civil: list) -> map {
+    if (len(civil) != 6) { return dt_err(); }
+    var i: int = 0;
+    while (i < 6) {
+        if (type_code(civil[i]) != 1) { return dt_err(); }
+        i = i + 1;
+    }
+    let year: int = civil[0];
+    let month: int = civil[1];
+    let day: int = civil[2];
+    let hour: int = civil[3];
+    let minute: int = civil[4];
+    let second: int = civil[5];
+    if (month < 1 or month > 12) { return dt_err(); }
+    if (day < 1 or day > days_in_month(year, month)) {
+        return dt_err();
+    }
+    if (hour < 0 or hour > 23 or minute < 0 or minute > 59 or
+        second < 0 or second > 59) {
+        return dt_err();
+    }
+    let days: int = days_from_civil(year, month, day);
+    return result_ok(days * 86400 + hour * 3600 + minute * 60 + second);
+}
+
+# Zero-pad a non-negative int to width (values already wider pass
+# through). Internal helper for format_iso.
+fn dt_pad(value: int, width: int) -> str {
+    var digits: str = str(value);
+    if (value < 0) { return digits; }
+    while (len(digits) < width) { digits = byte_char(48) + digits; }
+    return digits;
+}
+
+# Epoch seconds -> "YYYY-MM-DDTHH:MM:SSZ". Years outside 0000..9999
+# still print (unpadded sign/extra digits) but parse_iso will not
+# read them back; that asymmetry is declared.
+fn format_iso(epoch: int) -> str {
+    let c: list = epoch_to_civil(epoch);
+    let sep: list = split("- T : Z", byte_char(32));
+    return dt_pad(c[0], 4) + sep[0] + dt_pad(c[1], 2) + sep[0] +
+           dt_pad(c[2], 2) + sep[1] + dt_pad(c[3], 2) + sep[2] +
+           dt_pad(c[4], 2) + sep[2] + dt_pad(c[5], 2) + sep[3];
+}
+
+# Fixed-width unsigned field of `width` digits at position pos, or -1.
+fn dt_field(s: str, pos: int, width: int) -> int {
+    if (pos + width > len(s)) { return -1; }
+    var v: int = 0;
+    var i: int = 0;
+    while (i < width) {
+        let b: int = byte_value(slice(s, pos + i, pos + i + 1));
+        if (b < 48 or b > 57) { return -1; }
+        v = v * 10 + (b - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+# "THH:MM:SS" part at position 10 -> list(hour, minute, second) or nil.
+fn dt_iso_time(s: str) -> any {
+    if (byte_value(slice(s, 10, 11)) != 84) { return nil; }
+    let hour: int = dt_field(s, 11, 2);
+    let minute: int = dt_field(s, 14, 2);
+    let second: int = dt_field(s, 17, 2);
+    if (hour < 0) { return nil; }
+    if (minute < 0) { return nil; }
+    if (second < 0) { return nil; }
+    if (byte_value(slice(s, 13, 14)) != 58) { return nil; }
+    if (byte_value(slice(s, 16, 17)) != 58) { return nil; }
+    return list(hour, minute, second);
+}
+
+# Zone suffix of a 20/25-char input -> offset seconds, or nil.
+fn dt_iso_offset(s: str) -> any {
+    if (len(s) == 20) {
+        if (byte_value(slice(s, 19, 20)) != 90) { return nil; }
+        return 0;
+    }
+    let sign_byte: int = byte_value(slice(s, 19, 20));
+    if (sign_byte != 43) {
+        if (sign_byte != 45) { return nil; }
+    }
+    let oh: int = dt_field(s, 20, 2);
+    let om: int = dt_field(s, 23, 2);
+    if (oh < 0) { return nil; }
+    if (om < 0) { return nil; }
+    if (oh > 23) { return nil; }
+    if (om > 59) { return nil; }
+    if (byte_value(slice(s, 22, 23)) != 58) { return nil; }
+    var offset: int = oh * 3600 + om * 60;
+    if (sign_byte == 45) { offset = 0 - offset; }
+    return offset;
+}
+
+# Parse ISO 8601 subset -> result epoch seconds:
+#   YYYY-MM-DD
+#   YYYY-MM-DDTHH:MM:SS           (UTC assumed)
+#   ... with trailing Z, or offset +HH:MM / -HH:MM after the seconds.
+# No fractional seconds, no space separator, no week dates.
+# Error: "invalid_date" for malformed input or out-of-range fields.
+fn parse_iso(s: str) -> map {
+    let n: int = len(s);
+    if (n != 10) {
+        if (n != 19) {
+            if (n != 20) {
+                if (n != 25) { return dt_err(); }
+            }
+        }
+    }
+    let year: int = dt_field(s, 0, 4);
+    let month: int = dt_field(s, 5, 2);
+    let day: int = dt_field(s, 8, 2);
+    if (year < 0) { return dt_err(); }
+    if (month < 0) { return dt_err(); }
+    if (day < 0) { return dt_err(); }
+    if (byte_value(slice(s, 4, 5)) != 45) { return dt_err(); }
+    if (byte_value(slice(s, 7, 8)) != 45) { return dt_err(); }
+    var hour: int = 0;
+    var minute: int = 0;
+    var second: int = 0;
+    var offset: int = 0;
+    if (n > 10) {
+        let time: any = dt_iso_time(s);
+        if (type_code(time) == 0) { return dt_err(); }
+        hour = time[0];
+        minute = time[1];
+        second = time[2];
+    }
+    if (n > 19) {
+        let off: any = dt_iso_offset(s);
+        if (type_code(off) == 0) { return dt_err(); }
+        offset = off;
+    }
+    let base: map = civil_to_epoch(list(year, month, day, hour, minute, second));
+    if (not base["ok"]) { return base; }
+    return result_ok(base["value"] - offset);
+}

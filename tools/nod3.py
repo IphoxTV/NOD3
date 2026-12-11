@@ -6,6 +6,8 @@ One command on Linux, macOS and Windows:
     python tools/nod3.py check program.n3     # validate only (fast, no C compiler)
     python tools/nod3.py build program.n3     # -> build_general/program[.exe]
     python tools/nod3.py run   program.n3 [args...]
+    python tools/nod3.py wasm  program.n3     # -> build_general/program.wasm (WASI)
+    python tools/nod3.py pkg   ...            # packages: see PACKAGES.md
 
 The NOD3 compiler itself is built once into build_general/ and reused
 until its sources change. A C11 compiler is required for build/run:
@@ -24,7 +26,10 @@ BUILD = ROOT / "build_general"
 EXE = ".exe" if os.name == "nt" else ""
 NOD3C = BUILD / f"nod3c{EXE}"
 COMPILER_SOURCES = [ROOT / "src" / "nod3c.c",
-                    ROOT / "src" / "nod3_general_frontend.h"]
+                    ROOT / "src" / "nod3_general_frontend.h",
+                    ROOT / "src" / "nod3_capabilities.h",
+                    ROOT / "src" / "nod3_closure_desugar.h",
+                    ROOT / "include" / "nod3_general_runtime.h"]
 
 
 def find_cc() -> list[str] | None:
@@ -46,6 +51,8 @@ def cc_compile(cc: list[str], source: Path, output: Path) -> int:
                     f"-I{ROOT / 'include'}", str(source), "-o", str(output)]
         if os.name != "nt":
             cmd.append("-lm")
+        else:
+            cmd.append("-lws2_32")  # M10 sockets (MSVC: runtime pragma)
     return subprocess.run(cmd).returncode
 
 
@@ -65,14 +72,52 @@ def ensure_compiler() -> int:
     return cc_compile(cc, ROOT / "src" / "nod3c.c", NOD3C)
 
 
+def wasm_build(source: Path) -> int:
+    """General C11 -> WebAssembly/WASI. Needs emcc or clang+wasi-libc
+    sysroot (tools/wasm_target.py); without one this is a defined
+    error with probe evidence, never a fake .wasm."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import wasm_target
+    toolchain = wasm_target.detect_toolchain()
+    if toolchain is None:
+        print("nod3: no WebAssembly toolchain found", file=sys.stderr)
+        for line in wasm_target.evidence():
+            print(f"nod3:   {line}", file=sys.stderr)
+        print("nod3: install wasi-sdk or Emscripten, see BUILDING.md",
+              file=sys.stderr)
+        return 2
+    if ensure_compiler() != 0:
+        return 2
+    BUILD.mkdir(exist_ok=True)
+    generated = BUILD / (source.stem + ".c")
+    rc = subprocess.run([str(NOD3C), "--general", str(source),
+                         str(generated)]).returncode
+    if rc != 0:
+        return rc
+    program = BUILD / (source.stem + ".wasm")
+    cmd = wasm_target.build_wasm(toolchain, generated, program)
+    print(f"nod3: building wasm with {toolchain['describe']} ...",
+          file=sys.stderr)
+    rc = subprocess.run(cmd).returncode
+    if rc == 0:
+        print(f"nod3: built {program}", file=sys.stderr)
+    return rc
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) < 3 or argv[1] not in ("check", "build", "run"):
+    if len(argv) >= 2 and argv[1] == "pkg":
+        sys.path.insert(0, str(ROOT / "tools"))
+        import nod3pkg
+        return nod3pkg.main(["nod3pkg", *argv[2:]])
+    if len(argv) < 3 or argv[1] not in ("check", "build", "run", "wasm"):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     command, source = argv[1], Path(argv[2])
     if not source.exists():
         print(f"nod3: source not found: {source}", file=sys.stderr)
         return 2
+    if command == "wasm":
+        return wasm_build(source)
     if ensure_compiler() != 0:
         return 2
     if command == "check":

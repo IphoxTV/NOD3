@@ -1,0 +1,186 @@
+{
+ "language": "NOD3 General vs Python 3 (M12)",
+ "version": 2,
+ "notes": "Tasks 01-10 are the M3 tasks; 11-15 (M12) cover std json/regex, capabilities, HTTP error handling, package import. prompt_nod3 is what a NOD3 model receives after LLM_SPEC.md; prompt_python is the Python equivalent with no spec. Expected stdout/exit identical for both. env values may contain {ROOT} (repo root) and {TMP} (run temp dir).",
+ "tasks": [
+  {
+   "args": [],
+   "difficulty": 1,
+   "expected_exit": 0,
+   "expected_stdout": "10 8\n",
+   "fixtures": {},
+   "id": "01_word_count",
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Count the words in the string \"the quick brown fox jumps over the lazy dog the\" and how many distinct words it contains. Print the total and the distinct count separated by a space, e.g. \"10 8\". Exit code 0.",
+   "prompt_python": "Write a complete Python 3 program. Count the words in the string \"the quick brown fox jumps over the lazy dog the\" and how many distinct words it contains. Print the total and the distinct count separated by a space, e.g. \"10 8\". Exit code 0."
+  },
+  {
+   "args": [],
+   "difficulty": 1,
+   "expected_exit": 0,
+   "expected_stdout": "1\n2\nFizz\n4\nBuzz\nFizz\n7\n8\nFizz\nBuzz\n11\nFizz\n13\n14\nFizzBuzz\n",
+   "fixtures": {},
+   "id": "02_fizzbuzz",
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program that prints FizzBuzz for the numbers 1 to 15, one per line: multiples of 3 print Fizz, multiples of 5 print Buzz, multiples of both print FizzBuzz, otherwise print the number. Exit code 0.",
+   "prompt_python": "Write a complete Python 3 program that prints FizzBuzz for the numbers 1 to 15, one per line: multiples of 3 print Fizz, multiples of 5 print Buzz, multiples of both print FizzBuzz, otherwise print the number. Exit code 0."
+  },
+  {
+   "args": [],
+   "difficulty": 2,
+   "expected_exit": 0,
+   "expected_stdout": "Astra 145\n",
+   "fixtures": {},
+   "id": "03_records",
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Define a record type Player with fields name (str), hp (num) and active (bool). Build a list with Astra 90 active, Borin 70 inactive, Camila 55 active. Print the name of the active player with the highest hp and the sum of hp of all active players, separated by a space. Exit code 0.",
+   "prompt_python": "Write a complete Python 3 program. Define a record type Player with fields name (str), hp (num) and active (bool). Build a list with Astra 90 active, Borin 70 inactive, Camila 55 active. Print the name of the active player with the highest hp and the sum of hp of all active players, separated by a space. Exit code 0."
+  },
+  {
+   "args": [],
+   "difficulty": 3,
+   "expected_exit": 0,
+   "expected_stdout": "3 30\n",
+   "fixtures": {},
+   "id": "04_csv_parse",
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Parse this CSV text (header plus three rows): \"name,score\\nAstra,10\\nBorin,7\\nCamila,13\". Skip the header, sum the scores, and print the number of data rows and the total score separated by a space. Exit code 0.",
+   "prompt_python": "Write a complete Python 3 program. Parse this CSV text (header plus three rows): \"name,score\\nAstra,10\\nBorin,7\\nCamila,13\". Skip the header, sum the scores, and print the number of data rows and the total score separated by a space. Exit code 0."
+  },
+  {
+   "args": [],
+   "difficulty": 2,
+   "expected_exit": 0,
+   "expected_stdout": "610 3628800\n",
+   "fixtures": {},
+   "id": "05_recursion",
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program with recursive functions fib and factorial. Print fib(15) and factorial(10) separated by a space. Exit code 0.",
+   "prompt_python": "Write a complete Python 3 program with recursive functions fib and factorial. Print fib(15) and factorial(10) separated by a space. Exit code 0."
+  },
+  {
+   "args": [],
+   "difficulty": 3,
+   "expected_exit": 0,
+   "expected_stdout": "red 3\n",
+   "fixtures": {},
+   "id": "06_frequency_map",
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. In the string \"red blue red green blue red\", find the most frequent word (first one wins on ties) and print the word and its count separated by a space. Exit code 0.",
+   "prompt_python": "Write a complete Python 3 program. In the string \"red blue red green blue red\", find the most frequent word (first one wins on ties) and print the word and its count separated by a space. Exit code 0."
+  },
+  {
+   "args": [],
+   "difficulty": 4,
+   "expected_exit": 0,
+   "expected_stdout": "ok 11\nerror not_found\n",
+   "fixtures": {
+    "data.txt": "hello nod3\n"
+   },
+   "id": "07_file_io_try",
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Use try_read_text to read the file \"data.txt\" in the current directory. If it succeeds, print \"ok\" followed by the length of the content, separated by a space. Then use try_read_text on \"missing.txt\" and print \"error\" followed by the error string from the result map, separated by a space. Exit code 0 in both cases.",
+   "prompt_python": "Write a complete Python 3 program. Read the file \"data.txt\" in the current directory. If it succeeds, print \"ok\" followed by the length of the content, separated by a space. Then try to read \"missing.txt\"; when that fails print \"error not_found\". Exit code 0 in both cases."
+  },
+  {
+   "args": [],
+   "difficulty": 4,
+   "expected_exit": 0,
+   "expected_stdout": "1,2,3,5,7,9\n",
+   "fixtures": {},
+   "id": "08_sort_list",
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Sort the list of numbers 5, 2, 9, 1, 7, 3 in ascending order without any library sort function, then print them separated by commas with no spaces. Exit code 0.",
+   "prompt_python": "Write a complete Python 3 program. Sort the list of numbers 5, 2, 9, 1, 7, 3 in ascending order without using sorted() or list.sort(), then print them separated by commas with no spaces. Exit code 0."
+  },
+  {
+   "args": [],
+   "difficulty": 2,
+   "expected_exit": 0,
+   "expected_stdout": "cheap code llm makes nod3\n",
+   "fixtures": {},
+   "id": "09_split_join",
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Reverse the order of the words in the sentence \"nod3 makes llm code cheap\" and print the result with words separated by single spaces. Exit code 0.",
+   "prompt_python": "Write a complete Python 3 program. Reverse the order of the words in the sentence \"nod3 makes llm code cheap\" and print the result with words separated by single spaces. Exit code 0."
+  },
+  {
+   "args": [
+    "3",
+    "4",
+    "5"
+   ],
+   "difficulty": 3,
+   "expected_exit": 0,
+   "expected_stdout": "12\n",
+   "fixtures": {},
+   "id": "10_cli_args",
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program that sums its command-line arguments, each parsed as an integer with try_parse_int. Print the sum and exit 0. If any argument is not a valid integer, print \"invalid\" and exit 1. The program will be run with arguments: 3 4 5",
+   "prompt_python": "Write a complete Python 3 program that sums its command-line arguments, each parsed as an integer. Print the sum and exit 0. If any argument is not a valid integer, print \"invalid\" and exit 1. The program will be run with arguments: 3 4 5"
+  },
+  {
+   "id": "11_json_std",
+   "difficulty": 4,
+   "args": [],
+   "stdin": "",
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Import \"std/json.n3\". Parse the JSON text {\"name\":\"Astra\",\"scores\":[10,7,13],\"active\":true} with parse_json. Print the name, the sum of the scores, and the active flag separated by spaces. Then build a map with keys \"total\" (the sum) and \"count\" (3), serialize it with to_json, and print the resulting JSON string on its own line. Exit code 0.",
+   "prompt_python": "Write a complete Python 3 program. Parse the JSON text {\"name\":\"Astra\",\"scores\":[10,7,13],\"active\":true} with the json module. Print the name, the sum of the scores, and the active flag as \"true\" separated by spaces. Then serialize {\"total\": <sum>, \"count\": 3} as compact JSON (no spaces) and print it on its own line. Exit code 0.",
+   "expected_stdout": "Astra 30 true\n{\"total\":30,\"count\":3}\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "12_regex_std",
+   "difficulty": 4,
+   "args": [],
+   "stdin": "",
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Import \"std/regex.n3\". In the string \"order 4217 shipped in 3 days\", use regex_search with a pattern that captures the first run of digits in a group, and print the matched text and the first group separated by a space. Then use regex_replace to replace every run of digits with \"#\" and print the result on its own line. Exit code 0.",
+   "prompt_python": "Write a complete Python 3 program. In the string \"order 4217 shipped in 3 days\", use the re module to search for the first run of digits captured in a group, and print the matched text and the first group separated by a space. Then replace every run of digits with \"#\" and print the result on its own line. Exit code 0.",
+   "expected_stdout": "4217 4217\norder # shipped in # days\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "13_capabilities",
+   "difficulty": 5,
+   "args": [],
+   "stdin": "",
+   "fixtures": {
+    "data/notes.txt": "hello sandbox\n"
+   },
+   "prompt_nod3": "Write a complete NOD3 General program that declares capabilities file_read \"data\"; at top level. Use try_read_text to read \"data/notes.txt\" and print \"ok\" followed by the length of the content, separated by a space. Then use try_read_text on \"secret.txt\" (outside the declared root) and print \"error\" followed by the error string from the result map, separated by a space. Exit code 0.",
+   "prompt_python": "Write a complete Python 3 program that only allows reading files under the relative directory \"data\" (any other path is denied). Read \"data/notes.txt\" and print \"ok\" followed by the length of the content, separated by a space. Then attempt \"secret.txt\" and print \"error capability_denied\". Exit code 0.",
+   "expected_stdout": "ok 14\nerror capability_denied\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "14_http_errors",
+   "difficulty": 5,
+   "args": [],
+   "stdin": "",
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Import \"std/http.n3\" and declare capabilities network;. Call http_get(\"https://example.com/\", 1000) and print \"error\" followed by the error string from the result map, separated by a space. Then call http_get(\"notaurl\", 1000) and print \"error\" followed by its error string. Exit code 0. Do not make real network requests: both calls must fail before any connection.",
+   "prompt_python": "Write a complete Python 3 program with a function http_get(url) that returns an error string without making any network request: \"https_unsupported\" for https:// URLs, \"invalid_url\" for anything that is not a well-formed http:// URL. Call it with \"https://example.com/\" and print \"error\" followed by the result, then with \"notaurl\" and print \"error\" followed by the result. Exit code 0.",
+   "expected_stdout": "error https_unsupported\nerror invalid_url\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "15_package_import",
+   "difficulty": 4,
+   "args": [],
+   "stdin": "",
+   "fixtures": {
+    "greet.py": "def greet(name):\n    return 'hello ' + name + '!'\n"
+   },
+   "env": {
+    "NOD3_PACKAGES": "{ROOT}/tests/parity/vendor",
+    "PYTHONPATH": "{TMP}"
+   },
+   "prompt_nod3": "Write a complete NOD3 General program. The offline package demo-greet is installed. Import \"pkg:demo-greet\" and print greet(\"nod3\"). Exit code 0.",
+   "prompt_python": "Write a complete Python 3 program. A module greet.py providing greet(name) is available on the module search path. Import it and print greet(\"nod3\"). Exit code 0.",
+   "expected_stdout": "hello nod3!\n",
+   "expected_exit": 0
+  }
+ ]
+}

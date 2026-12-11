@@ -1,0 +1,435 @@
+# std/json.n3 - JSON parse/write (M8).
+# Import: import "std/json.n3";
+#
+# Result maps {"ok", "value", "error"} like the try_* builtins.
+# parse_json(str): value is map/list/str/num/bool/nil. Strict grammar:
+# no trailing commas, no comments, no leading zeros or plus sign in
+# numbers, control bytes inside strings are invalid, duplicate object
+# keys keep the last value. \uXXXX escapes are supported including
+# surrogate pairs, encoded to UTF-8 bytes. Nesting deeper than 64 is
+# "too_deep" (checked explicitly, far below the runtime recursion cap).
+# A \u escape for a byte NOD3 cannot represent here (NUL and other
+# controls except tab/LF/CR, see std/bytes.n3) is "unsupported_byte";
+# everything malformed is "invalid_json". Number magnitude overflow
+# is "invalid_json"; underflow gives 0. At most 19 significant digits
+# are kept exactly.
+# to_json(any): compact JSON, map keys in insertion order. Numbers use
+# str() (%.15g): 1e+20 stays valid JSON, integers beyond 15 digits may
+# lose precision (declared). Strings escape quote, backslash and
+# tab/LF/CR; other unsupported bytes are "unsupported_byte"; fn and
+# record values are "unsupported_value"; nesting (including cycles,
+# which therefore terminate) deeper than 64 is "too_deep".
+# Round-trip: parse_json(to_json(v)) equals v for supported values,
+# except numbers are doubles throughout.
+
+import "bytes.n3";
+
+# Error codes in the state list: 0 none, 1 invalid_json, 2 too_deep,
+# 3 unsupported_byte, 4 unsupported_value. One packed literal for the
+# IR79 literal budget.
+fn json_fail(st: list, code: int) -> nil {
+    var st: list = st;  # params are immutable on IR79
+    st = set(st, 2, code);
+    return nil;
+}
+
+fn json_err(code: int) -> map {
+    let names: list = split("invalid_json too_deep unsupported_byte unsupported_value", byte_char(32));
+    return result_err(names[code - 1]);
+}
+
+# Byte at pos in s, or -1 past the end.
+fn json_byte_at(s: str, pos: int) -> int {
+    if (pos >= len(s)) { return -1; }
+    return byte_value(slice(s, pos, pos + 1));
+}
+
+fn json_is_digit(b: int) -> bool {
+    if (b < 48) { return false; }
+    return b <= 57;
+}
+
+fn json_skip_ws(st: list) -> list {
+    var st: list = st;  # params are immutable on IR79
+    let s: str = st[0];
+    var pos: int = st[1];
+    while (pos < len(s)) {
+        let b: int = byte_value(slice(s, pos, pos + 1));
+        if (b != 32 and b != 9 and b != 10 and b != 13) { break; }
+        pos = pos + 1;
+    }
+    st = set(st, 1, pos);
+    return st;
+}
+
+# Byte at the cursor, or -1 at end / for an unsupported byte.
+fn json_peek(st: list) -> int {
+    let s: str = st[0];
+    let pos: int = st[1];
+    if (pos >= len(s)) { return -1; }
+    return byte_value(slice(s, pos, pos + 1));
+}
+
+# Exactly 4 hex digits at the cursor -> value, or -1 (cursor unmoved
+# on failure is not guaranteed; the parse is abandoned anyway).
+fn json_hex4(st: list) -> int {
+    var st: list = st;  # params are immutable on IR79
+    let s: str = st[0];
+    var pos: int = st[1];
+    if (pos + 4 > len(s)) { return -1; }
+    var v: int = 0;
+    var i: int = 0;
+    while (i < 4) {
+        let b: int = byte_value(slice(s, pos, pos + 1));
+        var d: int = -1;
+        if (b >= 48 and b <= 57) { d = b - 48; }
+        else if (b >= 97 and b <= 102) { d = b - 87; }
+        else if (b >= 65 and b <= 70) { d = b - 55; }
+        if (d < 0) { return -1; }
+        v = v * 16 + d;
+        pos = pos + 1;
+        i = i + 1;
+    }
+    st = set(st, 1, pos);
+    return v;
+}
+
+# UTF-8 bytes for a codepoint as a string, or "" when the codepoint is
+# an unrepresentable control (see header).
+fn json_utf8(cp: int) -> str {
+    if (cp < 128) { return byte_char(cp); }
+    if (cp < 2048) {
+        return byte_char(192 + floor(cp / 64)) + byte_char(128 + cp % 64);
+    }
+    if (cp < 65536) {
+        return byte_char(224 + floor(cp / 4096)) +
+               byte_char(128 + floor(cp / 64) % 64) +
+               byte_char(128 + cp % 64);
+    }
+    return byte_char(240 + floor(cp / 262144)) +
+           byte_char(128 + floor(cp / 4096) % 64) +
+           byte_char(128 + floor(cp / 64) % 64) +
+           byte_char(128 + cp % 64);
+}
+
+# Parse a string literal; cursor is on the opening quote.
+fn json_parse_string(st: list) -> any {
+    var st: list = st;  # params are immutable on IR79
+    let s: str = st[0];
+    var pos: int = st[1] + 1;
+    var out: str = empty_str();
+    while (pos < len(s)) {
+        let b: int = byte_value(slice(s, pos, pos + 1));
+        if (b == 34) {
+            st = set(st, 1, pos + 1);
+            return out;
+        }
+        if (b == 92) {
+            pos = pos + 1;
+            if (pos >= len(s)) { break; }
+            let e: int = byte_value(slice(s, pos, pos + 1));
+            pos = pos + 1;
+            if (e == 34 or e == 92 or e == 47) {
+                out = out + byte_char(e);
+            } else if (e == 98 or e == 102) {
+                # \b and \f: bytes 8 and 12 are unrepresentable here.
+                return json_fail(st, 3);
+            } else if (e == 110) { out = out + byte_char(10); }
+            else if (e == 114) { out = out + byte_char(13); }
+            else if (e == 116) { out = out + byte_char(9); }
+            else if (e == 117) {
+                st = set(st, 1, pos);
+                var cp: int = json_hex4(st);
+                if (cp < 0) { return json_fail(st, 1); }
+                pos = st[1];
+                if (cp >= 55296 and cp <= 56319) {
+                    # High surrogate: a \uDC00-\uDFFF must follow.
+                    if (pos + 1 >= len(s) or
+                        byte_value(slice(s, pos, pos + 1)) != 92 or
+                        byte_value(slice(s, pos + 1, pos + 2)) != 117) {
+                        return json_fail(st, 1);
+                    }
+                    st = set(st, 1, pos + 2);
+                    let lo: int = json_hex4(st);
+                    if (lo < 56320 or lo > 57343) {
+                        return json_fail(st, 1);
+                    }
+                    pos = st[1];
+                    cp = 65536 + (cp - 55296) * 1024 + (lo - 56320);
+                } else if (cp >= 56320 and cp <= 57343) {
+                    return json_fail(st, 1);
+                }
+                let encoded: str = json_utf8(cp);
+                if (len(encoded) == 0) { return json_fail(st, 3); }
+                out = out + encoded;
+            } else {
+                return json_fail(st, 1);
+            }
+        } else if (b < 32) {
+            # Raw control byte (b = -1 for unsupported controls) or
+            # unsupported byte inside a string: invalid JSON text.
+            return json_fail(st, 1);
+        } else {
+            out = out + slice(s, pos, pos + 1);
+            pos = pos + 1;
+        }
+    }
+    return json_fail(st, 1);
+}
+
+# Parse a number with the strict JSON grammar; cursor on '-' or digit.
+fn json_parse_number(st: list) -> any {
+    var st: list = st;  # params are immutable on IR79
+    let s: str = st[0];
+    let n: int = len(s);
+    var pos: int = st[1];
+    var neg: bool = false;
+    if (json_byte_at(s, pos) == 45) { neg = true; pos = pos + 1; }
+    var value: num = 0;
+    var kept: int = 0;
+    var exp10: int = 0;
+    var int_digits: int = 0;
+    var first: int = -1;
+    var b: int = 0;
+    while (pos < n) {
+        b = json_byte_at(s, pos);
+        if (not json_is_digit(b)) { break; }
+        if (int_digits == 0) { first = b; }
+        int_digits = int_digits + 1;
+        if (value != 0) {
+            if (kept < 19) { value = value * 10 + (b - 48); kept = kept + 1; }
+            else { exp10 = exp10 + 1; }
+        } else if (b != 48) {
+            value = b - 48;
+            kept = 1;
+        }
+        pos = pos + 1;
+    }
+    if (int_digits == 0) { return json_fail(st, 1); }
+    if (int_digits > 1) {
+        if (first == 48) { return json_fail(st, 1); }
+    }
+    if (json_byte_at(s, pos) == 46) {
+        pos = pos + 1;
+        var frac_digits: int = 0;
+        while (pos < n) {
+            b = json_byte_at(s, pos);
+            if (not json_is_digit(b)) { break; }
+            frac_digits = frac_digits + 1;
+            if (value != 0) {
+                if (kept < 19) {
+                    value = value * 10 + (b - 48);
+                    kept = kept + 1;
+                    exp10 = exp10 - 1;
+                }
+            } else if (b != 48) {
+                value = b - 48;
+                kept = 1;
+                exp10 = exp10 - 1;
+            } else {
+                exp10 = exp10 - 1;
+            }
+            pos = pos + 1;
+        }
+        if (frac_digits == 0) { return json_fail(st, 1); }
+    }
+    b = json_byte_at(s, pos);
+    if (b == 101) { b = 69; }
+    if (b == 69) {
+        pos = pos + 1;
+        var eneg: bool = false;
+        b = json_byte_at(s, pos);
+        if (b == 45) { eneg = true; pos = pos + 1; }
+        else if (b == 43) { pos = pos + 1; }
+        var e: int = 0;
+        var edigits: int = 0;
+        while (pos < n) {
+            b = json_byte_at(s, pos);
+            if (not json_is_digit(b)) { break; }
+            if (e < 10000) { e = e * 10 + (b - 48); }
+            edigits = edigits + 1;
+            pos = pos + 1;
+        }
+        if (edigits == 0) { return json_fail(st, 1); }
+        if (eneg) { exp10 = exp10 - e; } else { exp10 = exp10 + e; }
+    }
+    st = set(st, 1, pos);
+    return json_finish(st, value, exp10, neg);
+}
+
+# Scale a parsed mantissa by 10^exp10 with sign.
+fn json_finish(st: list, value: num, exp10: int, neg: bool) -> any {
+    if (value == 0) { return 0; }
+    if (exp10 > 308) { return json_fail(st, 1); }
+    var result: num = value;
+    var step: int = exp10;
+    while (step > 0) {
+        if (result > 1.7976931348623157e307) { return json_fail(st, 1); }
+        result = result * 10;
+        step = step - 1;
+    }
+    while (step < 0) {
+        result = result / 10;
+        step = step + 1;
+        if (result == 0) { step = 0; }
+    }
+    if (neg) { result = 0 - result; }
+    return result;
+}
+
+fn json_parse_object(st: list, depth: int) -> any {
+    var st: list = st;  # params are immutable on IR79
+    st = set(st, 1, st[1] + 1);
+    var obj: map = map();
+    st = json_skip_ws(st);
+    if (json_peek(st) == 125) {
+        st = set(st, 1, st[1] + 1);
+        return obj;
+    }
+    var done: bool = false;
+    while (not done) {
+        st = json_skip_ws(st);
+        if (json_peek(st) != 34) { return json_fail(st, 1); }
+        let key: any = json_parse_string(st);
+        if (st[2] != 0) { return nil; }
+        st = json_skip_ws(st);
+        if (json_peek(st) != 58) { return json_fail(st, 1); }
+        st = set(st, 1, st[1] + 1);
+        let val: any = json_parse_value(st, depth + 1);
+        if (st[2] != 0) { return nil; }
+        obj = set(obj, key, val);
+        st = json_skip_ws(st);
+        let sep: int = json_peek(st);
+        if (sep == 44) { st = set(st, 1, st[1] + 1); }
+        else if (sep == 125) { st = set(st, 1, st[1] + 1); done = true; }
+        else { return json_fail(st, 1); }
+    }
+    return obj;
+}
+
+fn json_parse_array(st: list, depth: int) -> any {
+    var st: list = st;  # params are immutable on IR79
+    st = set(st, 1, st[1] + 1);
+    var arr: list = list();
+    st = json_skip_ws(st);
+    if (json_peek(st) == 93) {
+        st = set(st, 1, st[1] + 1);
+        return arr;
+    }
+    var done: bool = false;
+    while (not done) {
+        let val: any = json_parse_value(st, depth + 1);
+        if (st[2] != 0) { return nil; }
+        arr = push(arr, val);
+        st = json_skip_ws(st);
+        let sep: int = json_peek(st);
+        if (sep == 44) { st = set(st, 1, st[1] + 1); }
+        else if (sep == 93) { st = set(st, 1, st[1] + 1); done = true; }
+        else { return json_fail(st, 1); }
+    }
+    return arr;
+}
+
+fn json_parse_value(st: list, depth: int) -> any {
+    var st: list = st;  # params are immutable on IR79
+    if (depth > 64) { return json_fail(st, 2); }
+    st = json_skip_ws(st);
+    let s: str = st[0];
+    let pos: int = st[1];
+    let b: int = json_peek(st);
+    if (b == 123) { return json_parse_object(st, depth); }
+    if (b == 91) { return json_parse_array(st, depth); }
+    if (b == 34) { return json_parse_string(st); }
+    if (b == 45) { return json_parse_number(st); }
+    if (json_is_digit(b)) { return json_parse_number(st); }
+    let words: list = split("true false null", byte_char(32));
+    var w: int = 0;
+    while (w < 3) {
+        let word: str = words[w];
+        if (pos + len(word) <= len(s)) {
+            if (slice(s, pos, pos + len(word)) == word) {
+                st = set(st, 1, pos + len(word));
+                if (w == 0) { return true; }
+                if (w == 1) { return false; }
+                return nil;
+            }
+        }
+        w = w + 1;
+    }
+    return json_fail(st, 1);
+}
+
+fn parse_json(s: str) -> map {
+    var st: list = list(s, 0, 0);
+    let value: any = json_parse_value(st, 0);
+    if (st[2] != 0) { return json_err(st[2]); }
+    st = json_skip_ws(st);
+    if (st[1] != len(s)) { return json_err(1); }
+    return result_ok(value);
+}
+
+# Escape a string for JSON output, or nil + error state.
+fn json_escape(st: list, s: str) -> any {
+    var out: str = byte_char(34);
+    var i: int = 0;
+    while (i < len(s)) {
+        let b: int = byte_value(slice(s, i, i + 1));
+        if (b < 0) { return json_fail(st, 3); }
+        if (b == 34 or b == 92) {
+            out = out + byte_char(92) + byte_char(b);
+        } else if (b == 10) { out = out + byte_char(92) + byte_char(110); }
+        else if (b == 13) { out = out + byte_char(92) + byte_char(114); }
+        else if (b == 9) { out = out + byte_char(92) + byte_char(116); }
+        else { out = out + slice(s, i, i + 1); }
+        i = i + 1;
+    }
+    return out + byte_char(34);
+}
+
+fn json_write(st: list, v: any, depth: int) -> any {
+    if (depth > 64) { return json_fail(st, 2); }
+    let code: int = type_code(v);
+    if (code == 0 or code == 2) {
+        let words: list = split("null true false", byte_char(32));
+        if (code == 0) { return words[0]; }
+        if (v) { return words[1]; }
+        return words[2];
+    }
+    if (code == 1) { return str(v); }
+    if (code == 3) { return json_escape(st, v); }
+    if (code == 4) {
+        var out: str = byte_char(91);
+        var i: int = 0;
+        while (i < len(v)) {
+            if (i > 0) { out = out + byte_char(44); }
+            let part: any = json_write(st, v[i], depth + 1);
+            if (st[2] != 0) { return nil; }
+            out = out + part;
+            i = i + 1;
+        }
+        return out + byte_char(93);
+    }
+    if (code == 5) {
+        var out: str = byte_char(123);
+        let ks: list = keys(v);
+        var i: int = 0;
+        while (i < len(ks)) {
+            if (i > 0) { out = out + byte_char(44); }
+            let key_part: any = json_escape(st, ks[i]);
+            if (st[2] != 0) { return nil; }
+            let val_part: any = json_write(st, get(v, ks[i]), depth + 1);
+            if (st[2] != 0) { return nil; }
+            out = out + key_part + byte_char(58) + val_part;
+            i = i + 1;
+        }
+        return out + byte_char(125);
+    }
+    return json_fail(st, 4);
+}
+
+fn to_json(v: any) -> map {
+    let st: list = list(empty_str(), 0, 0);
+    let out: any = json_write(st, v, 0);
+    if (st[2] != 0) { return json_err(st[2]); }
+    return result_ok(out);
+}

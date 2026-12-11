@@ -1,0 +1,15 @@
+# Parity corpus case (tests/parity/manifest.json: std_json).
+import "json.n3";
+
+fn val(r: map) -> any { return r["value"]; }
+fn err(r: map) -> any { return r["error"]; }
+
+fn main() -> int {
+    let v: map = val(parse_json("{\"name\": \"nod3\", \"n\": 42, \"tags\": [\"a\", true, null]}"));
+    print(v["name"], v["n"], v["tags"][1], v["tags"][2]);
+    print(val(to_json(v)));
+    print(val(to_json(list(1, 2.5, "s", false, nil))));
+    print(err(parse_json("[1,]")), err(parse_json("01")));
+    print(val(parse_json("\"\\u00e0\"")));
+    return 0;
+}

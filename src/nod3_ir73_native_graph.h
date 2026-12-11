@@ -34,7 +34,7 @@
 
 static int n73_graph_node_slot(const N3IR31Module*m,int gi,int ni){
  int at=m->text_literals+N43_PRIVATE_LITERALS+2*m->record_count+
-  (n65_uses_try(m)?(n65_uses_b4(m)?N65_LITERAL_COUNT:N65_BASE_LITERAL_COUNT):0);
+  n65_literal_budget(m);
  for(int j=0;j<gi;j++)at+=m->graph_parser->graphs[j].mod->node_count+2;
  return at+ni;
 }

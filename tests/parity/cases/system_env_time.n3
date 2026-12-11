@@ -1,0 +1,12 @@
+capabilities env, process, file_read;
+fn main() -> int {
+    let ok: str = "ok";
+    print(try_set_env("NOD3_M9_X", "42")[ok], env("NOD3_M9_X"));
+    print(try_set_env("NOD3_M9_X", "")[ok], env("NOD3_M9_X"));
+    print(try_set_env("A=B", "1")["error"]);
+    print(len(try_cwd()["value"]) > 0);
+    let t0: num = monotonic();
+    sleep_ms(5);
+    print(now_epoch() > 1700000000, monotonic() >= t0, getpid() > 0);
+    return 0;
+}

@@ -1,0 +1,7 @@
+import "pkg:demo-greet";
+import "pkg:demo-greet/extra.n3" as Extra;
+fn main() -> int {
+    print(greet("nod3"));
+    print(Extra.greet_twice("pkg"));
+    return 0;
+}

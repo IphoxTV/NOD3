@@ -1,0 +1,11 @@
+fn main() -> int {
+    let words: list = split("the quick brown fox jumps over the lazy dog the", " ");
+    let seen: map = map();
+    var i: int = 0;
+    while (i < len(words)) {
+        set(seen, words[i], 1);
+        i = i + 1;
+    }
+    print(len(words), len(keys(seen)));
+    return 0;
+}

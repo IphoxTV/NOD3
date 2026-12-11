@@ -17,13 +17,15 @@ Compile errors: `file:line:col: msg near 'tok'`, no C emitted. Runtime errors: e
 `[NOD3 runtime] msg` + call stack. Fix code from these messages; do not guess APIs.
 
 ## Program shape
-Top level only, in any order after imports: `import`, `graph`, `type`, `fn`.
+Top level only, in any order after imports: `import`, `graph`, `type`, `fn`,
+and one optional `capabilities` declaration (root file only, see below).
 Exactly one `fn main() -> int` (0 params; return `int`/`num`/`nil`/`any`, exit code 0..255
 or `nil`=0). No global variables, classes, exceptions, async,
-generics, default/vararg params, package manager, networking.
+generics, default/vararg params. Networking is
+client TCP only (try_tcp_* below, std/http.n3); no server sockets, no TLS.
 Comments: `#...` or `//...`. Semicolons required. Braces required for blocks.
 Identifiers: `[A-Za-z_][A-Za-z0-9_]*`, max 63 chars. Reserved (never declare):
-`fn let var if else while return true false nil and or not break continue for type
+`fn let var if else while return true false nil and or not break continue for type capabilities
 port prove seek clock in app void` + all builtin names.
 
 ```text
@@ -36,6 +38,15 @@ fn main() -> int { let p: Player = Player("Astra", 90); print(heal(p, 10)); retu
 Imports: only at file top; relative `.n3` path resolved from importing file; no `../`,
 absolute paths, `\` or `:`; path chars `[A-Za-z0-9_./-]`. Nested imports and forward
 references OK; plain imports deduplicated.
+Packages (M11, offline, PACKAGES.md): `import "pkg:name";` (entry module) or
+`import "pkg:name/module.n3";`, plain or `as Alias`, resolves an installed package
+from `.nod3/packages/<name>/` or `vendor/<name>/` in an ancestor of the importing
+file (then cwd, then `$NOD3_PACKAGES`). Install with
+`python tools/nod3pkg.py install <pkg.nod3pkg> [--from DIR] [--vendor]`; a missing
+package is a compile error naming it. Do not invent package names: only use ones
+the user installed. WebAssembly: `python tools/nod3.py wasm prog.n3` (needs emcc
+or clang+wasi sysroot); on WASI try_tcp_* = `network_unsupported`, try_run =
+`process_unsupported`, file lock = `lock_unsupported`, getpid() = 1.
 Graph bridge (advanced): `graph "graphs/g.n3" as g;` then `g(x, ...)` -> `map` of graph
 outputs plus `"proofs_ok": bool`; `g_seek(x, ...)` -> same plus `"seek_found": bool`.
 Graph inputs are `num`, count fixed by the graph file.
@@ -131,7 +142,73 @@ try_claim_file_lock(str, int) -> map // cooperative lock, one per process, held 
                                      // wait ms 0..5000; lock_busy|lock_already_held|
                                      // invalid_path|invalid_timeout|lock_open_failed
 try_parse_int(str) -> map            // strict [+-]digits, safe-int range; invalid_integer
+try_list_dir(str) -> map             // value list of names (no . or ..), OS order, max 10000;
+                                     // not_found|not_a_directory|open_failed|invalid_path|too_large
+try_mkdir(str) -> map                // exists|not_found|mkdir_failed|invalid_path
+try_remove_dir(str) -> map           // empty dirs only; not_found|not_a_directory|not_empty|remove_failed
+try_remove_file(str) -> map          // not_found|is_directory|remove_failed|invalid_path
+try_rename(str, str) -> map          // never overwrites; not_found|exists|rename_failed|invalid_path
+try_stat(str) -> map                 // value {size, is_dir, mtime epoch seconds}; not_found|stat_failed
+try_set_env(str, str) -> map         // empty value deletes; invalid_env|set_env_failed
+try_cwd() -> map                     // value cwd str; cwd_failed
+try_run(list, int) -> map            // argv list of str, timeout ms 1..600000, no shell, PATH lookup,
+                                     // stdin null, stderr inherited, stdout captured max 32 KiB;
+                                     // value {exit, stdout}; invalid_argv|invalid_timeout|spawn_failed|
+                                     // timeout|output_too_large|binary_unsupported; argv max 64, no '"' in args
+now_epoch() -> num                   // wall clock epoch seconds, fractional
+monotonic() -> num                   // monotonic seconds, arbitrary origin
+sleep_ms(int) -> nil                 // 0..3600000, else runtime error
+getpid() -> int
+exit(int) -> nil                     // 0..255, else runtime error; never returns
+try_tcp_connect(str, int, int) -> map // host, port 1..65535, timeout_ms 1..600000;
+                                     // value = opaque int handle (max 16 open);
+                                     // invalid_host|invalid_port|invalid_timeout|
+                                     // dns_failed|connect_failed|timeout|
+                                     // too_many_connections|network_failed
+try_tcp_send(int, str, int) -> map   // handle, data (<=32768 bytes), timeout_ms;
+                                     // value = bytes sent; invalid_handle|closed|
+                                     // timeout|send_failed|too_large|invalid_timeout
+try_tcp_recv(int, int, int) -> map   // handle, max_bytes 1..32768, timeout_ms; one recv;
+                                     // value = str chunk; invalid_handle|closed|timeout|
+                                     // recv_failed|invalid_size|too_large|
+                                     // binary_unsupported (NUL byte)|invalid_timeout
+try_tcp_close(int) -> map            // value nil; invalid_handle (incl. double close)
 ```
+TCP handles are generation-tagged: use after close is `invalid_handle`, never
+a crash. Hostnames are `[A-Za-z0-9._-]` (no IPv6 literals; names resolving to
+IPv6 work). DNS resolution time is bounded by the OS resolver, not timeout_ms.
+Sockets left open at exit are closed by the OS.
+Empty path to a `try_*` filesystem builtin is `invalid_path` on both backends.
+
+## Capabilities (sandbox declaration)
+One optional top-level declaration in the root file, after imports:
+```nod3
+capabilities file_read "data", file_write "out", env, process, stdin;
+```
+Categories: `file_read`, `file_write`, `env`, `process`, `stdin`, and
+`network` (the four `try_tcp_*` builtins). With a
+declaration present, using a builtin whose category is not declared is a
+compile-time error (`file:line:col`, both backends), including uses
+inside imported modules: `read_text`/`try_read_text`/`file_exists`/
+`try_list_dir`/`try_stat`/`try_cwd` need `file_read`; `write_text`/
+`append_text`/`try_write_text`/`try_write_text_atomic`/
+`try_claim_file_lock`/`try_mkdir`/`try_remove_dir`/`try_remove_file`/
+`try_rename` need `file_write`; `env`/`try_set_env` need `env`;
+`try_run`/`getpid` need `process`; `read_stdin` needs `stdin`;
+`try_tcp_connect`/`try_tcp_send`/`try_tcp_recv`/`try_tcp_close` need
+`network` (so `std/http.n3` needs it too; `std/db.n3` needs `file_read`
+for `db_open` and `file_write` for `db_save`/`db_commit`).
+`args`, `now_epoch`, `monotonic`, `sleep_ms`, `exit` need none.
+`capabilities;` declares none. **No declaration at all = legacy full
+access** (declared in TARGETS.md; existing programs keep working).
+`file_read`/`file_write` may carry up to 8 relative roots each
+(`"data"`, `"data/sub"`, `"."`): at runtime a path must be relative,
+contain no `..` component, and lie under a declared root, else
+`try_*` returns error `capability_denied`, `file_exists` returns
+false, and the fatal variants raise a runtime error. The check is
+lexical: symlinks are not resolved. Roots must be relative, use `/`,
+and contain only `[A-Za-z0-9_./-]` (max 200 bytes, no trailing slash,
+no `.`/`..` components except the whole root `"."`).
 
 ## Standard library modules (import, do not reinvent)
 Written in NOD3 itself, in `std/`. `import "std/sort.n3";` resolves
@@ -153,14 +230,95 @@ std/list.n3  sum_num(list)->num  average_num(list)->num  min_num(list)->any (nil
 std/math.n3  clamp(num,num,num)->num  sign(num)->int  pow_int(num,int)->num
              gcd(int,int)->int  lcm(int,int)->int
 ```
+Data modules (M8): fallible ones return the try_* result map
+`{"ok","value","error"}`; strings are bytes (UTF-8 processed as bytes).
+Bytes 0..8,11,12,14..31,127,192,193,245..255 are unrepresentable and
+give error `"unsupported_byte"` where they would have to be produced.
+Each module fits IR79 alone with a small main; importing several at
+once can exceed the IR79 32-function ceiling (General has no problem).
+```text
+std/bytes.n3    byte_value(str)->int (-1 unsupported)  byte_char(int)->str ("" unsupported)
+                bytes_of(str)->list|nil  string_of_bytes(list)->str|nil
+                result_ok(any)->map  result_err(str)->map
+                type_code(any)->int  // 0 nil 1 num 2 bool 3 str 4 list 5 map 6 fn 7 record
+std/json.n3     parse_json(str)->map   // strict; dup keys last wins; \uXXXX+surrogates;
+                                       // depth>64 "too_deep"; bad input "invalid_json"
+                to_json(any)->map      // compact, insertion order; fn/record "unsupported_value"
+std/csv.n3      parse_csv(str)->map    // list of rows of str; RFC4180 subset; "invalid_csv"
+                to_csv(list)->map      // cells must be str; LF-joined, no trailing LF
+std/datetime.n3 is_leap_year(int)->bool  days_in_month(int,int)->int
+                days_from_civil(int,int,int)->int  civil_from_days(int)->list
+                weekday_from_days(int)->int  // 0 Mon..6 Sun
+                epoch_to_civil(int)->list    // [y,mo,d,h,mi,s] UTC, pure (no clock yet)
+                civil_to_epoch(list)->map    // validates; "invalid_date"
+                format_iso(int)->str         // YYYY-MM-DDTHH:MM:SSZ
+                parse_iso(str)->map          // date, optional THH:MM:SS, Z or +-HH:MM
+std/regex.n3    regex_search(pat,str)->map  // pattern first (like Python re); value {start,end,text,groups} or nil
+                regex_match(pat,str)->map   // value bool, search (anchor ^$ for full)
+                regex_replace(pat,str,str)->map  // pattern, text, replacement; $1..$9, $$ = $
+                // subset: . [] [^] \d\D\w\W\s\S, greedy * + ? {n,m}, |, (...), (?:...), ^ $
+                // no lazy/backref/lookahead; byte semantics; step budget -> "regex_limit"
+std/encoding.n3 base64_encode(str)->map  base64_decode(str)->map  // strict, padded
+                hex_encode(str)->map  hex_decode(str)->map
+std/hash.n3     sha256(str)->map       // 64 hex digits, pure NOD3, ~0.14s/KiB
+                fnv1a32(str)->map      // int in [0,2^32)
+std/format.n3   format_num(num,int)->str        // fixed point, decimals clamped 0..15
+                format_grouped(num,int,str)->str  pad_num(int,int)->str
+                format_percent(num,int)->str
+                parse_num(str)->map    // strict decimal; "invalid_number"
+```
+System modules (M9):
+```text
+std/path.n3     path_join(str,str)->str  path_dirname(str)->str  path_basename(str)->str
+                path_ext(str)->str       // ".gz" incl. dot, "" none; leading dot is not ext
+                path_stem(str)->str      glob_match(str,str)->bool  // * ? [abc] [a-z] [!abc]
+std/fs.n3       fs_glob(str,str)->map    // dir, pattern -> sorted matching names (result map);
+                                         // needs file_read when capabilities are declared
+std/cli.n3      cli_parse(list,list,list)->map  // argv, value_opts, flag_opts ->
+                                         // value {options, flags, positional};
+                                         // --name value | --name=value | --flag | -- ends options;
+                                         // errors unknown_option:--x, missing_value:--x,
+                                         // unexpected_value:--x
+                cli_help(str,list,list)->str    // prog, value_opts, flag_opts
+```
+Network/database modules (M10):
+```text
+std/http.n3     http_get(str,int)->map   // url, timeout_ms; value {status, headers
+                                         // (lowercase names), body}; any status is ok
+                http_post(str,str,int)->map // url, body (<=~32KiB), timeout_ms
+                                         // http:// only: https -> "https_unsupported"
+                                         // (no home-grown TLS); redirects <=5;
+                                         // body <=262144 else "response_too_large";
+                                         // invalid_url|malformed_response|
+                                         // too_many_redirects|request_too_large +
+                                         // transport errors passed through
+std/db.n3       db_open(str)->map        // value db; missing file = empty db
+                db_create_table(map,str,list)->map  // db, name, columns
+                db_insert(map,str,list)->map        // value rowid
+                db_select(map,str,map)->map  // value list of row maps (+_rowid);
+                                         // query {where_col,where_op,where_value,
+                                         // order_col,order_desc,limit,offset}
+                db_update(map,str,map)->map  // query {set:{col:val}, where_*}; value count
+                db_delete(map,str,map)->map  // value count
+                db_count(map,str)->map  db_tables(map)->map  db_save(map)->map
+                db_begin(map)->map  db_commit(map)->map  db_rollback(map)->map
+                                         // embedded tabular engine, atomic save;
+                                         // NOT SQLite / not SQLite-format compatible;
+                                         // where_value is bound data (no SQL string,
+                                         // injection impossible by construction)
+std/sqlite.n3   sqlite_available()->bool // false: declared blocked interface;
+                sqlite_open(str)->map    // every call -> error "sqlite_unavailable"
+                sqlite_exec(map,str,list)->map  sqlite_query(map,str,list)->map
+```
 
 ## Limits (hard; exceeding = compile or runtime error)
 Source <=8 MiB/module, <=32 MiB total imported, <=256 modules, import depth <=12,
 <=262144 tokens total, <=1024 functions, <=256 record types, <=24 fields/type,
 <=24 params/args, <=2048 locals, nesting depth <=80, string literal <1024 bytes,
 recursion depth <=256, managed allocation <=64 MiB, list/map <=1,000,000 entries,
-index <=10,000,000. Generated C <=32 MiB. No sandbox: file/env access runs with the
-process permissions.
+index <=10,000,000. Generated C <=32 MiB. Sandbox: only the declared
+capabilities above; without a declaration the program runs with full
+process permissions (legacy).
 
 ## Examples (verified)
 ```nod3

@@ -1,0 +1,28 @@
+# M10 parity: std/http.n3 against the harness fixture server.
+import "http.n3";
+capabilities network, env;
+
+fn main() -> int {
+    let base: str = "http://127.0.0.1:" + env("NOD3_TEST_PORT");
+    let hello: map = http_get(base + "/hello", 5000);
+    print(hello["ok"], hello["value"]["status"], hello["value"]["body"],
+          hello["value"]["headers"]["x-test"]);
+    let chunked: map = http_get(base + "/chunked", 5000);
+    print(chunked["ok"], chunked["value"]["body"]);
+    let redirect: map = http_get(base + "/redirect", 5000);
+    print(redirect["value"]["status"], redirect["value"]["body"]);
+    let missing: map = http_get(base + "/status404", 5000);
+    print(missing["ok"], missing["value"]["status"],
+          missing["value"]["body"]);
+    let posted: map = http_post(base + "/echo-post", "payload-123", 5000);
+    print(posted["ok"], posted["value"]["body"]);
+    print(http_get(base + "/malformed", 5000)["error"]);
+    print(http_get(base + "/big", 5000)["error"]);
+    print(http_get(base + "/slow", 300)["error"]);
+    print(http_get(base + "/truncated", 5000)["error"]);
+    print(http_get(base + "/redirect-loop", 5000)["error"]);
+    print(http_get("https://127.0.0.1/", 1000)["error"]);
+    print(http_get("notaurl", 1000)["error"]);
+    print(http_get(base + "/hello", 0)["error"]);
+    return 0;
+}

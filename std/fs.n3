@@ -1,0 +1,45 @@
+# std/fs.n3 - filesystem helpers over the M9 try_* builtins.
+# Import: import "std/fs.n3";  (also imports std/path.n3)
+# Using fs_glob requires the file_read capability when the program
+# declares capabilities. Results use the try_* result-map shape:
+# {"ok": bool, "value": any, "error": str|nil}.
+import "path.n3";
+
+# Names in dir matching a glob pattern (see glob_match in path.n3),
+# sorted ascending so the result is deterministic on every platform
+# (try_list_dir itself returns OS order). On failure the try_list_dir
+# result map is returned unchanged.
+fn fs_glob(dir: str, pattern: str) -> map {
+    let listed: map = try_list_dir(dir);
+    let klist: list = split("ok|value|error", "|");
+    let listed_ok: bool = listed[klist[0]];
+    if (not listed_ok) { return listed; }
+    let names: list = listed[klist[1]];
+    var out: list = list();
+    var i: int = 0;
+    while (i < len(names)) {
+        let name: str = names[i];
+        let matched: bool = glob_match(pattern, name);
+        if (matched) { push(out, name); }
+        i = i + 1;
+    }
+    # Insertion sort, ascending byte order.
+    var a: int = 1;
+    while (a < len(out)) {
+        let key: str = out[a];
+        var b: int = a - 1;
+        while (b >= 0) {
+            let cur: str = out[b];
+            if (cur <= key) { break; }
+            set(out, b + 1, cur);
+            b = b - 1;
+        }
+        set(out, b + 1, key);
+        a = a + 1;
+    }
+    var result: map = map();
+    set(result, klist[0], true);
+    set(result, klist[1], out);
+    set(result, klist[2], nil);
+    return result;
+}

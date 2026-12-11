@@ -1,0 +1,15 @@
+# Parity corpus case (tests/parity/manifest.json: std_encoding).
+import "encoding.n3";
+
+fn val(r: map) -> any { return r["value"]; }
+fn err(r: map) -> any { return r["error"]; }
+
+fn main() -> int {
+    print(val(base64_encode("foobar")), val(base64_encode("f")));
+    print(val(base64_decode("Zm9vYmFy")), val(base64_decode("Zg==")));
+    print(err(base64_decode("Zg=")), err(base64_decode("AA==")));
+    print(val(hex_encode("foo")), val(hex_decode("666F6f")));
+    print(err(hex_decode("zz")), err(hex_decode("666")));
+    print(val(base64_decode(val(base64_encode("round trip 123")))));
+    return 0;
+}

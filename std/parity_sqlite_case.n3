@@ -1,0 +1,10 @@
+# M10 parity: declared SQLite interface is honestly unavailable.
+import "sqlite.n3";
+
+fn main() -> int {
+    print(sqlite_available());
+    print(sqlite_open("app.db")["error"]);
+    print(sqlite_exec(map(), "SELECT 1", list())["error"]);
+    print(sqlite_query(map(), "SELECT ?", list(1))["error"]);
+    return 0;
+}

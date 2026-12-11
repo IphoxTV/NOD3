@@ -1,0 +1,8 @@
+import "path.n3";
+fn main() -> int {
+    print(path_join("a/b", "c.txt"), path_dirname("a/b/c"), path_basename("a/b/"));
+    print(path_ext("a.tar.gz"), path_stem("a.tar.gz"), path_dirname("a"));
+    print(glob_match("*.txt", "a.txt"), glob_match("[a-c]x", "bx"),
+          glob_match("[!a-c]x", "bx"), glob_match("?.md", "ab.md"));
+    return 0;
+}

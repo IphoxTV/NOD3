@@ -1,0 +1,10 @@
+capabilities file_read "data";
+fn main() -> int {
+    let r: map = try_read_text("data/notes.txt");
+    if (r["ok"]) { print("ok", len(r["value"])); }
+    else { print("error", r["error"]); }
+    let denied: map = try_read_text("secret.txt");
+    if (denied["ok"]) { print("ok", len(denied["value"])); }
+    else { print("error", denied["error"]); }
+    return 0;
+}

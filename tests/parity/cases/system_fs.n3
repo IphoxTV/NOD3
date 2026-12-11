@@ -1,0 +1,22 @@
+capabilities file_read "data", file_write "data";
+fn main() -> int {
+    let ok: str = "ok";
+    let v: str = "value";
+    let e: str = "error";
+    let d: str = "data";
+    let a: str = d + "/a.txt";
+    let b: str = d + "/b.txt";
+    let id: str = "is_dir";
+    print(try_mkdir(d)[ok], try_mkdir(d)[e]);
+    print(try_write_text(a, str(7))[ok]);
+    print(len(try_list_dir(d)[v]));
+    let s: map = try_stat(a);
+    print(s[v]["size"], s[v][id], s[v]["mtime"] > 0);
+    print(try_stat(d)[v][id]);
+    print(try_rename(a, b)[ok]);
+    print(try_remove_dir(d)[e]);
+    print(try_remove_file(b)[ok], try_remove_dir(d)[ok]);
+    print(try_read_text("../secret")[e]);
+    print(try_stat("database/x")[e]);
+    return 0;
+}

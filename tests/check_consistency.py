@@ -5,11 +5,12 @@ Verifies, with file:line diagnostics, that the three builtin lists
 (General frontend, IR37 native lowering, LLM_SPEC.md) agree, that the
 limits declared in TARGETS.md match the code constants they cite, that
 current-facing docs/help do not claim a wrong builtin count
-(recounted M6: 36 names in all three lists; an earlier "37" was wrong), and that
+(recounted M6: 36 names; M9 system builtins bring it to 50;
+M10 network builtins bring it to 54), and that
 source files cited in README/ROADMAP/TARGETS/BUILDING exist.
 
 Historical reports (MACRO_A_*, PROJECT_CURRENT_STATUS, release gates)
-intentionally keep their dated "36/36" accounting and are NOT checked:
+intentionally keep their dated builtin accounting and are NOT checked:
 history is not renumbered (see TARGETS.md).
 
 Generated paths cited in docs (build_general/, build/, *.exe, release
@@ -97,8 +98,8 @@ def check_builtins() -> None:
         ("LLM_SPEC builtins", spec, f"LLM_SPEC.md:{s_line}"),
         ("General arity rules", arity, "src/nod3_general_frontend.h (arity table)"),
     ):
-        if len(names) != 36:
-            errors.append(f"{where}: {label} has {len(names)} names, expected 36")
+        if len(names) != 54:
+            errors.append(f"{where}: {label} has {len(names)} names, expected 54")
     for label, names, where in (
         ("IR37", ir37, f"src/nod3_ir37_control_core.h:{i_line}"),
         ("LLM_SPEC", spec, f"LLM_SPEC.md:{s_line}"),
@@ -110,7 +111,7 @@ def check_builtins() -> None:
                 f"missing={sorted(general - names)} extra={sorted(names - general)}"
             )
     print(f"builtins: General={len(general)} IR37={len(ir37)} "
-          f"LLM_SPEC={len(spec)} arity={len(arity)} (expected 36 each, identical sets)")
+          f"LLM_SPEC={len(spec)} arity={len(arity)} (expected 54 each, identical sets)")
 
 
 # ------------------------------------------------------------------- limits
@@ -149,7 +150,7 @@ def check_limits() -> None:
         ("src/nod3_ir43_tagged_emit.h", "max 4 arguments, 64 locals",
          "native params/locals ceiling"),
         ("src/nod3_ir43_tagged_emit.h",
-         "literal slots 32(default)/48(try)/64(atomic or lock)",
+         "literal slots 32(default)/48(try)/512(atomic or lock or system or network)",
          "native literal slots"),
         ("src/nod3_native_pe64_gp29.c", "#define N36_TEXT_CAPACITY 32768u",
          "native 32 KiB text/file cap"),
@@ -167,7 +168,7 @@ def check_limits() -> None:
     for row in (r"\| File read / text ops \| 4 MiB \| \*\*32 KiB\*\*",
                 r"\| Recursion \| explicit cap 256",
                 r"\| Heap budget \| 64 MiB \| 64 MiB \|",
-                r"\| Builtins \| 36 \| same 36 names"):
+                r"\| Builtins \| 54 \| same 54 names"):
         if not re.search(row, targets):
             errors.append(f"TARGETS.md: limits row missing/changed (pattern {row!r})")
     print(f"limits: {len(checks)} #define checks + {len(evidence)} code-evidence "
@@ -178,12 +179,14 @@ def check_limits() -> None:
 def check_stale_counts() -> None:
     # Current-facing surfaces only. Dated reports keep historical counts.
     current = ["src/nod3c_unified_entry.c", "src/nod3c.c", "TARGETS.md",
-               "LLM_SPEC.md", "BUILDING.md", "ROADMAP.md"]
+               "LLM_SPEC.md", "BUILDING.md", "ROADMAP.md", "COVERAGE.md",
+               "RELEASE_GATE.md", "PACKAGES.md", "std/README.md",
+               "bench/llm/README.md"]
     stale = re.compile(r"\b37\s*(?:/\s*37\s*)?(?:General\s+)?builtins?\b|37/37|37 names|37th")
     for rel in current:
         for n, line in enumerate(read(rel).splitlines(), 1):
             if stale.search(line):
-                errors.append(f"{rel}:{n}: stale builtin count (real: 37): {line.strip()}")
+                errors.append(f"{rel}:{n}: stale builtin count (real: 54): {line.strip()}")
     print(f"stale-count scan: {len(current)} current-facing files, "
           "historical reports exempt")
 
@@ -194,6 +197,10 @@ SOURCE_PREFIXES = ("src/", "include/", "tests/", "examples/", "std/",
 GENERATED_PREFIXES = ("build_general/", "build/")
 EXEMPT_CITATIONS = {
     "windows.h": "system header, not a repo file",
+    "sqlite3.h": "system header, not a repo file (its absence is the M10 evidence)",
+    "nod3-package.json": "package manifest name, not a repo file",
+    "nod3.lock.json": "generated lockfile name, not a repo file",
+    "main.n3": "package entry-module example name, not a repo file",
     "MACRO_A_NATIVE_GC_ROOT_DECISION.json": "historical gate receipt, generated",
     "RUN_NATIVE_WINDOWS.bat": "historical dated README section, script not in repo",
 }
@@ -201,7 +208,9 @@ ROOT_FILE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.(md|n3|c|h|py|bat|sh|json
 
 
 def check_cited_files() -> None:
-    docs = ["README.md", "ROADMAP.md", "TARGETS.md", "BUILDING.md"]
+    docs = ["README.md", "ROADMAP.md", "TARGETS.md", "BUILDING.md",
+            "COVERAGE.md", "RELEASE_GATE.md", "PACKAGES.md",
+            "std/README.md", "bench/llm/README.md"]
     checked = generated = 0
     for doc in docs:
         for n, line in enumerate(read(doc).splitlines(), 1):
@@ -220,14 +229,49 @@ def check_cited_files() -> None:
                     continue
                 if cite.startswith(SOURCE_PREFIXES) or ROOT_FILE.match(cite):
                     checked += 1
-                    if not (ROOT / cite).exists():
+                    # citations may be repo-root-relative or relative to
+                    # the citing document's own directory (std/README.md,
+                    # bench/llm/README.md)
+                    if not (ROOT / cite).exists() and \
+                            not (ROOT / doc).parent.joinpath(cite).exists():
                         errors.append(f"{doc}:{n}: cited source file does not exist: {cite}")
     print(f"cited files: {checked} source citations checked, "
           f"{generated} generated-path citations (warnings)")
 
 
+def check_coverage_and_bench() -> None:
+    """M12: coverage matrix honesty anchors + bench task count."""
+    coverage = read("COVERAGE.md")
+    for needle in ("| TLS / HTTPS / crypto | **not covered**",
+                   "| SQLite | **blocked**",
+                   "| WebAssembly | **blocked**",
+                   "| ML / data science | **not covered**",
+                   "| GUI / desktop apps | **not covered**",
+                   "| Mobile (iOS/Android) | **not covered**"):
+        if needle not in coverage:
+            errors.append(f"COVERAGE.md: honesty anchor missing: {needle!r}")
+    rows = [ln for ln in coverage.splitlines()
+            if ln.startswith("| ") and any(
+                f"| {st}" in ln or f"| **{st}**" in ln
+                for st in ("covered", "partial", "not covered", "blocked"))]
+    if len(rows) < 25:
+        errors.append(f"COVERAGE.md: only {len(rows)} matrix rows, expected >=25")
+    import json as _json
+    tasks = _json.loads(read("bench/llm/tasks_m12.json"))["tasks"]
+    if len(tasks) != 15:
+        errors.append(f"bench/llm/tasks_m12.json: {len(tasks)} tasks, expected 15")
+    gate = read("RELEASE_GATE.md")
+    for needle in ("no decision taken", "IR80", "License",
+                   "Clean-Windows", "SKIP with evidence"):
+        if needle not in gate:
+            errors.append(f"RELEASE_GATE.md: section anchor missing: {needle!r}")
+    print(f"coverage/bench: {len(rows)} matrix rows, {len(tasks)} M12 bench "
+          f"tasks, release-gate anchors present")
+
+
 def main() -> int:
     check_builtins()
+    check_coverage_and_bench()
     check_limits()
     check_stale_counts()
     check_cited_files()
@@ -238,7 +282,7 @@ def main() -> int:
         for e in errors:
             print(f"  {e}")
         return 1
-    print("\n[PASS] consistency: builtins, limits, stale counts, cited files")
+    print("\n[PASS] consistency: builtins, limits, stale counts, cited files, coverage/bench")
     return 0
 
 

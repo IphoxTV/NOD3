@@ -1,0 +1,123 @@
+# std/bytes.n3 - byte foundation for the M8 data modules (M8).
+# Import: import "std/bytes.n3";
+#
+# NOD3 has no ord/chr builtin and strings are byte strings. This module
+# maps between a 1-byte string and its byte value for every byte that can
+# appear in valid UTF-8 text plus tab/LF/CR and printable ASCII:
+#   supported: 9, 10, 13, 32..126, 128..191, 194..244
+#   unsupported (-1 / ""): 0..8, 11, 12, 14..31, 127, 192, 193, 245..255
+# (NUL and the other control bytes cannot be written in a string literal,
+# and 192/193/245..255 never occur in valid UTF-8.) The M8 modules turn
+# an unsupported byte into a defined "unsupported_byte" result error
+# instead of guessing.
+#
+# The table literal below is plain valid UTF-8 text whose encoded bytes
+# contain every supported byte value exactly at a computable position:
+# tab/LF/CR, printable ASCII, then selected Unicode characters whose
+# UTF-8 encodings carry the continuation bytes 128..191 and the lead
+# bytes 194..244. byte_value finds a byte with split() (first piece
+# length = first index); byte_char slices the inverse position.
+
+fn bytes_table() -> str {
+    return "\t\n\r !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~ ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿ÀĀŀƀǀȀɀʀˀ̀̀΀πЀрҀӀԀՀր׀؀ـڀۀ܀݀ހ߀ࠀ᠀⠀㠀䠀堀栀砀蠀頀ꠀ렀저퀀𐀀񐀀򐀀󐀀􀀀";
+}
+
+# Byte value of a 1-byte string, or -1 when unsupported / not 1 byte.
+fn byte_value(c: str) -> int {
+    if (len(c) != 1) { return -1; }
+    let parts: list = split(bytes_table(), c);
+    if (len(parts) == 1) { return -1; }
+    let pos: int = len(parts[0]);
+    if (pos == 0) { return 9; }
+    if (pos == 1) { return 10; }
+    if (pos == 2) { return 13; }
+    if (pos <= 97) { return pos + 29; }
+    if (pos == 98) { return 194; }
+    if (pos <= 225) { return 128 + (pos - 99) / 2; }
+    if (pos <= 282) { return 195 + (pos - 226) / 2; }
+    if (pos <= 329) { return 224 + (pos - 284) / 3; }
+    return 240 + (pos - 332) / 4;
+}
+
+# 1-byte string for a supported byte value, or "" when unsupported.
+fn byte_char(b: int) -> str {
+    var pos: int = -1;
+    if (b == 9) { pos = 0; }
+    else if (b == 10) { pos = 1; }
+    else if (b == 13) { pos = 2; }
+    else if (b >= 32 and b <= 126) { pos = b - 29; }
+    else if (b == 194) { pos = 98; }
+    else if (b >= 128 and b <= 191) { pos = 99 + 2 * (b - 128); }
+    else if (b >= 195 and b <= 223) { pos = 226 + 2 * (b - 195); }
+    else if (b >= 224 and b <= 239) { pos = 284 + 3 * (b - 224); }
+    else if (b >= 240 and b <= 244) { pos = 332 + 4 * (b - 240); }
+    if (pos < 0) { return empty_str(); }
+    return slice(bytes_table(), pos, pos + 1);
+}
+
+# Result maps, same shape as the try_* builtins:
+# {"ok": bool, "value": any, "error": str|nil}. Keys are built from one
+# packed literal to stay inside the IR79 string-literal budget.
+fn result_ok(value: any) -> map {
+    let k: list = split("ok value error", byte_char(32));
+    var r: map = map();
+    r = set(r, k[0], true);
+    r = set(r, k[1], value);
+    r = set(r, k[2], nil);
+    return r;
+}
+
+fn result_err(error: str) -> map {
+    let k: list = split("ok value error", byte_char(32));
+    var r: map = map();
+    r = set(r, k[0], false);
+    r = set(r, k[1], nil);
+    r = set(r, k[2], error);
+    return r;
+}
+
+# Numeric code for type(v): 0 nil, 1 num, 2 bool, 3 str, 4 list, 5 map,
+# 6 fn, 7 anything else (records). Lets data modules branch on kind
+# without spending a string literal per type name.
+fn type_code(v: any) -> int {
+    let names: list = split("nil num bool str list map fn", byte_char(32));
+    let t: str = type(v);
+    var i: int = 0;
+    while (i < len(names)) {
+        if (names[i] == t) { return i; }
+        i = i + 1;
+    }
+    return 7;
+}
+
+# Byte values of s as a list of int, or nil if any byte is unsupported.
+fn bytes_of(s: str) -> any {
+    var out: list = list();
+    var i: int = 0;
+    while (i < len(s)) {
+        let v: int = byte_value(slice(s, i, i + 1));
+        if (v < 0) { return nil; }
+        out = push(out, v);
+        i = i + 1;
+    }
+    return out;
+}
+
+# String from a list of byte values, or nil if any is unsupported.
+fn string_of_bytes(bytes: list) -> any {
+    var out: str = empty_str();
+    var i: int = 0;
+    while (i < len(bytes)) {
+        let c: str = byte_char(bytes[i]);
+        if (len(c) == 0) { return nil; }
+        out = out + c;
+        i = i + 1;
+    }
+    return out;
+}
+
+# The empty string without spending a string-literal slot (IR79 has
+# only 22 user literal slots by default; see TARGETS.md).
+fn empty_str() -> str {
+    return slice(bytes_table(), 0, 0);
+}

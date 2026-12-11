@@ -3,6 +3,9 @@
    in the same compiler distribution. No platform-specific dependencies. */
 #ifndef NOD3_GENERAL_RUNTIME_H
 #define NOD3_GENERAL_RUNTIME_H
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L /* clock_gettime, setenv, nanosleep, kill */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,18 +15,45 @@
 #include <limits.h>
 #include <stdint.h>
 #if defined(_WIN32)
+#include <winsock2.h> /* before windows.h: M10 TCP client */
+#include <ws2tcpip.h>
+#if defined(_MSC_VER)
+#pragma comment(lib, "ws2_32.lib")
+#endif
 #include <io.h>
 #include <fcntl.h>
 #include <share.h>
 #include <sys/stat.h>
 #include <windows.h>
 #include <process.h>
+#elif defined(__wasi__)
+/* M11 WebAssembly/WASI (wasi-libc): core language, data stdlib, file
+ * I/O under preopened directories, env, clock and sleep work.
+ * Process spawning, sockets and file locking do not exist in WASI
+ * preview 1: try_run, the try_tcp builtins and the file lock return
+ * defined errors process_unsupported/network_unsupported/
+ * lock_unsupported (TARGETS.md), never a hang or a trap. */
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <dirent.h>
+#include <time.h>
 #else
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/file.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <dirent.h>
 #include <poll.h>
+#include <signal.h>
+#include <sys/socket.h> /* M10 TCP client */
+#include <sys/select.h>
+#include <sys/time.h>
+#include <netdb.h>
+#include <time.h>
 #endif
 
 
@@ -516,6 +546,8 @@ static inline N3GValue n3g_try_write_text_atomic(const char* destination,const c
     char temporary[4096];
 #if defined(_WIN32)
     unsigned long pid=(unsigned long)_getpid();
+#elif defined(__wasi__)
+    unsigned long pid=1; /* no pid in WASI; attempt counter disambiguates */
 #else
     unsigned long pid=(unsigned long)getpid();
 #endif
@@ -601,6 +633,10 @@ static inline N3GValue n3g_try_claim_file_lock(const char* path,int wait_ms){
     if(n3g_db_lock_fd>=0)
         return n3g_io_result(0,n3g_nil(),"lock_already_held");
 #endif
+#if defined(__wasi__)
+    (void)path;(void)wait_ms;
+    return n3g_io_result(0,n3g_nil(),"lock_unsupported");
+#else
     const unsigned attempts=(unsigned)((wait_ms+9)/10)+1u;
     for(unsigned i=0;i<attempts;++i){
 #if defined(_WIN32)
@@ -634,6 +670,881 @@ static inline N3GValue n3g_try_claim_file_lock(const char* path,int wait_ms){
         }
     }
     return n3g_io_result(0,n3g_nil(),"lock_busy");
+#endif
+}
+/* ---- M9 system builtins -------------------------------------------------
+ * Capability roots: __cap_check returns the path unchanged, or nil when
+ * the path is absolute, contains a ".." component, or lies outside every
+ * declared root. Lexical only (symlinks not resolved), identical rule on
+ * the native backend. Non-string values pass through so the builtin
+ * itself reports the type error. */
+static inline N3GValue n3g_cap_check(N3GValue path,const char*const* roots,int nroots){
+    if(path.kind!=N3G_STRING)return path;
+    const char* s=path.as.str;
+    size_t len=strlen(s);
+    if(!len)return n3g_nil();
+    if(s[0]=='/'||s[0]=='\\')return n3g_nil();
+    if(len>=2&&s[1]==':'&&((s[0]>='a'&&s[0]<='z')||(s[0]>='A'&&s[0]<='Z')))
+        return n3g_nil();
+    for(size_t i=0;i<len;){
+        size_t j=i;
+        while(j<len&&s[j]!='/'&&s[j]!='\\')j++;
+        if(j-i==2&&s[i]=='.'&&s[i+1]=='.')return n3g_nil();
+        i=j+1;
+    }
+    for(int r=0;r<nroots;++r){
+        const char* root=roots[r];
+        size_t rl=strlen(root);
+        if(rl==1&&root[0]=='.')return path;
+        if(len==rl&&!memcmp(s,root,rl))return path;
+        if(len>rl&&!memcmp(s,root,rl)&&(s[rl]=='/'||s[rl]=='\\'))
+            return path;
+    }
+    return n3g_nil();
+}
+#if defined(_WIN32)
+static inline char* n3g_wide_to_utf8(const wchar_t* wide){
+    int needed=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,-1,
+                                   NULL,0,NULL,NULL);
+    if(needed<=0)return NULL;
+    char* out=(char*)malloc((size_t)needed);
+    if(!out)return NULL;
+    if(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,-1,out,needed,
+                           NULL,NULL)<=0){free(out);return NULL;}
+    return out;
+}
+#endif
+/* Shared stat: returns 0 ok, 1 not_found, 2 other failure. */
+static inline int n3g_stat_path(const char* path,double* size,int* is_dir,
+                                double* mtime){
+#if defined(_WIN32)
+    wchar_t* wpath=n3g_utf8_to_wide(path);
+    if(!wpath)return 2;
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    BOOL ok=GetFileAttributesExW(wpath,GetFileExInfoStandard,&data);
+    DWORD err=ok?0:GetLastError();
+    free(wpath);
+    if(!ok)return (err==ERROR_FILE_NOT_FOUND||err==ERROR_PATH_NOT_FOUND)?1:2;
+    *is_dir=(data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
+    uint64_t bytes=((uint64_t)data.nFileSizeHigh<<32)|data.nFileSizeLow;
+    *size=(double)bytes;
+    uint64_t ft=((uint64_t)data.ftLastWriteTime.dwHighDateTime<<32)|
+                data.ftLastWriteTime.dwLowDateTime;
+    *mtime=(double)((int64_t)(ft/10000000ULL)-11644473600LL);
+    return 0;
+#else
+    struct stat st;
+    if(stat(path,&st)!=0)return errno==ENOENT||errno==ENOTDIR?1:2;
+    *is_dir=S_ISDIR(st.st_mode)?1:0;
+    *size=(double)st.st_size;
+    *mtime=(double)st.st_mtime;
+    return 0;
+#endif
+}
+static inline N3GValue n3g_try_stat(const char* path){
+    if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
+    double size=0,mtime=0;int is_dir=0;
+    int rc=n3g_stat_path(path,&size,&is_dir,&mtime);
+    if(rc==1)return n3g_io_result(0,n3g_nil(),"not_found");
+    if(rc!=0)return n3g_io_result(0,n3g_nil(),"stat_failed");
+    N3GValue info=n3g_map();
+    n3g_set(info,n3g_str("size"),n3g_num(size));
+    n3g_set(info,n3g_str("is_dir"),n3g_bool(is_dir));
+    n3g_set(info,n3g_str("mtime"),n3g_num(mtime));
+    return n3g_io_result(1,info,NULL);
+}
+#define N3G_LIST_DIR_MAX 10000
+static inline N3GValue n3g_try_list_dir(const char* path){
+    if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
+    double size=0,mtime=0;int is_dir=0;
+    int rc=n3g_stat_path(path,&size,&is_dir,&mtime);
+    if(rc==1)return n3g_io_result(0,n3g_nil(),"not_found");
+    if(rc!=0)return n3g_io_result(0,n3g_nil(),"open_failed");
+    if(!is_dir)return n3g_io_result(0,n3g_nil(),"not_a_directory");
+    N3GValue names=n3g_list();
+#if defined(_WIN32)
+    size_t plen=strlen(path);
+    int slash=plen&&path[plen-1]!='/'&&path[plen-1]!='\\';
+    char* pattern=(char*)malloc(plen+3);
+    if(!pattern)n3g_error("out of memory");
+    memcpy(pattern,path,plen);
+    if(slash)pattern[plen++]='/';
+    pattern[plen++]='*';pattern[plen]=0;
+    wchar_t* wpattern=n3g_utf8_to_wide(pattern);
+    free(pattern);
+    if(!wpattern)return n3g_io_result(0,n3g_nil(),"open_failed");
+    WIN32_FIND_DATAW found;
+    HANDLE handle=FindFirstFileW(wpattern,&found);
+    free(wpattern);
+    if(handle==INVALID_HANDLE_VALUE){
+        DWORD err=GetLastError();
+        if(err==ERROR_FILE_NOT_FOUND)return n3g_io_result(1,names,NULL);
+        return n3g_io_result(0,n3g_nil(),"open_failed");
+    }
+    for(;;){
+        if(wcscmp(found.cFileName,L".")&&wcscmp(found.cFileName,L"..")){
+            if(names.as.list->len>=N3G_LIST_DIR_MAX){
+                FindClose(handle);
+                return n3g_io_result(0,n3g_nil(),"too_large");
+            }
+            char* utf8=n3g_wide_to_utf8(found.cFileName);
+            if(!utf8){FindClose(handle);
+                return n3g_io_result(0,n3g_nil(),"open_failed");}
+            n3g_push(names,n3g_str(n3g_copy(utf8)));
+            free(utf8);
+        }
+        if(!FindNextFileW(handle,&found)){
+            DWORD err=GetLastError();
+            FindClose(handle);
+            if(err!=ERROR_NO_MORE_FILES)
+                return n3g_io_result(0,n3g_nil(),"open_failed");
+            break;
+        }
+    }
+    return n3g_io_result(1,names,NULL);
+#else
+    DIR* dir=opendir(path);
+    if(!dir)return n3g_io_result(0,n3g_nil(),
+        errno==ENOENT?"not_found":errno==ENOTDIR?"not_a_directory":"open_failed");
+    struct dirent* entry;
+    while((entry=readdir(dir))!=NULL){
+        if(!strcmp(entry->d_name,".")||!strcmp(entry->d_name,".."))continue;
+        if(names.as.list->len>=N3G_LIST_DIR_MAX){
+            closedir(dir);
+            return n3g_io_result(0,n3g_nil(),"too_large");
+        }
+        n3g_push(names,n3g_str(n3g_copy(entry->d_name)));
+    }
+    closedir(dir);
+    return n3g_io_result(1,names,NULL);
+#endif
+}
+static inline N3GValue n3g_try_mkdir(const char* path){
+    if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
+#if defined(_WIN32)
+    wchar_t* wpath=n3g_utf8_to_wide(path);
+    if(!wpath)return n3g_io_result(0,n3g_nil(),"invalid_path");
+    BOOL ok=CreateDirectoryW(wpath,NULL);
+    DWORD err=ok?0:GetLastError();
+    free(wpath);
+    if(ok)return n3g_io_result(1,n3g_nil(),NULL);
+    if(err==ERROR_ALREADY_EXISTS)return n3g_io_result(0,n3g_nil(),"exists");
+    if(err==ERROR_PATH_NOT_FOUND)return n3g_io_result(0,n3g_nil(),"not_found");
+    return n3g_io_result(0,n3g_nil(),"mkdir_failed");
+#else
+    if(mkdir(path,0777)==0)return n3g_io_result(1,n3g_nil(),NULL);
+    if(errno==EEXIST)return n3g_io_result(0,n3g_nil(),"exists");
+    if(errno==ENOENT)return n3g_io_result(0,n3g_nil(),"not_found");
+    return n3g_io_result(0,n3g_nil(),"mkdir_failed");
+#endif
+}
+static inline N3GValue n3g_try_remove_dir(const char* path){
+    if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
+    double size=0,mtime=0;int is_dir=0;
+    int rc=n3g_stat_path(path,&size,&is_dir,&mtime);
+    if(rc==1)return n3g_io_result(0,n3g_nil(),"not_found");
+    if(rc!=0)return n3g_io_result(0,n3g_nil(),"remove_failed");
+    if(!is_dir)return n3g_io_result(0,n3g_nil(),"not_a_directory");
+#if defined(_WIN32)
+    wchar_t* wpath=n3g_utf8_to_wide(path);
+    if(!wpath)return n3g_io_result(0,n3g_nil(),"invalid_path");
+    BOOL ok=RemoveDirectoryW(wpath);
+    DWORD err=ok?0:GetLastError();
+    free(wpath);
+    if(ok)return n3g_io_result(1,n3g_nil(),NULL);
+    if(err==ERROR_DIR_NOT_EMPTY)return n3g_io_result(0,n3g_nil(),"not_empty");
+    return n3g_io_result(0,n3g_nil(),"remove_failed");
+#else
+    if(rmdir(path)==0)return n3g_io_result(1,n3g_nil(),NULL);
+    if(errno==ENOTEMPTY||errno==EEXIST)
+        return n3g_io_result(0,n3g_nil(),"not_empty");
+    return n3g_io_result(0,n3g_nil(),"remove_failed");
+#endif
+}
+static inline N3GValue n3g_try_remove_file(const char* path){
+    if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
+    double size=0,mtime=0;int is_dir=0;
+    int rc=n3g_stat_path(path,&size,&is_dir,&mtime);
+    if(rc==1)return n3g_io_result(0,n3g_nil(),"not_found");
+    if(rc!=0)return n3g_io_result(0,n3g_nil(),"remove_failed");
+    if(is_dir)return n3g_io_result(0,n3g_nil(),"is_directory");
+    if(n3g_remove(path)==0)return n3g_io_result(1,n3g_nil(),NULL);
+    return n3g_io_result(0,n3g_nil(),"remove_failed");
+}
+static inline N3GValue n3g_try_rename(const char* from,const char* to){
+    if(!*from||!*to)return n3g_io_result(0,n3g_nil(),"invalid_path");
+    double size=0,mtime=0;int is_dir=0;
+    if(n3g_stat_path(from,&size,&is_dir,&mtime)!=0)
+        return n3g_io_result(0,n3g_nil(),"not_found");
+    if(n3g_stat_path(to,&size,&is_dir,&mtime)==0)
+        return n3g_io_result(0,n3g_nil(),"exists");
+#if defined(_WIN32)
+    wchar_t* wfrom=n3g_utf8_to_wide(from);
+    wchar_t* wto=n3g_utf8_to_wide(to);
+    int ok=wfrom&&wto&&MoveFileExW(wfrom,wto,MOVEFILE_WRITE_THROUGH)!=0;
+    free(wfrom);free(wto);
+    if(!ok)return n3g_io_result(0,n3g_nil(),"rename_failed");
+#else
+    if(rename(from,to)!=0)return n3g_io_result(0,n3g_nil(),"rename_failed");
+#endif
+    return n3g_io_result(1,n3g_nil(),NULL);
+}
+static inline N3GValue n3g_try_set_env(const char* name,const char* value){
+    if(!*name||strchr(name,'=')||strchr(name,'/')||strchr(name,'\\'))
+        return n3g_io_result(0,n3g_nil(),"invalid_env");
+#if defined(_WIN32)
+    wchar_t* wname=n3g_utf8_to_wide(name);
+    wchar_t* wvalue=*value?n3g_utf8_to_wide(value):NULL;
+    int ok=wname&&(!*value||wvalue)&&
+           _wputenv_s(wname,*value?wvalue:L"")==0;
+    free(wname);free(wvalue);
+    if(!ok)return n3g_io_result(0,n3g_nil(),"set_env_failed");
+#else
+    int ok=*value?setenv(name,value,1)==0:unsetenv(name)==0;
+    if(!ok)return n3g_io_result(0,n3g_nil(),"set_env_failed");
+#endif
+    return n3g_io_result(1,n3g_nil(),NULL);
+}
+static inline N3GValue n3g_try_cwd(void){
+#if defined(_WIN32)
+    wchar_t buffer[4096];
+    DWORD n=GetCurrentDirectoryW(4096,buffer);
+    if(!n||n>=4096)return n3g_io_result(0,n3g_nil(),"cwd_failed");
+    char* utf8=n3g_wide_to_utf8(buffer);
+    if(!utf8)return n3g_io_result(0,n3g_nil(),"cwd_failed");
+    N3GValue result=n3g_io_result(1,n3g_str(n3g_copy(utf8)),NULL);
+    free(utf8);
+    return result;
+#else
+    char buffer[4096];
+    if(!getcwd(buffer,sizeof(buffer)))
+        return n3g_io_result(0,n3g_nil(),"cwd_failed");
+    return n3g_io_result(1,n3g_str(n3g_copy(buffer)),NULL);
+#endif
+}
+static inline double n3g_now_epoch(void){
+#if defined(_WIN32)
+    FILETIME ft;GetSystemTimeAsFileTime(&ft);
+    uint64_t ticks=((uint64_t)ft.dwHighDateTime<<32)|ft.dwLowDateTime;
+    return (double)ticks/10000000.0-11644473600.0;
+#else
+    struct timespec ts;
+    if(clock_gettime(CLOCK_REALTIME,&ts)!=0)n3g_error("clock failed");
+    return (double)ts.tv_sec+(double)ts.tv_nsec/1000000000.0;
+#endif
+}
+static inline double n3g_monotonic(void){
+#if defined(_WIN32)
+    LARGE_INTEGER counter,frequency;
+    if(!QueryPerformanceCounter(&counter)||
+       !QueryPerformanceFrequency(&frequency)||!frequency.QuadPart)
+        n3g_error("clock failed");
+    return (double)counter.QuadPart/(double)frequency.QuadPart;
+#else
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC,&ts)!=0)n3g_error("clock failed");
+    return (double)ts.tv_sec+(double)ts.tv_nsec/1000000000.0;
+#endif
+}
+static inline void n3g_sleep_ms(double ms){
+    if(floor(ms)!=ms||ms<0||ms>3600000)
+        n3g_error("sleep_ms expects an integer in 0..3600000");
+#if defined(_WIN32)
+    Sleep((DWORD)ms);
+#else
+    struct timespec req;
+    req.tv_sec=(time_t)(ms/1000);
+    req.tv_nsec=(long)((int64_t)ms%1000)*1000000L;
+    while(nanosleep(&req,&req)!=0){
+        if(errno!=EINTR)n3g_error("sleep failed");
+    }
+#endif
+}
+/* try_run(argv, timeout_ms): no shell, argv array, stdout captured
+ * (max 32 KiB, same cap both backends), stdin from the null device,
+ * stderr inherited, environment inherited, PATH lookup for argv[0].
+ * Result value: {"exit": int, "stdout": str}. A process killed by a
+ * signal reports 128+signal (POSIX). Timeout and output overflow kill
+ * the child and return an error result, never a hang. Arguments must
+ * not contain '"' (uniform rule; Windows command-line quoting would
+ * otherwise diverge from POSIX argv). */
+#define N3G_RUN_MAX_ARGS 64
+#define N3G_RUN_MAX_TOTAL 8192
+#define N3G_RUN_MAX_OUTPUT 32768
+static inline N3GValue n3g_run_result(double code,const char* output,size_t len){
+    if(memchr(output,0,len))
+        return n3g_io_result(0,n3g_nil(),"binary_unsupported");
+    char* text=(char*)n3g_malloc(len+1);
+    memcpy(text,output,len);text[len]=0;
+    N3GValue info=n3g_map();
+    n3g_set(info,n3g_str("exit"),n3g_num(code));
+    n3g_set(info,n3g_str("stdout"),n3g_str(text));
+    return n3g_io_result(1,info,NULL);
+}
+static inline int n3g_run_validate(N3GValue argv,double timeout_ms){
+    if(floor(timeout_ms)!=timeout_ms||timeout_ms<1||timeout_ms>600000)
+        return 2; /* invalid_timeout */
+    if(argv.kind!=N3G_LIST||!argv.as.list->len||
+       argv.as.list->len>N3G_RUN_MAX_ARGS)return 1;
+    size_t total=0;
+    for(size_t i=0;i<argv.as.list->len;++i){
+        N3GValue item=argv.as.list->data[i];
+        if(item.kind!=N3G_STRING)return 1;
+        const char* s=item.as.str;
+        if(!i&&!*s)return 1;
+        if(strchr(s,'"'))return 1;
+        size_t len=strlen(s);
+        int needs_quote=!len;
+        for(size_t j=0;j<len;++j)
+            if(s[j]==' '||s[j]=='\t')needs_quote=1;
+        if(needs_quote&&len&&s[len-1]=='\\')return 1;
+        total+=len+3;
+        if(total>N3G_RUN_MAX_TOTAL)return 1;
+    }
+    return 0;
+}
+#if defined(__wasi__)
+static inline N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
+    int valid=n3g_run_validate(argv,timeout_ms);
+    if(valid==2)return n3g_io_result(0,n3g_nil(),"invalid_timeout");
+    if(valid)return n3g_io_result(0,n3g_nil(),"invalid_argv");
+    return n3g_io_result(0,n3g_nil(),"process_unsupported");
+}
+#elif !defined(_WIN32)
+static inline N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
+    int valid=n3g_run_validate(argv,timeout_ms);
+    if(valid==2)return n3g_io_result(0,n3g_nil(),"invalid_timeout");
+    if(valid)return n3g_io_result(0,n3g_nil(),"invalid_argv");
+    size_t argc=argv.as.list->len;
+    char** args=(char**)malloc((argc+1)*sizeof(char*));
+    if(!args)n3g_error("out of memory");
+    for(size_t i=0;i<argc;++i)args[i]=(char*)argv.as.list->data[i].as.str;
+    args[argc]=NULL;
+    int outpipe[2],errpipe[2];
+    if(pipe(outpipe)!=0||pipe(errpipe)!=0){
+        free(args);
+        return n3g_io_result(0,n3g_nil(),"spawn_failed");
+    }
+    (void)fcntl(errpipe[1],F_SETFD,FD_CLOEXEC);
+    pid_t pid=fork();
+    if(pid<0){
+        close(outpipe[0]);close(outpipe[1]);
+        close(errpipe[0]);close(errpipe[1]);free(args);
+        return n3g_io_result(0,n3g_nil(),"spawn_failed");
+    }
+    if(pid==0){
+        int devnull=open("/dev/null",O_RDONLY);
+        if(devnull>=0){dup2(devnull,0);if(devnull>2)close(devnull);}
+        dup2(outpipe[1],1);
+        close(outpipe[0]);close(outpipe[1]);close(errpipe[0]);
+        execvp(args[0],args);
+        int saved=errno;
+        (void)!write(errpipe[1],&saved,sizeof(saved));
+        _exit(127);
+    }
+    free(args);
+    close(outpipe[1]);close(errpipe[1]);
+    int spawn_errno=0;
+    ssize_t got_err=read(errpipe[0],&spawn_errno,sizeof(spawn_errno));
+    close(errpipe[0]);
+    if(got_err==(ssize_t)sizeof(spawn_errno)){
+        close(outpipe[0]);
+        int status;while(waitpid(pid,&status,0)<0&&errno==EINTR){}
+        return n3g_io_result(0,n3g_nil(),"spawn_failed");
+    }
+    char* output=(char*)malloc(N3G_RUN_MAX_OUTPUT+1);
+    if(!output)n3g_error("out of memory");
+    size_t used=0;
+    double deadline=n3g_monotonic()+timeout_ms/1000.0;
+    const char* failure=NULL;
+    for(;;){
+        double remain=deadline-n3g_monotonic();
+        if(remain<=0){failure="timeout";break;}
+        struct pollfd pfd;
+        pfd.fd=outpipe[0];pfd.events=POLLIN;pfd.revents=0;
+        int ready=poll(&pfd,1,(int)(remain*1000.0)+1);
+        if(ready<0){
+            if(errno==EINTR)continue;
+            failure="spawn_failed";break;
+        }
+        if(ready==0){failure="timeout";break;}
+        if(pfd.revents&(POLLIN|POLLHUP)){
+            if(used>N3G_RUN_MAX_OUTPUT){failure="output_too_large";break;}
+            ssize_t n=read(outpipe[0],output+used,
+                           N3G_RUN_MAX_OUTPUT+1-used);
+            if(n<0){if(errno==EINTR)continue;failure="spawn_failed";break;}
+            if(n==0)break; /* EOF: child closed stdout */
+            used+=(size_t)n;
+            if(used>N3G_RUN_MAX_OUTPUT){failure="output_too_large";break;}
+        }else if(pfd.revents&(POLLERR|POLLNVAL)){
+            failure="spawn_failed";break;
+        }
+    }
+    close(outpipe[0]);
+    if(failure){
+        kill(pid,SIGKILL);
+        int status;while(waitpid(pid,&status,0)<0&&errno==EINTR){}
+        free(output);
+        return n3g_io_result(0,n3g_nil(),failure);
+    }
+    int status=0;
+    /* stdout EOF can precede exit; enforce the same deadline. */
+    for(;;){
+        pid_t done=waitpid(pid,&status,WNOHANG);
+        if(done==pid)break;
+        if(done<0&&errno!=EINTR){free(output);
+            return n3g_io_result(0,n3g_nil(),"spawn_failed");}
+        if(n3g_monotonic()>=deadline){
+            kill(pid,SIGKILL);
+            while(waitpid(pid,&status,0)<0&&errno==EINTR){}
+            free(output);
+            return n3g_io_result(0,n3g_nil(),"timeout");
+        }
+        struct timespec pause_ts={0,1000000L};
+        nanosleep(&pause_ts,NULL);
+    }
+    double code;
+    if(WIFEXITED(status))code=(double)WEXITSTATUS(status);
+    else if(WIFSIGNALED(status))code=128.0+(double)WTERMSIG(status);
+    else code=1;
+    N3GValue result=n3g_run_result(code,output,used);
+    free(output);
+    return result;
+}
+#else
+static inline N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
+    int valid=n3g_run_validate(argv,timeout_ms);
+    if(valid==2)return n3g_io_result(0,n3g_nil(),"invalid_timeout");
+    if(valid)return n3g_io_result(0,n3g_nil(),"invalid_argv");
+    /* Build the command line with the uniform quoting rule. */
+    char command[N3G_RUN_MAX_TOTAL+64];
+    size_t used=0;
+    for(size_t i=0;i<argv.as.list->len;++i){
+        const char* s=argv.as.list->data[i].as.str;
+        size_t len=strlen(s);
+        int quote=!len||strchr(s,' ')||strchr(s,'\t');
+        if(i)command[used++]=' ';
+        if(quote)command[used++]='"';
+        memcpy(command+used,s,len);used+=len;
+        if(quote)command[used++]='"';
+    }
+    command[used]=0;
+    wchar_t* wcommand=n3g_utf8_to_wide(command);
+    if(!wcommand)return n3g_io_result(0,n3g_nil(),"invalid_argv");
+    SECURITY_ATTRIBUTES security;
+    security.nLength=sizeof(security);
+    security.lpSecurityDescriptor=NULL;
+    security.bInheritHandle=TRUE;
+    HANDLE read_end=NULL,write_end=NULL;
+    if(!CreatePipe(&read_end,&write_end,&security,0)){
+        free(wcommand);
+        return n3g_io_result(0,n3g_nil(),"spawn_failed");
+    }
+    SetHandleInformation(read_end,HANDLE_FLAG_INHERIT,0);
+    HANDLE devnull=CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,
+                               &security,OPEN_EXISTING,0,NULL);
+    STARTUPINFOW startup;
+    memset(&startup,0,sizeof(startup));
+    startup.cb=sizeof(startup);
+    startup.dwFlags=STARTF_USESTDHANDLES;
+    startup.hStdInput=devnull;
+    startup.hStdOutput=write_end;
+    startup.hStdError=GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION process;
+    memset(&process,0,sizeof(process));
+    BOOL spawned=CreateProcessW(NULL,wcommand,NULL,NULL,TRUE,
+                                CREATE_NO_WINDOW,NULL,NULL,&startup,&process);
+    free(wcommand);
+    CloseHandle(write_end);
+    if(devnull&&devnull!=INVALID_HANDLE_VALUE)CloseHandle(devnull);
+    if(!spawned){
+        CloseHandle(read_end);
+        return n3g_io_result(0,n3g_nil(),"spawn_failed");
+    }
+    CloseHandle(process.hThread);
+    char* output=(char*)malloc(N3G_RUN_MAX_OUTPUT+1);
+    if(!output)n3g_error("out of memory");
+    size_t captured=0;
+    const char* failure=NULL;
+    double deadline=n3g_monotonic()+timeout_ms/1000.0;
+    for(;;){
+        DWORD available=0;
+        if(PeekNamedPipe(read_end,NULL,0,NULL,&available,NULL)&&available){
+            DWORD want=(DWORD)(N3G_RUN_MAX_OUTPUT+1-captured);
+            if(want>available)want=available;
+            DWORD got=0;
+            if(!ReadFile(read_end,output+captured,want,&got,NULL)||!got){
+                failure="spawn_failed";break;
+            }
+            captured+=got;
+            if(captured>N3G_RUN_MAX_OUTPUT){failure="output_too_large";break;}
+            continue;
+        }
+        DWORD wait=WaitForSingleObject(process.hProcess,5);
+        if(wait==WAIT_OBJECT_0){
+            /* Drain whatever the child wrote before exiting. */
+            for(;;){
+                DWORD avail=0;
+                if(!PeekNamedPipe(read_end,NULL,0,NULL,&avail,NULL)||!avail)
+                    break;
+                DWORD want=(DWORD)(N3G_RUN_MAX_OUTPUT+1-captured);
+                if(want>avail)want=avail;
+                DWORD got=0;
+                if(!ReadFile(read_end,output+captured,want,&got,NULL)||!got)
+                    break;
+                captured+=got;
+                if(captured>N3G_RUN_MAX_OUTPUT){
+                    failure="output_too_large";break;
+                }
+            }
+            break;
+        }
+        if(n3g_monotonic()>=deadline){failure="timeout";break;}
+    }
+    CloseHandle(read_end);
+    if(failure){
+        TerminateProcess(process.hProcess,1);
+        WaitForSingleObject(process.hProcess,5000);
+        CloseHandle(process.hProcess);
+        free(output);
+        return n3g_io_result(0,n3g_nil(),failure);
+    }
+    DWORD code=1;
+    GetExitCodeProcess(process.hProcess,&code);
+    CloseHandle(process.hProcess);
+    N3GValue result=n3g_run_result((double)code,output,captured);
+    free(output);
+    return result;
+}
+#endif
+/* ---- M10 network builtins ----------------------------------------------
+ * TCP client only (no listen/accept, no TLS: std/http.n3 declares
+ * https unsupported). Handles are opaque integers from a fixed table
+ * of 16 slots; the handle encodes slot + generation, so use after
+ * close (or a forged/stale handle) is the defined error
+ * "invalid_handle", never a dangling socket. Sockets left open at
+ * exit are closed by the OS (declared leak). Every operation takes a
+ * mandatory timeout_ms in 1..600000; DNS resolution itself is bounded
+ * by the OS resolver, not by timeout_ms (declared, both backends).
+ * Send/recv payloads are byte strings capped at 32768 bytes per call
+ * (the native text cap); a NUL byte received is "binary_unsupported".
+ * Host validation is identical on both backends: 1..253 bytes of
+ * [A-Za-z0-9._-], first/last byte alphanumeric, no "..". IPv6 literals
+ * are therefore "invalid_host" (declared); names resolving to IPv6
+ * work through getaddrinfo. Requires the network capability when the
+ * program declares capabilities. */
+#define N3G_TCP_MAX_CONN 16
+#define N3G_TCP_MAX_BYTES 32768
+#if defined(_WIN32)
+typedef SOCKET n3g_socket_t;
+#define N3G_INVALID_SOCKET INVALID_SOCKET
+#else
+typedef int n3g_socket_t;
+#define N3G_INVALID_SOCKET (-1)
+#endif
+static struct { n3g_socket_t sock; double gen; int used; }
+    n3g_tcp_table[N3G_TCP_MAX_CONN];
+static int n3g_tcp_started = 0;
+static inline int n3g_tcp_ensure_started(void){
+    if(n3g_tcp_started)return 1;
+#if defined(_WIN32)
+    WSADATA data;
+    if(WSAStartup(MAKEWORD(2,2),&data)!=0)return 0;
+#endif
+    n3g_tcp_started=1;
+    return 1;
+}
+static inline void n3g_tcp_close_raw(n3g_socket_t sock){
+#if defined(_WIN32)
+    closesocket(sock);
+#elif defined(__wasi__)
+    (void)sock; /* no sockets in WASI preview 1 */
+#else
+    close(sock);
+#endif
+}
+static inline int n3g_tcp_last_error(void){
+#if defined(_WIN32)
+    return WSAGetLastError();
+#else
+    return errno;
+#endif
+}
+static inline int n3g_tcp_is_timeout_err(int err){
+#if defined(__wasi__)
+    (void)err;return 0;
+#elif defined(_WIN32)
+    return err==WSAETIMEDOUT||err==WSAEWOULDBLOCK;
+#else
+    return err==EAGAIN||err==EWOULDBLOCK||err==ETIMEDOUT;
+#endif
+}
+static inline int n3g_tcp_is_closed_err(int err){
+#if defined(__wasi__)
+    (void)err;return 0;
+#elif defined(_WIN32)
+    return err==WSAECONNRESET||err==WSAECONNABORTED||err==WSAENOTCONN||
+           err==WSAESHUTDOWN;
+#else
+    return err==EPIPE||err==ECONNRESET||err==ECONNABORTED||
+           err==ENOTCONN||err==ESHUTDOWN;
+#endif
+}
+static inline int n3g_tcp_int_param(N3GValue v,double lo,double hi,
+                                    double* out){
+    if(v.kind!=N3G_NUMBER)return 0;
+    double x=v.as.number;
+    if(floor(x)!=x||x<lo||x>hi)return 0;
+    *out=x;
+    return 1;
+}
+static inline int n3g_tcp_host_valid(const char* host){
+    size_t len=strlen(host);
+    if(len<1||len>253)return 0;
+    for(size_t i=0;i<len;++i){
+        unsigned char ch=(unsigned char)host[i];
+        int alnum=(ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||
+                  (ch>='0'&&ch<='9');
+        if(!alnum&&ch!='.'&&ch!='-'&&ch!='_')return 0;
+        if((i==0||i==len-1)&&!alnum)return 0;
+        if(ch=='.'&&i+1<len&&host[i+1]=='.')return 0;
+    }
+    return 1;
+}
+static inline int n3g_tcp_handle_slot(N3GValue v){
+    double h;
+    if(!n3g_tcp_int_param(v,1,9007199254740991.0,&h))return -1;
+    double slot_d=fmod(h-1,N3G_TCP_MAX_CONN);
+    double gen=(h-1-slot_d)/N3G_TCP_MAX_CONN;
+    int slot=(int)slot_d;
+    if(!n3g_tcp_table[slot].used||n3g_tcp_table[slot].gen!=gen)
+        return -1;
+    return slot;
+}
+static inline int n3g_tcp_set_timeouts(n3g_socket_t sock,double ms){
+#if defined(__wasi__)
+    (void)sock;(void)ms;return 0;
+#elif defined(_WIN32)
+    DWORD value=(DWORD)ms;
+    return setsockopt(sock,SOL_SOCKET,SO_RCVTIMEO,
+                      (const char*)&value,sizeof(value))==0&&
+           setsockopt(sock,SOL_SOCKET,SO_SNDTIMEO,
+                      (const char*)&value,sizeof(value))==0;
+#else
+    struct timeval value;
+    value.tv_sec=(time_t)(ms/1000);
+    value.tv_usec=(suseconds_t)((int64_t)ms%1000)*1000;
+    return setsockopt(sock,SOL_SOCKET,SO_RCVTIMEO,
+                      &value,sizeof(value))==0&&
+           setsockopt(sock,SOL_SOCKET,SO_SNDTIMEO,
+                      &value,sizeof(value))==0;
+#endif
+}
+static inline int n3g_tcp_set_blocking(n3g_socket_t sock,int blocking){
+#if defined(__wasi__)
+    (void)sock;(void)blocking;return 0;
+#elif defined(_WIN32)
+    u_long mode=blocking?0:1;
+    return ioctlsocket(sock,FIONBIO,&mode)==0;
+#else
+    int flags=fcntl(sock,F_GETFL,0);
+    if(flags<0)return 0;
+    flags=blocking?(flags&~O_NONBLOCK):(flags|O_NONBLOCK);
+    return fcntl(sock,F_SETFL,flags)==0;
+#endif
+}
+static inline N3GValue n3g_try_tcp_connect(const char* host,
+                                            N3GValue port_v,
+                                            N3GValue timeout_v){
+    if(!n3g_tcp_host_valid(host))
+        return n3g_io_result(0,n3g_nil(),"invalid_host");
+    double port,timeout_ms;
+    if(!n3g_tcp_int_param(port_v,1,65535,&port))
+        return n3g_io_result(0,n3g_nil(),"invalid_port");
+    if(!n3g_tcp_int_param(timeout_v,1,600000,&timeout_ms))
+        return n3g_io_result(0,n3g_nil(),"invalid_timeout");
+#if defined(__wasi__)
+    (void)port;
+    return n3g_io_result(0,n3g_nil(),"network_unsupported");
+#else
+    int slot=-1;
+    for(int i=0;i<N3G_TCP_MAX_CONN;++i)
+        if(!n3g_tcp_table[i].used){slot=i;break;}
+    if(slot<0)return n3g_io_result(0,n3g_nil(),"too_many_connections");
+    if(!n3g_tcp_ensure_started())
+        return n3g_io_result(0,n3g_nil(),"network_failed");
+    char service[8];
+    snprintf(service,sizeof(service),"%d",(int)port);
+    struct addrinfo hints;
+    memset(&hints,0,sizeof(hints));
+    hints.ai_family=AF_UNSPEC;
+    hints.ai_socktype=SOCK_STREAM;
+    hints.ai_protocol=IPPROTO_TCP;
+    struct addrinfo* addresses=NULL;
+    if(getaddrinfo(host,service,&hints,&addresses)!=0||!addresses)
+        return n3g_io_result(0,n3g_nil(),"dns_failed");
+    double deadline=n3g_monotonic()+timeout_ms/1000.0;
+    int saw_timeout=0;
+    n3g_socket_t connected=N3G_INVALID_SOCKET;
+    for(struct addrinfo* ai=addresses;ai;ai=ai->ai_next){
+        double remain=deadline-n3g_monotonic();
+        if(remain<=0){saw_timeout=1;break;}
+        n3g_socket_t sock=socket(ai->ai_family,ai->ai_socktype,
+                                 ai->ai_protocol);
+        if(sock==N3G_INVALID_SOCKET)continue;
+        if(!n3g_tcp_set_blocking(sock,0)){
+            n3g_tcp_close_raw(sock);continue;
+        }
+        int rc=connect(sock,ai->ai_addr,(int)ai->ai_addrlen);
+        if(rc!=0){
+            int err=n3g_tcp_last_error();
+#if defined(_WIN32)
+            int in_progress=(err==WSAEWOULDBLOCK);
+#else
+            int in_progress=(err==EINPROGRESS);
+#endif
+            if(!in_progress){n3g_tcp_close_raw(sock);continue;}
+            fd_set writable;
+            FD_ZERO(&writable);
+            FD_SET(sock,&writable);
+            struct timeval wait;
+            wait.tv_sec=(long)remain;
+            wait.tv_usec=(long)((remain-(double)wait.tv_sec)*1000000.0);
+#if defined(_WIN32)
+            int ready=select(0,NULL,&writable,NULL,&wait);
+#else
+            int ready=select(sock+1,NULL,&writable,NULL,&wait);
+#endif
+            if(ready==0){saw_timeout=1;n3g_tcp_close_raw(sock);continue;}
+            if(ready<0){n3g_tcp_close_raw(sock);continue;}
+            int so_error=0;
+#if defined(_WIN32)
+            int opt_len=(int)sizeof(so_error);
+            if(getsockopt(sock,SOL_SOCKET,SO_ERROR,(char*)&so_error,
+                          &opt_len)!=0||so_error!=0){
+                n3g_tcp_close_raw(sock);continue;
+            }
+#else
+            socklen_t opt_len=sizeof(so_error);
+            if(getsockopt(sock,SOL_SOCKET,SO_ERROR,&so_error,
+                          &opt_len)!=0||so_error!=0){
+                n3g_tcp_close_raw(sock);continue;
+            }
+#endif
+        }
+        if(!n3g_tcp_set_blocking(sock,1)){
+            n3g_tcp_close_raw(sock);continue;
+        }
+        connected=sock;
+        break;
+    }
+    freeaddrinfo(addresses);
+    if(connected==N3G_INVALID_SOCKET)
+        return n3g_io_result(0,n3g_nil(),
+                             saw_timeout?"timeout":"connect_failed");
+    n3g_tcp_table[slot].sock=connected;
+    n3g_tcp_table[slot].used=1;
+    double handle=n3g_tcp_table[slot].gen*N3G_TCP_MAX_CONN+slot+1;
+    return n3g_io_result(1,n3g_num(handle),NULL);
+#endif
+}
+static inline N3GValue n3g_try_tcp_send(N3GValue handle_v,
+                                         const char* data,
+                                         N3GValue timeout_v){
+    int slot=n3g_tcp_handle_slot(handle_v);
+    if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
+    double timeout_ms;
+    if(!n3g_tcp_int_param(timeout_v,1,600000,&timeout_ms))
+        return n3g_io_result(0,n3g_nil(),"invalid_timeout");
+    size_t len=strlen(data);
+    if(len>N3G_TCP_MAX_BYTES)
+        return n3g_io_result(0,n3g_nil(),"too_large");
+#if defined(__wasi__)
+    (void)data;(void)timeout_ms;
+    return n3g_io_result(0,n3g_nil(),"network_unsupported");
+#else
+    n3g_socket_t sock=n3g_tcp_table[slot].sock;
+    if(!n3g_tcp_set_timeouts(sock,timeout_ms))
+        return n3g_io_result(0,n3g_nil(),"send_failed");
+    size_t sent=0;
+    while(sent<len){
+#if defined(_WIN32)
+        int n=send(sock,data+sent,(int)(len-sent),0);
+#else
+        ssize_t n=send(sock,data+sent,len-sent,MSG_NOSIGNAL);
+#endif
+        if(n<0){
+            int err=n3g_tcp_last_error();
+            if(n3g_tcp_is_timeout_err(err))
+                return n3g_io_result(0,n3g_nil(),"timeout");
+            if(n3g_tcp_is_closed_err(err))
+                return n3g_io_result(0,n3g_nil(),"closed");
+            return n3g_io_result(0,n3g_nil(),"send_failed");
+        }
+        if(n==0)return n3g_io_result(0,n3g_nil(),"closed");
+        sent+=(size_t)n;
+    }
+    return n3g_io_result(1,n3g_num((double)sent),NULL);
+#endif
+}
+static inline N3GValue n3g_try_tcp_recv(N3GValue handle_v,
+                                         N3GValue max_v,
+                                         N3GValue timeout_v){
+    int slot=n3g_tcp_handle_slot(handle_v);
+    if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
+    double max_bytes,timeout_ms;
+    if(max_v.kind==N3G_NUMBER&&floor(max_v.as.number)==max_v.as.number&&
+       max_v.as.number>N3G_TCP_MAX_BYTES)
+        return n3g_io_result(0,n3g_nil(),"too_large");
+    if(!n3g_tcp_int_param(max_v,1,N3G_TCP_MAX_BYTES,&max_bytes))
+        return n3g_io_result(0,n3g_nil(),"invalid_size");
+    if(!n3g_tcp_int_param(timeout_v,1,600000,&timeout_ms))
+        return n3g_io_result(0,n3g_nil(),"invalid_timeout");
+#if defined(__wasi__)
+    (void)max_bytes;(void)timeout_ms;
+    return n3g_io_result(0,n3g_nil(),"network_unsupported");
+#else
+    n3g_socket_t sock=n3g_tcp_table[slot].sock;
+    if(!n3g_tcp_set_timeouts(sock,timeout_ms))
+        return n3g_io_result(0,n3g_nil(),"recv_failed");
+    char* buffer=(char*)malloc((size_t)max_bytes+1);
+    if(!buffer)n3g_error("out of memory");
+#if defined(_WIN32)
+    int n=recv(sock,buffer,(int)max_bytes,0);
+#else
+    ssize_t n=recv(sock,buffer,(size_t)max_bytes,0);
+#endif
+    if(n<0){
+        int err=n3g_tcp_last_error();
+        free(buffer);
+        if(n3g_tcp_is_timeout_err(err))
+            return n3g_io_result(0,n3g_nil(),"timeout");
+        if(n3g_tcp_is_closed_err(err))
+            return n3g_io_result(0,n3g_nil(),"closed");
+        return n3g_io_result(0,n3g_nil(),"recv_failed");
+    }
+    if(n==0){
+        free(buffer);
+        return n3g_io_result(0,n3g_nil(),"closed");
+    }
+    if(memchr(buffer,0,(size_t)n)){
+        free(buffer);
+        return n3g_io_result(0,n3g_nil(),"binary_unsupported");
+    }
+    char* text=(char*)n3g_malloc((size_t)n+1);
+    memcpy(text,buffer,(size_t)n);
+    text[n]=0;
+    free(buffer);
+    return n3g_io_result(1,n3g_str(text),NULL);
+#endif
+}
+static inline N3GValue n3g_try_tcp_close(N3GValue handle_v){
+    int slot=n3g_tcp_handle_slot(handle_v);
+    if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
+    n3g_tcp_close_raw(n3g_tcp_table[slot].sock);
+    n3g_tcp_table[slot].used=0;
+    n3g_tcp_table[slot].gen+=1;
+    return n3g_io_result(1,n3g_nil(),NULL);
 }
 static inline N3GValue n3g_builtin(const char* name,int argc,...) {
     if(argc<0||argc>128)n3g_error("invalid builtin arity");
@@ -641,12 +1552,40 @@ static inline N3GValue n3g_builtin(const char* name,int argc,...) {
     if(!strcmp(name,"gc")) {if(argc!=0)n3g_error("gc arity");return n3g_num((double)n3g_gc_collect());}
     if(!strcmp(name,"memory_used")){if(argc!=0)n3g_error("memory_used arity");return n3g_num((double)n3g_total_allocation);}
     if(!strcmp(name,"args")) {if(argc!=0)n3g_error("args arity");return n3g_program_args;}
-    if(!strcmp(name,"try_claim_file_lock")) {if(argc!=2)n3g_error("try_claim_file_lock arity");double ms=n3g_number(args[1]);if(floor(ms)!=ms||ms<0||ms>5000)return n3g_io_result(0,n3g_nil(),"invalid_timeout");return n3g_try_claim_file_lock(n3g_string(args[0]),(int)ms);}
+    /* M9 system builtins. A nil path here means __cap_check denied it
+     * (outside declared capability roots). */
+    if(!strcmp(name,"try_list_dir")) {if(argc!=1)n3g_error("try_list_dir arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_list_dir(n3g_string(args[0]));}
+    if(!strcmp(name,"try_mkdir")) {if(argc!=1)n3g_error("try_mkdir arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_mkdir(n3g_string(args[0]));}
+    if(!strcmp(name,"try_remove_dir")) {if(argc!=1)n3g_error("try_remove_dir arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_remove_dir(n3g_string(args[0]));}
+    if(!strcmp(name,"try_remove_file")) {if(argc!=1)n3g_error("try_remove_file arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_remove_file(n3g_string(args[0]));}
+    if(!strcmp(name,"try_rename")) {if(argc!=2)n3g_error("try_rename arity");if(args[0].kind==N3G_NIL||args[1].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_rename(n3g_string(args[0]),n3g_string(args[1]));}
+    if(!strcmp(name,"try_stat")) {if(argc!=1)n3g_error("try_stat arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_stat(n3g_string(args[0]));}
+    if(!strcmp(name,"try_set_env")) {if(argc!=2)n3g_error("try_set_env arity");return n3g_try_set_env(n3g_string(args[0]),n3g_string(args[1]));}
+    if(!strcmp(name,"try_cwd")) {if(argc!=0)n3g_error("try_cwd arity");return n3g_try_cwd();}
+    if(!strcmp(name,"now_epoch")) {if(argc!=0)n3g_error("now_epoch arity");return n3g_num(n3g_now_epoch());}
+    if(!strcmp(name,"monotonic")) {if(argc!=0)n3g_error("monotonic arity");return n3g_num(n3g_monotonic());}
+    if(!strcmp(name,"sleep_ms")) {if(argc!=1)n3g_error("sleep_ms arity");n3g_sleep_ms(n3g_number(args[0]));return n3g_nil();}
+    if(!strcmp(name,"getpid")) {if(argc!=0)n3g_error("getpid arity");
+#if defined(_WIN32)
+        return n3g_num((double)_getpid());
+#elif defined(__wasi__)
+        return n3g_num(1); /* WASI has no pid; declared in TARGETS.md */
+#else
+        return n3g_num((double)getpid());
+#endif
+    }
+    if(!strcmp(name,"try_run")) {if(argc!=2)n3g_error("try_run arity");return n3g_try_run(args[0],n3g_number(args[1]));}
+    if(!strcmp(name,"try_tcp_connect")) {if(argc!=3)n3g_error("try_tcp_connect arity");return n3g_try_tcp_connect(n3g_string(args[0]),args[1],args[2]);}
+    if(!strcmp(name,"try_tcp_send")) {if(argc!=3)n3g_error("try_tcp_send arity");return n3g_try_tcp_send(args[0],n3g_string(args[1]),args[2]);}
+    if(!strcmp(name,"try_tcp_recv")) {if(argc!=3)n3g_error("try_tcp_recv arity");return n3g_try_tcp_recv(args[0],args[1],args[2]);}
+    if(!strcmp(name,"try_tcp_close")) {if(argc!=1)n3g_error("try_tcp_close arity");return n3g_try_tcp_close(args[0]);}
+    if(!strcmp(name,"exit")) {if(argc!=1)n3g_error("exit arity");double code=n3g_number(args[0]);if(floor(code)!=code||code<0||code>255)n3g_error("exit expects an integer in 0..255");fflush(stdout);exit((int)code);}
+    if(!strcmp(name,"try_claim_file_lock")) {if(argc!=2)n3g_error("try_claim_file_lock arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");double ms=n3g_number(args[1]);if(floor(ms)!=ms||ms<0||ms>5000)return n3g_io_result(0,n3g_nil(),"invalid_timeout");return n3g_try_claim_file_lock(n3g_string(args[0]),(int)ms);}
     if(!strcmp(name,"try_parse_int")) {if(argc!=1)n3g_error("try_parse_int arity");return n3g_try_parse_int(n3g_string(args[0]));}
-    if(!strcmp(name,"try_write_text_atomic")) {if(argc!=2)n3g_error("try_write_text_atomic arity");return n3g_try_write_text_atomic(n3g_string(args[0]),n3g_string(args[1]));}
-    if(!strcmp(name,"file_exists")) {if(argc!=1)n3g_error("file_exists arity");FILE* f=n3g_fopen(n3g_string(args[0]),"rb");if(!f)return n3g_bool(0);fclose(f);return n3g_bool(1);}
+    if(!strcmp(name,"try_write_text_atomic")) {if(argc!=2)n3g_error("try_write_text_atomic arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_write_text_atomic(n3g_string(args[0]),n3g_string(args[1]));}
+    if(!strcmp(name,"file_exists")) {if(argc!=1)n3g_error("file_exists arity");if(args[0].kind==N3G_NIL)return n3g_bool(0);FILE* f=n3g_fopen(n3g_string(args[0]),"rb");if(!f)return n3g_bool(0);fclose(f);return n3g_bool(1);}
     if(!strcmp(name,"env")) {if(argc!=1)n3g_error("env arity");const char* v=getenv(n3g_string(args[0]));return v?n3g_str(n3g_copy(v)):n3g_nil();}
-    if(!strcmp(name,"append_text")) {if(argc!=2)n3g_error("append_text arity");FILE* f=n3g_fopen(n3g_string(args[0]),"ab");if(!f)n3g_error("append open failed");const char* s=n3g_string(args[1]);size_t n=strlen(s),done=fwrite(s,1,n,f);int closed=fclose(f);if(done!=n||closed)n3g_error("append write failed");return n3g_num((double)n);}
+    if(!strcmp(name,"append_text")) {if(argc!=2)n3g_error("append_text arity");if(args[0].kind==N3G_NIL)n3g_error("capability denied: path outside declared roots");FILE* f=n3g_fopen(n3g_string(args[0]),"ab");if(!f)n3g_error("append open failed");const char* s=n3g_string(args[1]);size_t n=strlen(s),done=fwrite(s,1,n,f);int closed=fclose(f);if(done!=n||closed)n3g_error("append write failed");return n3g_num((double)n);}
     if(!strcmp(name,"read_stdin")) {if(argc!=0)n3g_error("read_stdin arity");size_t cap=1024*1024;char* s=(char*)n3g_malloc(cap+1);size_t i=0;int c;
         while((c=fgetc(stdin))!=EOF){if(i==cap)n3g_error("stdin exceeds 1 MiB");if(c==0)n3g_error("binary stdin not supported");s[i++]=(char)c;}s[i]=0;return n3g_str(s);}
     if(!strcmp(name,"print")) {for(int i=0;i<argc;++i){if(i)putchar(' ');n3g_printvalue(args[i]);}putchar('\n');return n3g_nil();}
@@ -666,6 +1605,7 @@ static inline N3GValue n3g_builtin(const char* name,int argc,...) {
     if(!strcmp(name,"assert")) {if(argc!=1 && argc!=2)n3g_error("assert arity");if(!n3g_truth(args[0]))n3g_error(argc==2?n3g_string(args[1]):"assertion failed");return n3g_nil();}
     if(!strcmp(name,"try_read_text")){
         if(argc!=1)n3g_error("try_read_text arity");
+        if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");
         const char* file=n3g_string(args[0]);
         FILE* f=n3g_fopen(file,"rb");
         if(!f)return n3g_io_result(0,n3g_nil(),errno==ENOENT?"not_found":"open_failed");
@@ -693,6 +1633,7 @@ static inline N3GValue n3g_builtin(const char* name,int argc,...) {
     }
     if(!strcmp(name,"try_write_text")){
         if(argc!=2)n3g_error("try_write_text arity");
+        if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");
         const char* file=n3g_string(args[0]),*text=n3g_string(args[1]);
         FILE* f=n3g_fopen(file,"wb");
         if(!f)return n3g_io_result(0,n3g_nil(),"open_failed");
@@ -701,9 +1642,9 @@ static inline N3GValue n3g_builtin(const char* name,int argc,...) {
         if(written!=len||closed)return n3g_io_result(0,n3g_nil(),"write_failed");
         return n3g_io_result(1,n3g_num((double)len),NULL);
     }
-    if(!strcmp(name,"read_text")) {if(argc!=1)n3g_error("read_text arity");const char* f=n3g_string(args[0]);FILE* p=n3g_fopen(f,"rb");if(!p)n3g_error("cannot open file for reading");
+    if(!strcmp(name,"read_text")) {if(argc!=1)n3g_error("read_text arity");if(args[0].kind==N3G_NIL)n3g_error("capability denied: path outside declared roots");const char* f=n3g_string(args[0]);FILE* p=n3g_fopen(f,"rb");if(!p)n3g_error("cannot open file for reading");
         if(fseek(p,0,SEEK_END)!=0){fclose(p);n3g_error("file seek failed");}long len=ftell(p);if(len<0 || len>4*1024*1024){fclose(p);n3g_error("read_text max 4MB");}rewind(p);char* s=(char*)n3g_malloc((size_t)len+1);size_t got=fread(s,1,(size_t)len,p);fclose(p);if(got!=(size_t)len)n3g_error("file read failed");if(memchr(s,'\0',got))n3g_error("binary file: zero byte");s[got]='\0';return n3g_str(s);}
-    if(!strcmp(name,"write_text")) {if(argc!=2)n3g_error("write_text arity");const char* file=n3g_string(args[0]),*s=n3g_string(args[1]);FILE* p=n3g_fopen(file,"wb");if(!p)n3g_error("cannot open file for writing");size_t n=strlen(s),written=fwrite(s,1,n,p);int e=fclose(p);if(written!=n||e)n3g_error("file write failed");return n3g_num((double)n);}
+    if(!strcmp(name,"write_text")) {if(argc!=2)n3g_error("write_text arity");if(args[0].kind==N3G_NIL)n3g_error("capability denied: path outside declared roots");const char* file=n3g_string(args[0]),*s=n3g_string(args[1]);FILE* p=n3g_fopen(file,"wb");if(!p)n3g_error("cannot open file for writing");size_t n=strlen(s),written=fwrite(s,1,n,p);int e=fclose(p);if(written!=n||e)n3g_error("file write failed");return n3g_num((double)n);}
     if(!strcmp(name,"split")) {if(argc!=2)n3g_error("split arity");const char* src=n3g_string(args[0]),*sep=n3g_string(args[1]);size_t n=strlen(sep);
         if(!n)n3g_error("empty split delimiter");
         N3GValue l=n3g_list();const char* p=src;const char* q;

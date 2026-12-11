@@ -31,7 +31,7 @@ static int n59_stack_delta(const N3IR31Op*o){
  case I35_EQ:case I35_NE:case I38_INDEX:
  case I38_BIN:return -1;
  case I31_CALL:case I38_BUILTIN:case I39_RECORD_NEW:
-  if(o->op==I38_BUILTIN&&o->arg==N3B_CHECK)return 0;
+  if(o->op==I38_BUILTIN&&(o->arg==N3B_CHECK||o->arg==N3B_CAP_CHECK))return 0;
   if(o->value<0||o->value>GP_MAXARGS)return 999;
   return 1-(int)o->value;
  case I41_GRAPH:
@@ -58,7 +58,7 @@ static int n59_stack_required(const N3IR31Op*o){
  case I35_EQ:case I35_NE:case I38_INDEX:case I38_BIN:
  case I39_RECORD_SET:return 2;
  case I31_CALL:case I38_BUILTIN:case I39_RECORD_NEW:
-  if(o->op==I38_BUILTIN&&o->arg==N3B_CHECK)return 1;
+  if(o->op==I38_BUILTIN&&(o->arg==N3B_CHECK||o->arg==N3B_CAP_CHECK))return 1;
   return o->value>=0&&o->value<=GP_MAXARGS?(int)o->value:999;
  case I41_GRAPH:
   return o->value>=0&&(o->value&65535)<=GP_MAXARGS?

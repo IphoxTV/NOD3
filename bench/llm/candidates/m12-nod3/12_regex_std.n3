@@ -1,0 +1,12 @@
+import "std/regex.n3";
+fn main() -> int {
+    let text: str = "order 4217 shipped in 3 days";
+    let r: map = regex_search("([0-9]+)", text);
+    if (not r["ok"]) { print("error", r["error"]); return 1; }
+    let m: map = r["value"];
+    let groups: list = m["groups"];
+    print(m["text"], groups[0]);
+    let replaced: map = regex_replace("[0-9]+", text, "#");
+    print(replaced["value"]);
+    return 0;
+}

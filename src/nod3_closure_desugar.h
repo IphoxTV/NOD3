@@ -128,7 +128,8 @@ static int g_is_graph(GDesugar* d, const char* name) {
 }
 static int g_is_callable_name(GDesugar* d, const char* name) {
     return gp_builtin(name) || g_find_top(d, name) ||
-           g_is_record(d, name) || g_is_graph(d, name);
+           g_is_record(d, name) || g_is_graph(d, name) ||
+           !strcmp(name, "__cap_check"); /* M9 capability root check */
 }
 
 /* ---------- free-variable analysis (scope aware) ---------- */

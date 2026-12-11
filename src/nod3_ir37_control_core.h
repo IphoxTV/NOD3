@@ -17,7 +17,7 @@
 #include <inttypes.h>
 
 #define N3IR31_MAX 4096
-#define N3IR40_TEXT_LITERALS 128
+#define N3IR40_TEXT_LITERALS 512 /* M10: matches N35_TEXT_LITERALS */
 static int n3ir40_general_extended=0;
 static int n3ir45_tagged_frontend=0; /* keep historical PE64 literal cap */
 static int n3ir59_auto_gc_frontend=0; /* opt-in, certified empty-stack labels only */
@@ -58,7 +58,11 @@ enum {N3B_LIST=1,N3B_MAP,N3B_PUSH,N3B_GET,N3B_SET,
  N3B_SLICE,N3B_KEYS,N3B_RANGE,N3B_SQRT,N3B_ABS,N3B_FLOOR,N3B_CEIL,
  N3B_ARGS,N3B_FILE_EXISTS,N3B_ENV,N3B_APPEND_TEXT,N3B_READ_STDIN,
  N3B_TRY_PARSE_INT,N3B_TRY_WRITE_TEXT_ATOMIC,N3B_TRY_CLAIM_FILE_LOCK,
- N3B_FN_NEW,N3B_FN_ID,N3B_FN_ENV,N3B_CHECK};
+ N3B_TRY_LIST_DIR,N3B_TRY_MKDIR,N3B_TRY_REMOVE_DIR,N3B_TRY_REMOVE_FILE,
+ N3B_TRY_RENAME,N3B_TRY_STAT,N3B_TRY_SET_ENV,N3B_TRY_CWD,N3B_NOW_EPOCH,
+ N3B_MONOTONIC,N3B_SLEEP_MS,N3B_GETPID,N3B_TRY_RUN,N3B_EXIT,
+ N3B_TRY_TCP_CONNECT,N3B_TRY_TCP_SEND,N3B_TRY_TCP_RECV,N3B_TRY_TCP_CLOSE,
+ N3B_FN_NEW,N3B_FN_ID,N3B_FN_ENV,N3B_CHECK,N3B_CAP_CHECK};
 static const char*n3ir38_builtin_name(int id){
  /* Internal closure primitives: not public builtins, not in the
   * 36-name catalogue below. */
@@ -66,17 +70,21 @@ static const char*n3ir38_builtin_name(int id){
  if(id==N3B_FN_ID)return "__fn_id";
  if(id==N3B_FN_ENV)return "__fn_env";
  if(id==N3B_CHECK)return "__check";
+ if(id==N3B_CAP_CHECK)return "__cap_check";
  static const char*names[]={"","list","map","push","get","set",
   "has","str","type","assert","gc","memory_used","len",
   "print","read_text","write_text","try_read_text","try_write_text",
   "split","join","lower","contains","slice","keys","range",
   "sqrt","abs","floor","ceil","args","file_exists","env",
   "append_text","read_stdin","try_parse_int","try_write_text_atomic",
-  "try_claim_file_lock"};
- return id>=N3B_LIST&&id<=N3B_TRY_CLAIM_FILE_LOCK?names[id]:NULL;
+  "try_claim_file_lock","try_list_dir","try_mkdir","try_remove_dir",
+  "try_remove_file","try_rename","try_stat","try_set_env","try_cwd",
+  "now_epoch","monotonic","sleep_ms","getpid","try_run","exit",
+  "try_tcp_connect","try_tcp_send","try_tcp_recv","try_tcp_close"};
+ return id>=N3B_LIST&&id<=N3B_TRY_TCP_CLOSE?names[id]:NULL;
 }
 static int n3ir38_builtin_id(const char*name){
- for(int i=N3B_LIST;i<=N3B_CHECK;i++)
+ for(int i=N3B_LIST;i<=N3B_CAP_CHECK;i++)
   if(!strcmp(name,n3ir38_builtin_name(i)))return i;
  return 0;
 }
@@ -133,6 +141,7 @@ typedef struct{
 } N3IR31Module;
 typedef struct{
  GPParser*p;N3IR31*ir;N3IR31Module*mod;int function_index,nesting;
+ int hidden_cache[128]; /* M10: one reusable hidden slot per type */
  unsigned char active[64];unsigned char owner_depth[64];
  int loop_depth,loop_break[64],loop_continue[64],loop_scope_floor[64];
 } N3IR31Parser;
@@ -181,9 +190,17 @@ static void n3ir37_join(N3IR31Parser*x,int label,int depth){
  n3ir31_emit(x,I31_LABEL,0,label,0);
 }
 static int n3ir37_hidden_slot(N3IR31Parser*x,int type){
+ /* M10: reuse one hidden slot per type per function. Effect-call
+  * results are never read back, and a short-circuit bool slot is
+  * always written then consumed before any nested use can observe
+  * it, so sharing is safe and keeps frames within the IR75 bound
+  * for std modules with many push/set statements. */
+ if(type>=0&&type<128&&x->hidden_cache[type]>=0)
+  return x->hidden_cache[type];
  N3IR31*m=x->ir;
  if(m->vars>=64)gp_fail(x->p,"typed IR hidden temporary limit");
  int id=m->vars++;
+ if(type>=0&&type<128)x->hidden_cache[type]=id;
  if(snprintf(m->local[id].name,sizeof(m->local[id].name),"__n3_tmp_%d",id)<0)
   gp_fail(x->p,"hidden temporary name error");
  m->local[id].type=type;m->local[id].mutable=0;
@@ -279,7 +296,8 @@ static void n3ir40_builtin_validate(GPParser*p,int id,int argc,const int*types){
  }
  if(id==N3B_SPLIT||id==N3B_CONTAINS||id==N3B_TRY_WRITE_TEXT ||
     id==N3B_WRITE_TEXT||id==N3B_APPEND_TEXT||
-    id==N3B_TRY_WRITE_TEXT_ATOMIC){
+    id==N3B_TRY_WRITE_TEXT_ATOMIC||id==N3B_TRY_RENAME||
+    id==N3B_TRY_SET_ENV){
   if(!N3B_STRLIKE(types[0])||!N3B_STRLIKE(types[1]))
    gp_fail(p,"builtin requires string arguments");
  }
@@ -300,8 +318,34 @@ static void n3ir40_builtin_validate(GPParser*p,int id,int argc,const int*types){
  if(id==N3B_SQRT||id==N3B_ABS||id==N3B_FLOOR||id==N3B_CEIL)
   if(!N3B_NUMBERLIKE(types[0]))gp_fail(p,"math builtin requires number");
  if(id==N3B_LOWER||id==N3B_READ_TEXT||id==N3B_TRY_READ_TEXT||
-    id==N3B_TRY_PARSE_INT||id==N3B_FILE_EXISTS||id==N3B_ENV)
+    id==N3B_TRY_PARSE_INT||id==N3B_FILE_EXISTS||id==N3B_ENV||
+    id==N3B_TRY_LIST_DIR||id==N3B_TRY_MKDIR||id==N3B_TRY_REMOVE_DIR||
+    id==N3B_TRY_REMOVE_FILE||id==N3B_TRY_STAT)
   if(!N3B_STRLIKE(types[0]))gp_fail(p,"builtin requires string");
+ if(id==N3B_SLEEP_MS||id==N3B_EXIT)
+  if(!N3B_NUMBERLIKE(types[0]))gp_fail(p,"builtin expects number");
+ if(id==N3B_TRY_RUN){
+  if(!N3B_LISTLIKE(types[0]))gp_fail(p,"try_run requires list");
+  if(!N3B_NUMBERLIKE(types[1]))gp_fail(p,"try_run expects timeout number");
+ }
+ if(id==N3B_TRY_TCP_CONNECT){
+  if(!N3B_STRLIKE(types[0]))gp_fail(p,"try_tcp_connect requires host str");
+  if(!N3B_NUMBERLIKE(types[1])||!N3B_NUMBERLIKE(types[2]))
+   gp_fail(p,"try_tcp_connect expects port/timeout numbers");
+ }
+ if(id==N3B_TRY_TCP_SEND){
+  if(!N3B_NUMBERLIKE(types[0]))gp_fail(p,"try_tcp_send expects handle number");
+  if(!N3B_STRLIKE(types[1]))gp_fail(p,"try_tcp_send requires data str");
+  if(!N3B_NUMBERLIKE(types[2]))gp_fail(p,"try_tcp_send expects timeout number");
+ }
+ if(id==N3B_TRY_TCP_RECV){
+  if(!N3B_NUMBERLIKE(types[0])||!N3B_NUMBERLIKE(types[1])||
+     !N3B_NUMBERLIKE(types[2]))
+   gp_fail(p,"try_tcp_recv expects handle/max_bytes/timeout numbers");
+ }
+ if(id==N3B_TRY_TCP_CLOSE){
+  if(!N3B_NUMBERLIKE(types[0]))gp_fail(p,"try_tcp_close expects handle number");
+ }
  #undef N3B_STRLIKE
  #undef N3B_NUMBERLIKE
  #undef N3B_LISTLIKE
@@ -315,21 +359,26 @@ static int n3ir40_builtin_result(int id,int argc,const int*types){
  case N3B_PUSH:return types[0];
  case N3B_MAP:case N3B_TRY_READ_TEXT:case N3B_TRY_WRITE_TEXT:
  case N3B_TRY_PARSE_INT:case N3B_TRY_WRITE_TEXT_ATOMIC:
- case N3B_TRY_CLAIM_FILE_LOCK:return N3T_MAP;
+ case N3B_TRY_CLAIM_FILE_LOCK:case N3B_TRY_LIST_DIR:case N3B_TRY_MKDIR:
+ case N3B_TRY_REMOVE_DIR:case N3B_TRY_REMOVE_FILE:case N3B_TRY_RENAME:
+ case N3B_TRY_STAT:case N3B_TRY_SET_ENV:case N3B_TRY_CWD:
+ case N3B_TRY_RUN:case N3B_TRY_TCP_CONNECT:case N3B_TRY_TCP_SEND:
+ case N3B_TRY_TCP_RECV:case N3B_TRY_TCP_CLOSE:return N3T_MAP;
  case N3B_SET:return types[0];
  case N3B_HAS:case N3B_CONTAINS:case N3B_FILE_EXISTS:return T_BOOL;
  case N3B_STR:case N3B_TYPE:case N3B_LOWER:case N3B_JOIN:
  case N3B_READ_TEXT:case N3B_READ_STDIN:case N3B_SLICE:return T_STR;
- case N3B_PRINT:case N3B_ASSERT:return N3T_NIL;
+ case N3B_PRINT:case N3B_ASSERT:case N3B_SLEEP_MS:
+ case N3B_EXIT:return N3T_NIL;
  case N3B_GC:case N3B_MEMORY_USED:case N3B_SQRT:case N3B_ABS:
  case N3B_FLOOR:case N3B_CEIL:case N3B_WRITE_TEXT:
- case N3B_APPEND_TEXT:return N3T_NUM;
- case N3B_LEN:return T_INT;
+ case N3B_APPEND_TEXT:case N3B_NOW_EPOCH:case N3B_MONOTONIC:return N3T_NUM;
+ case N3B_LEN:case N3B_GETPID:return T_INT;
  case N3B_ENV:case N3B_GET:return N3T_ANY;
  case N3B_FN_NEW:return N3T_FN;
  case N3B_FN_ID:return T_INT;
  case N3B_FN_ENV:return N3T_LIST;
- case N3B_CHECK:return N3T_ANY;
+ case N3B_CHECK:case N3B_CAP_CHECK:return N3T_ANY;
  default:return N3T_ANY;
  }
 }
@@ -498,6 +547,20 @@ static int n3ir40_atom_base(N3IR31Parser*x){
     if(code==T_BAD)gp_fail(p,"internal check unknown type");
     (void)n3ir31_pop(x);
     n3ir31_emit(x,I38_BUILTIN,N3T_ANY,N3B_CHECK,code);
+    n3ir31_push(x,N3T_ANY);return N3T_ANY;
+   }
+   if(!strcmp(name,"__cap_check")){
+    int value_type=n3ir31_expr(x,1);
+    (void)value_type;
+    gp_expect(p,",");
+    if(p->ts[p->pos].kind!=GP_NUMBER)
+     gp_fail(p,"internal cap check expects kind literal");
+    int kind=atoi(p->ts[p->pos].s);
+    if(kind<0||kind>1)gp_fail(p,"internal cap check kind");
+    p->pos++;
+    gp_expect(p,")");
+    (void)n3ir31_pop(x);
+    n3ir31_emit(x,I38_BUILTIN,N3T_ANY,N3B_CAP_CHECK,kind);
     n3ir31_push(x,N3T_ANY);return N3T_ANY;
    }
    const int builtin=n3ir38_builtin_id(name);
@@ -1011,6 +1074,7 @@ static int n3ir31_parse(GPParser*p,N3IR31Module*m){
   N3IR31*body=&m->functions[i];
   N3IR31Parser x={0};
   x.p=p;x.ir=body;x.mod=m;x.function_index=i;
+  for(int h=0;h<128;h++)x.hidden_cache[h]=-1;
   for(int a=0;a<body->nargs;a++){
    x.active[a]=1;x.owner_depth[a]=0;
   }

@@ -1,0 +1,13 @@
+fn main() -> int {
+    let rows: list = split("name,score\nAstra,10\nBorin,7\nCamila,13", "\n");
+    var total: int = 0;
+    var i: int = 1;
+    while (i < len(rows)) {
+        let cells: list = split(rows[i], ",");
+        let parsed: map = try_parse_int(cells[1]);
+        total = total + parsed["value"];
+        i = i + 1;
+    }
+    print(len(rows) - 1, total);
+    return 0;
+}

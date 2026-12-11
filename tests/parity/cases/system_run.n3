@@ -1,0 +1,10 @@
+capabilities process;
+fn main() -> int {
+    let r: map = try_run(list("hostname"), 10000);
+    print(r["ok"], r["value"]["exit"], len(r["value"]["stdout"]) > 0);
+    print(try_run(list("nod3-no-such-program-xyz"), 5000)["error"]);
+    print(try_run(list(), 5000)["error"]);
+    print(try_run(list("hostname"), 0)["error"]);
+    print(try_run(list("a\"b"), 5000)["error"]);
+    return 0;
+}

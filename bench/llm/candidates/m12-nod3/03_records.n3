@@ -1,0 +1,18 @@
+type Player { name: str; hp: num; active: bool; }
+fn main() -> int {
+    let team: list = list(Player("Astra", 90, true), Player("Borin", 70, false), Player("Camila", 55, true));
+    var best: str = "";
+    var best_hp: num = -1;
+    var total: num = 0;
+    var i: int = 0;
+    while (i < len(team)) {
+        let p: Player = team[i];
+        if (p.active) {
+            total = total + p.hp;
+            if (p.hp > best_hp) { best_hp = p.hp; best = p.name; }
+        }
+        i = i + 1;
+    }
+    print(best, total);
+    return 0;
+}

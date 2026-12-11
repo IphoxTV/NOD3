@@ -1,0 +1,20 @@
+import "std/json.n3";
+fn main() -> int {
+    let r: map = parse_json("{\"name\":\"Astra\",\"scores\":[10,7,13],\"active\":true}");
+    if (not r["ok"]) { print("error", r["error"]); return 1; }
+    let doc: map = r["value"];
+    let scores: list = doc["scores"];
+    var total: int = 0;
+    var i: int = 0;
+    while (i < len(scores)) {
+        total = total + scores[i];
+        i = i + 1;
+    }
+    print(doc["name"], total, doc["active"]);
+    let out: map = map();
+    set(out, "total", total);
+    set(out, "count", len(scores));
+    let encoded: map = to_json(out);
+    print(encoded["value"]);
+    return 0;
+}

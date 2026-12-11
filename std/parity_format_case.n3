@@ -1,0 +1,14 @@
+# Parity corpus case (tests/parity/manifest.json: std_format).
+import "format.n3";
+
+fn val(r: map) -> any { return r["value"]; }
+fn err(r: map) -> any { return r["error"]; }
+
+fn main() -> int {
+    print(format_num(3.14159, 2), format_num(-0.001, 2), format_num(1234.5, 0));
+    print(format_grouped(1234567.891, 2, ","), format_grouped(-1234, 0, "."));
+    print(pad_num(42, 5), pad_num(-42, 5), format_percent(0.1234, 1));
+    print(val(parse_num("-2.5e3")), val(parse_num("42")));
+    print(err(parse_num(".5")), err(parse_num("1e309")));
+    return 0;
+}

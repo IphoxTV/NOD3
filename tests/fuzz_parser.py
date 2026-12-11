@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded deterministic parser fuzz (M6).
+"""Bounded deterministic parser fuzz (M6, tokens extended M12).
 
 Mutates valid .n3 programs from the repo with a fixed seed and feeds each
 mutation to `nod3c --check`. A clean compile error (exit 1 with a
@@ -28,6 +28,8 @@ NOD3C = ROOT / "build_general" / ("nod3c.exe" if os.name == "nt" else "nod3c")
 SEED_GLOBS = ("examples/general/*.n3", "examples/general_ir/*.n3",
               "std/*.n3", "tests/parity/cases/*.n3", "bench/llm/candidates/*/*.n3")
 TOKENS = ["fn", "let", "var", "if", "else", "while", "return", "print",
+          "capabilities", "file_read", "network", "import", "pkg:demo-greet",
+          "try_tcp_connect", "try_run", "sleep_ms", "exit", "as",
           "true", "false", "nil", "and", "or", "not", "type", "main",
           "int", "str", "list", "map", "len", "push", "get", "set",
           "(", ")", "{", "}", "[", "]", ";", ",", ":", "=", "==", "<",

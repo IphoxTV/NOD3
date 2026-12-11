@@ -1,0 +1,5 @@
+import "pkg:demo-greet";
+fn main() -> int {
+    print(greet("nod3"));
+    return 0;
+}

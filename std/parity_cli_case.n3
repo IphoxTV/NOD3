@@ -1,0 +1,11 @@
+import "cli.n3";
+fn main() -> int {
+    let n: str = "name";
+    let f: str = "fast";
+    let v: str = "value";
+    let r: map = cli_parse(args(), list(n, "out"), list(f));
+    print(r["ok"], r[v]["options"][n], r[v]["flags"][f],
+          join(r[v]["positional"], ","));
+    print(cli_help("prog", list(n), list(f)));
+    return 0;
+}

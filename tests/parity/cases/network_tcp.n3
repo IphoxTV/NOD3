@@ -1,0 +1,28 @@
+# M10 parity: TCP client against the harness fixture server
+# (NOD3_TEST_PORT). Echo, recv timeout, use-after-close.
+capabilities network, env;
+
+fn main() -> int {
+    let port_num: int = try_parse_int(env("NOD3_TEST_PORT"))["value"];
+    let conn: map = try_tcp_connect("127.0.0.1", port_num, 5000);
+    print(conn["ok"]);
+    let handle: int = conn["value"];
+    print(try_tcp_send(handle, "PING\n", 5000)["value"]);
+    let pong: map = try_tcp_recv(handle, 64, 5000);
+    print(pong["ok"], slice(pong["value"], 0, len(pong["value"]) - 1));
+    print(try_tcp_close(handle)["ok"]);
+    print(try_tcp_send(handle, "PING\n", 1000)["error"]);
+    print(try_tcp_close(handle)["error"]);
+    let conn2: map = try_tcp_connect("127.0.0.1", port_num, 5000);
+    let handle2: int = conn2["value"];
+    print(try_tcp_send(handle2, "hello tcp\n", 5000)["ok"]);
+    let echo: map = try_tcp_recv(handle2, 64, 5000);
+    print(slice(echo["value"], 0, len(echo["value"]) - 1));
+    print(try_tcp_close(handle2)["ok"]);
+    let conn3: map = try_tcp_connect("127.0.0.1", port_num, 5000);
+    let handle3: int = conn3["value"];
+    print(try_tcp_send(handle3, "SLEEP\n", 5000)["ok"]);
+    print(try_tcp_recv(handle3, 64, 300)["error"]);
+    print(try_tcp_close(handle3)["ok"]);
+    return 0;
+}

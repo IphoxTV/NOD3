@@ -39,7 +39,16 @@ typedef struct {char name[64];int fields;char names[GP_MAXFIELDS][64], types[GP_
 typedef struct {char alias[64];char path[GP_MAXPATH];N3Module* mod;int inputs;} GPGraph;
 typedef struct {char* data;size_t len,cap;} GPBuffer;
 typedef struct {int owner_file;char alias[64],target_ns[64];} GPImportAlias;
-typedef struct {GPToken* ts;int size,pos,tok_cap;GPFunc funcs[GP_MAXFUNC];int nf;GPGraph graphs[GP_MAXGRAPH];int ng;GPType types[GP_MAXTYPE];int nt;GPVar vars[GP_MAXVAR];int nv,depth,loops,serial,slot_used,loop_slot_floor[GP_MAXDEPTH],current_function,temp_count,current_file,files; unsigned char slot_native[GP_MAXVAR]; char filenames[GP_MAXMOD][GP_MAXPATH]; GPBuffer out; jmp_buf abort; char error[512];void** temps;int ntemps,maxtemps;char file_ns[GP_MAXMOD][64];GPImportAlias aliases[GP_MAXMOD*4];int alias_count;char import_stack[12][GP_MAXPATH];int import_stack_size;void* pending_allocation;} GPParser;
+/* M9 capability categories (bitmask). Declaration in the root file only:
+ *   capabilities file_read "data", file_write "out", env, process;
+ * No declaration = legacy full access. A declaration denies every
+ * category it does not name, at compile time, on both backends. */
+enum { GP_CAP_FILE_READ=1, GP_CAP_FILE_WRITE=2, GP_CAP_ENV=4,
+       GP_CAP_PROCESS=8, GP_CAP_NETWORK=16, GP_CAP_STDIN=32 };
+#define GP_CAP_MAXROOTS 8
+typedef struct {GPToken* ts;int size,pos,tok_cap;GPFunc funcs[GP_MAXFUNC];int nf;GPGraph graphs[GP_MAXGRAPH];int ng;GPType types[GP_MAXTYPE];int nt;GPVar vars[GP_MAXVAR];int nv,depth,loops,serial,slot_used,loop_slot_floor[GP_MAXDEPTH],current_function,temp_count,current_file,files; unsigned char slot_native[GP_MAXVAR]; char filenames[GP_MAXMOD][GP_MAXPATH]; GPBuffer out; jmp_buf abort; char error[512];void** temps;int ntemps,maxtemps;char file_ns[GP_MAXMOD][64];GPImportAlias aliases[GP_MAXMOD*4];int alias_count;char import_stack[12][GP_MAXPATH];int import_stack_size;void* pending_allocation;
+ int cap_declared,cap_mask,cap_rootless_mask;
+ char cap_roots[2][GP_CAP_MAXROOTS][256];int cap_nroots[2];} GPParser;
 
 static void gp_fail(GPParser* p,const char* detail) {
     int k=p->pos<p->size?p->pos:p->size-1;
@@ -154,11 +163,15 @@ static int gp_is(GPParser* p,const char* s){return strcmp(p->ts[p->pos].s,s)==0;
 static int gp_take(GPParser* p,const char* s){if(gp_is(p,s)){p->pos++;return 1;}return 0;}
 static void gp_expect(GPParser* p,const char* s){if(!gp_take(p,s)){char msg[128];snprintf(msg,sizeof(msg),"expected '%s'",s);gp_fail(p,msg);}}
 static int gp_reserved(const char* s) {
-    const char* keys[]={"fn","let","var","if","else","while","return","true","false","nil","and","or","not","break","continue","for","type","port","prove","seek","clock","in","app","void",NULL};
+    const char* keys[]={"fn","let","var","if","else","while","return","true","false","nil","and","or","not","break","continue","for","type","port","prove","seek","clock","in","app","void","capabilities",NULL};
     for(int i=0;keys[i];++i)if(!strcmp(s,keys[i]))return 1;
     return 0;
 }
-static const char* gp_builtins[]={"print","str","type","list","map","push","get","set","len","has","assert","read_text","write_text","try_read_text","try_write_text","split","join","lower","contains","slice","keys","range","sqrt","abs","floor","ceil","args","file_exists","env","append_text","read_stdin","gc","memory_used","try_parse_int","try_write_text_atomic","try_claim_file_lock",NULL};
+static const char* gp_builtins[]={"print","str","type","list","map","push","get","set","len","has","assert","read_text","write_text","try_read_text","try_write_text","split","join","lower","contains","slice","keys","range","sqrt","abs","floor","ceil","args","file_exists","env","append_text","read_stdin","gc","memory_used","try_parse_int","try_write_text_atomic","try_claim_file_lock",
+ /* M9 system (14): filesystem, environment, time, process. */
+ "try_list_dir","try_mkdir","try_remove_dir","try_remove_file","try_rename","try_stat","try_set_env","try_cwd","now_epoch","monotonic","sleep_ms","getpid","try_run","exit",
+ /* M10 network (4): TCP client, capability network. */
+ "try_tcp_connect","try_tcp_send","try_tcp_recv","try_tcp_close",NULL};
 static int gp_builtin(const char* s){for(int i=0;gp_builtins[i];++i)if(!strcmp(s,gp_builtins[i]))return 1;return 0;}
 /* GP04: reject builtin argument-count errors before emitting any C.
  * Keep runtime checks as a separate defense for generated code. */
@@ -174,7 +187,14 @@ static void gp_check_builtin_arity(GPParser* p,const char* name,int argc) {
         {"args",0,0},{"file_exists",1,1},{"env",1,1},
         {"append_text",2,2},{"read_stdin",0,0},
         {"gc",0,0},{"memory_used",0,0},
-        {"try_parse_int",1,1},{"try_write_text_atomic",2,2},{"try_claim_file_lock",2,2}
+        {"try_parse_int",1,1},{"try_write_text_atomic",2,2},{"try_claim_file_lock",2,2},
+        {"try_list_dir",1,1},{"try_mkdir",1,1},{"try_remove_dir",1,1},
+        {"try_remove_file",1,1},{"try_rename",2,2},{"try_stat",1,1},
+        {"try_set_env",2,2},{"try_cwd",0,0},{"now_epoch",0,0},
+        {"monotonic",0,0},{"sleep_ms",1,1},{"getpid",0,0},
+        {"try_run",2,2},{"exit",1,1},
+        {"try_tcp_connect",3,3},{"try_tcp_send",3,3},
+        {"try_tcp_recv",3,3},{"try_tcp_close",1,1}
     };
     for(size_t i=0;i<sizeof(rules)/sizeof(rules[0]);++i) {
         if(!strcmp(name,rules[i].name)) {
@@ -345,7 +365,7 @@ static int gp_all_numeric(GPParser* p,int begin,int end){
             if(i+1<end&&!strcmp(p->ts[i+1].s,"(")){
                 GPFunc* f=gp_findfunc(p,t->s);
                 if(f&&(!strcmp(f->ret,"int")||!strcmp(f->ret,"num"))){saw_value=1;continue;}
-                const char* num[]={"len","gc","memory_used","sqrt","abs","floor","ceil","write_text","append_text",NULL};
+                const char* num[]={"len","gc","memory_used","sqrt","abs","floor","ceil","write_text","append_text","now_epoch","monotonic","getpid",NULL};
                 int ok=0;for(int j=0;num[j];++j)if(!strcmp(t->s,num[j]))ok=1;
                 if(!ok)return 0;
                 saw_value=1;continue;
@@ -400,15 +420,21 @@ static const char* gp_known_type(GPParser* p,int begin,int end){
             if(gp_findgraph(p,name,NULL))return "map";
             const char* str[]={"str","type","read_text","read_stdin","lower","join",NULL};
             const char* list[]={"list","split","keys","range","args",NULL};
-            const char* num[]={"len","gc","memory_used","sqrt","abs","floor","ceil","write_text","append_text",NULL};
+            const char* num[]={"len","gc","memory_used","sqrt","abs","floor","ceil","write_text","append_text","now_epoch","monotonic","getpid",NULL};
             const char* boolean[]={"has","contains","file_exists",NULL};
             for(int i=0;str[i];++i)if(!strcmp(name,str[i]))return "str";
             for(int i=0;list[i];++i)if(!strcmp(name,list[i]))return "list";
             for(int i=0;num[i];++i)if(!strcmp(name,num[i]))return "num";
             for(int i=0;boolean[i];++i)if(!strcmp(name,boolean[i]))return "bool";
             if(!strcmp(name,"map")||!strcmp(name,"try_read_text")||!strcmp(name,"try_write_text")||
-               !strcmp(name,"try_parse_int")||!strcmp(name,"try_write_text_atomic")||!strcmp(name,"try_claim_file_lock"))return "map";
-            if(!strcmp(name,"print")||!strcmp(name,"assert"))return "nil";
+               !strcmp(name,"try_parse_int")||!strcmp(name,"try_write_text_atomic")||!strcmp(name,"try_claim_file_lock")||
+               !strcmp(name,"try_list_dir")||!strcmp(name,"try_mkdir")||!strcmp(name,"try_remove_dir")||
+               !strcmp(name,"try_remove_file")||!strcmp(name,"try_rename")||!strcmp(name,"try_stat")||
+               !strcmp(name,"try_set_env")||!strcmp(name,"try_cwd")||!strcmp(name,"try_run")||
+               !strcmp(name,"try_tcp_connect")||!strcmp(name,"try_tcp_send")||
+               !strcmp(name,"try_tcp_recv")||!strcmp(name,"try_tcp_close"))return "map";
+            if(!strcmp(name,"print")||!strcmp(name,"assert")||
+               !strcmp(name,"sleep_ms")||!strcmp(name,"exit"))return "nil";
             if(!strcmp(name,"__fn_new"))return "fn";
             if(!strcmp(name,"__fn_env"))return "list";
             if(!strcmp(name,"__fn_id"))return "int";
@@ -507,7 +533,8 @@ static char* gp_primary(GPParser* p,int level){
             }while(gp_take(p,","));
             gp_expect(p,")");
             if(!strcmp(t->s,"__fn_new")||!strcmp(t->s,"__fn_id")||
-               !strcmp(t->s,"__fn_env")||!strcmp(t->s,"__check")){
+               !strcmp(t->s,"__fn_env")||!strcmp(t->s,"__check")||
+               !strcmp(t->s,"__cap_check")){
                 const int want=!strcmp(t->s,"__fn_new")?3:
                     !strcmp(t->s,"__fn_env")?1:2;
                 if(n!=want)gp_fail(p,"internal primitive arity");
@@ -520,6 +547,17 @@ static char* gp_primary(GPParser* p,int level){
                         gp_fail(p,"internal check expects type literal");
                     out=gp_fmt(p,"%sn3g_check_value(n3g_tmp[%d],%s))",
                         prefix,slots[0],p->ts[arg_start[1]].s);
+                }else if(!strcmp(t->s,"__cap_check")){
+                    /* second arg is 0 (file_read roots) or 1 (file_write
+                     * roots) from the capability pass; returns the path
+                     * or nil when outside every declared root. */
+                    if(arg_end[1]!=arg_start[1]+1||
+                       p->ts[arg_start[1]].kind!=GP_NUMBER)
+                        gp_fail(p,"internal cap check expects kind literal");
+                    int kind=atoi(p->ts[arg_start[1]].s);
+                    if(kind<0||kind>1)gp_fail(p,"internal cap check kind");
+                    out=gp_fmt(p,"%sn3g_cap_check(n3g_tmp[%d],n3g_cap_roots_%d,%d))",
+                        prefix,slots[0],kind,p->cap_nroots[kind]);
                 }else{
                     const char* fn=!strcmp(t->s,"__fn_new")?"n3g_fn_new":
                         !strcmp(t->s,"__fn_id")?"n3g_fn_id":"n3g_fn_env";
@@ -789,6 +827,14 @@ static int gp_block(GPParser* p,int level){
 }
 static void gp_generate(GPParser* p){
     gp_emit(p,"/* GENERATED BY NOD3 --general. C11 backend. */\n#include \"nod3_general_runtime.h\"\n\n");
+    /* M9 declared capability roots (lexical, relative). Always emitted
+     * so __cap_check sites link even when a category has no roots. */
+    for(int kind=0;kind<2;++kind){
+        gp_emit(p,"const char* n3g_cap_roots_%d[]={",kind);
+        for(int i=0;i<p->cap_nroots[kind];++i)
+            gp_emit(p,"%s\"%s\"",i?",":"",p->cap_roots[kind][i]);
+        gp_emit(p,"%s};\n",p->cap_nroots[kind]?"":"\"\"");
+    }
     /* GP02: same C emitter used by original graph compiler; no second parser/evaluator. */
     for(int gi=0;gi<p->ng;++gi){
         GPGraph* g=&p->graphs[gi];
@@ -905,6 +951,171 @@ static void gp_generate(GPParser* p){
               "n3g_cleanup();return code;}\n");
 }
 typedef struct {GPToken* all; int count,cap;size_t total_bytes;} GPModules;
+/* M11 packages: import "pkg:name" (manifest entry) or
+ * import "pkg:name/module.n3". Installed packages live in
+ * <project>/.nod3/packages/<name>/ or <project>/vendor/<name>/
+ * (tools/nod3pkg.py installs there, hash-verified, offline). Lookup
+ * walks ancestors of the importing file, then the working directory,
+ * then $NOD3_PACKAGES/<name>. Shared frontend: General and native
+ * resolve identically. The compiler does not re-verify hashes; that
+ * is the installer's job (declared in PACKAGES.md). */
+static int gp_pkg_name_valid(const char* name){
+    size_t n=strlen(name);
+    if(n<1||n>64)return 0;
+    for(size_t i=0;i<n;++i){
+        unsigned char c=(unsigned char)name[i];
+        int ok=(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_';
+        if(!ok||(i==0&&(c=='-'||c=='_')))return 0;
+    }
+    return 1;
+}
+static int gp_pkg_module_valid(const char* rel){
+    size_t n=strlen(rel);
+    if(n<4||n>=200||rel[0]=='.'||rel[0]=='/'||strchr(rel,'\\')||
+       strchr(rel,':')||strstr(rel,"..")||strstr(rel,"//")||
+       strcmp(rel+n-3,".n3"))return 0;
+    for(const char* x=rel;*x;++x)
+        if(!gp_ident_continue((unsigned char)*x)&&*x!='/'&&*x!='.'&&*x!='-')
+            return 0;
+    return 1;
+}
+/* Lexical normalization: drop "." components, resolve "name/.."
+ * pairs, convert '\\' to '/'. Leading "../" and a leading "/" are
+ * preserved. Gives one identity string per package module so the
+ * import-once dedupe works across spellings. */
+static int gp_normalize_lexical(char* out,size_t cap,const char* in){
+    char parts[64][128];int np=0,absolute=(in[0]=='/'||in[0]=='\\');
+    const char* s=in;
+    while(*s){
+        while(*s=='/'||*s=='\\')++s;
+        if(!*s)break;
+        const char* start=s;
+        while(*s&&*s!='/'&&*s!='\\')++s;
+        size_t len=(size_t)(s-start);
+        if(len>=128||np>=64)return 0;
+        if(len==1&&start[0]=='.')continue;
+        if(len==2&&start[0]=='.'&&start[1]=='.'&&np>0&&
+           strcmp(parts[np-1],"..")){--np;continue;}
+        memcpy(parts[np],start,len);parts[np][len]=0;++np;
+    }
+    size_t used=0;
+    if(absolute){if(cap<2)return 0;out[used++]='/';}
+    for(int i=0;i<np;++i){
+        size_t len=strlen(parts[i]);
+        if(used+len+2>cap)return 0;
+        if(i||absolute){if(i)out[used++]='/';}
+        memcpy(out+used,parts[i],len);used+=len;
+    }
+    if(!used){if(cap<2)return 0;out[used++]='.';}
+    out[used]=0;
+    return 1;
+}
+static int gp_path_is_file(const char* path){
+    FILE* f=fopen(path,"rb");
+    if(!f)return 0;
+    fclose(f);return 1;
+}
+/* Entry module from <pkgdir>/nod3-package.json: minimal scan for the
+ * "entry" string (the installer validates the whole manifest).
+ * Returns 1 with entry set, 0 when no manifest/entry (caller uses
+ * main.n3), -1 when a manifest entry exists but is unsafe. */
+static int gp_pkg_entry(const char* pkgdir,char* entry,size_t cap){
+    char manifest[GP_MAXPATH];
+    if(snprintf(manifest,sizeof(manifest),"%s/nod3-package.json",pkgdir)
+       >=(int)sizeof(manifest))return -1;
+    FILE* f=fopen(manifest,"rb");
+    if(!f)return 0;
+    char* text=(char*)malloc(65537);
+    if(!text){fclose(f);return -1;}
+    size_t got=fread(text,1,65536,f);
+    int more=fgetc(f)!=EOF;
+    fclose(f);text[got]=0;
+    if(more){free(text);return -1;}
+    const char* at=strstr(text,"\"entry\"");
+    if(!at){free(text);return 0;}
+    at+=7;
+    while(*at==' '||*at=='\t'||*at=='\n'||*at=='\r')++at;
+    if(*at!=':'){free(text);return -1;}
+    ++at;
+    while(*at==' '||*at=='\t'||*at=='\n'||*at=='\r')++at;
+    if(*at!='"'){free(text);return -1;}
+    ++at;
+    const char* end=strchr(at,'"');
+    if(!end||(size_t)(end-at)>=cap){free(text);return -1;}
+    memcpy(entry,at,(size_t)(end-at));entry[end-at]=0;
+    free(text);
+    return gp_pkg_module_valid(entry)?1:-1;
+}
+static int gp_pkg_try_dir(const char* pkgdir,const char* module,
+                          char* full,size_t cap){
+    char candidate[GP_MAXPATH],entry[200];
+    const char* use=module;
+    if(!use){
+        int found=gp_pkg_entry(pkgdir,entry,sizeof(entry));
+        if(found<0)return -1;
+        use=found?entry:"main.n3";
+    }
+    if(snprintf(candidate,sizeof(candidate),"%s/%s",pkgdir,use)
+       >=(int)sizeof(candidate))return 0;
+    if(!gp_normalize_lexical(full,cap,candidate))return 0;
+    return gp_path_is_file(full)?1:0;
+}
+/* Resolve "pkg:name[/module.n3]" against the importing file's
+ * ancestors. Returns 1 on success; 0 not found; -1 unsafe. */
+static int gp_resolve_package(const char* importing,const char* rel,
+                              char* full,size_t cap){
+    char name[65];const char* rest=rel+4; /* skip "pkg:" */
+    const char* slash=strchr(rest,'/');
+    size_t name_len=slash?(size_t)(slash-rest):strlen(rest);
+    if(name_len>=sizeof(name))return -1;
+    memcpy(name,rest,name_len);name[name_len]=0;
+    if(!gp_pkg_name_valid(name))return -1;
+    const char* module=slash?slash+1:NULL;
+    if(module&&!gp_pkg_module_valid(module))return -1;
+    char dir[GP_MAXPATH];
+    const char* last_slash=strrchr(importing,'/');
+    const char* last_back=strrchr(importing,'\\');
+    if(!last_slash||(last_back&&last_back>last_slash))last_slash=last_back;
+    if(last_slash&&(size_t)(last_slash-importing)<sizeof(dir)){
+        size_t len=(size_t)(last_slash-importing);
+        if(!len)len=1; /* importing file at filesystem root */
+        memcpy(dir,importing,len);dir[len]=0;
+    }else snprintf(dir,sizeof(dir),".");
+    static const char* const roots[]={".nod3/packages","vendor"};
+    for(int level=0;level<32;++level){
+        for(int r=0;r<2;++r){
+            char pkgdir[GP_MAXPATH];
+            if(snprintf(pkgdir,sizeof(pkgdir),"%s/%s/%s",dir,roots[r],name)
+               >=(int)sizeof(pkgdir))continue;
+            int rc=gp_pkg_try_dir(pkgdir,module,full,cap);
+            if(rc)return rc;
+        }
+        if(!strcmp(dir,".")||!strcmp(dir,"/"))break;
+        char* cut=strrchr(dir,'/');
+        char* back=strrchr(dir,'\\');
+        if(!cut||(back&&back>cut))cut=back;
+        if(!cut)snprintf(dir,sizeof(dir),".");
+        else if(cut==dir)dir[1]=0;
+        else *cut=0;
+    }
+    for(int r=0;r<2;++r){
+        char pkgdir[GP_MAXPATH];
+        if(snprintf(pkgdir,sizeof(pkgdir),"%s/%s",roots[r],name)
+           >=(int)sizeof(pkgdir))continue;
+        int rc=gp_pkg_try_dir(pkgdir,module,full,cap);
+        if(rc)return rc;
+    }
+    const char* env=getenv("NOD3_PACKAGES");
+    if(env&&*env){
+        char pkgdir[GP_MAXPATH];
+        if(snprintf(pkgdir,sizeof(pkgdir),"%s/%s",env,name)
+           <(int)sizeof(pkgdir)){
+            int rc=gp_pkg_try_dir(pkgdir,module,full,cap);
+            if(rc)return rc;
+        }
+    }
+    return 0;
+}
 static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int depth,const char* ns){
     if(depth>=12)gp_fail(p,"import depth exceeded");
     /* Preserve GP01's import-once semantics for legacy unqualified cycles.
@@ -969,14 +1180,28 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
         const char* literal=ts[off+1].s;size_t n=strlen(literal);
         if(n<6 || n>=256 || literal[0]!='"' || literal[n-1]!='"')gp_fail(p,"invalid import file name");
         char rel[256];memcpy(rel,literal+1,n-2);rel[n-2]=0;
-        if(rel[0]=='.' || strchr(rel,'\\') || strchr(rel,':') || rel[0]=='/' ||
-           strstr(rel,"..") || strstr(rel,"//") || strcmp(rel+strlen(rel)-3,".n3"))gp_fail(p,"unsafe import path");
-        for(const char* x=rel;*x;++x)if(!gp_ident_continue((unsigned char)*x)&&*x!='/'&&*x!='.'&&*x!='-')gp_fail(p,"invalid import path");
-        const char* slash=strrchr(path,'/'),*back=strrchr(path,'\\');
-        if(!slash || (back && back>slash))slash=back;
-        size_t prefix=slash?(size_t)(slash-path)+1:0;
-        if(prefix+strlen(rel)>=GP_MAXPATH)gp_fail(p,"import path too long");
-        char full[GP_MAXPATH];memcpy(full,path,prefix);gp_copy_checked(p,full+prefix,sizeof(full)-prefix,rel);
+        char full[GP_MAXPATH];
+        if(!strncmp(rel,"pkg:",4)){
+            /* M11 package import, resolved by gp_resolve_package. */
+            int rc=gp_resolve_package(path,rel,full,sizeof(full));
+            if(rc<=0){
+                p->ts=ts;p->size=size;p->pos=off+1;
+                char msg[200];
+                snprintf(msg,sizeof(msg),rc<0
+                    ?"unsafe package import: %.140s"
+                    :"package not installed: %.140s (see PACKAGES.md)",rel);
+                gp_fail(p,msg);
+            }
+        }else{
+            if(rel[0]=='.' || strchr(rel,'\\') || strchr(rel,':') || rel[0]=='/' ||
+               strstr(rel,"..") || strstr(rel,"//") || strcmp(rel+strlen(rel)-3,".n3"))gp_fail(p,"unsafe import path");
+            for(const char* x=rel;*x;++x)if(!gp_ident_continue((unsigned char)*x)&&*x!='/'&&*x!='.'&&*x!='-')gp_fail(p,"invalid import path");
+            const char* slash=strrchr(path,'/'),*back=strrchr(path,'\\');
+            if(!slash || (back && back>slash))slash=back;
+            size_t prefix=slash?(size_t)(slash-path)+1:0;
+            if(prefix+strlen(rel)>=GP_MAXPATH)gp_fail(p,"import path too long");
+            memcpy(full,path,prefix);gp_copy_checked(p,full+prefix,sizeof(full)-prefix,rel);
+        }
         const char* child_ns=ns;char qualified_ns[64];
         if(named){
             const char* alias=ts[off+3].s;
@@ -1011,7 +1236,9 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
  * a second runtime. The original unqualified-import behavior remains intact. */
 typedef struct {char ns[64],name[64],mangled[64];} GPNamespaceSymbol;
 static void gp_desugar_closures(GPParser* p);
+#include "nod3_capabilities.h"
 static void gp_rewrite_namespaces(GPParser* p){
+    gp_capabilities_process(p);
     GPNamespaceSymbol* definitions=(GPNamespaceSymbol*)gp_temp(p,
         (size_t)(GP_MAXFUNC+GP_MAXGRAPH+GP_MAXTYPE)*sizeof(GPNamespaceSymbol));
     int nd=0,brace=0;

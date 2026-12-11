@@ -17,13 +17,16 @@
 #include <io.h>
 #include "nod3_typed_ir.h"
 /* The opt-in tagged backend may embed a complete graph evaluator + sampled
- * search along with the managed runtime. Reserve up to 128KiB for the
- * compiler's temporary x64 code array, not a fixed 128KiB EXE section.
+ * search along with the managed runtime. Reserve up to 1MiB for the
+ * compiler's temporary x64 code array, not a fixed 1MiB EXE section.
+ * (Raised from 128KiB in M8: stdlib data modules plus the managed
+ * runtime helpers exceed 128KiB of emitted code; the array is heap
+ * allocated and every RVA is computed from the emitted byte count.)
  * Historical GP36 and other native modes retain their old 32KiB limit.
  * The actual PE code section remains trimmed to the emitted byte count.
  */
 #ifdef N3IR43_FEATURE
-#define N_CODE 131072u
+#define N_CODE 1048576u
 #else
 #define N_CODE 32768u
 #endif
@@ -33,7 +36,7 @@
 #define N_DATA 65536u
 #define N35_TEXT_FILES 12
 #ifdef N3IR43_FEATURE
-#define N35_TEXT_LITERALS 64 /* tagged default32, try 48, atomic/lock 64 */
+#define N35_TEXT_LITERALS 512 /* tagged default32, try 48, atomic/lock/system/network 512 (raised M10 from 64: std modules repeat key literals per occurrence) */
 #else
 #define N35_TEXT_LITERALS 16 /* historical compiler bound */
 #endif
@@ -44,16 +47,30 @@
  * Symbol IDs are compiler-private; resolved PE bytes remain unchanged.
  */
 enum {F35_FILE_BASE=200,F35_TEMP_BASE=220,F35_LITERAL_BASE=240,
- F35_BUFFER_BASE=400,F35_NEWLINE=420};
+ F35_BUFFER_BASE=900,F35_NEWLINE=920};
 #ifdef N3IR36_FEATURE
 #define N36_TEXT_CAPACITY 32768u
 #define N36_TOTAL_BUDGET (64u*1024u*1024u)
-enum {F36_GETHEAP=310,F36_ALLOC=311,F36_USED=312};
+enum {F36_GETHEAP=760,F36_ALLOC=761,F36_USED=762};
 #ifdef N3IR43_FEATURE
-enum {F43_FREE=320,F43_HEAD=321,F43_STACK_TOP=322,
- F59_AUTO_THRESHOLD=323,F65_LASTERROR=324,F68_ENVVAR=325,F69_CMDLINE=326,
- F70_SLEEP=327,F70_FLUSH=328,F70_PID=329,F70_LOCKHANDLE=330,
- F80_UTF8=331};
+enum {F43_FREE=770,F43_HEAD=771,F43_STACK_TOP=772,
+ F59_AUTO_THRESHOLD=773,F65_LASTERROR=774,F68_ENVVAR=775,F69_CMDLINE=776,
+ F70_SLEEP=777,F70_FLUSH=778,F70_PID=779,F70_LOCKHANDLE=780,
+ F80_UTF8=781,
+ /* M9 system imports, opt-in per builtin actually used. */
+ F82_MKDIR=790,F82_RMDIR,F82_FIND_FIRST,F82_FIND_NEXT,F82_FIND_CLOSE,
+ F82_GET_ATTRS,F82_SET_ENV,F82_GET_CWD,F82_SYSTEM_TIME,F82_QPC,
+ F82_QPF,F82_CREATE_PIPE,F82_SET_HANDLE_INFO,F82_CREATE_PROCESS,
+ F82_WAIT,F82_EXIT_CODE,F82_TERMINATE,F82_PEEK_PIPE,F82_SCRATCH,F82_LAST,
+ /* M10 Winsock imports (ws2_32.dll), opt-in when a try_tcp_* is used. */
+ F83_WSA_STARTUP=820,F83_GETADDRINFO,F83_FREEADDRINFO,F83_SOCKET,
+ F83_CONNECT,F83_SEND,F83_RECV,F83_CLOSESOCKET,F83_SETSOCKOPT,
+ F83_GETSOCKOPT,F83_IOCTLSOCKET,F83_SELECT,F83_WSA_LAST_ERROR,
+ F83_SCRATCH,F83_LAST};
+enum {N82_IMPORT_MKDIR=1,N82_IMPORT_RMDIR=2,N82_IMPORT_FIND=4,
+ N82_IMPORT_ATTRS=8,N82_IMPORT_SET_ENV=16,N82_IMPORT_CWD=32,
+ N82_IMPORT_TIME=64,N82_IMPORT_QPC=128,N82_IMPORT_PROCESS=256};
+enum {N83_IMPORT_NETWORK=1};
 #endif
 /* Compile-time rejection of overlapping relocation symbol namespaces.
  * N3TIR71 found that extending literals beyond 50 IDs could alias the
@@ -65,7 +82,7 @@ typedef char N35RelocRangesDoNotOverlap[
   F35_LITERAL_BASE+N35_TEXT_LITERALS<=F36_GETHEAP&&
   F35_BUFFER_BASE+N35_TEXT_BUFFERS<F35_NEWLINE
 #ifdef N3IR43_FEATURE
-  &&(int)F70_LOCKHANDLE<(int)F35_BUFFER_BASE
+  &&(int)F83_LAST<(int)F35_BUFFER_BASE
 #endif
  )?1:-1];
 #endif
@@ -79,7 +96,11 @@ typedef char N35RelocRangesDoNotOverlap[
 #include "nod3_ir77_decimal15_unwind.h" /* exact audited COFF unwind metadata */
 #endif
 #define N_ARGS 4
+#ifdef N3IR43_FEATURE
+#define N_FIX 32768 /* M8: stdlib-scale programs exceed 4096 relocations/checks */
+#else
 #define N_FIX 4096
+#endif
 #define N_SAFE 9007199254740991LL
 enum { K_END,K_ID,K_NUM,K_SYM };
 enum { T_BAD,T_INT,T_BOOL,
@@ -113,6 +134,8 @@ typedef struct {
  int file_try_enabled; /* GetLastError for try-file/stdin/env */
  int process_env_enabled,process_args_enabled; /* optional KERNEL32 functions */
  int native_lock_enabled,native_atomic_enabled; /* extra WinAPI, opt-in */
+ int m9_imports; /* N82_IMPORT_* bitmask, opt-in per system builtin */
+ int m10_imports; /* N83_IMPORT_* bitmask, opt-in per network builtin */
  size_t n75_begin[N75_MAX_FRAMES],n75_end[N75_MAX_FRAMES];
  uint32_t n75_frame[N75_MAX_FRAMES];int n75_count; /* per-function x64 unwind */
  size_t n77_formatter_begin;
@@ -733,7 +756,14 @@ static int image_pe(Compiler*c,const char*destination){
 #endif
  unsigned char data[N_DATA]={0};
  size_t used=0;
- size_t descriptor=used;used+=40; /* import descriptor + null terminator */
+#ifdef N3IR43_FEATURE
+ const int ws_imports=(n3ir43_active&&
+   (c->m10_imports&N83_IMPORT_NETWORK))?13:0;
+#else
+ const int ws_imports=0;
+#endif
+ const size_t descriptor_bytes=ws_imports?60u:40u;
+ size_t descriptor=used;used+=descriptor_bytes; /* descriptors + null */
  int imports=3;
 #ifdef N3IR34_FEATURE
  if(c->state_io_enabled)imports=9;
@@ -742,19 +772,40 @@ static int image_pe(Compiler*c,const char*destination){
  if(n3ir36_active&&c->text_enabled)imports=11;
 #endif
 #ifdef N3IR43_FEATURE
- if(n3ir43_active&&c->text_enabled)imports=12+
+ if(n3ir43_active&&c->text_enabled){
+  imports=12+
    (c->file_try_enabled!=0)+(c->process_env_enabled!=0)+
    (c->process_args_enabled!=0)+(c->native_lock_enabled!=0)+
    2*(c->native_atomic_enabled!=0)+(n3ir80_unicode_active!=0);
+  /* M9: Find* is 3 functions, QPC 2, process spawn 6. */
+  if(c->m9_imports&N82_IMPORT_MKDIR)imports++;
+  if(c->m9_imports&N82_IMPORT_RMDIR)imports++;
+  if(c->m9_imports&N82_IMPORT_FIND)imports+=3;
+  if(c->m9_imports&N82_IMPORT_ATTRS)imports++;
+  if(c->m9_imports&N82_IMPORT_SET_ENV)imports++;
+  if(c->m9_imports&N82_IMPORT_CWD)imports++;
+  if(c->m9_imports&N82_IMPORT_TIME)imports++;
+  if(c->m9_imports&N82_IMPORT_QPC)imports+=2;
+  if(c->m9_imports&N82_IMPORT_PROCESS)imports+=7;
+ }
 #endif
  size_t ilt=used;used+=(size_t)(imports+1)*8u;
+ size_t ws_ilt=used;if(ws_imports)used+=(size_t)(ws_imports+1)*8u;
  size_t iat=used;used+=(size_t)(imports+1)*8u;
+ size_t ws_iat=used;if(ws_imports)used+=(size_t)(ws_imports+1)*8u;
  size_t dll=data_name(data,&used,"KERNEL32.dll",0);
- const char*names[20]={"GetStdHandle","WriteFile","ExitProcess",
+ size_t ws_dll=ws_imports?data_name(data,&used,"WS2_32.dll",0):0;
+ static const char*const ws_names[13]={
+  "WSAStartup","getaddrinfo","freeaddrinfo","socket","connect","send",
+  "recv","closesocket","setsockopt","getsockopt","ioctlsocket",
+  "select","WSAGetLastError"};
+ const char*names[40]={"GetStdHandle","WriteFile","ExitProcess",
   "CreateFileA","ReadFile","CloseHandle","MoveFileExA","DeleteFileA",
   "GetFileSize","GetProcessHeap","HeapAlloc","HeapFree"};
  int last_error_index=-1,envvar_index=-1,cmdline_index=-1;
  int sleep_index=-1,flush_index=-1,pid_index=-1,utf8_index=-1;
+ int m9_index[F82_LAST-F82_MKDIR];
+ for(int i=0;i<F82_LAST-F82_MKDIR;i++)m9_index[i]=-1;
 #ifdef N3IR43_FEATURE
  if(n3ir43_active&&c->text_enabled){
   int idx=12;
@@ -770,11 +821,48 @@ static int image_pe(Compiler*c,const char*destination){
    names[3]="CreateFileW";names[6]="MoveFileExW";names[7]="DeleteFileW";
    utf8_index=idx;names[idx++]="MultiByteToWideChar";
   }
+  if(c->m9_imports&N82_IMPORT_MKDIR){
+   m9_index[F82_MKDIR-F82_MKDIR]=idx;names[idx++]="CreateDirectoryA";}
+  if(c->m9_imports&N82_IMPORT_RMDIR){
+   m9_index[F82_RMDIR-F82_MKDIR]=idx;names[idx++]="RemoveDirectoryA";}
+  if(c->m9_imports&N82_IMPORT_FIND){
+   m9_index[F82_FIND_FIRST-F82_MKDIR]=idx;names[idx++]="FindFirstFileA";
+   m9_index[F82_FIND_NEXT-F82_MKDIR]=idx;names[idx++]="FindNextFileA";
+   m9_index[F82_FIND_CLOSE-F82_MKDIR]=idx;names[idx++]="FindClose";}
+  if(c->m9_imports&N82_IMPORT_ATTRS){
+   m9_index[F82_GET_ATTRS-F82_MKDIR]=idx;
+   names[idx++]="GetFileAttributesExA";}
+  if(c->m9_imports&N82_IMPORT_SET_ENV){
+   m9_index[F82_SET_ENV-F82_MKDIR]=idx;
+   names[idx++]="SetEnvironmentVariableA";}
+  if(c->m9_imports&N82_IMPORT_CWD){
+   m9_index[F82_GET_CWD-F82_MKDIR]=idx;
+   names[idx++]="GetCurrentDirectoryA";}
+  if(c->m9_imports&N82_IMPORT_TIME){
+   m9_index[F82_SYSTEM_TIME-F82_MKDIR]=idx;
+   names[idx++]="GetSystemTimeAsFileTime";}
+  if(c->m9_imports&N82_IMPORT_QPC){
+   m9_index[F82_QPC-F82_MKDIR]=idx;names[idx++]="QueryPerformanceCounter";
+   m9_index[F82_QPF-F82_MKDIR]=idx;
+   names[idx++]="QueryPerformanceFrequency";}
+  if(c->m9_imports&N82_IMPORT_PROCESS){
+   m9_index[F82_CREATE_PIPE-F82_MKDIR]=idx;names[idx++]="CreatePipe";
+   m9_index[F82_SET_HANDLE_INFO-F82_MKDIR]=idx;
+   names[idx++]="SetHandleInformation";
+   m9_index[F82_CREATE_PROCESS-F82_MKDIR]=idx;names[idx++]="CreateProcessA";
+   m9_index[F82_WAIT-F82_MKDIR]=idx;names[idx++]="WaitForSingleObject";
+   m9_index[F82_EXIT_CODE-F82_MKDIR]=idx;
+   names[idx++]="GetExitCodeProcess";
+   m9_index[F82_TERMINATE-F82_MKDIR]=idx;names[idx++]="TerminateProcess";
+   m9_index[F82_PEEK_PIPE-F82_MKDIR]=idx;names[idx++]="PeekNamedPipe";}
   if(idx!=imports){bad(c,"native optional IAT mismatch");return 0;}
  }
 #endif
- size_t hints[20];
+ size_t hints[40];
  for(int i=0;i<imports;i++)hints[i]=data_name(data,&used,names[i],1);
+ size_t ws_hints[13];
+ for(int i=0;i<ws_imports;i++)
+  ws_hints[i]=data_name(data,&used,ws_names[i],1);
  used=align_to((uint32_t)used,8);
  size_t written=used;used+=8;
  size_t endbuf=used+48;used+=48;
@@ -803,7 +891,7 @@ static int image_pe(Compiler*c,const char*destination){
 #endif
 #ifdef N3IR43_FEATURE
  size_t n43_head_at=0,n43_stack_top_at=0,n59_auto_threshold_at=0;
- size_t n70_lock_handle_at=0;
+ size_t n70_lock_handle_at=0,n82_scratch_at=0,n83_scratch_at=0;
 #endif
  if(c->text_enabled){
   for(int j=0;j<c->text_files;j++){
@@ -846,6 +934,17 @@ static int image_pe(Compiler*c,const char*destination){
    n43_stack_top_at=used;used+=8;
    if(c->native_lock_enabled){
     n70_lock_handle_at=used;used+=8; /* 0 means not yet acquired */
+   }
+   if(c->m9_imports&N82_IMPORT_FIND){
+    /* list_dir pattern + WIN32_FIND_DATAA scratch (single-threaded,
+     * builtin is not reentrant: no user code runs inside it). */
+    used=align_to((uint32_t)used,8);
+    n82_scratch_at=used;used+=1024;
+   }
+   if(c->m10_imports&N83_IMPORT_NETWORK){
+    /* M10 handle table + WSAStartup flag + WSADATA scratch. */
+    used=align_to((uint32_t)used,8);
+    n83_scratch_at=used;used+=1024;
    }
    if(n3ir59_auto_gc_active){
     /* N3TIR59 opt-in only: next safe-label collection trigger. */
@@ -930,6 +1029,15 @@ static int image_pe(Compiler*c,const char*destination){
   put64(data,ilt+(size_t)i*8u,data_rva+(uint32_t)hints[i]);
   put64(data,iat+(size_t)i*8u,data_rva+(uint32_t)hints[i]);
  }
+ if(ws_imports){
+  put32(data,descriptor+20,data_rva+(uint32_t)ws_ilt);
+  put32(data,descriptor+20+12,data_rva+(uint32_t)ws_dll);
+  put32(data,descriptor+20+16,data_rva+(uint32_t)ws_iat);
+  for(int i=0;i<ws_imports;i++){
+   put64(data,ws_ilt+(size_t)i*8u,data_rva+(uint32_t)ws_hints[i]);
+   put64(data,ws_iat+(size_t)i*8u,data_rva+(uint32_t)ws_hints[i]);
+  }
+ }
  for(int i=0;i<c->nfix;i++){
   Fix f=c->fix[i];size_t off;
   if(f.kind==F_VAR){bad(c,"global variable relocation forbidden in GP25");return 0;}
@@ -982,6 +1090,17 @@ static int image_pe(Compiler*c,const char*destination){
    off=n70_lock_handle_at;
   else if(n3ir80_unicode_active&&f.kind==F80_UTF8)
    off=iat+(size_t)utf8_index*8u;
+  else if(n3ir43_active&&f.kind==F82_SCRATCH&&
+          (c->m9_imports&N82_IMPORT_FIND))
+   off=n82_scratch_at;
+  else if(n3ir43_active&&f.kind>=F82_MKDIR&&f.kind<F82_LAST&&
+          m9_index[f.kind-F82_MKDIR]>=0)
+   off=iat+(size_t)m9_index[f.kind-F82_MKDIR]*8u;
+  else if(n3ir43_active&&ws_imports&&f.kind==F83_SCRATCH)
+   off=n83_scratch_at;
+  else if(n3ir43_active&&ws_imports&&f.kind>=F83_WSA_STARTUP&&
+          f.kind<F83_SCRATCH)
+   off=ws_iat+(size_t)(f.kind-F83_WSA_STARTUP)*8u;
   else if(n3ir43_active&&c->text_enabled&&f.kind==F43_HEAD)off=n43_head_at;
   else if(n3ir43_active&&c->text_enabled&&f.kind==F43_STACK_TOP)off=n43_stack_top_at;
   else if(n3ir59_auto_gc_active&&c->text_enabled&&f.kind==F59_AUTO_THRESHOLD)
@@ -1033,9 +1152,9 @@ static int image_pe(Compiler*c,const char*destination){
  put64(pe,o+88,0x100000);put64(pe,o+96,0x1000); /* heap */
  put32(pe,o+108,16); /* number of RVA directories */
  put32(pe,o+112+8,data_rva+(uint32_t)descriptor); /* imports */
- put32(pe,o+112+8+4,40);
+ put32(pe,o+112+8+4,(uint32_t)descriptor_bytes);
  put32(pe,o+112+12*8,data_rva+(uint32_t)iat); /* IAT */
- put32(pe,o+112+12*8+4,(uint32_t)(imports+1)*8u);
+ put32(pe,o+112+12*8+4,(uint32_t)(imports+1+ws_imports+(ws_imports?1:0))*8u);
  if(aslr){
   put32(pe,o+112+5*8,reloc_rva); /* base relocation directory */
   put32(pe,o+112+5*8+4,12u);

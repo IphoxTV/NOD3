@@ -18,13 +18,34 @@ enum {N65_OK=0,N65_VALUE,N65_ERROR,N65_NOT_FOUND,N65_OPEN_FAILED,
  N65_WRITE_FAILED,N65_INVALID_INTEGER,N65_OUT_OF_RANGE,
  N65_INVALID_PATH,N65_INVALID_TIMEOUT,N65_LOCK_ALREADY_HELD,N65_LOCK_BUSY,
  N65_LOCK_OPEN_FAILED,N65_TEMP_OPEN_FAILED,N65_REPLACE_FAILED,
- N65_BASE_LITERAL_COUNT=12,N65_STRICT_LITERAL_COUNT=13,N65_LITERAL_COUNT=19};
-static const char*const n65_text[N65_LITERAL_COUNT]={
+ /* M9 system errors and result keys. */
+ N65_CAPABILITY_DENIED,N65_NOT_A_DIRECTORY,N65_MKDIR_FAILED,N65_EXISTS,
+ N65_NOT_EMPTY,N65_REMOVE_FAILED,N65_IS_DIRECTORY,N65_RENAME_FAILED,
+ N65_STAT_FAILED,N65_SIZE,N65_IS_DIR,N65_MTIME,N65_INVALID_ENV,
+ N65_SET_ENV_FAILED,N65_CWD_FAILED,N65_INVALID_ARGV,N65_SPAWN_FAILED,
+ N65_TIMEOUT,N65_OUTPUT_TOO_LARGE,N65_EXIT_KEY,N65_STDOUT_KEY,
+ N65_BINARY_UNSUPPORTED2,
+ /* M10 network errors (indices 41..51). */
+ N65_INVALID_HOST,N65_INVALID_PORT,N65_DNS_FAILED,N65_CONNECT_FAILED,
+ N65_INVALID_HANDLE,N65_CLOSED,N65_SEND_FAILED,N65_RECV_FAILED,
+ N65_TOO_MANY_CONNECTIONS,N65_NETWORK_FAILED,N65_INVALID_SIZE,
+ N65_BASE_LITERAL_COUNT=12,N65_STRICT_LITERAL_COUNT=13,
+ N65_B4_LITERAL_COUNT=19,N65_LITERAL_COUNT=41,
+ N65_NET_LITERAL_COUNT=52};
+static const char*const n65_text[N65_NET_LITERAL_COUNT]={
  "ok","value","error","not_found","open_failed","too_large",
  "memory_budget","read_failed","binary_unsupported","write_failed",
  "invalid_integer","out_of_range","invalid_path","invalid_timeout",
  "lock_already_held","lock_busy","lock_open_failed","temp_open_failed",
- "replace_failed"
+ "replace_failed",
+ "capability_denied","not_a_directory","mkdir_failed","exists",
+ "not_empty","remove_failed","is_directory","rename_failed",
+ "stat_failed","size","is_dir","mtime","invalid_env","set_env_failed",
+ "cwd_failed","invalid_argv","spawn_failed","timeout",
+ "output_too_large","exit","stdout","binary_unsupported",
+ "invalid_host","invalid_port","dns_failed","connect_failed",
+ "invalid_handle","closed","send_failed","recv_failed",
+ "too_many_connections","network_failed","invalid_size"
 };
 static int n65_uses_file_try(const N3IR31Module*m){
  for(int f=0;f<m->count;f++)
@@ -32,7 +53,29 @@ static int n65_uses_file_try(const N3IR31Module*m){
    const N3IR31Op op=m->functions[f].ops[i];
    if(op.op==I38_BUILTIN&&
       (op.arg==N3B_TRY_READ_TEXT||op.arg==N3B_TRY_WRITE_TEXT))return 1;
+   if(op.op==I38_BUILTIN&&op.arg>=N3B_TRY_LIST_DIR&&
+      op.arg<=N3B_TRY_CWD)return 1;
+   if(op.op==I38_BUILTIN&&op.arg==N3B_TRY_RUN)return 1;
   }
+ return 0;
+}
+static int n65_uses_m9_try(const N3IR31Module*m){
+ for(int f=0;f<m->count;f++)for(int i=0;i<m->functions[f].count;i++){
+  const N3IR31Op op=m->functions[f].ops[i];
+  if(op.op==I38_BUILTIN&&op.arg>=N3B_TRY_LIST_DIR&&op.arg<=N3B_TRY_RUN&&
+     op.arg!=N3B_NOW_EPOCH&&op.arg!=N3B_MONOTONIC&&
+     op.arg!=N3B_SLEEP_MS&&op.arg!=N3B_GETPID)return 1;
+  /* capability-denied results also need the M9 literal table */
+  if(op.op==I38_BUILTIN&&op.arg==N3B_CAP_CHECK)return 1;
+ }
+ return 0;
+}
+static int n65_uses_network(const N3IR31Module*m){
+ for(int f=0;f<m->count;f++)for(int i=0;i<m->functions[f].count;i++){
+  const N3IR31Op op=m->functions[f].ops[i];
+  if(op.op==I38_BUILTIN&&op.arg>=N3B_TRY_TCP_CONNECT&&
+     op.arg<=N3B_TRY_TCP_CLOSE)return 1;
+ }
  return 0;
 }
 static int n65_uses_b4(const N3IR31Module*m){
@@ -44,6 +87,8 @@ static int n65_uses_b4(const N3IR31Module*m){
  return 0;
 }
 static int n65_uses_try(const N3IR31Module*m){
+ if(n65_uses_network(m))return 1;
+ if(n65_uses_m9_try(m))return 1;
  if(n65_uses_b4(m))return 1;
  if(n65_uses_file_try(m))return 1;
  for(int f=0;f<m->count;f++)for(int i=0;i<m->functions[f].count;i++){
@@ -54,7 +99,9 @@ static int n65_uses_try(const N3IR31Module*m){
 }
 static int n65_literal_budget(const N3IR31Module*m){
  return !n65_uses_try(m)?0:
-  n65_uses_b4(m)?N65_LITERAL_COUNT:
+  n65_uses_network(m)?N65_NET_LITERAL_COUNT:
+  n65_uses_m9_try(m)?N65_LITERAL_COUNT:
+  n65_uses_b4(m)?N65_B4_LITERAL_COUNT:
   n64_checked_path_mode()?N65_STRICT_LITERAL_COUNT:N65_BASE_LITERAL_COUNT;
 }
 static int n65_static_id(const N3IR31Module*m,int which){

@@ -1,0 +1,41 @@
+# std/sqlite.n3 - declared SQLite interface, currently BLOCKED (M10).
+# Import: import "std/sqlite.n3";
+#
+# Honest status: NOD3 does not ship SQLite today. Evidence checked
+# 2026-12-11: no sqlite3 amalgamation or header in this repo, no
+# /usr/include/sqlite3.h on the Linux build environment (only the
+# runtime libsqlite3.so.0, no development symlink/header), and the
+# PE64 IR79 target has no declared SQLite import surface. Downloading
+# the amalgamation was out of scope for M10, and a hand-rolled
+# "SQLite" would be a lie, so every entry point returns the defined
+# error "sqlite_unavailable" instead of pretending.
+#
+# Use std/db.n3 for the real embedded tabular engine (not
+# SQLite-format compatible). When SQLite lands, this module is the
+# harness-ready surface: sqlite_open(path), sqlite_exec(db, sql,
+# params) and sqlite_query(db, sql, params) with params always bound,
+# never concatenated into the SQL text.
+
+fn sqlite_available() -> bool {
+    return false;
+}
+
+fn sqlite_unavailable() -> map {
+    var r: map = map();
+    set(r, "ok", false);
+    set(r, "value", nil);
+    set(r, "error", "sqlite_unavailable");
+    return r;
+}
+
+fn sqlite_open(path: str) -> map {
+    return sqlite_unavailable();
+}
+
+fn sqlite_exec(db: map, sql: str, params: list) -> map {
+    return sqlite_unavailable();
+}
+
+fn sqlite_query(db: map, sql: str, params: list) -> map {
+    return sqlite_unavailable();
+}

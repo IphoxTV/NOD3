@@ -227,7 +227,7 @@ int main(int argc,char**argv){
   puts("  128 list items / 32 map pairs per segment, with checked growth.");
   puts("  List push/len and map len use stable-root caches.");
   puts("  Maps use a 256-bucket hash index with exact bytewise collision checks.");
-  puts("  Native tagged: 36/36 General builtins nominally implemented.");
+  puts("  Native tagged: 50/50 General builtins nominally implemented.");
   puts("  This is not full General semantic parity or a 1.0 release.");
   puts("  Math: sqrt/abs/floor/ceil; strings: str/lower/contains/slice/split/join.");
   puts("  Native text ops max 32KiB except read_stdin, max 1MiB.");

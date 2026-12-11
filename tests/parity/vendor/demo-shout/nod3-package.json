@@ -1,0 +1,7 @@
+{
+  "name": "demo-shout",
+  "version": "1.0.0",
+  "entry": "main.n3",
+  "dependencies": {},
+  "files": ["main.n3"]
+}

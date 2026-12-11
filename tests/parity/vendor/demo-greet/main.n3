@@ -1,0 +1,4 @@
+import "pkg:demo-shout";
+fn greet(name: str) -> str {
+    return shout("hello " + name);
+}

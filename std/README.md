@@ -25,9 +25,15 @@ Demo (repo root): `python3 tools/nod3.py run std_demo.n3`
 
 Note the native ceilings when importing several modules at once: IR79
 allows 32 functions total (including `main`) and 32 string-literal slots
-by default. All four modules together define 26 functions, so a program
-importing everything plus a small `main` still fits; a program with many
-of its own functions should import only the modules it needs.
+by default (10 are private runtime names, so 22 user literal
+occurrences; literals are not deduplicated). The four original modules
+together define 26 functions, so a program importing all four plus a
+small `main` still fits. The M8 data modules below each import the
+shared `bytes.n3` foundation (9 functions); every M8 module fits IR79
+on its own with a small `main` (that is how their parity cases are
+built), but importing several M8 modules at once exceeds the function
+ceiling: import only the modules you need. `std_demo.n3` imports
+everything and is therefore a General-only program.
 
 ## Modules
 
@@ -77,6 +83,251 @@ of its own functions should import only the modules it needs.
 | `gcd` | `(int, int) -> int` | always `>= 0`; `gcd(0,0) = 0` |
 | `lcm` | `(int, int) -> int` | `>= 0`; `0` if either operand is `0` |
 
+## Data modules (M8)
+
+Written in NOD3 itself so General and IR79 run identical code. Fallible
+functions return a result map `{"ok": bool, "value": any,
+"error": str|nil}`, the same shape as the `try_*` builtins; error names
+below are the exact `error` strings. Strings are bytes: UTF-8 text is
+processed as its UTF-8 bytes everywhere.
+
+### `bytes.n3` — byte foundation (9 functions, imported by the others)
+
+No ord/chr builtin exists, so this maps a 1-byte string to its byte
+value and back for every byte that occurs in valid UTF-8 plus tab/LF/CR
+and printable ASCII: supported 9, 10, 13, 32..126, 128..191, 194..244.
+Unsupported bytes (0..8, 11, 12, 14..31, 127, 192, 193, 245..255: NUL
+and other controls cannot be written in a literal, the rest never
+occur in valid UTF-8) give `-1` / `""`, and the data modules turn them
+into a defined `"unsupported_byte"` error instead of guessing.
+
+| Function | Signature | Notes |
+|---|---|---|
+| `byte_value` | `(str) -> int` | 1-byte string to value, `-1` unsupported |
+| `byte_char` | `(int) -> str` | value to 1-byte string, `""` unsupported |
+| `bytes_of` | `(str) -> any` | list of byte values, `nil` if any unsupported |
+| `string_of_bytes` | `(list) -> any` | inverse, `nil` if any unsupported |
+| `result_ok` / `result_err` | `(any) -> map` / `(str) -> map` | result-map constructors |
+| `type_code` | `(any) -> int` | 0 nil, 1 num, 2 bool, 3 str, 4 list, 5 map, 6 fn, 7 record |
+| `empty_str` | `() -> str` | `""` without spending a literal slot |
+
+### `json.n3` — JSON (18 functions)
+
+| Function | Signature | Notes |
+|---|---|---|
+| `parse_json` | `(str) -> map` | value: map/list/str/num/bool/nil |
+| `to_json` | `(any) -> map` | value: compact JSON string |
+
+Strict grammar: no trailing commas/comments, no leading zeros or `+`
+in numbers, raw control bytes in strings invalid, duplicate keys keep
+the last value. `\uXXXX` including surrogate pairs, encoded to UTF-8.
+Nesting over 64 is `"too_deep"`; a `\u` escape (or `\b`/`\f`) for an
+unrepresentable byte is `"unsupported_byte"`; malformed input and
+number overflow are `"invalid_json"` (underflow gives 0, at most 19
+significant digits kept exactly). `to_json` writes map keys in
+insertion order, numbers via `str()` (`%.15g`, so `1e+20` is valid
+JSON and integers past 15 digits may lose precision); fn/record values
+are `"unsupported_value"`, cycles terminate as `"too_deep"`.
+
+### `csv.n3` — CSV, RFC 4180 subset (4 functions)
+
+| Function | Signature | Notes |
+|---|---|---|
+| `parse_csv` | `(str) -> map` | value: list of rows of str |
+| `to_csv` | `(list) -> map` | value: CSV text, LF-joined, no trailing LF |
+
+Quoted fields with `""` escapes, commas/newlines inside quotes, row
+terminators LF/CRLF/CR, spaces kept, empty fields kept, empty input is
+an empty list, a trailing terminator adds no row, a blank line is one
+empty field, ragged rows are not checked. A quote inside an unquoted
+field, junk after a closing quote, or an unterminated quote is
+`"invalid_csv"`. `to_csv` quotes fields containing `,"` CR LF; cells
+must be str (`"unsupported_value"` otherwise); an empty row writes an
+empty line, which parses back as one empty field (declared ambiguity).
+
+### `datetime.n3` — civil date/time <-> epoch (15 functions)
+
+Pure functions on epoch seconds (UTC, no leap seconds, proleptic
+Gregorian; no clock builtin until M9). Civil values are lists
+`[year, month, day, hour, minute, second]` (IR79 allows 4 parameters).
+
+| Function | Signature | Notes |
+|---|---|---|
+| `is_leap_year` | `(int) -> bool` | |
+| `days_in_month` | `(int, int) -> int` | 0 for invalid month |
+| `days_from_civil` | `(int, int, int) -> int` | days since 1970-01-01, assumes valid |
+| `civil_from_days` | `(int) -> list` | `[year, month, day]` |
+| `weekday_from_days` | `(int) -> int` | 0 Monday .. 6 Sunday |
+| `epoch_to_civil` | `(int) -> list` | 6 fields, UTC |
+| `civil_to_epoch` | `(list) -> map` | validates, `"invalid_date"` |
+| `format_iso` | `(int) -> str` | `YYYY-MM-DDTHH:MM:SSZ` |
+| `parse_iso` | `(str) -> map` | `YYYY-MM-DD`, optional `THH:MM:SS`, `Z` or `+HH:MM`/`-HH:MM` |
+
+Exact while `|epoch| < 2^53`. `format_iso`/`parse_iso` cover years
+0000..9999; no fractional seconds, space separator, or week dates.
+
+### `regex.n3` — regular expressions (20 functions)
+
+| Function | Signature | Notes |
+|---|---|---|
+| `regex_search` | `(pattern, text) -> map` | value: `{start, end, text, groups}` map or nil |
+| `regex_match` | `(pattern, text) -> map` | value: bool, search semantics (anchor `^...$` for full) |
+| `regex_replace` | `(pattern, text, replacement) -> map` | `$1`..`$9` groups, `$$` literal `$` |
+
+Declared subset, byte semantics (`.` is one byte, `\w` is ASCII):
+literals, `.` (not LF), classes `[abc]` `[a-z]` `[^...]`, escapes
+`\d \D \w \W \s \S \n \r \t` and escaped punctuation, greedy
+`* + ? {n} {n,} {n,m}` (bounds <= 1000), alternation, capturing and
+`(?:...)` groups, `^`/`$` at text start/end only. Leftmost match,
+left branch preferred. Not supported (`"invalid_regex"`): lazy
+quantifiers, backreferences, lookahead, `\D\W\S` inside a class,
+quantifier on an anchor, double quantifiers, unknown letter escapes.
+A `{` that is not a valid `{n,m}` is a literal. Budgets per call:
+100000 matcher steps and depth 180, pattern nesting 64; exhausting
+them is `"regex_limit"`, never a hang. `$n` for a missing group in
+replace is `"invalid_replacement"`; an empty match advances one byte.
+
+### `encoding.n3` — base64 / hex (6 functions)
+
+| Function | Signature | Notes |
+|---|---|---|
+| `base64_encode` / `base64_decode` | `(str) -> map` | standard alphabet, padding, strict decode |
+| `hex_encode` / `hex_decode` | `(str) -> map` | lowercase out, either case in |
+
+Strict decoding: no whitespace, exact length/padding
+(`"invalid_base64"` / `"invalid_hex"`); decoded bytes that are not
+representable are `"unsupported_byte"`.
+
+### `hash.n3` — SHA-256 / FNV-1a (9 functions)
+
+| Function | Signature | Notes |
+|---|---|---|
+| `sha256` | `(str) -> map` | value: 64 lowercase hex digits |
+| `fnv1a32` | `(str) -> map` | value: int in [0, 2^32) |
+
+Pure NOD3 (no bitwise operators: AND is a bit loop, XOR/rotations are
+arithmetic on exact doubles). About 25k loop steps per 64-byte block,
+roughly 0.14 s per KiB on General: fine for strings up to a few KiB,
+slow for bulk data (declared limit).
+
+### `format.n3` — number formatting/parsing (10 functions)
+
+| Function | Signature | Notes |
+|---|---|---|
+| `format_num` | `(num, int) -> str` | fixed point, decimals clamped 0..15 |
+| `format_grouped` | `(num, int, str) -> str` | integer part grouped in threes by sep |
+| `pad_num` | `(int, int) -> str` | zero-pad, sign first: `pad_num(-42, 5)` = `"-0042"` |
+| `format_percent` | `(num, int) -> str` | fraction to percent |
+| `parse_num` | `(str) -> map` | strict decimal/scientific, `"invalid_number"` |
+
+Rounding is half away from zero on `abs(x) * 10^decimals` in double
+arithmetic (borderline cases follow the binary value). Exact while
+`|x| * 10^decimals < 2^53`; beyond that `format_num` falls back to
+`str(x)` rather than inventing digits. `parse_num` requires digits on
+both sides of a point, rejects spaces/underscores/inf/nan words,
+overflow is an error, underflow gives 0.
+
+### `path.n3` — path manipulation + glob matching (M9, pure)
+
+| Function | Signature | Notes |
+|---|---|---|
+| `path_join` | `(str, str) -> str` | absolute second piece replaces; joins with `/` |
+| `path_dirname` | `(str) -> str` | `a/b` -> `a`, `/a` -> `/`, `a` -> `.` |
+| `path_basename` | `(str) -> str` | trailing separators stripped |
+| `path_ext` | `(str) -> str` | `.gz` including dot; `.gitignore` has no extension |
+| `path_stem` | `(str) -> str` | basename without extension |
+| `glob_match` | `(str, str) -> bool` | `*`, `?`, `[abc]`, `[a-z]`, `[!abc]`; bytewise |
+
+Both `/` and `\` count as separators when splitting. No filesystem
+access: pair with `fs.n3` or the `try_*` builtins.
+
+### `fs.n3` — directory glob over `try_list_dir` (M9)
+
+| Function | Signature | Notes |
+|---|---|---|
+| `fs_glob` | `(str, str) -> map` | dir + pattern -> sorted matching names |
+
+Returns the try_* result map; listing failures pass through unchanged
+(`not_found`, `capability_denied`, ...). Names are sorted ascending so
+results are deterministic (`try_list_dir` itself returns OS order).
+Needs the `file_read` capability when the program declares
+capabilities. Imports `path.n3`.
+
+### `cli.n3` — structured CLI parsing over `args()` (M9, pure)
+
+| Function | Signature | Notes |
+|---|---|---|
+| `cli_parse` | `(list, list, list) -> map` | argv, value options, flag options |
+| `cli_help` | `(str, list, list) -> str` | program name, value options, flags |
+
+Forms: `--name value`, `--name=value`, `--flag`, `--` ends option
+parsing, anything else is positional. A value option consumes the next
+argument literally, even if it starts with `--`. Success value is
+`{"options": map, "flags": map, "positional": list}` (flags present
+only when given, last option value wins). Errors are result maps with
+`unknown_option:--x`, `missing_value:--x` or `unexpected_value:--x`.
+
+## Network and database modules (M10)
+
+### `http.n3` — HTTP/1.1 client over `try_tcp_*`
+
+| Function | Signature | Notes |
+|---|---|---|
+| `http_get` | `(str, int) -> map` | url, timeout_ms |
+| `http_post` | `(str, str, int) -> map` | url, body, timeout_ms |
+
+Success value is `{"status": int, "headers": map, "body": str}` with
+header names lowercased (last value wins); any status, including 404,
+is a success result. Follows at most 5 redirects (301/302/303 turn
+POST into GET; 307/308 preserve), supports `Content-Length` and
+chunked bodies and close-delimited bodies. **http:// only**:
+`https://` returns the defined error `https_unsupported` (no
+home-grown TLS). Limits: body 262,144 bytes (`response_too_large`),
+header block 32,768 bytes, POST body ~32 KiB (`request_too_large`),
+timeout per socket operation (not an overall deadline). Errors:
+`invalid_url`, `malformed_response`, `too_many_redirects`, plus
+transport errors passed through (`dns_failed`, `connect_failed`,
+`timeout`, `closed`, ...). Needs the `network` capability when the
+program declares capabilities.
+
+### `db.n3` — embedded tabular database (not SQLite)
+
+| Function | Signature | Notes |
+|---|---|---|
+| `db_open` | `(str) -> map` | missing file = empty database |
+| `db_create_table` | `(map, str, list) -> map` | db, name, column names |
+| `db_insert` | `(map, str, list) -> map` | value = rowid |
+| `db_select` | `(map, str, map) -> map` | value = list of row maps |
+| `db_update` | `(map, str, map) -> map` | value = rows changed |
+| `db_delete` | `(map, str, map) -> map` | value = rows removed |
+| `db_count` / `db_tables` | `(map, str) / (map) -> map` | |
+| `db_save` | `(map) -> map` | atomic temp-file + rename |
+| `db_begin` / `db_commit` / `db_rollback` | `(map) -> map` | one level |
+
+A real embedded engine in pure NOD3 — **not SQLite and not
+SQLite-format compatible** (own `NOD3DB1` text format). Queries are
+structured maps, never SQL strings: `{"where_col", "where_op"
+(=, !=, <, <=, >, >=), "where_value", "order_col", "order_desc",
+"limit", "offset"}`, update adds `"set": {column: value}`.
+`where_value` is bound data compared literally, so injection is
+impossible by construction (`'; DROP TABLE users; --` is an inert
+string). Cells are nil/bool/num/str; rows come back with `_rowid`.
+Errors: `invalid_name`, `table_exists`, `unknown_table`,
+`unknown_column`, `invalid_columns`, `invalid_row`,
+`unsupported_value`, `invalid_query`, `invalid_db_file`,
+`transaction_active`, `no_transaction`, `too_many_tables`,
+`table_full`. Limits: 64 tables, 24 columns, 100,000 rows/table; one
+process at a time; IR79 database files are bounded by the 32 KiB
+`try_read_text` cap. Needs `file_read` (`db_open`) and `file_write`
+(`db_save`/`db_commit`) capabilities when declared.
+
+### `sqlite.n3` — declared blocked interface
+
+`sqlite_available() -> bool` is `false`; `sqlite_open(str)`,
+`sqlite_exec(map, str, list)` and `sqlite_query(map, str, list)` all
+return error `sqlite_unavailable`. Evidence and rationale are in the
+module header and TARGETS.md; use `db.n3` meanwhile.
+
 ## Tests
 
 - `std_demo.n3` (repo root) exercises every function and prints
@@ -88,3 +339,31 @@ of its own functions should import only the modules it needs.
   imports cannot use `../` to reach `std/` from `tests/parity/cases/`.
   The Windows CI job therefore compiles and runs `std/sort.n3` on the
   native PE64 backend too.
+- One parity case per M8 module, same arrangement:
+  `std/parity_bytes_case.n3`, `parity_encoding_case.n3`,
+  `parity_hash_case.n3`, `parity_format_case.n3`, `parity_csv_case.n3`,
+  `parity_datetime_case.n3`, `parity_json_case.n3`,
+  `parity_regex_case.n3` (corpus ids `std_bytes`, `std_encoding`,
+  `std_hash`, `std_format`, `std_csv`, `std_datetime`, `std_json`,
+  `std_regex`). Each imports only its module, inside the IR79 ceilings.
+- M9 parity cases: `std/parity_path_case.n3`, `parity_fs_case.n3`,
+  `parity_cli_case.n3` (ids `std_path`, `std_fs_glob`, `std_cli`),
+  plus `tests/parity/cases/system_fs.n3`, `tests/parity/cases/system_env_time.n3`,
+  `tests/parity/cases/system_run.n3`, `tests/parity/cases/system_exit.n3`. (M9 originally left only 13 user
+  literal occurrences for system programs; M10 raised the native
+  literal ceiling to 512 slots, so system programs get 461 and
+  network programs 450, minus one per declared capability root.)
+- M10 parity cases: `tests/parity/cases/network_errors.n3` and
+  `tests/parity/cases/network_tcp.n3`, `std/parity_http_case.n3`, `parity_db_case.n3`,
+  `parity_sqlite_case.n3` (ids `network_errors`, `network_tcp`,
+  `std_http`, `std_db`, `std_sqlite_stub`). The network cases use the
+  harness fixture server (`tests/parity/fixture_server.py`, ephemeral
+  localhost port passed via `NOD3_TEST_PORT`/`NOD3_CLOSED_PORT`).
+  `tests/network_integration.py` adds hostile-response, corruption
+  and SQLite-evidence checks on the General backend.
+- M11 package case: `tests/parity/cases/package_import.n3` imports
+  `pkg:demo-greet` (fixture packages in `tests/parity/vendor/`,
+  including a transitive `pkg:demo-shout` import inside the package);
+  `tests/package_integration.py` covers pack/install/lockfile and
+  hostile packages, `tests/wasm_parity.py` the WASM corpus (defined
+  SKIP with evidence when no wasi toolchain is present).

@@ -254,6 +254,172 @@
       "expected_stdout": "6 10 60\n4 30 40 50\n21 180\n",
       "expected_exit": 0,
       "parity": "identical"
+    },
+    {
+      "id": "std_bytes",
+      "file": "std/parity_bytes_case.n3",
+      "expected_stdout": "65 122 48 -1\nA a 0 0\n3 72 105 33 Hi!\ntrue 42 nil\n0 1 3 4\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "std_encoding",
+      "file": "std/parity_encoding_case.n3",
+      "expected_stdout": "Zm9vYmFy Zg==\nfoobar f\ninvalid_base64 unsupported_byte\n666f6f foo\ninvalid_hex invalid_hex\nround trip 123\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "std_hash",
+      "file": "std/parity_hash_case.n3",
+      "expected_stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n2166136261 3214735720\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "std_format",
+      "file": "std/parity_format_case.n3",
+      "expected_stdout": "3.14 0.00 1235\n1,234,567.89 -1.234\n00042 -0042 12.3%\n-2500 42\ninvalid_number invalid_number\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "std_csv",
+      "file": "std/parity_csv_case.n3",
+      "expected_stdout": "3 name a,b q\"z true\nname,note\n\"a,b\",\"q\"\"z\"\nplain,\ninvalid_csv\nunsupported_value\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "std_datetime",
+      "file": "std/parity_datetime_case.n3",
+      "expected_stdout": "1970-01-01T00:00:00Z 1969-12-31T23:59:59Z 2000-02-29T00:00:00Z\n1709200800\ninvalid_date\ntrue false 3\n2025 1 1 0 0 0\n0\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "std_json",
+      "file": "std/parity_json_case.n3",
+      "expected_stdout": "nod3 42 true nil\n{\"name\":\"nod3\",\"n\":42,\"tags\":[\"a\",true,null]}\n[1,2.5,\"s\",false,null]\ninvalid_json invalid_json\n\u00e0\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "std_regex",
+      "file": "std/parity_regex_case.n3",
+      "expected_stdout": "user@host 5 14 user host\ntrue false\na#b#c\nnil\ninvalid_regex\nregex_limit\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "system_fs",
+      "file": "tests/parity/cases/system_fs.n3",
+      "expected_stdout": "true exists\ntrue\n1\n1 false true\ntrue\ntrue\nnot_empty\ntrue true\ncapability_denied\ncapability_denied\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "system_env_time",
+      "file": "tests/parity/cases/system_env_time.n3",
+      "expected_stdout": "true 42\ntrue nil\ninvalid_env\ntrue\ntrue true true\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "system_run",
+      "file": "tests/parity/cases/system_run.n3",
+      "expected_stdout": "true 0 true\nspawn_failed\ninvalid_argv\ninvalid_timeout\ninvalid_argv\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "system_exit",
+      "file": "tests/parity/cases/system_exit.n3",
+      "expected_stdout": "before\n",
+      "expected_exit": 3,
+      "parity": "identical"
+    },
+    {
+      "id": "std_path",
+      "file": "std/parity_path_case.n3",
+      "expected_stdout": "a/b/c.txt a/b b\n.gz a.tar .\ntrue true false false\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "std_fs_glob",
+      "file": "std/parity_fs_case.n3",
+      "expected_stdout": "true a.txt,b.txt\ncapability_denied\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "fixtures": {
+        "data/b.txt": "b",
+        "data/a.txt": "a",
+        "data/c.md": "c"
+      }
+    },
+    {
+      "id": "std_cli",
+      "file": "std/parity_cli_case.n3",
+      "expected_stdout": "true bob true in.txt,--x\nUsage: prog [options]\n  --name <value>\n  --fast\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "args": [
+        "--name",
+        "bob",
+        "--fast",
+        "in.txt",
+        "--",
+        "--x"
+      ]
+    },
+    {
+      "id": "network_errors",
+      "file": "tests/parity/cases/network_errors.n3",
+      "expected_stdout": "connect_failed\ninvalid_host\ninvalid_host\ninvalid_port\ninvalid_port\ninvalid_timeout\ninvalid_timeout\ninvalid_handle\ninvalid_handle\ninvalid_handle\ninvalid_handle\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "fixture_server": true
+    },
+    {
+      "id": "network_tcp",
+      "file": "tests/parity/cases/network_tcp.n3",
+      "expected_stdout": "true\n5\ntrue PONG\ntrue\ninvalid_handle\ninvalid_handle\ntrue\necho:hello tcp\ntrue\ntrue\ntimeout\ntrue\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "fixture_server": true
+    },
+    {
+      "id": "std_http",
+      "file": "std/parity_http_case.n3",
+      "expected_stdout": "true 200 hello nod3 yes\ntrue chunked-body\n200 hello nod3\ntrue 404 missing\ntrue payload-123\nmalformed_response\nresponse_too_large\ntimeout\nmalformed_response\ntoo_many_redirects\nhttps_unsupported\ninvalid_url\ninvalid_timeout\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "fixture_server": true
+    },
+    {
+      "id": "std_db",
+      "file": "std/parity_db_case.n3",
+      "expected_stdout": "true\ntable_exists\n1\n2\n3\ninvalid_row\n2 Bob Ada 3\n1 9 3\ntrue\n1\ntrue\n36\ntrue true\n3 users\n1 2\nunknown_table\nno_transaction\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "expected_files": {
+        "parity_db.txt": "NOD3DB1\nT\tusers\tname\tage\tadmin\nR\tusers\t1\ts:Ada\tn:36\tb:1\nR\tusers\t2\ts:'; DROP TABLE users; --\tn:9\tb:0\nR\tusers\t3\ts:Bob\tn:41\tb:0\n"
+      }
+    },
+    {
+      "id": "std_sqlite_stub",
+      "file": "std/parity_sqlite_case.n3",
+      "expected_stdout": "false\nsqlite_unavailable\nsqlite_unavailable\nsqlite_unavailable\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "package_import",
+      "file": "tests/parity/cases/package_import.n3",
+      "expected_stdout": "hello nod3!\nhi pkg, hi pkg\n",
+      "expected_exit": 0,
+      "parity": "identical"
     }
   ]
 }

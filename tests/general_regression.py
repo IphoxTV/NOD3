@@ -18,6 +18,8 @@ def cc_command(source, output):
            '-I' + str(ROOT / 'include'), source, '-o', output]
     if os.name != 'nt':
         cmd.append('-lm')
+    else:
+        cmd.append('-lws2_32')  # M10 sockets (MSVC: runtime pragma)
     return cmd
 
 def run(cmd, *, cwd=ROOT, timeout=TIMEOUT):
@@ -102,6 +104,14 @@ def main():
             ('closure_let_param','fn make(p:int)->fn{let base:int=p*2;return fn(x:int)->int{return x+base;};}fn main(){let f:fn=make(10);print(f(1),type(f),f);}', '21 fn <fn>\n'),
             ('closure_self_ref','fn heal(x:int)->int{return x+1;}fn main(){let a:fn=heal;let b:fn=heal;let fact:fn=fn(n:int)->int{if(n<=1){return 1;}return n*fact(n-1);};print(a==b,fact(5));}', 'true 120\n'),
             ('closure_nested_loop','fn main(){var fs:list=list();var i:int=0;while(i<3){var x:int=i*10;push(fs,fn()->int{x=x+1;return x;});i=i+1;}let a:fn=get(fs,0);let b:fn=get(fs,1);print(a(),b(),a());}', '1 11 2\n'),
+            # M9 system builtins + declared capabilities with roots.
+            ('system_fs_caps','capabilities file_read "data", file_write "data";fn main(){print(try_mkdir("data")["ok"]);print(try_write_text("data/a.txt","hi")["ok"]);print(len(try_list_dir("data")["value"]));print(try_stat("data/a.txt")["value"]["size"]);print(try_read_text("../secret")["error"]);print(try_remove_file("data/a.txt")["ok"],try_remove_dir("data")["ok"]);}', 'true\ntrue\n1\n2\ncapability_denied\ntrue true\n'),
+            ('system_env_time','capabilities env, process, file_read;fn main(){print(try_set_env("NOD3_REG_X","1")["ok"],env("NOD3_REG_X"));print(try_set_env("NOD3_REG_X","")["ok"],env("NOD3_REG_X"));print(len(try_cwd()["value"])>0,now_epoch()>0,monotonic()>=0,getpid()>0);sleep_ms(1);print(try_run(list("hostname"),10000)["value"]["exit"]);}', 'true 1\ntrue nil\ntrue true true true\n0\n'),
+            ('system_legacy_full','fn main(){print(try_mkdir("legacy_dir")["ok"],try_remove_dir("legacy_dir")["ok"]);}', 'true true\n'),
+            ('system_network_declared','capabilities network;fn main(){print(1);}', '1\n'),
+            # M10 network: deterministic validation errors, no peer.
+            ('network_errors','capabilities network;fn main(){print(try_tcp_connect("bad host!",80,1000)["error"]);print(try_tcp_connect("127.0.0.1",0,1000)["error"]);print(try_tcp_connect("127.0.0.1",80,0)["error"]);print(try_tcp_send(999999,"x",1000)["error"]);print(try_tcp_recv(999999,16,1000)["error"]);print(try_tcp_close(999999)["error"]);}', 'invalid_host\ninvalid_port\ninvalid_timeout\ninvalid_handle\ninvalid_handle\ninvalid_handle\n'),
+            ('network_legacy_validation','fn main(){print(try_tcp_connect("",80,1000)["error"]);}', 'invalid_host\n'),
         ]
         for name,src,expect in success:
             test_compile(src,d,name,expect);tests+=1
@@ -128,6 +138,19 @@ def main():
             ('return_type','fn wrong()->int{return "oops";}fn main(){wrong();}', 'static type mismatch'),
             ('closure_assign_let','fn main(){let a:int=1;let f:fn=fn()->int{a=2;return a;};print(f());}', 'immutable captured let'),
             ('closure_reserved_name','fn main(){let __x:int=1;print(__x);}', 'reserved identifier'),
+            # M9 hostile sandbox: undeclared capability = compile error.
+            ('cap_read_denied','capabilities env;fn main(){print(try_read_text("a.txt")["ok"]);}', 'capability not declared: file_read'),
+            ('cap_write_denied','capabilities file_read;fn main(){print(try_write_text("a.txt","x")["ok"]);}', 'capability not declared: file_write'),
+            ('cap_env_denied','capabilities file_read;fn main(){print(env("HOME"));}', 'capability not declared: env'),
+            ('cap_process_denied','capabilities env;fn main(){print(try_run(list("hostname"),1000)["ok"]);}', 'capability not declared: process'),
+            ('cap_stdin_denied','capabilities env;fn main(){print(read_stdin());}', 'capability not declared: stdin'),
+            ('cap_network_denied','capabilities env;fn main(){print(try_tcp_connect("127.0.0.1",80,1000)["ok"]);}', 'capability not declared: network'),
+            ('cap_none','capabilities;fn main(){print(getpid());}', 'capability not declared: process'),
+            ('cap_unknown','capabilities teleport;fn main(){print(1);}', 'unknown capability'),
+            ('cap_duplicate','capabilities env;capabilities env;fn main(){print(1);}', 'duplicate capabilities'),
+            ('cap_bad_root','capabilities file_read "../etc";fn main(){print(1);}', 'capability root'),
+            ('cap_abs_root','capabilities file_read "/etc";fn main(){print(1);}', 'capability root'),
+            ('cap_mixed_roots','capabilities file_read, file_read "data";fn main(){print(1);}', 'capability'),
         ]
         for name,src,msg in negative:
             test_compile(src,d,name,expected_fail=msg);tests+=1
@@ -142,6 +165,9 @@ def main():
         ]
         for name,src,msg in runtime_errors:
             test_compile(src,d,name,runtime_fail=msg);tests+=1
+        # M9: capabilities may only be declared in the root file.
+        (d/'capmod.n3').write_text('capabilities env;\nfn helper() -> int { return 1; }\n',encoding='utf8')
+        test_compile('import "capmod.n3";fn main(){print(helper());}',d,'cap_in_import',expected_fail='capabilities');tests+=1
         nul=d/'nul.n3';nul.write_bytes(b'fn main(){}\x00fn xyz(){}')
         c=d/'nul.c';p=run([COMPILER,'--general',nul,c]);assert p.returncode and 'embedded NUL' in p.stderr and not c.exists();tests+=1
     print(f'[PASS] General preview GP01: {tests} checks (source -> NOD3 -> C11 -> native runtime; diagnostics and file IO)')

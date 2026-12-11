@@ -3,9 +3,12 @@
 
 Usage:
     python bench/llm/run_benchmark.py [candidate_dir] [--json results.json]
+        [--tasks tasks_m12.json] [--lang nod3|python]
 
 candidate_dir defaults to bench/llm/candidates/claude-baseline and must
-contain one <task_id>.n3 file per task in tasks.json.
+contain one <task_id>.n3 file per task (or <task_id>.py with
+--lang python, where `python3 -m py_compile` is the --check equivalent).
+Task "env" values may contain {ROOT} and {TMP} placeholders.
 
 For each task: `nod3c --check` first (the LLM repair-loop step), then
 compile to C11, build with the system C compiler, run in a temp dir with
@@ -63,8 +66,64 @@ def cc_build(source_c: Path, program: Path) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, timeout=120)
 
 
+def task_env(task: dict, tmp: Path) -> dict:
+    env = dict(os.environ)
+    for key, value in task.get("env", {}).items():
+        env[key] = value.replace("{ROOT}", str(ROOT)).replace("{TMP}", str(tmp))
+    return env
+
+
+def run_task_python(task: dict, candidate: Path) -> dict:
+    source = (candidate / f"{task['id']}.py").resolve()
+    result = {"id": task["id"], "difficulty": task.get("difficulty"),
+              "source_bytes": 0, "source_tokens_est": 0,
+              "check_pass": False, "check_ms": None, "check_error": "",
+              "pass": False, "stage": "missing", "stdout": "",
+              "expected_stdout": task["expected_stdout"],
+              "exit": None, "expected_exit": task["expected_exit"],
+              "error": ""}
+    if not source.exists():
+        result["error"] = f"missing candidate file {source.name}"
+        return result
+    data = source.read_bytes()
+    result["source_bytes"] = len(data)
+    result["source_tokens_est"] = round(len(data) / 4)
+    start = time.perf_counter()
+    check = subprocess.run([sys.executable, "-m", "py_compile", str(source)],
+                           capture_output=True, text=True, timeout=30)
+    result["check_ms"] = round((time.perf_counter() - start) * 1000, 1)
+    result["check_pass"] = check.returncode == 0
+    if not result["check_pass"]:
+        result["stage"] = "check"
+        result["check_error"] = (check.stderr or check.stdout).strip()
+        result["error"] = result["check_error"]
+        return result
+    with tempfile.TemporaryDirectory(prefix="nod3_llm_py_") as tmp_name:
+        tmp = Path(tmp_name)
+        for name, content in task.get("fixtures", {}).items():
+            dest = tmp / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content)
+        try:
+            run = subprocess.run([sys.executable, str(source), *task.get("args", [])],
+                                 input=task.get("stdin", ""), cwd=tmp,
+                                 env=task_env(task, tmp),
+                                 capture_output=True, text=True, timeout=15)
+        except subprocess.TimeoutExpired:
+            result["stage"] = "timeout"
+            result["error"] = "program timed out after 15s"
+            return result
+        result["stdout"] = run.stdout
+        result["exit"] = run.returncode
+        result["error"] = run.stderr.strip()
+        result["pass"] = (run.stdout == task["expected_stdout"]
+                          and run.returncode == task["expected_exit"])
+        result["stage"] = "pass" if result["pass"] else "output_mismatch"
+        return result
+
+
 def run_task(task: dict, candidate: Path) -> dict:
-    source = candidate / f"{task['id']}.n3"
+    source = (candidate / f"{task['id']}.n3").resolve()
     result = {"id": task["id"], "difficulty": task.get("difficulty"),
               "source_bytes": 0, "source_tokens_est": 0,
               "check_pass": False, "check_ms": None, "check_error": "",
@@ -81,7 +140,8 @@ def run_task(task: dict, candidate: Path) -> dict:
 
     start = time.perf_counter()
     check = subprocess.run([str(NOD3C), "--check", str(source)],
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30,
+                           env=task_env(task, Path(tempfile.gettempdir())))
     result["check_ms"] = round((time.perf_counter() - start) * 1000, 1)
     result["check_pass"] = check.returncode == 0
     if not result["check_pass"]:
@@ -94,7 +154,8 @@ def run_task(task: dict, candidate: Path) -> dict:
         tmp = Path(tmp_name)
         generated = tmp / "prog.c"
         gen = subprocess.run([str(NOD3C), "--general", str(source), str(generated)],
-                             capture_output=True, text=True, timeout=30)
+                             capture_output=True, text=True, timeout=30,
+                             env=task_env(task, tmp))
         if gen.returncode != 0:
             result["stage"] = "codegen"
             result["error"] = (gen.stderr or gen.stdout).strip()
@@ -106,10 +167,13 @@ def run_task(task: dict, candidate: Path) -> dict:
             result["error"] = (build.stderr or build.stdout).strip()[:2000]
             return result
         for name, content in task.get("fixtures", {}).items():
-            (tmp / name).write_text(content)
+            dest = tmp / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content)
         try:
             run = subprocess.run([str(program), *task.get("args", [])],
                                  input=task.get("stdin", ""), cwd=tmp,
+                                 env=task_env(task, tmp),
                                  capture_output=True, text=True, timeout=15)
         except subprocess.TimeoutExpired:
             result["stage"] = "timeout"
@@ -131,13 +195,18 @@ def main() -> int:
                         help="folder with <task_id>.n3 files")
     parser.add_argument("--json", metavar="PATH",
                         help="also write the JSON summary to PATH")
+    parser.add_argument("--tasks", metavar="PATH", default=str(HERE / "tasks.json"),
+                        help="task file (default tasks.json; M12 set: tasks_m12.json)")
+    parser.add_argument("--lang", choices=("nod3", "python"), default="nod3",
+                        help="candidate language (python: .py files, py_compile check)")
     args = parser.parse_args()
 
-    if not ensure_compiler():
+    if args.lang == "nod3" and not ensure_compiler():
         return 2
-    tasks = json.loads((HERE / "tasks.json").read_text())["tasks"]
+    tasks = json.loads(Path(args.tasks).read_text())["tasks"]
     candidate = Path(args.candidate)
-    results = [run_task(task, candidate) for task in tasks]
+    runner = run_task_python if args.lang == "python" else run_task
+    results = [runner(task, candidate) for task in tasks]
 
     print(f"{'task':22} {'check':6} {'result':6} {'bytes':>6} {'tok~':>5}  stage")
     for r in results:
@@ -153,6 +222,8 @@ def main() -> int:
     checked = sum(r["check_pass"] for r in results)
     summary = {
         "candidate": str(candidate),
+        "lang": args.lang,
+        "tasks_file": str(args.tasks),
         "tasks": len(results),
         "check_pass_first_try": checked,
         "pass": passed,

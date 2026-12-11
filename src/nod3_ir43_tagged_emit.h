@@ -30,6 +30,8 @@
 #include "nod3_ir71_native_atomic.h"
 #include "nod3_ir72_native_multi_print.h"
 #include "nod3_ir73_native_graph.h"
+#include "nod3_ir82_system.h"
+#include "nod3_ir83_network.h"
 
 static int n43_supported_value_type(int t){
  return t==T_INT||t==T_BOOL||t==T_STR||t==N3T_NUM||
@@ -37,6 +39,20 @@ static int n43_supported_value_type(int t){
         (t>=N3T_RECORD_BASE&&t<N3T_RECORD_BASE+GP_MAXTYPE);
 }
 static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
+ if(n64_unicode_path_mode()){
+  /* IR80 unicode paths do not include the M9 ANSI system builtins
+   * or the M10 network builtins yet (declared limit); capability
+   * root checks stay available. */
+  for(int fn=0;fn<m->count;fn++)
+   for(int i=0;i<m->functions[fn].count;i++){
+    const N3IR31Op o=m->functions[fn].ops[i];
+    if(o.op==I38_BUILTIN&&o.arg>=N3B_TRY_LIST_DIR&&o.arg<=N3B_TRY_TCP_CLOSE){
+     snprintf(error,capacity,
+      "native IR80: system/network builtin %s unsupported (use IR79)",
+      n3ir38_builtin_name(o.arg));return 0;
+    }
+   }
+ }
  if(m->graph_count&&!n73_validate_graphs(m,error,capacity))
   return 0;
  if(m->text_files||m->record_count>GP_MAXTYPE||
@@ -45,16 +61,20 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
      (m->graph_count?n73_graph_node_slot(m,m->graph_count-1,
        m->graph_parser->graphs[m->graph_count-1].mod->node_count+1)-
        (m->text_literals+N43_PRIVATE_LITERALS+2*m->record_count+
-        n65_literal_budget(m))+1:0)>
-       (m->graph_count||n65_uses_b4(m)?N35_TEXT_LITERALS:n65_uses_try(m)?48:32)||
+        n65_literal_budget(m))+1:0)+
+     n82_cap_roots(m,0)+n82_cap_roots(m,1)>
+       (m->graph_count||n65_uses_b4(m)||n65_uses_m9_try(m)||
+        n65_uses_network(m)||
+        n82_cap_roots(m,0)||n82_cap_roots(m,1)?N35_TEXT_LITERALS:
+        n65_uses_try(m)?48:32)||
     m->count<1||
     m->count>(n3ir75_unwind_active?N3IR31_MAX_FUNCTIONS:16)||
     m->main_index<0||
     m->return_types[m->main_index]!=T_INT){
   snprintf(error,capacity,
    n3ir75_unwind_active?
-   "native-unwind: 1..32 funcs, literal slots 32(default)/48(try)/64(atomic or lock); legacy GP35 fixed-file IR not supported":
-   "native-tagged: 1..16 funcs, literal slots 32(default)/48(try)/64(atomic or lock); legacy GP35 fixed-file IR not supported");
+   "native-unwind: 1..32 funcs, literal slots 32(default)/48(try)/512(atomic or lock or system or network); legacy GP35 fixed-file IR not supported":
+   "native-tagged: 1..16 funcs, literal slots 32(default)/48(try)/512(atomic or lock or system or network); legacy GP35 fixed-file IR not supported");
   return 0;
  }
  for(int ri=0;ri<m->record_count;ri++){
@@ -135,6 +155,18 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
           (o.arg==N3B_FN_NEW&&o.value==3)||
           (o.arg==N3B_FN_ID&&o.value==2)||
           (o.arg==N3B_FN_ENV&&o.value==1)||
+          ((o.arg==N3B_TRY_LIST_DIR||o.arg==N3B_TRY_MKDIR||
+            o.arg==N3B_TRY_REMOVE_DIR||o.arg==N3B_TRY_REMOVE_FILE||
+            o.arg==N3B_TRY_STAT||o.arg==N3B_SLEEP_MS||
+            o.arg==N3B_EXIT)&&o.value==1)||
+          ((o.arg==N3B_TRY_RENAME||o.arg==N3B_TRY_SET_ENV||
+            o.arg==N3B_TRY_RUN)&&o.value==2)||
+          ((o.arg==N3B_TRY_CWD||o.arg==N3B_NOW_EPOCH||
+            o.arg==N3B_MONOTONIC||o.arg==N3B_GETPID)&&o.value==0)||
+          ((o.arg==N3B_TRY_TCP_CONNECT||o.arg==N3B_TRY_TCP_SEND||
+            o.arg==N3B_TRY_TCP_RECV)&&o.value==3)||
+          (o.arg==N3B_TRY_TCP_CLOSE&&o.value==1)||
+          (o.arg==N3B_CAP_CHECK&&(o.value==0||o.value==1))||
           (o.arg==N3B_CHECK&&n43_supported_value_type((int)o.value)))){
       snprintf(error,capacity,
        "native-tagged v1 builtin %s/%lld unsupported",
@@ -203,6 +235,8 @@ static void n43_init_static_literals(Compiler*c,const N3IR31Module*m){
  }
  n65_register_literals(c,m);
  n73_register_literals(c,m);
+ n82_register_literals(c,m);
+ n82_enable_imports(c,m);
  if(n67_uses_stdin(m))c->file_try_enabled=1; /* GetLastError for pipe EOF */
  if(n68_uses_env(m)){
   c->file_try_enabled=1; /* missing vs empty environment variable */
@@ -341,6 +375,25 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  case N3B_ARGS:n69_emit_args(c,args_calls,args_count);break;
  case N3B_TRY_CLAIM_FILE_LOCK:n70_emit_lock(c,m);break;
  case N3B_TRY_WRITE_TEXT_ATOMIC:n71_emit_atomic(c,m);break;
+ case N3B_CAP_CHECK:n82_emit_cap_check(c,m,(int)o.value);break;
+ case N3B_TRY_LIST_DIR:n82_emit_try_list_dir(c,m);break;
+ case N3B_TRY_MKDIR:n82_emit_try_mkdir(c,m);break;
+ case N3B_TRY_REMOVE_DIR:n82_emit_try_remove_dir(c,m);break;
+ case N3B_TRY_REMOVE_FILE:n82_emit_try_remove_file(c,m);break;
+ case N3B_TRY_RENAME:n82_emit_try_rename(c,m);break;
+ case N3B_TRY_STAT:n82_emit_try_stat(c,m);break;
+ case N3B_TRY_SET_ENV:n82_emit_try_set_env(c,m);break;
+ case N3B_TRY_CWD:n82_emit_try_cwd(c,m);break;
+ case N3B_NOW_EPOCH:n82_emit_now_epoch(c);break;
+ case N3B_MONOTONIC:n82_emit_monotonic(c);break;
+ case N3B_SLEEP_MS:n82_emit_sleep_ms(c);break;
+ case N3B_GETPID:n82_emit_getpid(c);break;
+ case N3B_TRY_RUN:n82_emit_try_run(c,m);break;
+ case N3B_EXIT:n82_emit_exit(c);break;
+ case N3B_TRY_TCP_CONNECT:n83_emit_try_tcp_connect(c,m);break;
+ case N3B_TRY_TCP_SEND:n83_emit_try_tcp_send(c,m);break;
+ case N3B_TRY_TCP_RECV:n83_emit_try_tcp_recv(c,m);break;
+ case N3B_TRY_TCP_CLOSE:n83_emit_try_tcp_close(c,m);break;
  case N3B_STR:{
   if(*formatter_count>=N3IR31_MAX){bad(c,"native formatter call capacity");break;}
   size_t at=0;n63_emit_str(c,m,&at);

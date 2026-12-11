@@ -1,0 +1,9 @@
+import "std/http.n3";
+capabilities network;
+fn main() -> int {
+    let r: map = http_get("https://example.com/", 1000);
+    print("error", r["error"]);
+    let bad: map = http_get("notaurl", 1000);
+    print("error", bad["error"]);
+    return 0;
+}

@@ -1,0 +1,421 @@
+# std/http.n3 - HTTP/1.1 client in pure NOD3 over the M10 try_tcp_*
+# builtins. Import: import "std/http.n3";
+# Requires the network capability when the program declares
+# capabilities. Results use the try_* result-map shape:
+# {"ok": bool, "value": any, "error": str|nil}; on success value is
+# {"status": int, "headers": map, "body": str} with header names
+# lowercased (last value wins). Any status is a success result,
+# including 404; only transport/protocol failures are errors.
+#
+# Declared limits: http:// only (https:// is the defined error
+# "https_unsupported": no home-grown TLS), redirects followed at most
+# 5 times, response body at most 262144 bytes ("response_too_large"),
+# header block at most 32768 bytes, POST body at most ~32 KiB (the
+# try_tcp_send cap, "request_too_large"), timeout_ms is per socket
+# operation (connect/send/each recv), not an overall deadline.
+# Transport errors pass through unchanged: invalid_host, dns_failed,
+# connect_failed, timeout, closed, ... Protocol errors:
+# invalid_url, malformed_response, too_many_redirects.
+
+fn http_ok(value: any) -> map {
+    var r: map = map();
+    set(r, "ok", true);
+    set(r, "value", value);
+    set(r, "error", nil);
+    return r;
+}
+
+fn http_err(error: str) -> map {
+    var r: map = map();
+    set(r, "ok", false);
+    set(r, "value", nil);
+    set(r, "error", error);
+    return r;
+}
+
+# Index of needle in s at or after from, or -1.
+fn http_find(s: str, needle: str, from: int) -> int {
+    var i: int = from;
+    let last: int = len(s) - len(needle);
+    while (i <= last) {
+        if (slice(s, i, i + len(needle)) == needle) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn http_trim(s: str) -> str {
+    var a: int = 0;
+    var b: int = len(s);
+    while (a < b) {
+        let ch: str = slice(s, a, a + 1);
+        if (ch != " " and ch != "\t" and ch != "\r") { break; }
+        a = a + 1;
+    }
+    while (b > a) {
+        let ch2: str = slice(s, b - 1, b);
+        if (ch2 != " " and ch2 != "\t" and ch2 != "\r") { break; }
+        b = b - 1;
+    }
+    return slice(s, a, b);
+}
+
+# Parse http://host[:port][/path]. Value {host, port, path}.
+fn http_parse_url(url: str) -> map {
+    if (len(url) >= 8 and slice(url, 0, 8) == "https://") {
+        return http_err("https_unsupported");
+    }
+    if (len(url) < 7 or slice(url, 0, 7) != "http://") {
+        return http_err("invalid_url");
+    }
+    if (contains(url, " ")) { return http_err("invalid_url"); }
+    let rest: str = slice(url, 7, len(url));
+    var slash: int = http_find(rest, "/", 0);
+    var authority: str = rest;
+    var path: str = "/";
+    if (slash >= 0) {
+        authority = slice(rest, 0, slash);
+        path = slice(rest, slash, len(rest));
+    }
+    let hash: int = http_find(path, "#", 0);
+    if (hash >= 0) { path = slice(path, 0, hash); }
+    if (len(path) == 0) { path = "/"; }
+    if (len(authority) == 0 or contains(authority, "@")) {
+        return http_err("invalid_url");
+    }
+    var host: str = authority;
+    var port_num: int = 80;
+    let colon: int = http_find(authority, ":", 0);
+    if (colon >= 0) {
+        host = slice(authority, 0, colon);
+        let port_text: str = slice(authority, colon + 1, len(authority));
+        if (contains(port_text, ":")) { return http_err("invalid_url"); }
+        let parsed: map = try_parse_int(port_text);
+        if (not parsed["ok"]) { return http_err("invalid_url"); }
+        port_num = parsed["value"];
+        if (port_num < 1 or port_num > 65535) { return http_err("invalid_url"); }
+    }
+    if (len(host) == 0) { return http_err("invalid_url"); }
+    var value: map = map();
+    set(value, "host", host);
+    set(value, "port", port_num);
+    set(value, "path", path);
+    return http_ok(value);
+}
+
+# Hex chunk size, optional ";ext" suffix. -1 when malformed.
+fn http_hex(s: str) -> int {
+    var text: str = http_trim(s);
+    let semi: int = http_find(text, ";", 0);
+    if (semi >= 0) { text = slice(text, 0, semi); }
+    if (len(text) == 0 or len(text) > 8) { return -1; }
+    let digits: str = "0123456789abcdef";
+    var value: int = 0;
+    var i: int = 0;
+    while (i < len(text)) {
+        let ch: str = lower(slice(text, i, i + 1));
+        let at: int = http_find(digits, ch, 0);
+        if (at < 0) { return -1; }
+        value = value * 16 + at;
+        i = i + 1;
+    }
+    return value;
+}
+
+# Decode a chunked body. Error "incomplete" is internal: the caller
+# reads more and retries; anything else malformed is final.
+fn http_decode_chunked(raw: str) -> map {
+    var out: str = "";
+    var pos: int = 0;
+    while (true) {
+        let eol: int = http_find(raw, "\r\n", pos);
+        if (eol < 0) { return http_err("incomplete"); }
+        let size: int = http_hex(slice(raw, pos, eol));
+        if (size < 0) { return http_err("malformed_response"); }
+        pos = eol + 2;
+        if (size == 0) {
+            # Trailer section ends with an empty line; a bare final
+            # CRLF (or immediate end after it) is also accepted.
+            if (pos >= len(raw)) { return http_err("incomplete"); }
+            if (slice(raw, pos, pos + 2) == "\r\n") {
+                return http_ok(out);
+            }
+            if (http_find(raw, "\r\n\r\n", pos) >= 0) {
+                return http_ok(out);
+            }
+            return http_err("incomplete");
+        }
+        if (len(out) + size > 262144) {
+            return http_err("response_too_large");
+        }
+        if (pos + size + 2 > len(raw)) {
+            return http_err("incomplete");
+        }
+        if (slice(raw, pos + size, pos + size + 2) != "\r\n") {
+            return http_err("malformed_response");
+        }
+        out = out + slice(raw, pos, pos + size);
+        pos = pos + size + 2;
+    }
+    return http_err("malformed_response");
+}
+
+# Header lines (after the status line) into a lowercased-name map.
+fn http_parse_headers(lines: list) -> map {
+    var headers: map = map();
+    var i: int = 1;
+    while (i < len(lines)) {
+        let line: str = http_trim(lines[i]);
+        if (len(line) > 0) {
+            let colon: int = http_find(line, ":", 0);
+            if (colon <= 0) { return http_err("malformed_response"); }
+            let name: str = lower(http_trim(slice(line, 0, colon)));
+            let value: str = http_trim(slice(line, colon + 1, len(line)));
+            set(headers, name, value);
+        }
+        i = i + 1;
+    }
+    return http_ok(headers);
+}
+
+# Parse the header block (without the blank-line terminator).
+# Value {status, headers, length, chunked}; length -1 = absent.
+fn http_parse_head(head: str) -> map {
+    let lines: list = split(head, "\n");
+    if (len(lines) == 0) { return http_err("malformed_response"); }
+    let first: str = http_trim(lines[0]);
+    var version_ok: bool = false;
+    if (len(first) > 9 and slice(first, 0, 9) == "HTTP/1.1 ") {
+        version_ok = true;
+    }
+    if (len(first) > 9 and slice(first, 0, 9) == "HTTP/1.0 ") {
+        version_ok = true;
+    }
+    if (not version_ok) { return http_err("malformed_response"); }
+    let rest: str = slice(first, 9, len(first));
+    var space: int = http_find(rest, " ", 0);
+    var status_text: str = rest;
+    if (space >= 0) { status_text = slice(rest, 0, space); }
+    let parsed: map = try_parse_int(status_text);
+    if (not parsed["ok"]) { return http_err("malformed_response"); }
+    let status: int = parsed["value"];
+    if (status < 100 or status > 599) {
+        return http_err("malformed_response");
+    }
+    if (len(lines) > 129) { return http_err("response_too_large"); }
+    let headers_result: map = http_parse_headers(lines);
+    if (not headers_result["ok"]) { return headers_result; }
+    let headers: map = headers_result["value"];
+    var length: int = -1;
+    if (has(headers, "content-length")) {
+        let cl: map = try_parse_int(headers["content-length"]);
+        if (not cl["ok"] or cl["value"] < 0) {
+            return http_err("malformed_response");
+        }
+        length = cl["value"];
+    }
+    var chunked: bool = false;
+    if (has(headers, "transfer-encoding")) {
+        if (contains(lower(headers["transfer-encoding"]), "chunked")) {
+            chunked = true;
+        }
+    }
+    var value2: map = map();
+    set(value2, "status", status);
+    set(value2, "headers", headers);
+    set(value2, "length", length);
+    set(value2, "chunked", chunked);
+    return http_ok(value2);
+}
+
+# Read and parse one response from an open handle.
+fn http_read_response(handle: int, timeout_ms: int) -> map {
+    var raw: str = "";
+    var head_end: int = -1;
+    var head_len: int = 0;
+    while (head_end < 0) {
+        let chunk: map = try_tcp_recv(handle, 8192, timeout_ms);
+        if (not chunk["ok"]) {
+            if (chunk["error"] == "closed") {
+                return http_err("malformed_response");
+            }
+            return chunk;
+        }
+        raw = raw + chunk["value"];
+        head_end = http_find(raw, "\r\n\r\n", 0);
+        head_len = 4;
+        if (head_end < 0) {
+            head_end = http_find(raw, "\n\n", 0);
+            head_len = 2;
+        }
+        if (head_end < 0 and len(raw) > 32768) {
+            return http_err("response_too_large");
+        }
+        if (len(raw) > 294912) {
+            return http_err("response_too_large");
+        }
+    }
+    if (head_end > 32768) { return http_err("response_too_large"); }
+    let parsed: map = http_parse_head(slice(raw, 0, head_end));
+    if (not parsed["ok"]) { return parsed; }
+    let info: map = parsed["value"];
+    var body_raw: str = slice(raw, head_end + head_len, len(raw));
+    var body: str = "";
+    let status: int = info["status"];
+    if (status == 204 or status == 304) {
+        body = "";
+    } else if (info["chunked"]) {
+        var decoded: map = http_decode_chunked(body_raw);
+        while (not decoded["ok"] and decoded["error"] == "incomplete") {
+            let more: map = try_tcp_recv(handle, 8192, timeout_ms);
+            if (not more["ok"]) {
+                if (more["error"] == "closed") {
+                    return http_err("malformed_response");
+                }
+                return more;
+            }
+            body_raw = body_raw + more["value"];
+            if (len(body_raw) > 294912) {
+                return http_err("response_too_large");
+            }
+            decoded = http_decode_chunked(body_raw);
+        }
+        if (not decoded["ok"]) { return decoded; }
+        body = decoded["value"];
+    } else if (info["length"] >= 0) {
+        if (info["length"] > 262144) {
+            return http_err("response_too_large");
+        }
+        while (len(body_raw) < info["length"]) {
+            let more2: map = try_tcp_recv(handle, 8192, timeout_ms);
+            if (not more2["ok"]) {
+                if (more2["error"] == "closed") {
+                    return http_err("malformed_response");
+                }
+                return more2;
+            }
+            body_raw = body_raw + more2["value"];
+        }
+        body = slice(body_raw, 0, info["length"]);
+    } else {
+        # No framing: body runs to connection close (we ask for it).
+        var done: bool = false;
+        while (not done) {
+            let more3: map = try_tcp_recv(handle, 8192, timeout_ms);
+            if (not more3["ok"]) {
+                if (more3["error"] == "closed") {
+                    done = true;
+                } else {
+                    return more3;
+                }
+            } else {
+                body_raw = body_raw + more3["value"];
+                if (len(body_raw) > 262144) {
+                    return http_err("response_too_large");
+                }
+            }
+        }
+        body = body_raw;
+    }
+    var value: map = map();
+    set(value, "status", status);
+    set(value, "headers", info["headers"]);
+    set(value, "body", body);
+    return http_ok(value);
+}
+
+# One exchange, no redirect following.
+fn http_once(method: str, url: str, body: str, timeout_ms: int) -> map {
+    if (timeout_ms < 1 or timeout_ms > 600000) {
+        return http_err("invalid_timeout");
+    }
+    let parsed: map = http_parse_url(url);
+    if (not parsed["ok"]) { return parsed; }
+    let target: map = parsed["value"];
+    var request: str = method + " " + target["path"] + " HTTP/1.1\r\n";
+    request = request + "Host: " + target["host"];
+    if (target["port"] != 80) {
+        request = request + ":" + str(target["port"]);
+    }
+    request = request + "\r\nConnection: close\r\nAccept: */*\r\n";
+    if (method == "POST") {
+        request = request + "Content-Type: text/plain; charset=utf-8\r\n";
+        request = request + "Content-Length: " + str(len(body)) + "\r\n";
+    }
+    request = request + "\r\n";
+    if (method == "POST") { request = request + body; }
+    if (len(request) > 32768) {
+        return http_err("request_too_large");
+    }
+    let conn: map = try_tcp_connect(target["host"], target["port"],
+                                    timeout_ms);
+    if (not conn["ok"]) { return conn; }
+    let handle: int = conn["value"];
+    let sent: map = try_tcp_send(handle, request, timeout_ms);
+    if (not sent["ok"]) {
+        let ignored: map = try_tcp_close(handle);
+        return sent;
+    }
+    let response: map = http_read_response(handle, timeout_ms);
+    let closed: map = try_tcp_close(handle);
+    return response;
+}
+
+# Resolve a redirect Location against the current URL.
+fn http_resolve(url: str, location: str) -> str {
+    if (contains(location, "://")) { return location; }
+    let parsed: map = http_parse_url(url);
+    if (not parsed["ok"]) { return location; }
+    let target: map = parsed["value"];
+    var base: str = "http://" + target["host"] + ":" + str(target["port"]);
+    if (len(location) > 0 and slice(location, 0, 1) == "/") {
+        return base + location;
+    }
+    let path: str = target["path"];
+    var last_slash: int = 0;
+    var i: int = 0;
+    while (i < len(path)) {
+        if (slice(path, i, i + 1) == "/") { last_slash = i; }
+        i = i + 1;
+    }
+    return base + slice(path, 0, last_slash + 1) + location;
+}
+
+fn http_follow(method: str, url: str, body: str, timeout_ms: int) -> map {
+    var cur_method: str = method;
+    var cur_url: str = url;
+    var cur_body: str = body;
+    var redirects: int = 0;
+    while (true) {
+        let response: map = http_once(cur_method, cur_url, cur_body,
+                                      timeout_ms);
+        if (not response["ok"]) { return response; }
+        let value: map = response["value"];
+        let status: int = value["status"];
+        var is_redirect: bool = false;
+        if (status == 301 or status == 302 or status == 303 or
+            status == 307 or status == 308) {
+            is_redirect = true;
+        }
+        if (not is_redirect) { return response; }
+        let headers: map = value["headers"];
+        if (not has(headers, "location")) { return response; }
+        if (redirects >= 5) { return http_err("too_many_redirects"); }
+        redirects = redirects + 1;
+        cur_url = http_resolve(cur_url, headers["location"]);
+        if (status == 303 or
+            ((status == 301 or status == 302) and cur_method == "POST")) {
+            cur_method = "GET";
+            cur_body = "";
+        }
+    }
+    return http_err("malformed_response");
+}
+
+fn http_get(url: str, timeout_ms: int) -> map {
+    return http_follow("GET", url, "", timeout_ms);
+}
+
+fn http_post(url: str, body: str, timeout_ms: int) -> map {
+    return http_follow("POST", url, body, timeout_ms);
+}

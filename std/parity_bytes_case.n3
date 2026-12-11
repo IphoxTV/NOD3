@@ -1,0 +1,13 @@
+# Parity corpus case (tests/parity/manifest.json: std_bytes).
+import "bytes.n3";
+
+fn main() -> int {
+    print(byte_value("A"), byte_value("z"), byte_value("0"), byte_value(""));
+    print(byte_char(65), byte_char(97), len(byte_char(0)), len(byte_char(255)));
+    let bs: list = bytes_of("Hi!");
+    print(len(bs), bs[0], bs[1], bs[2], string_of_bytes(bs));
+    let r: map = result_ok(42);
+    print(r["ok"], r["value"], r["error"]);
+    print(type_code(nil), type_code(1), type_code("s"), type_code(list()));
+    return 0;
+}

@@ -1,0 +1,128 @@
+# std/encoding.n3 - base64 and hex encode/decode (M8).
+# Import: import "std/encoding.n3";
+#
+# All functions return a result map {"ok", "value", "error"} like the
+# try_* builtins. Encoding works on the bytes of the string (UTF-8 text
+# encodes as its UTF-8 bytes). A byte outside the supported set of
+# std/bytes.n3 (NUL and other controls, 192/193, 245..255) is a defined
+# "unsupported_byte" error, on encode and on decode alike: decoded data
+# containing such a byte cannot be represented as a NOD3 string here.
+# Decoding is strict: no whitespace, exact padding, exact length.
+
+import "bytes.n3";
+
+# Error codes: 0 unsupported_byte, 1 invalid_base64, 2 invalid_hex.
+fn enc_err(code: int) -> map {
+    let names: list = split("unsupported_byte invalid_base64 invalid_hex", byte_char(32));
+    return result_err(names[code]);
+}
+
+fn enc_alpha() -> str {
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+}
+
+# Standard base64 with padding. "" encodes to "".
+fn base64_encode(s: str) -> map {
+    let bytes: any = bytes_of(s);
+    if (type_code(bytes) == 0) { return enc_err(0); }
+    let alpha: str = enc_alpha();
+    var out: str = empty_str();
+    var i: int = 0;
+    while (i < len(bytes)) {
+        let b0: int = bytes[i];
+        var b1: int = 0;
+        var b2: int = 0;
+        var pad: int = 0;
+        if (i + 1 < len(bytes)) { b1 = bytes[i + 1]; } else { pad = pad + 1; }
+        if (i + 2 < len(bytes)) { b2 = bytes[i + 2]; } else { pad = pad + 1; }
+        let n: int = b0 * 65536 + b1 * 256 + b2;
+        out = out + slice(alpha, floor(n / 262144), floor(n / 262144) + 1);
+        out = out + slice(alpha, floor(n / 4096) % 64, floor(n / 4096) % 64 + 1);
+        if (pad < 2) { out = out + slice(alpha, floor(n / 64) % 64, floor(n / 64) % 64 + 1); }
+        else { out = out + byte_char(61); }
+        if (pad < 1) { out = out + slice(alpha, n % 64, n % 64 + 1); }
+        else { out = out + byte_char(61); }
+        i = i + 3;
+    }
+    return result_ok(out);
+}
+
+# Strict inverse of base64_encode. Errors: "invalid_base64" for length
+# not a multiple of 4, characters outside the alphabet, or padding
+# anywhere except the last one/two positions; "unsupported_byte" when
+# the decoded bytes are not representable (see header).
+fn base64_decode(s: str) -> map {
+    if (len(s) % 4 != 0) { return enc_err(1); }
+    let alpha: str = enc_alpha();
+    var bytes: list = list();
+    var i: int = 0;
+    while (i < len(s)) {
+        var vals: list = list();
+        var pad: int = 0;
+        var j: int = 0;
+        while (j < 4) {
+            let c: str = slice(s, i + j, i + j + 1);
+            if (c == byte_char(61)) {
+                pad = pad + 1;
+                vals = push(vals, 0);
+            } else {
+                if (pad > 0) { return enc_err(1); }
+                let parts: list = split(alpha, c);
+                if (len(parts) == 1) { return enc_err(1); }
+                vals = push(vals, len(parts[0]));
+            }
+            j = j + 1;
+        }
+        if (pad > 2) { return enc_err(1); }
+        if (pad > 0 and i + 4 < len(s)) { return enc_err(1); }
+        let n: int = vals[0] * 262144 + vals[1] * 4096 + vals[2] * 64 + vals[3];
+        bytes = push(bytes, floor(n / 65536));
+        if (pad < 2) { bytes = push(bytes, floor(n / 256) % 256); }
+        if (pad < 1) { bytes = push(bytes, n % 256); }
+        i = i + 4;
+    }
+    let out: any = string_of_bytes(bytes);
+    if (type_code(out) == 0) { return enc_err(0); }
+    return result_ok(out);
+}
+
+# Lowercase hex, two digits per byte. "" encodes to "".
+fn hex_encode(s: str) -> map {
+    let bytes: any = bytes_of(s);
+    if (type_code(bytes) == 0) { return enc_err(0); }
+    let digits: str = slice(enc_alpha(), 52, 62) + slice(enc_alpha(), 26, 32);
+    var out: str = empty_str();
+    var i: int = 0;
+    while (i < len(bytes)) {
+        let b: int = bytes[i];
+        out = out + slice(digits, floor(b / 16), floor(b / 16) + 1) + slice(digits, b % 16, b % 16 + 1);
+        i = i + 1;
+    }
+    return result_ok(out);
+}
+
+# Inverse of hex_encode; upper/lowercase digits both accepted.
+# Errors: "invalid_hex" for odd length or a non-hex character;
+# "unsupported_byte" for unrepresentable decoded bytes.
+fn hex_decode(s: str) -> map {
+    if (len(s) % 2 != 0) { return enc_err(2); }
+    let digits: str = slice(enc_alpha(), 52, 62) + slice(enc_alpha(), 26, 32);
+    var bytes: list = list();
+    var i: int = 0;
+    while (i < len(s)) {
+        var v: int = 0;
+        var j: int = 0;
+        while (j < 2) {
+            let c: str = lower(slice(s, i + j, i + j + 1));
+            let parts: list = split(digits, c);
+            if (len(parts) == 1) { return enc_err(2); }
+            v = v * 16 + len(parts[0]);
+            j = j + 1;
+        }
+        bytes = push(bytes, v);
+        i = i + 2;
+    }
+    let out: any = string_of_bytes(bytes);
+    if (type_code(out) == 0) { return enc_err(0); }
+    return result_ok(out);
+}

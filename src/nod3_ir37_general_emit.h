@@ -72,6 +72,13 @@ static int n3ir37_emit_general(const N3IR31Module*m,const char*destination){
   fprintf(stderr,"[NOD3 General-IR] graph C11 emission failed\n");
   fclose(f);remove(temp);return 0;
  }
+ for(int kind=0;kind<2;kind++){
+  fprintf(f,"const char* n3g_cap_roots_%d[]={",kind);
+  int roots=m->graph_parser?m->graph_parser->cap_nroots[kind]:0;
+  for(int i=0;i<roots;i++)
+   fprintf(f,"%s\"%s\"",i?",":"",m->graph_parser->cap_roots[kind][i]);
+  fprintf(f,"%s};\n",roots?"":"\"\"");
+ }
  fprintf(f,"static const char* n3files[%d]={",m->text_files?m->text_files:1);
  for(int i=0;i<m->text_files;i++)
    fprintf(f,"%s\"%s\"",i?",":"",m->text_file[i]);
@@ -226,6 +233,12 @@ static int n3ir37_emit_general(const N3IR31Module*m,const char*destination){
       if(o.arg==N3B_CHECK){
        fprintf(f,"s[sp-1]=n3g_check_value(s[sp-1],\"%s\");\n",
                n3ir37_gentype(m,(int)o.value));
+       break;
+      }
+      if(o.arg==N3B_CAP_CHECK){
+       fprintf(f,"s[sp-1]=n3g_cap_check(s[sp-1],n3g_cap_roots_%d,%d);\n",
+               (int)o.value,
+               m->graph_parser?m->graph_parser->cap_nroots[(int)o.value]:0);
        break;
       }
       if(o.arg>=N3B_FN_NEW){

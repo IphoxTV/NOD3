@@ -1,0 +1,16 @@
+# Parity corpus case (tests/parity/manifest.json: std_datetime).
+import "datetime.n3";
+
+fn val(r: map) -> any { return r["value"]; }
+fn err(r: map) -> any { return r["error"]; }
+
+fn main() -> int {
+    print(format_iso(0), format_iso(-1), format_iso(951782400));
+    print(val(parse_iso("2024-02-29T12:00:00+02:00")));
+    print(err(parse_iso("2023-02-29")));
+    print(is_leap_year(2000), is_leap_year(1900), weekday_from_days(0));
+    let c: list = epoch_to_civil(1735689600);
+    print(c[0], c[1], c[2], c[3], c[4], c[5]);
+    print(val(civil_to_epoch(list(1970, 1, 1, 0, 0, 0))));
+    return 0;
+}

@@ -1,0 +1,24 @@
+fn main() -> int {
+    var xs: list = list(5, 2, 9, 1, 7, 3);
+    var i: int = 0;
+    while (i < len(xs)) {
+        var j: int = 0;
+        while (j + 1 < len(xs) - i) {
+            if (get(xs, j) > get(xs, j + 1)) {
+                let tmp: any = get(xs, j);
+                set(xs, j, get(xs, j + 1));
+                set(xs, j + 1, tmp);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    var parts: list = list();
+    var k: int = 0;
+    while (k < len(xs)) {
+        push(parts, str(get(xs, k)));
+        k = k + 1;
+    }
+    print(join(parts, ","));
+    return 0;
+}

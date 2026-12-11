@@ -1,0 +1,19 @@
+# Parity corpus case (tests/parity/manifest.json: std_regex).
+import "regex.n3";
+
+fn val(r: map) -> any { return r["value"]; }
+fn err(r: map) -> any { return r["error"]; }
+
+fn main() -> int {
+    let m: map = val(regex_search("(\\w+)@(\\w+)", "mail user@host end"));
+    let k: list = split("text start end groups", byte_char(32));
+    print(m[k[0]], m[k[1]], m[k[2]], m[k[3]][0], m[k[3]][1]);
+    let abc: str = "abc";
+    let digits: str = "\\d+";
+    print(val(regex_match("^\\d{2,3}$", "42")), val(regex_match(digits, abc)));
+    print(val(regex_replace(digits, "a12b345c", byte_char(35))));
+    print(val(regex_search("[0-9]+", abc)));
+    print(err(regex_match("a**", abc)));
+    print(err(regex_replace("(a+)+$", "aaaaaaaaaaaaaaaaaaaaab", byte_char(120))));
+    return 0;
+}

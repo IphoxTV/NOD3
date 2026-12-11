@@ -1,0 +1,57 @@
+# M10 parity: std/db.n3 CRUD, bound parameters (hostile string is
+# inert data), transaction rollback, atomic save + reopen.
+import "db.n3";
+capabilities file_read ".", file_write ".";
+
+fn main() -> int {
+    let db: map = db_open("parity_db.txt")["value"];
+    print(db_create_table(db, "users", list("name", "age", "admin"))["ok"]);
+    print(db_create_table(db, "users", list("x"))["error"]);
+    print(db_insert(db, "users", list("Ada", 36, true))["value"]);
+    print(db_insert(db, "users",
+                    list("'; DROP TABLE users; --", 9, false))["value"]);
+    print(db_insert(db, "users", list("Bob", 41, false))["value"]);
+    print(db_insert(db, "users", list("bad"))["error"]);
+    var query: map = map();
+    set(query, "where_col", "age");
+    set(query, "where_op", ">=");
+    set(query, "where_value", 36);
+    set(query, "order_col", "age");
+    set(query, "order_desc", true);
+    let rows: list = db_select(db, "users", query)["value"];
+    print(len(rows), rows[0]["name"], rows[1]["name"], rows[0]["_rowid"]);
+    var hostile: map = map();
+    set(hostile, "where_col", "name");
+    set(hostile, "where_op", "=");
+    set(hostile, "where_value", "'; DROP TABLE users; --");
+    let found: list = db_select(db, "users", hostile)["value"];
+    print(len(found), found[0]["age"], db_count(db, "users")["value"]);
+    print(db_begin(db)["ok"]);
+    var update: map = map();
+    var set_map: map = map();
+    set(set_map, "age", 100);
+    set(update, "set", set_map);
+    set(update, "where_col", "name");
+    set(update, "where_op", "=");
+    set(update, "where_value", "Ada");
+    print(db_update(db, "users", update)["value"]);
+    print(db_rollback(db)["ok"]);
+    var ada_query: map = map();
+    set(ada_query, "where_col", "name");
+    set(ada_query, "where_op", "=");
+    set(ada_query, "where_value", "Ada");
+    print(db_select(db, "users", ada_query)["value"][0]["age"]);
+    print(db_begin(db)["ok"], db_commit(db)["ok"]);
+    let reopened: map = db_open("parity_db.txt")["value"];
+    print(db_count(reopened, "users")["value"],
+          join(db_tables(reopened)["value"], ","));
+    var delete_query: map = map();
+    set(delete_query, "where_col", "age");
+    set(delete_query, "where_op", "<");
+    set(delete_query, "where_value", 10);
+    print(db_delete(reopened, "users", delete_query)["value"],
+          db_count(reopened, "users")["value"]);
+    print(db_select(reopened, "nope", map())["error"]);
+    print(db_commit(reopened)["error"]);
+    return 0;
+}

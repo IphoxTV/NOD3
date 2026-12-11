@@ -1,0 +1,11 @@
+# Parity corpus case (tests/parity/manifest.json: std_hash).
+import "hash.n3";
+
+fn val(r: map) -> any { return r["value"]; }
+
+fn main() -> int {
+    print(val(sha256("")));
+    print(val(sha256("abc")));
+    print(val(fnv1a32("")), val(fnv1a32("foobar")));
+    return 0;
+}

@@ -1,0 +1,8 @@
+import "fs.n3";
+capabilities file_read "data";
+fn main() -> int {
+    let g: map = fs_glob("data", "*.txt");
+    print(g["ok"], join(g["value"], ","));
+    print(fs_glob("../data", "*")["error"]);
+    return 0;
+}

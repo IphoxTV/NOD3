@@ -46,6 +46,10 @@ def cc_command(source: pathlib.Path, output: pathlib.Path) -> list[str]:
            "-I" + str(ROOT / "include"), str(source), "-o", str(output)]
     if os.name != "nt":
         cmd.append("-lm")
+    else:
+        # M10: General runtime sockets need Winsock on MinGW/Clang
+        # (MSVC gets it from the #pragma comment in the runtime).
+        cmd.append("-lws2_32")
     return cmd
 
 
@@ -61,7 +65,14 @@ def normalize(text: str) -> str:
 
 def ensure_nod3c() -> None:
     if NOD3C.exists():
-        return
+        # Rebuild when compiler/runtime sources are newer than the
+        # binary, so a stale local nod3c cannot fake parity results.
+        built = NOD3C.stat().st_mtime
+        sources = [ROOT / "src" / "nod3c.c",
+                   *sorted((ROOT / "src").glob("*.h")),
+                   *sorted((ROOT / "include").glob("*.h"))]
+        if all(s.stat().st_mtime <= built for s in sources):
+            return
     NOD3C.parent.mkdir(parents=True, exist_ok=True)
     p = run(cc_command(ROOT / "src" / "nod3c.c", NOD3C), cwd=ROOT)
     if p.returncode != 0:
@@ -185,8 +196,23 @@ def main() -> int:
             nwork = base / case["id"] / "native"
             (gwork / "run").mkdir(parents=True)
             (nwork / "run").mkdir(parents=True)
-            general = run_general(case, source, gwork)
-            native = run_native(case, source, nwork, unified)
+            server = None
+            if case.get("fixture_server"):
+                # M10: local TCP/HTTP fixture on an ephemeral port;
+                # the program reads the port from the environment.
+                sys.path.insert(0, str(PARITY_DIR))
+                from fixture_server import FixtureServer
+                server = FixtureServer().start()
+                case = dict(case)
+                case["env"] = {**(case.get("env") or {}),
+                               "NOD3_TEST_PORT": str(server.port),
+                               "NOD3_CLOSED_PORT": str(server.closed_port)}
+            try:
+                general = run_general(case, source, gwork)
+                native = run_native(case, source, nwork, unified)
+            finally:
+                if server is not None:
+                    server.stop()
             results.append({
                 "id": case["id"], "file": case["file"],
                 "parity": case.get("parity", "identical"),

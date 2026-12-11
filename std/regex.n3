@@ -1,0 +1,593 @@
+# std/regex.n3 - regular expressions, backtracking engine (M8).
+# Import: import "std/regex.n3";
+#
+# Result maps {"ok", "value", "error"} like the try_* builtins.
+# Errors: "invalid_regex" (bad pattern), "regex_limit" (step/depth
+# budget exhausted: a defined error, never a hang), and for replace
+# "invalid_replacement" ($n naming a group that does not exist).
+#
+# Declared subset (byte semantics: "." is one byte, classes are byte
+# ranges, \w is ASCII; UTF-8 text matches byte by byte):
+#   literals, "." (any byte except LF), classes [abc] [a-z] [^...]
+#   with "]" first as a literal and "-" literal at the ends,
+#   escapes \d \D \w \W \s \S \n \r \t and escaped punctuation,
+#   greedy quantifiers * + ? {n} {n,} {n,m} (bounds <= 1000),
+#   alternation |, capturing groups (...), non-capturing (?:...),
+#   anchors ^ (start of text) and $ (end of text only).
+# Not supported (invalid_regex): lazy quantifiers, backreferences,
+# lookahead, \D \W \S inside a class, quantifier on an anchor,
+# double quantifiers, other (?...) forms, unknown letter escapes.
+# A "{" that does not form a valid {n,m} is a literal.
+# Matching is leftmost search; alternation prefers the left branch;
+# quantifiers are greedy with backtracking. Budgets: 100000 matcher
+# steps and matcher depth 180 per API call, pattern nesting 64.
+
+import "bytes.n3";
+
+# Error codes: 0 invalid_regex, 1 regex_limit, 2 invalid_replacement.
+fn rx_err(code: int) -> map {
+    let names: list = split("invalid_regex regex_limit invalid_replacement", byte_char(32));
+    return result_err(names[code]);
+}
+
+# New list: all of a, then all of b.
+fn rx_join(a: list, b: list) -> list {
+    var out: list = list();
+    var i: int = 0;
+    while (i < len(a)) { out = push(out, a[i]); i = i + 1; }
+    i = 0;
+    while (i < len(b)) { out = push(out, b[i]); i = i + 1; }
+    return out;
+}
+
+# Does a single-byte atom (literal / any / class) accept byte b?
+fn rx_atom_ok(node: list, b: int) -> bool {
+    let kind: int = node[0];
+    if (kind == 0) { return b == node[1]; }
+    if (kind == 1) { return b != 10; }
+    let ranges: list = node[1];
+    var inside: bool = false;
+    var i: int = 0;
+    while (i < len(ranges)) {
+        let r: list = ranges[i];
+        if (b >= r[0] and b <= r[1]) { inside = true; }
+        i = i + 1;
+    }
+    if (node[2]) { return not inside; }
+    return inside;
+}
+
+# Matcher. ctx = list(text, caps, state); caps is a flat list of
+# start/end pairs per group; state = list(steps, error, depth).
+# Returns the end position of the match, or -1. Node kinds:
+# 0 literal, 1 any, 2 class, 3 seq, 4 alt, 5 repeat, 6 group,
+# 7 bol, 8 eol, 9 group-end marker, 10 repeat-check marker.
+fn rx_match_list(ctx: list, nodes: list, pos: int) -> int {
+    var state: list = ctx[2];
+    state = set(state, 0, state[0] + 1);
+    if (state[0] > 100000) { state = set(state, 1, 1); return -1; }
+    if (state[1] != 0) { return -1; }
+    state = set(state, 2, state[2] + 1);
+    if (state[2] > 180) {
+        state = set(state, 2, state[2] - 1);
+        state = set(state, 1, 1);
+        return -1;
+    }
+    let r: int = rx_match_inner(ctx, nodes, pos);
+    state = set(state, 2, state[2] - 1);
+    return r;
+}
+
+fn rx_match_group(ctx: list, node: list, tail: list, pos: int) -> int {
+    var caps: list = ctx[1];
+    let kind: int = node[0];
+    if (kind == 9) {
+        let index: int = node[1];
+        caps = set(caps, index * 2 + 1, pos);
+        let r: int = rx_match_list(ctx, tail, pos);
+        if (r < 0) {
+            caps = set(caps, index * 2, node[2]);
+            caps = set(caps, index * 2 + 1, node[3]);
+        }
+        return r;
+    }
+    let child: list = node[1];
+    let index: int = node[2];
+    if (index == 0) {
+        return rx_match_list(ctx, rx_join(list(child), tail), pos);
+    }
+    let old_start: int = caps[index * 2];
+    let old_end: int = caps[index * 2 + 1];
+    caps = set(caps, index * 2, pos);
+    caps = set(caps, index * 2 + 1, -1);
+    let marker: list = list(9, index, old_start, old_end);
+    let r: int = rx_match_list(ctx, rx_join(list(child, marker), tail), pos);
+    if (r < 0) {
+        caps = set(caps, index * 2, old_start);
+        caps = set(caps, index * 2 + 1, old_end);
+    }
+    return r;
+}
+
+fn rx_match_repeat(ctx: list, node: list, tail: list, pos: int) -> int {
+    let text: str = ctx[0];
+    if (node[0] == 10) {
+        # Repeat-check marker after one general iteration.
+        let child: list = node[1];
+        let count: int = node[4];
+        if (pos == node[5]) {
+            if (count + 1 >= node[2]) { return rx_match_list(ctx, tail, pos); }
+            let marker: list = list(10, child, node[2], node[3], count + 1, pos);
+            return rx_match_list(ctx, rx_join(list(child, marker), tail), pos);
+        }
+        let again: list = list(5, child, node[2], node[3], count + 1);
+        return rx_match_list(ctx, rx_join(list(again), tail), pos);
+    }
+    let child: list = node[1];
+    let min: int = node[2];
+    let max: int = node[3];
+    var count: int = 0;
+    if (len(node) > 4) { count = node[4]; }
+    let child_kind: int = child[0];
+    if (child_kind <= 2) {
+        # Simple atom: count the greedy run, then backtrack by
+        # position. No recursion per byte, no captures inside.
+        var run: int = 0;
+        while (pos + run < len(text)) {
+            if (max >= 0) {
+                if (count + run >= max) { break; }
+            }
+            let b: int = byte_value(slice(text, pos + run, pos + run + 1));
+            if (not rx_atom_ok(child, b)) { break; }
+            run = run + 1;
+        }
+        var k: int = run;
+        while (k >= 0) {
+            if (count + k >= min) {
+                let r: int = rx_match_list(ctx, tail, pos + k);
+                if (r >= 0) { return r; }
+            }
+            k = k - 1;
+        }
+        return -1;
+    }
+    if (max < 0) {
+        let marker: list = list(10, child, min, max, count, pos);
+        let r: int = rx_match_list(ctx, rx_join(list(child, marker), tail), pos);
+        if (r >= 0) { return r; }
+    } else if (count < max) {
+        let marker: list = list(10, child, min, max, count, pos);
+        let r: int = rx_match_list(ctx, rx_join(list(child, marker), tail), pos);
+        if (r >= 0) { return r; }
+    }
+    if (count >= min) { return rx_match_list(ctx, tail, pos); }
+    return -1;
+}
+
+fn rx_match_inner(ctx: list, nodes: list, pos: int) -> int {
+    if (len(nodes) == 0) { return pos; }
+    let text: str = ctx[0];
+    let node: list = nodes[0];
+    let kind: int = node[0];
+    var tail: list = list();
+    var ti: int = 1;
+    while (ti < len(nodes)) { tail = push(tail, nodes[ti]); ti = ti + 1; }
+    if (kind <= 2) {
+        if (pos >= len(text)) { return -1; }
+        let b: int = byte_value(slice(text, pos, pos + 1));
+        if (not rx_atom_ok(node, b)) { return -1; }
+        return rx_match_list(ctx, tail, pos + 1);
+    }
+    if (kind == 7) {
+        if (pos != 0) { return -1; }
+        return rx_match_list(ctx, tail, pos);
+    }
+    if (kind == 8) {
+        if (pos != len(text)) { return -1; }
+        return rx_match_list(ctx, tail, pos);
+    }
+    if (kind == 3) {
+        return rx_match_list(ctx, rx_join(node[1], tail), pos);
+    }
+    if (kind == 4) {
+        let branches: list = node[1];
+        var i: int = 0;
+        while (i < len(branches)) {
+            let r: int = rx_match_list(ctx, rx_join(list(branches[i]), tail), pos);
+            if (r >= 0) { return r; }
+            i = i + 1;
+        }
+        return -1;
+    }
+    if (kind == 5) { return rx_match_repeat(ctx, node, tail, pos); }
+    if (kind == 10) { return rx_match_repeat(ctx, node, tail, pos); }
+    return rx_match_group(ctx, node, tail, pos);
+}
+
+# Parser state pst = list(pattern, pos, ngroups, error, depth).
+fn rx_peek(pst: list) -> int {
+    let pat: str = pst[0];
+    let pos: int = pst[1];
+    if (pos >= len(pat)) { return -1; }
+    return byte_value(slice(pat, pos, pos + 1));
+}
+
+# Escape after a backslash (cursor past the backslash) -> atom node,
+# or nil with error set. in_class rejects \D \W \S.
+fn rx_parse_escape(pst: list, in_class: bool) -> any {
+    var pst: list = pst;  # params are immutable on IR79
+    let b: int = rx_peek(pst);
+    if (b < 0) { pst = set(pst, 3, true); return nil; }
+    pst = set(pst, 1, pst[1] + 1);
+    if (b == 100) { return list(2, list(list(48, 57)), false); }
+    if (b == 119) {
+        return list(2, list(list(48, 57), list(65, 90), list(95, 95),
+                            list(97, 122)), false);
+    }
+    if (b == 115) {
+        return list(2, list(list(9, 10), list(13, 13), list(32, 32)), false);
+    }
+    if (b == 68) {
+        if (in_class) { pst = set(pst, 3, true); return nil; }
+        return list(2, list(list(48, 57)), true);
+    }
+    if (b == 87) {
+        if (in_class) { pst = set(pst, 3, true); return nil; }
+        return list(2, list(list(48, 57), list(65, 90), list(95, 95),
+                            list(97, 122)), true);
+    }
+    if (b == 83) {
+        if (in_class) { pst = set(pst, 3, true); return nil; }
+        return list(2, list(list(9, 10), list(13, 13), list(32, 32)), true);
+    }
+    if (b == 110) { return list(0, 10); }
+    if (b == 114) { return list(0, 13); }
+    if (b == 116) { return list(0, 9); }
+    if ((b >= 65 and b <= 90) or (b >= 97 and b <= 122) or
+        (b >= 48 and b <= 57)) {
+        pst = set(pst, 3, true);
+        return nil;
+    }
+    return list(0, b);
+}
+
+# Character class; cursor on '['.
+fn rx_parse_class(pst: list) -> any {
+    var pst: list = pst;  # params are immutable on IR79
+    let pat: str = pst[0];
+    pst = set(pst, 1, pst[1] + 1);
+    var neg: bool = false;
+    if (rx_peek(pst) == 94) { neg = true; set(pst, 1, pst[1] + 1); }
+    var ranges: list = list();
+    var first: bool = true;
+    var closed: bool = false;
+    while (pst[1] < len(pat) and not closed) {
+        let b: int = rx_peek(pst);
+        if (b == 93 and not first) {
+            closed = true;
+            pst = set(pst, 1, pst[1] + 1);
+        } else {
+            first = false;
+            var lo: int = -2;
+            if (b == 92) {
+                pst = set(pst, 1, pst[1] + 1);
+                let esc: any = rx_parse_escape(pst, true);
+                if (pst[3]) { return nil; }
+                if (esc[0] == 2) {
+                    let er: list = esc[1];
+                    var i: int = 0;
+                    while (i < len(er)) { ranges = push(ranges, er[i]); i = i + 1; }
+                } else {
+                    lo = esc[1];
+                }
+            } else {
+                lo = b;
+                pst = set(pst, 1, pst[1] + 1);
+            }
+            if (lo != -2) {
+                # Possible range: '-' followed by something other
+                # than the closing ']'.
+                if (rx_peek(pst) == 45 and pst[1] + 1 < len(pat) and
+                    byte_value(slice(pat, pst[1] + 1, pst[1] + 2)) != 93) {
+                    pst = set(pst, 1, pst[1] + 1);
+                    var hi: int = rx_peek(pst);
+                    if (hi == 92) {
+                        pst = set(pst, 1, pst[1] + 1);
+                        let esc: any = rx_parse_escape(pst, true);
+                        if (pst[3]) { return nil; }
+                        if (esc[0] == 2) { pst = set(pst, 3, true); return nil; }
+                        hi = esc[1];
+                    } else {
+                        pst = set(pst, 1, pst[1] + 1);
+                    }
+                    if (hi < lo) { pst = set(pst, 3, true); return nil; }
+                    ranges = push(ranges, list(lo, hi));
+                } else {
+                    ranges = push(ranges, list(lo, lo));
+                }
+            }
+        }
+    }
+    if (not closed) { pst = set(pst, 3, true); return nil; }
+    return list(2, ranges, neg);
+}
+
+fn rx_parse_atom(pst: list) -> any {
+    var pst: list = pst;  # params are immutable on IR79
+    let pat: str = pst[0];
+    let b: int = rx_peek(pst);
+    if (b == 40) {
+        pst = set(pst, 1, pst[1] + 1);
+        var index: int = -1;
+        if (rx_peek(pst) == 63) {
+            # Only (?:...) is supported.
+            if (pst[1] + 1 < len(pat) and
+                byte_value(slice(pat, pst[1] + 1, pst[1] + 2)) == 58) {
+                pst = set(pst, 1, pst[1] + 2);
+                index = 0;
+            } else {
+                pst = set(pst, 3, true);
+                return nil;
+            }
+        } else {
+            pst = set(pst, 2, pst[2] + 1);
+            index = pst[2];
+        }
+        pst = set(pst, 4, pst[4] + 1);
+        if (pst[4] > 64) { pst = set(pst, 3, true); return nil; }
+        let inner: any = rx_parse_alt(pst);
+        pst = set(pst, 4, pst[4] - 1);
+        if (pst[3]) { return nil; }
+        if (rx_peek(pst) != 41) { pst = set(pst, 3, true); return nil; }
+        pst = set(pst, 1, pst[1] + 1);
+        return list(6, inner, index);
+    }
+    if (b == 91) { return rx_parse_class(pst); }
+    if (b == 46) { pst = set(pst, 1, pst[1] + 1); return list(1); }
+    if (b == 94) { pst = set(pst, 1, pst[1] + 1); return list(7); }
+    if (b == 36) { pst = set(pst, 1, pst[1] + 1); return list(8); }
+    if (b == 92) {
+        pst = set(pst, 1, pst[1] + 1);
+        return rx_parse_escape(pst, false);
+    }
+    if (b == 42 or b == 43 or b == 63) {
+        pst = set(pst, 3, true);
+        return nil;
+    }
+    pst = set(pst, 1, pst[1] + 1);
+    return list(0, b);
+}
+
+# Scan a {n} / {n,} / {n,m} at the cursor without consuming.
+# Returns list(min, max, length) or nil when not a valid quantifier.
+fn rx_scan_brace(pst: list) -> any {
+    let pat: str = pst[0];
+    var pos: int = pst[1] + 1;
+    var min: int = 0;
+    var digits: int = 0;
+    while (pos < len(pat)) {
+        let b: int = byte_value(slice(pat, pos, pos + 1));
+        if (b < 48 or b > 57) { break; }
+        if (min <= 1000) { min = min * 10 + (b - 48); }
+        digits = digits + 1;
+        pos = pos + 1;
+    }
+    if (digits == 0 or min > 1000) { return nil; }
+    var max: int = min;
+    if (pos < len(pat) and byte_value(slice(pat, pos, pos + 1)) == 44) {
+        pos = pos + 1;
+        max = -1;
+        var mdigits: int = 0;
+        var m: int = 0;
+        while (pos < len(pat)) {
+            let b: int = byte_value(slice(pat, pos, pos + 1));
+            if (b < 48 or b > 57) { break; }
+            if (m <= 1000) { m = m * 10 + (b - 48); }
+            mdigits = mdigits + 1;
+            pos = pos + 1;
+        }
+        if (mdigits > 0) {
+            if (m > 1000 or m < min) { return nil; }
+            max = m;
+        }
+    }
+    if (pos >= len(pat) or byte_value(slice(pat, pos, pos + 1)) != 125) {
+        return nil;
+    }
+    return list(min, max, pos + 1 - pst[1]);
+}
+
+fn rx_parse_repeat(pst: list) -> any {
+    var pst: list = pst;  # params are immutable on IR79
+    let atom: any = rx_parse_atom(pst);
+    if (pst[3]) { return nil; }
+    let b: int = rx_peek(pst);
+    var min: int = -1;
+    var max: int = -1;
+    if (b == 42) { min = 0; max = -1; set(pst, 1, pst[1] + 1); }
+    else if (b == 43) { min = 1; max = -1; set(pst, 1, pst[1] + 1); }
+    else if (b == 63) { min = 0; max = 1; set(pst, 1, pst[1] + 1); }
+    else if (b == 123) {
+        let brace: any = rx_scan_brace(pst);
+        if (type_code(brace) == 4) {
+            min = brace[0];
+            max = brace[1];
+            pst = set(pst, 1, pst[1] + brace[2]);
+        }
+    }
+    if (min < 0) { return atom; }
+    if (atom[0] == 7 or atom[0] == 8) { pst = set(pst, 3, true); return nil; }
+    let next: int = rx_peek(pst);
+    if (next == 42 or next == 43 or next == 63) {
+        pst = set(pst, 3, true);
+        return nil;
+    }
+    if (next == 123 and type_code(rx_scan_brace(pst)) == 4) {
+        pst = set(pst, 3, true);
+        return nil;
+    }
+    return list(5, atom, min, max);
+}
+
+fn rx_parse_concat(pst: list) -> any {
+    var pst: list = pst;  # params are immutable on IR79
+    var children: list = list();
+    while (true) {
+        let b: int = rx_peek(pst);
+        if (b < 0 or b == 124 or b == 41) { break; }
+        let node: any = rx_parse_repeat(pst);
+        if (pst[3]) { return nil; }
+        children = push(children, node);
+    }
+    return list(3, children);
+}
+
+fn rx_parse_alt(pst: list) -> any {
+    var pst: list = pst;  # params are immutable on IR79
+    var branches: list = list();
+    var done: bool = false;
+    while (not done) {
+        let branch: any = rx_parse_concat(pst);
+        if (pst[3]) { return nil; }
+        branches = push(branches, branch);
+        if (rx_peek(pst) == 124) { pst = set(pst, 1, pst[1] + 1); }
+        else { done = true; }
+    }
+    if (len(branches) == 1) { return branches[0]; }
+    return list(4, branches);
+}
+
+# Compile -> list(ast, ngroups), or nil on invalid pattern.
+fn rx_compile(pat: str) -> any {
+    let pst: list = list(pat, 0, 0, false, 0);
+    let ast: any = rx_parse_alt(pst);
+    if (pst[3]) { return nil; }
+    if (pst[1] != len(pat)) { return nil; }
+    return list(ast, pst[2]);
+}
+
+# Search from position `from`. state is shared across calls so the
+# step budget covers a whole API call. Returns list(start, end, caps)
+# or nil (no match, or state error set).
+fn rx_search_from(compiled: list, text: str, from: int, state: list) -> any {
+    let ast: list = compiled[0];
+    let ngroups: int = compiled[1];
+    var start: int = from;
+    while (start <= len(text)) {
+        var caps: list = list();
+        var i: int = 0;
+        while (i < 2 * (ngroups + 1)) { caps = push(caps, -1); i = i + 1; }
+        caps = set(caps, 0, start);
+        let ctx: list = list(text, caps, state);
+        let r: int = rx_match_list(ctx, list(ast), start);
+        if (state[1] != 0) { return nil; }
+        if (r >= 0) {
+            caps = set(caps, 1, r);
+            return list(start, r, caps);
+        }
+        start = start + 1;
+    }
+    return nil;
+}
+
+# First match as map {"start", "end", "text", "groups"} where groups
+# is a list of str|nil for groups 1..n; value nil when no match.
+fn regex_search(pat: str, text: str) -> map {
+    let compiled: any = rx_compile(pat);
+    if (type_code(compiled) == 0) { return rx_err(0); }
+    let state: list = list(0, 0, 0);
+    let found: any = rx_search_from(compiled, text, 0, state);
+    if (state[1] != 0) { return rx_err(1); }
+    if (type_code(found) == 0) { return result_ok(nil); }
+    let caps: list = found[2];
+    var groups: list = list();
+    var g: int = 1;
+    while (g <= compiled[1]) {
+        let gs: int = caps[g * 2];
+        let ge: int = caps[g * 2 + 1];
+        if (gs < 0 or ge < 0) { groups = push(groups, nil); }
+        else { groups = push(groups, slice(text, gs, ge)); }
+        g = g + 1;
+    }
+    let k: list = split("start end text groups", byte_char(32));
+    var m: map = map();
+    m = set(m, k[0], found[0]);
+    m = set(m, k[1], found[1]);
+    m = set(m, k[2], slice(text, found[0], found[1]));
+    m = set(m, k[3], groups);
+    return result_ok(m);
+}
+
+# True when the pattern matches anywhere (anchor with ^...$ for a
+# full-text match).
+fn regex_match(pat: str, text: str) -> map {
+    let compiled: any = rx_compile(pat);
+    if (type_code(compiled) == 0) { return rx_err(0); }
+    let state: list = list(0, 0, 0);
+    let found: any = rx_search_from(compiled, text, 0, state);
+    if (state[1] != 0) { return rx_err(1); }
+    return result_ok(type_code(found) != 0);
+}
+
+# Replace every non-overlapping match. In repl, $1..$9 insert group
+# text (unmatched group: empty), $$ is a literal $, and a $ before
+# anything else (or at the end) is a literal $. An empty match
+# advances one byte after replacing.
+fn regex_replace(pat: str, text: str, repl: str) -> map {
+    let compiled: any = rx_compile(pat);
+    if (type_code(compiled) == 0) { return rx_err(0); }
+    let state: list = list(0, 0, 0);
+    var out: str = empty_str();
+    var pos: int = 0;
+    var done: bool = false;
+    while (not done) {
+        let found: any = rx_search_from(compiled, text, pos, state);
+        if (state[1] != 0) { return rx_err(1); }
+        if (type_code(found) == 0) {
+            out = out + slice(text, pos, len(text));
+            done = true;
+        } else {
+            let start: int = found[0];
+            let end: int = found[1];
+            let caps: list = found[2];
+            out = out + slice(text, pos, start);
+            var i: int = 0;
+            while (i < len(repl)) {
+                let b: int = byte_value(slice(repl, i, i + 1));
+                if (b == 36 and i + 1 < len(repl)) {
+                    let nb: int = byte_value(slice(repl, i + 1, i + 2));
+                    if (nb == 36) {
+                        out = out + byte_char(36);
+                        i = i + 2;
+                    } else if (nb >= 49 and nb <= 57) {
+                        let g: int = nb - 48;
+                        if (g > compiled[1]) { return rx_err(2); }
+                        let gs: int = caps[g * 2];
+                        let ge: int = caps[g * 2 + 1];
+                        if (gs >= 0 and ge >= 0) {
+                            out = out + slice(text, gs, ge);
+                        }
+                        i = i + 2;
+                    } else {
+                        out = out + slice(repl, i, i + 1);
+                        i = i + 1;
+                    }
+                } else {
+                    out = out + slice(repl, i, i + 1);
+                    i = i + 1;
+                }
+            }
+            if (end > start) {
+                pos = end;
+            } else {
+                if (end < len(text)) {
+                    out = out + slice(text, end, end + 1);
+                    pos = end + 1;
+                } else {
+                    done = true;
+                }
+            }
+        }
+    }
+    return result_ok(out);
+}

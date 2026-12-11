@@ -1,0 +1,3 @@
+fn greet_twice(name: str) -> str {
+    return "hi " + name + ", hi " + name;
+}
