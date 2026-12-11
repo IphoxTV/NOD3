@@ -29,8 +29,10 @@ enum {N65_OK=0,N65_VALUE,N65_ERROR,N65_NOT_FOUND,N65_OPEN_FAILED,
  N65_INVALID_HOST,N65_INVALID_PORT,N65_DNS_FAILED,N65_CONNECT_FAILED,
  N65_INVALID_HANDLE,N65_CLOSED,N65_SEND_FAILED,N65_RECV_FAILED,
  N65_TOO_MANY_CONNECTIONS,N65_NETWORK_FAILED,N65_INVALID_SIZE,
- N65_BASE_LITERAL_COUNT=12,N65_STRICT_LITERAL_COUNT=13,
- N65_B4_LITERAL_COUNT=19,N65_LITERAL_COUNT=41,
+ /* Every try tier emits capability_denied (index 19) for a nil
+  * capability-checked path, so all budgets cover it (CI #18 fix). */
+ N65_BASE_LITERAL_COUNT=20,N65_STRICT_LITERAL_COUNT=20,
+ N65_B4_LITERAL_COUNT=20,N65_LITERAL_COUNT=41,
  N65_NET_LITERAL_COUNT=52};
 static const char*const n65_text[N65_NET_LITERAL_COUNT]={
  "ok","value","error","not_found","open_failed","too_large",
@@ -198,11 +200,27 @@ static void n65_emit_end_fail(Compiler*c,const N3IR31Module*m,int err,size_t*jum
  n65_error_payload(c,m,err);
  n65_jump(c,jump);
 }
+/* Capability-denied nil path (M9 __cap_check): cmp rax,NIL, je site.
+ * try_* builtins turn it into capability_denied, matching General. */
+static size_t n65_nil_path_jump(Compiler*c){
+ emit8(c,0x49);emit8(c,0xBA);u64(c,N43_NIL); /* mov r10,NIL */
+ const unsigned char cmp[]={0x4C,0x39,0xD0};seq(c,cmp,sizeof(cmp));
+ return jcc(c,0x84);
+}
 static void n65_emit_try_write(Compiler*c,const N3IR31Module*m){
- emit8(c,0x58);n43_untag_string(c);
+ emit8(c,0x58);                       /* pop data (tagged for now) */
  const unsigned char data[]={0x49,0x89,0xC4};
- seq(c,data,sizeof(data));            /* R12=raw data */
- emit8(c,0x58);n43_untag_string(c);
+ seq(c,data,sizeof(data));            /* R12=tagged data */
+ emit8(c,0x58);                       /* pop path */
+ size_t denied=n65_nil_path_jump(c);
+ n43_untag_string(c);
+ const unsigned char rawpath[]={0x49,0x89,0xC5};
+ seq(c,rawpath,sizeof(rawpath));      /* R13=raw path (saved below) */
+ const unsigned char data2[]={0x4C,0x89,0xE0};
+ seq(c,data2,sizeof(data2));          /* rax=tagged data */
+ n43_untag_string(c);
+ const unsigned char data3[]={0x49,0x89,0xC4,0x4C,0x89,0xE8};
+ seq(c,data3,sizeof(data3));          /* R12=raw data, rax=raw path */
  emit8(c,0x41);emit8(c,0x55);         /* push r13 */
  size_t path_bad[4],open_bad=0,io_bad=0,short_write=0,close_bad=0;
  n65_try_path(c,path_bad);
@@ -253,9 +271,12 @@ static void n65_emit_try_write(Compiler*c,const N3IR31Module*m){
  size_t path_error_jump=0;
  n65_emit_end_fail(c,m,n64_checked_path_mode()?N65_INVALID_PATH:N65_OPEN_FAILED,&path_error_jump);
 
+ rel(c,denied,c->n);
+ n65_error_payload(c,m,N65_CAPABILITY_DENIED);
+ size_t denied_jump=0;n65_jump(c,&denied_jump);
  const size_t error_map=c->n;
  for(int i=0;i<nerr;i++)rel(c,error_jumps[i],error_map);
- rel(c,path_error_jump,error_map);
+ rel(c,path_error_jump,error_map);rel(c,denied_jump,error_map);
  n65_emit_map_result(c,m,0);
  size_t done=0;n65_jump(c,&done);
  rel(c,success_jump,c->n);
@@ -263,7 +284,9 @@ static void n65_emit_try_write(Compiler*c,const N3IR31Module*m){
  rel(c,done,c->n);
 }
 static void n65_emit_try_read(Compiler*c,const N3IR31Module*m){
- emit8(c,0x58);n43_untag_string(c);
+ emit8(c,0x58);                       /* pop path */
+ size_t denied=n65_nil_path_jump(c);
+ n43_untag_string(c);
  emit8(c,0x41);emit8(c,0x55);          /* push r13 */
  size_t path_bad[4];n65_try_path(c,path_bad);
  n35_io_frame_enter(c);n64_path_copy(c);
@@ -382,9 +405,12 @@ static void n65_emit_try_read(Compiler*c,const N3IR31Module*m){
  size_t path_j=0;
  n65_emit_end_fail(c,m,n64_checked_path_mode()?N65_INVALID_PATH:N65_NOT_FOUND,&path_j);
 
+ rel(c,denied,c->n);
+ n65_error_payload(c,m,N65_CAPABILITY_DENIED);
+ size_t denied_jump=0;n65_jump(c,&denied_jump);
  const size_t errors=c->n;
  for(int i=0;i<nerr;i++)rel(c,err_jumps[i],errors);
- rel(c,path_j,errors);
+ rel(c,path_j,errors);rel(c,denied_jump,errors);
  n65_emit_map_result(c,m,0);
  size_t done=0;n65_jump(c,&done);
  rel(c,success_jump,c->n);

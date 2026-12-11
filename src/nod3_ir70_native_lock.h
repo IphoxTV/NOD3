@@ -21,7 +21,10 @@ static void n70_lock_error(Compiler*c,const N3IR31Module*m,int what,size_t*jump)
  n65_jump(c,jump);
 }
 static void n70_emit_lock(Compiler*c,const N3IR31Module*m){
- /* Stack before: [tagged path, numeric timeout]. */
+ /* Stack before: [tagged path, numeric timeout]. Capability-denied
+  * nil path wins over timeout validation, matching General. */
+ {const unsigned char peek[]={0x48,0x8B,0x44,0x24,0x08};seq(c,peek,sizeof(peek));}
+ size_t denied=n65_nil_path_jump(c);
  emit8(c,0x58); /* pop timeout bits RAX */
  const unsigned char convert[]={
   0x66,0x48,0x0F,0x6E,0xC0,  /* movq xmm0,rax */
@@ -110,9 +113,13 @@ static void n70_emit_lock(Compiler*c,const N3IR31Module*m){
  n65_error_payload(c,m,N65_INVALID_TIMEOUT);
  size_t timeout_error=0;n65_jump(c,&timeout_error);
 
+ rel(c,denied,c->n);
+ {const unsigned char drop[]={0x48,0x83,0xC4,0x10};seq(c,drop,sizeof(drop));}
+ n65_error_payload(c,m,N65_CAPABILITY_DENIED);
+ size_t denied_jump=0;n65_jump(c,&denied_jump);
  const size_t errors=c->n;
  for(int i=0;i<nerr;i++)rel(c,err_jumps[i],errors);
- rel(c,timeout_error,errors);
+ rel(c,timeout_error,errors);rel(c,denied_jump,errors);
  n65_emit_map_result(c,m,0);
  size_t done=0;n65_jump(c,&done);
  rel(c,yes,c->n);

@@ -146,7 +146,7 @@ static void n82_make_string(Compiler*c,uint32_t slot){
  n82_mov_rsp_rcx(c,slot+16);                /* remaining counter */
  n82_mov_rcx_rsp(c,slot);                   /* src -> rcx via rdx below */
  N82_BYTES(c,0x48,0x89,0xCA,                /* mov rdx,rcx src */
-             0x49,0x8D,0x44,0x24,0x08);     /* lea r8,[r12+8] dest */
+             0x4D,0x8D,0x44,0x24,0x08);     /* lea r8,[r12+8] (REX.WRB: reg r8, base r12) dest */
  const size_t loop=c->n;
  n82_mov_rcx_rsp(c,slot+16);
  N82_BYTES(c,0x48,0x85,0xC9);
@@ -1028,7 +1028,7 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  const size_t scan=c->n;
  N82_BYTES(c,0x48,0x39,0xCA);               /* cmp rdx,rcx */
  size_t scanned=jcc(c,0x83);
- N82_BYTES(c,0x46,0x8A,0x4C,0x14,0x08);     /* mov r9b,[r12+rdx+8] */
+ N82_BYTES(c,0x45,0x8A,0x4C,0x14,0x08);     /* mov r9b,[r12+rdx+8] */
  N82_BYTES(c,0x41,0x80,0xF9,0x22);          /* '"' */
  size_t has_quote=jcc(c,0x84);
  N82_BYTES(c,0x41,0x80,0xF9,0x20);
@@ -1051,7 +1051,7 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  size_t no_quote=jcc(c,0x84);
  N82_BYTES(c,0x48,0x85,0xC9);
  size_t empty_ok=jcc(c,0x84);
- N82_BYTES(c,0x46,0x8A,0x4C,0x0C,0x07);     /* mov r9b,[r12+rcx+7] */
+ N82_BYTES(c,0x45,0x8A,0x4C,0x0C,0x07);     /* mov r9b,[r12+rcx+7] */
  N82_BYTES(c,0x41,0x80,0xF9,0x5C);
  size_t trailing_bs=jcc(c,0x84);
  rel(c,no_quote,c->n);rel(c,empty_ok,c->n);
@@ -1079,8 +1079,10 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  size_t open_noq=jcc(c,0x84);
  N82_BYTES(c,0xC6,0x02,0x22,0x48,0xFF,0xC2);
  rel(c,open_noq,c->n);
+ N82_BYTES(c,0x4C,0x89,0xC0);               /* rax=need-quote flag (r8 becomes copy source) */
+ n82_mov_rsp_rax(c,248);
  N82_BYTES(c,0x49,0x8B,0x0C,0x24,           /* rcx=len */
-             0x49,0x8D,0x44,0x24,0x08);     /* lea r8,[r12+8] */
+             0x4D,0x8D,0x44,0x24,0x08);     /* lea r8,[r12+8] (REX.WRB: reg r8, base r12) */
  const size_t copy=c->n;
  N82_BYTES(c,0x48,0x85,0xC9);
  size_t copied=jcc(c,0x84);
@@ -1088,7 +1090,9 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
              0x49,0xFF,0xC0,0x48,0xFF,0xC2,0x48,0xFF,0xC9);
  jmp(c,copy);
  rel(c,copied,c->n);
- N82_BYTES(c,0x45,0x85,0xC0);
+ n82_mov_rax_rsp(c,248);
+ N82_BYTES(c,0x49,0x89,0xC0,                /* r8=need-quote flag restored */
+             0x45,0x85,0xC0);
  size_t close_noq=jcc(c,0x84);
  N82_BYTES(c,0xC6,0x02,0x22,0x48,0xFF,0xC2);
  rel(c,close_noq,c->n);
@@ -1210,7 +1214,7 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0x89,0xC1);                    /* ecx=avail */
  n82_mov_rax_rsp(c,200);
  emit8(c,0x49);emit8(c,0xBA);u64(c,32769);
- N82_BYTES(c,0x4C,0x29,0xC2);               /* rdx=32769-captured */
+ N82_BYTES(c,0x4C,0x89,0xD2,0x48,0x29,0xC2); /* rdx=r10-captured=32769-captured */
  N82_BYTES(c,0x48,0x39,0xD1);               /* cmp rcx,rdx */
  size_t want_avail=jcc(c,0x86);             /* jbe */
  N82_BYTES(c,0x48,0x89,0xD1);               /* rcx=rdx */
@@ -1283,7 +1287,7 @@ static void n82_emit_try_run(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0x89,0xC1);
  n82_mov_rax_rsp(c,200);
  emit8(c,0x49);emit8(c,0xBA);u64(c,32769);
- N82_BYTES(c,0x4C,0x29,0xC2,0x48,0x39,0xD1);
+ N82_BYTES(c,0x4C,0x89,0xD2,0x48,0x29,0xC2,0x48,0x39,0xD1);
  size_t drain_want=jcc(c,0x86);
  N82_BYTES(c,0x48,0x89,0xD1);
  rel(c,drain_want,c->n);

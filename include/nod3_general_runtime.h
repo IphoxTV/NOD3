@@ -3,8 +3,19 @@
    in the same compiler distribution. No platform-specific dependencies. */
 #ifndef NOD3_GENERAL_RUNTIME_H
 #define NOD3_GENERAL_RUNTIME_H
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1 /* flock/LOCK_* (sys/file.h) and ESHUTDOWN are
+                              BSD/Darwin extensions: _POSIX_C_SOURCE alone
+                              hides them on macOS (CI #18) */
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1 /* ignored on Darwin; keeps strict-libc syntax
+                             checks of the Apple branch complete */
+#endif
+#elif !defined(_WIN32) && !defined(__wasi__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L /* clock_gettime, setenv, nanosleep, kill */
+#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE 1
+#endif
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -1287,7 +1298,11 @@ static inline int n3g_tcp_is_closed_err(int err){
            err==WSAESHUTDOWN;
 #else
     return err==EPIPE||err==ECONNRESET||err==ECONNABORTED||
-           err==ENOTCONN||err==ESHUTDOWN;
+           err==ENOTCONN
+#ifdef ESHUTDOWN
+           ||err==ESHUTDOWN
+#endif
+           ;
 #endif
 }
 static inline int n3g_tcp_int_param(N3GValue v,double lo,double hi,
@@ -1404,16 +1419,22 @@ static inline N3GValue n3g_try_tcp_connect(const char* host,
             int in_progress=(err==EINPROGRESS);
 #endif
             if(!in_progress){n3g_tcp_close_raw(sock);continue;}
-            fd_set writable;
+            fd_set writable,exceptfds;
             FD_ZERO(&writable);
             FD_SET(sock,&writable);
+            FD_ZERO(&exceptfds);
+            FD_SET(sock,&exceptfds);
+            /* Windows signals a refused nonblocking connect in the
+             * exception set, not writable: without exceptfds select
+             * waits the whole timeout and reports "timeout" instead
+             * of "connect_failed" (CI #18). POSIX signals both. */
             struct timeval wait;
             wait.tv_sec=(long)remain;
             wait.tv_usec=(long)((remain-(double)wait.tv_sec)*1000000.0);
 #if defined(_WIN32)
-            int ready=select(0,NULL,&writable,NULL,&wait);
+            int ready=select(0,NULL,&writable,&exceptfds,&wait);
 #else
-            int ready=select(sock+1,NULL,&writable,NULL,&wait);
+            int ready=select((int)sock+1,NULL,&writable,&exceptfds,&wait);
 #endif
             if(ready==0){saw_timeout=1;n3g_tcp_close_raw(sock);continue;}
             if(ready<0){n3g_tcp_close_raw(sock);continue;}

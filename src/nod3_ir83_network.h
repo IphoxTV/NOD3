@@ -105,7 +105,7 @@ static void n83_host_valid(Compiler*c,size_t*bad,int*nbad){
  N82_BYTES(c,0x44,0x8A,0x48,0x08);          /* mov r9b,[rax+8] */
  /* last byte alphanumeric: rdx=len-1 */
  N82_BYTES(c,0x48,0x89,0xCA,0x48,0xFF,0xCA, /* rdx=rcx-1 */
-             0x46,0x8A,0x44,0x10,0x08);     /* mov r8b,[rax+rdx+8] */
+             0x44,0x8A,0x44,0x10,0x08);     /* mov r8b,[rax+rdx+8] */
  for(int which=0;which<2;which++){
   /* check r9b (which=0) then r8b (which=1) is [0-9A-Za-z] */
   const unsigned char cmp_r9[]={0x41,0x80,0xF9};
@@ -134,7 +134,7 @@ static void n83_host_valid(Compiler*c,size_t*bad,int*nbad){
  const size_t scan=c->n;
  N82_BYTES(c,0x48,0x39,0xCA);               /* cmp rdx,rcx */
  size_t done=jcc(c,0x83);                   /* jae done */
- N82_BYTES(c,0x46,0x8A,0x4C,0x10,0x08);     /* mov r9b,[rax+rdx+8] */
+ N82_BYTES(c,0x44,0x8A,0x4C,0x10,0x08);     /* mov r9b,[rax+rdx+8] */
  /* ".." check */
  N82_BYTES(c,0x41,0x80,0xF9,0x2E);          /* cmp r9b,'.' */
  size_t not_dot=jcc(c,0x85);
@@ -275,7 +275,7 @@ static void n83_emit_try_tcp_connect(Compiler*c,const N3IR31Module*m){
   * timeval 968, so_error 976, optlen 980, mode 984, service_ptr 992,
   * remain_ms 1000. Eval slots via rdi: [rdi]=saved,[rdi+8]=timeout,
   * [rdi+16]=port,[rdi+24]=raw host. */
- n35_io_frame_enter(c);n82_sub_rsp(c,1024);
+ n35_io_frame_enter(c);n82_sub_rsp(c,1600); /* +except fd_set at 1024 */
  N82_BYTES(c,0x48,0x8B,0x47,0x18);          /* mov rax,[rdi+24] host */
  n82_copy_str_to_rsp(c,64);
  /* timeout slot */
@@ -283,7 +283,7 @@ static void n83_emit_try_tcp_connect(Compiler*c,const N3IR31Module*m){
  n82_mov_rsp_rax(c,400);
  /* format port decimal into service buf (end at rsp+328) */
  N82_BYTES(c,0x48,0x8B,0x47,0x10);          /* rax=port */
- N82_BYTES(c,0x49,0xB9,0x0A,0,0,0);         /* r9=10 (mov r9d,10) */
+ N82_BYTES(c,0x41,0xB9,0x0A,0,0,0);         /* mov r9d,10 (41 B9; 49 B9 would be movabs imm64) */
  n82_lea_r8_rsp(c,328);
  N82_BYTES(c,0x49,0xFF,0xC8,                /* dec r8 */
              0x41,0xC6,0x00,0x00);          /* mov byte[r8],0 */
@@ -393,10 +393,15 @@ static void n83_emit_try_tcp_connect(Compiler*c,const N3IR31Module*m){
  n3ir34_call(c,F83_WSA_LAST_ERROR);
  emit8(c,0x3D);u32(c,10035);                /* WSAEWOULDBLOCK */
  size_t not_wouldblock=jcc(c,0x85);
- /* select(0,NULL,&writefds,NULL,&timeval) */
+ /* select(0,NULL,&writefds,&exceptfds,&timeval): a refused
+  * nonblocking connect signals exceptfds on Windows, not writefds;
+  * without it select waits the full timeout (CI #18). */
  n82_mov_rsp_imm32(c,448,1);                /* fd_count=1 */
  n82_mov_rax_rsp(c,392);
  n82_mov_rsp_rax(c,456);                    /* fd_array[0]=sock */
+ n82_mov_rsp_imm32(c,1024,1);               /* except fd_count=1 */
+ n82_mov_rax_rsp(c,392);
+ n82_mov_rsp_rax(c,1032);                   /* except fd_array[0]=sock */
  n82_mov_rax_rsp(c,1000);                   /* remain_ms */
  N82_BYTES(c,0x48,0x31,0xD2,0xB9);u32(c,1000);
  N82_BYTES(c,0x48,0xF7,0xF1);               /* rax=sec, rdx=ms rem */
@@ -406,7 +411,7 @@ static void n83_emit_try_tcp_connect(Compiler*c,const N3IR31Module*m){
  n82_mov_rsp_rax(c,972);
  N82_BYTES(c,0x31,0xC9,0x31,0xD2);          /* ecx=0,edx=0 */
  n82_lea_r8_rsp(c,448);
- N82_BYTES(c,0x45,0x31,0xC9);               /* r9d=0 */
+ n82_lea_r9_rsp(c,1024);                    /* r9=&exceptfds */
  n82_lea_rcx_rsp(c,968);
  n82_mov_rsp_rcx(c,32);                     /* arg5=&timeval */
  N82_BYTES(c,0x31,0xC9,0x31,0xD2);

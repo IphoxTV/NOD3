@@ -149,9 +149,16 @@ static void n71_error_after_frame(Compiler*c,const N3IR31Module*m,
 }
 static void n71_emit_atomic(Compiler*c,const N3IR31Module*m){
  /* Operand stack [path tagged,str tagged]. */
- emit8(c,0x58);n43_untag_string(c);
- const unsigned char data[]={0x49,0x89,0xC4};seq(c,data,sizeof(data)); /* R12 */
- emit8(c,0x58);n43_untag_string(c);
+ emit8(c,0x58);                       /* pop text tagged */
+ const unsigned char data[]={0x49,0x89,0xC4};seq(c,data,sizeof(data)); /* R12 tagged */
+ emit8(c,0x58);                       /* pop path */
+ size_t denied=n65_nil_path_jump(c);
+ n43_untag_string(c);
+ const unsigned char rawpath[]={0x49,0x89,0xC5};seq(c,rawpath,sizeof(rawpath)); /* R13 raw path */
+ const unsigned char data2[]={0x4C,0x89,0xE0};seq(c,data2,sizeof(data2));
+ n43_untag_string(c);
+ const unsigned char data3[]={0x49,0x89,0xC4,0x4C,0x89,0xE8};
+ seq(c,data3,sizeof(data3));          /* R12 raw text, rax raw path */
  const unsigned char preserve[]={0x41,0x55,0x41,0x56,0x41,0x57};
  seq(c,preserve,sizeof(preserve)); /* save r13,r14,r15 */
  const unsigned char keep[]={0x49,0x89,0xC5};seq(c,keep,sizeof(keep)); /* r13=path */
@@ -259,9 +266,12 @@ static void n71_emit_atomic(Compiler*c,const N3IR31Module*m){
  n65_error_payload(c,m,N65_INVALID_PATH);
  size_t invalid_jump=0;n65_jump(c,&invalid_jump);
 
+ rel(c,denied,c->n);
+ n65_error_payload(c,m,N65_CAPABILITY_DENIED);
+ size_t denied_jump=0;n65_jump(c,&denied_jump);
  const size_t error_map=c->n;
  for(int i=0;i<nerr;i++)rel(c,errors[i],error_map);
- rel(c,invalid_jump,error_map);
+ rel(c,invalid_jump,error_map);rel(c,denied_jump,error_map);
  n65_emit_map_result(c,m,0);
  size_t done=0;n65_jump(c,&done);
  rel(c,successful,c->n);

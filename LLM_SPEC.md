@@ -164,7 +164,10 @@ try_tcp_connect(str, int, int) -> map // host, port 1..65535, timeout_ms 1..6000
                                      // value = opaque int handle (max 16 open);
                                      // invalid_host|invalid_port|invalid_timeout|
                                      // dns_failed|connect_failed|timeout|
-                                     // too_many_connections|network_failed
+                                     // too_many_connections|network_failed;
+                                     // connect_failed = refused/failed before the
+                                     // deadline, timeout = deadline expired first
+                                     // (same on Windows/POSIX/native)
 try_tcp_send(int, str, int) -> map   // handle, data (<=32768 bytes), timeout_ms;
                                      // value = bytes sent; invalid_handle|closed|
                                      // timeout|send_failed|too_large|invalid_timeout

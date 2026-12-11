@@ -106,7 +106,11 @@ timeout_ms)`, `try_tcp_recv(handle, max_bytes, timeout_ms)` (one recv),
 from a 16-slot runtime table: use-after-close, double close and forged
 handles are `invalid_handle`; a 17th simultaneous connection is
 `too_many_connections`; sockets left open at exit are closed by the
-OS (declared leak). Timeouts are mandatory, 1..600,000 ms per
+OS (declared leak). Connect error semantics are identical on General Windows/POSIX and
+native IR79: `connect_failed` when the connection is refused or fails
+before the deadline (both select write+except sets; a refused
+nonblocking connect signals exceptfds on Windows), `timeout` only when
+the deadline expires first. Timeouts are mandatory, 1..600,000 ms per
 operation; send/recv payloads cap at 32,768 bytes per call
 (`too_large`/`invalid_size`); a received NUL byte is
 `binary_unsupported` (NOD3 strings have no embedded NUL); orderly peer

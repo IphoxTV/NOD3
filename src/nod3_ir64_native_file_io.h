@@ -267,7 +267,12 @@ static void n64_emit_read(Compiler*c){
  emit8(c,0x50);
 }
 static void n64_emit_exists(Compiler*c){
- emit8(c,0x58);n43_untag_string(c);
+ emit8(c,0x58);                       /* pop path */
+ {const unsigned char cmpnil[]={0x49,0xBA};seq(c,cmpnil,sizeof(cmpnil));}
+ u64(c,N43_NIL);
+ {const unsigned char cmp[]={0x4C,0x39,0xD0};seq(c,cmp,sizeof(cmp));}
+ size_t denied=jcc(c,0x84);           /* capability-denied nil: false */
+ n43_untag_string(c);
  /* fopen("") and paths beyond the narrow Win32 limit report false,
   * not a General runtime error. Other invalid encodings still fail.
   */
@@ -311,6 +316,7 @@ static void n64_emit_exists(Compiler*c){
  emit8(c,0xE9);size_t done=c->n;u32(c,0);
  rel(c,absent,c->n);
  n35_io_frame_leave(c);
+ rel(c,denied,c->n);
  rel(c,invalid_empty,c->n);
  rel(c,invalid_long,c->n);
  if(n64_strict_path_mode())rel(c,invalid_nonascii,c->n);

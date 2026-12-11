@@ -1109,7 +1109,9 @@ static int image_pe(Compiler*c,const char*destination){
   else if(f.kind==F_END)off=endbuf;
   else if(f.kind==F_COUNT)off=written;
   else{bad(c,"unknown relocation kind");return 0;}
-  int64_t d=(int64_t)data_rva+(int64_t)off-(int64_t)code_rva-(int64_t)f.at-4;
+  /* f.index carries the scratch offset for F82/F83_SCRATCH fixups
+   * (lea reg,[rip+scratch+off]); all other fixups use index 0. */
+  int64_t d=(int64_t)data_rva+(int64_t)off+(int64_t)f.index-(int64_t)code_rva-(int64_t)f.at-4;
   if(d>INT32_MAX||d<INT32_MIN||f.at+4>c->n){bad(c,"invalid RIP-relative relocation");return 0;}
   put32(c->code,f.at,(uint32_t)(int32_t)d);
  }
