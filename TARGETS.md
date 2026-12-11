@@ -55,7 +55,7 @@ be declared here, not discovered.
 | List / map size | up to ~1M entries | segments of 128 / 32 with checked growth |
 | Recursion | explicit cap 256, clean runtime error | no declared cap (Windows stack) |
 | Heap budget | 64 MiB | 64 MiB |
-| Builtins | 37 | same 37 names known to the IR (help/docs still say "36/36" — doc bug, tracked below) |
+| Builtins | 36 | same 36 names known to the IR (recounted M6; earlier "37" here was wrong) |
 
 ## Declared semantic divergences (today)
 
@@ -95,8 +95,8 @@ divergences — nothing more is claimed.
 
 ## Known doc debt
 
-- Unified help and several reports say "36/36 builtins"; the real count
-  is 37 (`memory_used` is the 37th). Fix in the profile-declared docs,
-  not by renumbering history.
+- Builtin count recounted in M6 (`tests/check_consistency.py`): 36 names
+  in General, IR37 and LLM_SPEC alike. An earlier draft of this file
+  claimed 37; the unified help "36/36" was right all along.
 - README/STATUS still describe IR79 as "opt-in experimental"; promoting
   it to official target here should be reflected there when M4 closes.

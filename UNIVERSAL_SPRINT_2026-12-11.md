@@ -38,7 +38,7 @@ funzioni interamente tipizzate.
 ## 2. Costo LLM
 
 - `LLM_SPEC.md`: specifica completa del General in **9,3 KB (~2.400 token)**
-  contro 487 KB di documentazione storica; 37 builtin con firme, limiti,
+  contro 487 KB di documentazione storica; 36 builtin con firme, limiti,
   costrutti da non usare, 3 esempi verificati eseguendoli.
 - `grammar/nod3_general.gbnf`: grammatica GBNF del General per constrained
   decoding (la vecchia `nod3_v220.gbnf` descrive il DSL graph, non il General).

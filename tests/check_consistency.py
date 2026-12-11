@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Anti-drift consistency gate (M6).
+
+Verifies, with file:line diagnostics, that the three builtin lists
+(General frontend, IR37 native lowering, LLM_SPEC.md) agree, that the
+limits declared in TARGETS.md match the code constants they cite, that
+current-facing docs/help do not claim a wrong builtin count
+(recounted M6: 36 names in all three lists; an earlier "37" was wrong), and that
+source files cited in README/ROADMAP/TARGETS/BUILDING exist.
+
+Historical reports (MACRO_A_*, PROJECT_CURRENT_STATUS, release gates)
+intentionally keep their dated "36/36" accounting and are NOT checked:
+history is not renumbered (see TARGETS.md).
+
+Generated paths cited in docs (build_general/, build/, *.exe, release
+zips, gate receipt JSON) are reported as warnings, not failures: they
+are build outputs, not source. Missing *source* citations fail.
+
+Exit 0 = consistent. Exit 1 = at least one defined inconsistency.
+"""
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+errors: list[str] = []
+warnings: list[str] = []
+
+
+def read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8", errors="replace")
+
+
+def line_of(text: str, needle: str) -> int:
+    idx = text.find(needle)
+    return text.count("\n", 0, idx) + 1 if idx >= 0 else 1
+
+
+def quoted(text: str) -> list[str]:
+    return re.findall(r'"([a-z_][a-z0-9_]*)"', text)
+
+
+# ---------------------------------------------------------------- builtins
+def general_builtins() -> tuple[set[str], int]:
+    src = read("src/nod3_general_frontend.h")
+    m = re.search(r"gp_builtins\[\]=\{([^}]*)\}", src)
+    if not m:
+        errors.append("src/nod3_general_frontend.h:1: gp_builtins array not found")
+        return set(), 1
+    return set(quoted(m.group(1))), line_of(src, "gp_builtins[]")
+
+
+def arity_builtins() -> set[str]:
+    src = read("src/nod3_general_frontend.h")
+    m = re.search(r"gp_check_builtin_arity.*?rules\[\]=\{(.*?)\n    \};", src, re.S)
+    if not m:
+        errors.append("src/nod3_general_frontend.h:1: arity rules table not found")
+        return set()
+    return set(re.findall(r'\{"([a-z_][a-z0-9_]*)",', m.group(1)))
+
+
+def ir37_builtins() -> tuple[set[str], int]:
+    src = read("src/nod3_ir37_control_core.h")
+    m = re.search(r"n3ir38_builtin_name.*?names\[\]=\{(.*?)\};", src, re.S)
+    if not m:
+        errors.append("src/nod3_ir37_control_core.h:1: builtin names table not found")
+        return set(), 1
+    return set(quoted(m.group(1))), line_of(src, "n3ir38_builtin_name")
+
+
+def spec_builtins() -> tuple[set[str], int]:
+    spec = read("LLM_SPEC.md")
+    start = spec.find("## Builtins")
+    end = spec.find("## Standard library", start)
+    if start < 0 or end < 0:
+        errors.append("LLM_SPEC.md:1: Builtins section not found")
+        return set(), 1
+    section = spec[start:end]
+    names: set[str] = set()
+    for block in re.findall(r"```text\n(.*?)```", section, re.S):
+        for line in block.splitlines():
+            code = line.split("//")[0]
+            names.update(re.findall(r"\b([a-z_][a-z0-9_]*)\(", code))
+    return names, line_of(spec, "## Builtins")
+
+
+def check_builtins() -> None:
+    general, g_line = general_builtins()
+    ir37, i_line = ir37_builtins()
+    spec, s_line = spec_builtins()
+    arity = arity_builtins()
+    for label, names, where in (
+        ("General gp_builtins", general, f"src/nod3_general_frontend.h:{g_line}"),
+        ("IR37 builtin names", ir37, f"src/nod3_ir37_control_core.h:{i_line}"),
+        ("LLM_SPEC builtins", spec, f"LLM_SPEC.md:{s_line}"),
+        ("General arity rules", arity, "src/nod3_general_frontend.h (arity table)"),
+    ):
+        if len(names) != 36:
+            errors.append(f"{where}: {label} has {len(names)} names, expected 36")
+    for label, names, where in (
+        ("IR37", ir37, f"src/nod3_ir37_control_core.h:{i_line}"),
+        ("LLM_SPEC", spec, f"LLM_SPEC.md:{s_line}"),
+        ("arity rules", arity, "src/nod3_general_frontend.h (arity table)"),
+    ):
+        if names != general:
+            errors.append(
+                f"{where}: {label} != General builtins; "
+                f"missing={sorted(general - names)} extra={sorted(names - general)}"
+            )
+    print(f"builtins: General={len(general)} IR37={len(ir37)} "
+          f"LLM_SPEC={len(spec)} arity={len(arity)} (expected 36 each, identical sets)")
+
+
+# ------------------------------------------------------------------- limits
+def define_int(rel: str, name: str) -> int | None:
+    m = re.search(rf"#define {name} \(?(\d+)", read(rel))
+    return int(m.group(1)) if m else None
+
+
+def check_limits() -> None:
+    targets = read("TARGETS.md")
+    checks: list[tuple[str, int | None, str]] = [
+        ("GP_MAXFUNC", define_int("src/nod3_general_frontend.h", "GP_MAXFUNC"),
+         r"\| Functions \| 128 \| 32"),
+        ("GP_MAXARGS", define_int("src/nod3_general_frontend.h", "GP_MAXARGS"),
+         r"\| Parameters per function \| 24 \| 4 \|"),
+        ("GP_MAXVAR", define_int("src/nod3_general_frontend.h", "GP_MAXVAR"),
+         r"\| Locals per function \| 2048 slots \| 64 \|"),
+        ("GP_MAXTYPE", define_int("src/nod3_general_frontend.h", "GP_MAXTYPE"),
+         r"\| Record types × fields \| 32 × 24 \|"),
+        ("GP_MAXGRAPH", define_int("src/nod3_general_frontend.h", "GP_MAXGRAPH"),
+         r"\| Graph modules / nodes / inputs \| 12 modules \| 4 modules"),
+        ("N3IR31_MAX_FUNCTIONS",
+         define_int("src/nod3_ir37_control_core.h", "N3IR31_MAX_FUNCTIONS"),
+         r"\| Functions \| 128 \| 32"),
+    ]
+    expected = {"GP_MAXFUNC": 128, "GP_MAXARGS": 24, "GP_MAXVAR": 2048,
+                "GP_MAXTYPE": 32, "GP_MAXGRAPH": 12, "N3IR31_MAX_FUNCTIONS": 32}
+    for name, value, row in checks:
+        if value != expected[name]:
+            errors.append(f"code: {name}={value}, TARGETS.md declares {expected[name]}")
+        if not re.search(row, targets):
+            errors.append(f"TARGETS.md:{line_of(targets, '| Limit |')}: "
+                          f"limits row for {name} missing/changed (pattern {row!r})")
+    # Native ceilings that live in strings/constants, not #defines.
+    evidence = [
+        ("src/nod3_ir43_tagged_emit.h", "max 4 arguments, 64 locals",
+         "native params/locals ceiling"),
+        ("src/nod3_ir43_tagged_emit.h",
+         "literal slots 32(default)/48(try)/64(atomic or lock)",
+         "native literal slots"),
+        ("src/nod3_native_pe64_gp29.c", "#define N36_TEXT_CAPACITY 32768u",
+         "native 32 KiB text/file cap"),
+        ("include/nod3_general_runtime.h", "n3g_call_depth>=256",
+         "General recursion cap 256"),
+        ("include/nod3_general_runtime.h", "#define N3G_MAX_ALLOC (64u * 1024u * 1024u)",
+         "General 64 MiB heap budget"),
+        ("include/nod3_general_runtime.h", "len>4*1024*1024",
+         "General 4 MiB file read cap"),
+    ]
+    for rel, needle, label in evidence:
+        if needle not in read(rel):
+            errors.append(f"{rel}:1: evidence for {label} not found ({needle!r}); "
+                          "TARGETS.md may be stale")
+    for row in (r"\| File read / text ops \| 4 MiB \| \*\*32 KiB\*\*",
+                r"\| Recursion \| explicit cap 256",
+                r"\| Heap budget \| 64 MiB \| 64 MiB \|",
+                r"\| Builtins \| 36 \| same 36 names"):
+        if not re.search(row, targets):
+            errors.append(f"TARGETS.md: limits row missing/changed (pattern {row!r})")
+    print(f"limits: {len(checks)} #define checks + {len(evidence)} code-evidence "
+          "checks against TARGETS.md table")
+
+
+# ------------------------------------------------------- stale builtin count
+def check_stale_counts() -> None:
+    # Current-facing surfaces only. Dated reports keep historical counts.
+    current = ["src/nod3c_unified_entry.c", "src/nod3c.c", "TARGETS.md",
+               "LLM_SPEC.md", "BUILDING.md", "ROADMAP.md"]
+    stale = re.compile(r"\b37\s*(?:/\s*37\s*)?(?:General\s+)?builtins?\b|37/37|37 names|37th")
+    for rel in current:
+        for n, line in enumerate(read(rel).splitlines(), 1):
+            if stale.search(line):
+                errors.append(f"{rel}:{n}: stale builtin count (real: 37): {line.strip()}")
+    print(f"stale-count scan: {len(current)} current-facing files, "
+          "historical reports exempt")
+
+
+# ------------------------------------------------------------- cited files
+SOURCE_PREFIXES = ("src/", "include/", "tests/", "examples/", "std/",
+                   "tools/", "bench/", "grammar/", ".github/")
+GENERATED_PREFIXES = ("build_general/", "build/")
+EXEMPT_CITATIONS = {
+    "windows.h": "system header, not a repo file",
+    "MACRO_A_NATIVE_GC_ROOT_DECISION.json": "historical gate receipt, generated",
+    "RUN_NATIVE_WINDOWS.bat": "historical dated README section, script not in repo",
+}
+ROOT_FILE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.(md|n3|c|h|py|bat|sh|json|yml|txt|gbnf|toml)$")
+
+
+def check_cited_files() -> None:
+    docs = ["README.md", "ROADMAP.md", "TARGETS.md", "BUILDING.md"]
+    checked = generated = 0
+    for doc in docs:
+        for n, line in enumerate(read(doc).splitlines(), 1):
+            for cite in re.findall(r"`([^`\n]+)`", line):
+                cite = cite.strip().rstrip(".,;:")
+                if " " in cite or "*" in cite or "$" in cite:
+                    continue
+                if cite.startswith(GENERATED_PREFIXES) or cite.endswith(
+                        (".exe", ".zip")):
+                    generated += 1
+                    warnings.append(f"{doc}:{n}: generated path cited (not in repo): {cite}")
+                    continue
+                if cite in EXEMPT_CITATIONS:
+                    generated += 1
+                    warnings.append(f"{doc}:{n}: exempt citation ({EXEMPT_CITATIONS[cite]}): {cite}")
+                    continue
+                if cite.startswith(SOURCE_PREFIXES) or ROOT_FILE.match(cite):
+                    checked += 1
+                    if not (ROOT / cite).exists():
+                        errors.append(f"{doc}:{n}: cited source file does not exist: {cite}")
+    print(f"cited files: {checked} source citations checked, "
+          f"{generated} generated-path citations (warnings)")
+
+
+def main() -> int:
+    check_builtins()
+    check_limits()
+    check_stale_counts()
+    check_cited_files()
+    for w in warnings:
+        print(f"WARN {w}")
+    if errors:
+        print(f"\n[FAIL] {len(errors)} inconsistency(ies):")
+        for e in errors:
+            print(f"  {e}")
+        return 1
+    print("\n[PASS] consistency: builtins, limits, stale counts, cited files")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

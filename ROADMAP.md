@@ -15,6 +15,13 @@ generare e compilare.
 - Niente attività programmata: si procede in sessione, ora (Dario 2026-12-11).
 - A Dario arrivano solo: milestone caricata su GitHub, blocco reale che
   richiede una sua decisione, o cambio di direzione proposto.
+- **Politica CI (Dario, 2026-12-11):** test GitHub solo dopo modifiche
+  grandi, a milestone, in modo intelligente: lavoro batchato in locale
+  con regressione, parità locale e diagnostica completa (stderr, exit
+  code, caso minimo isolato) prima del push, così ogni run produce
+  errori definiti e localizzati. Push solo documentali non attivano la
+  CI (`paths-ignore: **.md`); run superate cancellate (concurrency).
+  Quota repo privato Free ~2.000 min Linux-eq/mese, macOS ~10x.
 
 ## Milestone
 
@@ -38,11 +45,11 @@ Windows MSVC — stessa revisione, stessi 49 check di regressione.
 Commit: M0+M1 `cdc8be1`, workflow CI `7763f5a` (creato via browser:
 l'integrazione Muse non ha il permesso workflows).
 
-### M3 — Costo LLM misurato
-Benchmark LLM veri: task fissi, modello con sola `LLM_SPEC.md`, misura di
-token generati + giri di riparazione con `--check` fino a programma
-corretto, confronto con Python. Poi: spec/GBNF/diagnostiche ottimizzate
-sui fallimenti reali osservati. Target dichiarato dopo la prima misura.
+### M3 — Costo LLM misurato (baseline fatta, 2026-12-11)
+Harness `bench/llm/`: 10 task fissi, baseline con sola `LLM_SPEC.md`
+10/10 PASS, 10/10 `--check` al primo colpo, ~981 token di sorgenti.
+Caveat: baseline non indipendente; protocollo contesto fresco e
+confronto Python in `bench/llm/README.md`.
 
 ### M4 — Un linguaggio solo (fatto, 2026-12-11)
 Semantica unica: General come linguaggio; backend PE64 come target dello
@@ -66,12 +73,29 @@ dal cwd (resolver condiviso General/nativo).
 Resta: limiti alzati dove non proteggono, Unicode filename (IR80),
 tempo/processo.
 
-### M6 — Gate 1.0
-Contratto pubblico congelato, matrice completa verde, fuzz/property test
-sul parser, documentazione unica coerente, decisione di release basata su
-evidenze. Fino ad allora: preview, NO-GO dichiarato.
+### M6 — Gate qualità / 1.0 (batch locale pronto, 2026-12-11)
+Fatto in locale, in attesa di una sola run CI a milestone (politica CI):
+- fix ordinamento stringhe nativo + caso parità `string_order` (26 casi);
+- anti-deriva `tests/check_consistency.py`: liste builtin General/IR37/
+  LLM_SPEC identiche (**36** nomi, ricontati: il "37" in TARGETS era
+  sbagliato, corretto), limiti TARGETS coerenti coi `#define`, 96
+  citazioni sorgente verificate esistenti, 23 citazioni generate come
+  warning definiti;
+- fuzz parser `tests/fuzz_parser.py`: 600 mutazioni deterministiche
+  (seed 20261211, 107 programmi seme), 49 ancora validi, 551 errori
+  puliti exit 1, **0 crash/timeout**, ~6 s locali;
+- diagnostica `--check` verificata su 5 programmi rotti (sintassi, tipo,
+  let immutabile, funzione ignota, arità builtin): tutti
+  `file:riga:colonna` + exit 1;
+- gate locali: regressione 49/49, parità General 26/26, consistency
+  verde, fuzz senza crash.
+Resta per la 1.0, decisioni di Dario (non prese da Muse): promozione
+IR80 (filename Unicode), licenza, contratto pubblico congelato,
+accettazione su Windows pulito. Fino ad allora: preview, NO-GO.
 
 ## Stato
 
-- 2026-12-11: M0, M1 e M2 completate e su GitHub; CI 4/4 verde.
-  M3 baseline 10/10; M4 passi 1-3 fatti, manca gate CI Windows.
+- 2026-12-11: M0-M5 completate e su GitHub (CI run #8 verde 4/4,
+  parità 22 PASS + 2 divergenze dichiarate; poi stdlib M5).
+  Batch M6 + fix string_order pronti in locale, non caricati:
+  prossima è una sola run CI a milestone completa.

@@ -460,6 +460,8 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
      n43_equals(c,o.arg==I31_NE);emit8(c,0x50);
     }else if(o.op==I38_BIN&&o.arg==I31_ADD){
      n43_dynamic_add(c);
+    }else if(o.op==I38_BIN&&o.arg>=I31_LT&&o.arg<=I31_GE){
+     n43_dynamic_order(c,o.arg);
     }else{
      n43_numeric_bin(c,o.op==I38_BIN?o.arg:o.op,1,0);
      emit8(c,0x50);

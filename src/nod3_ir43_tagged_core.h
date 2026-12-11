@@ -287,4 +287,33 @@ static void n43_dynamic_add(Compiler*c){
  n43_numeric_bin(c,I31_ADD,1,0);emit8(c,0x50);
  rel(c,done,c->n);
 }
+static void n43_dynamic_order(Compiler*c,int op){
+ /* Ordering for I38_BIN LT/LE/GT/GE: two strings compare lexicographically
+    (byte order, as General); anything else goes through the numeric path,
+    whose finite checks reject mixed/str operands at runtime. Pushes the
+    tagged bool result, like n43_dynamic_add. */
+ {const unsigned char lhs[]={0x48,0x8B,0x44,0x24,0x08,
+      0x49,0x89,0xC2,0x49,0xC1,0xEA,0x30,
+      0x41,0x81,0xFA,0xFB,0x7F,0,0};
+  seq(c,lhs,sizeof(lhs));}
+ size_t lhsnotstr=jcc(c,0x85);
+ {const unsigned char rhs[]={0x48,0x8B,0x04,0x24,
+      0x49,0x89,0xC2,0x49,0xC1,0xEA,0x30,
+      0x41,0x81,0xFA,0xFB,0x7F,0,0};
+  seq(c,rhs,sizeof(rhs));}
+ size_t rhsnotstr=jcc(c,0x85);
+ emit8(c,0x59); /* RCX = tagged RHS */
+ emit8(c,0x58); /* RAX = tagged LHS */
+ n43_untag_string(c);
+ emit8(c,0x50); /* raw LHS */
+ {const unsigned char mv[]={0x48,0x89,0xC8};seq(c,mv,sizeof(mv));}
+ n43_untag_string(c);
+ n35_string_order(c,op);
+ n43_or_tag(c,N43_BOOL);
+ emit8(c,0x50);
+ emit8(c,0xE9);size_t done=c->n;u32(c,0);
+ rel(c,lhsnotstr,c->n);rel(c,rhsnotstr,c->n);
+ n43_numeric_bin(c,op,1,0);emit8(c,0x50);
+ rel(c,done,c->n);
+}
 #endif

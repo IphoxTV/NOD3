@@ -207,6 +207,13 @@
       "expected_stdout": "sorted -2 0 1 3 3 7 8 9\noriginal-first 7 is_sorted true\nwords apple kiwi pear\n",
       "expected_exit": 0,
       "parity": "identical"
+    },
+    {
+      "id": "string_order",
+      "file": "tests/parity/cases/string_order.n3",
+      "expected_stdout": "true false true false\ntrue true true true\nfalse true true\n",
+      "expected_exit": 0,
+      "parity": "identical"
     }
   ]
 }

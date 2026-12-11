@@ -211,6 +211,36 @@ static void n35_string_eq(Compiler*c,int inverted){
  rel(c,done,c->n);
  if(inverted){const unsigned char flip[]={0x83,0xF0,0x01};seq(c,flip,sizeof(flip));}
 }
+static void n35_string_order(Compiler*c,int op){
+ /* Lexicographic byte order. Same entry as n35_string_eq: RAX=rhs Text*,
+    physical stack top=lhs Text*. Result RAX=0/1 (untagged).
+    op is I31_LT/I31_LE/I31_GT/I31_GE; unsigned setcc works for both the
+    first-differing-byte flags (repe cmpsb) and the length tiebreak. */
+ {const unsigned char a[]={0x49,0x89,0xC2,0x59,0x49,0x89,0xCB,
+  0x45,0x8B,0x03,0x45,0x8B,0x0A};
+  seq(c,a,sizeof(a));} /* r10=rhs, r11=lhs, r8d=lhs.len, r9d=rhs.len */
+ {const unsigned char min[]={0x44,0x89,0xC1,0x41,0x39,0xC9,0x44,0x0F,0x42,0xC9};
+  seq(c,min,sizeof(min));} /* ecx=min(lhs.len,rhs.len) */
+ {const unsigned char test[]={0x85,0xC9};seq(c,test,sizeof(test));}
+ size_t empty=jcc(c,0x84); /* min len 0: length decides */
+ emit8(c,0x56);emit8(c,0x57);
+ {const unsigned char src[]={0x49,0x8D,0x73,0x08};
+  seq(c,src,sizeof(src));}
+ {const unsigned char dst[]={0x49,0x8D,0x7A,0x08};
+  seq(c,dst,sizeof(dst));}
+ {const unsigned char compare[]={0xFC,0xF3,0xA6};
+  seq(c,compare,sizeof(compare));}/* cld; repe cmpsb */
+ emit8(c,0x5F);emit8(c,0x5E); /* pops preserve flags */
+ size_t differ=jcc(c,0x85);
+ rel(c,empty,c->n);
+ {const unsigned char lens[]={0x45,0x39,0xC8};seq(c,lens,sizeof(lens));}
+ rel(c,differ,c->n);
+ const unsigned char setcc[]={0x0F,0x92,0xC0,0x48,0x0F,0xB6,0xC0};
+ unsigned char code[sizeof(setcc)];memcpy(code,setcc,sizeof(code));
+ code[1]=(unsigned char)(op==I31_LT?0x92:op==I31_LE?0x96:
+                         op==I31_GT?0x97:0x93); /* setb/setbe/seta/setae */
+ seq(c,code,sizeof(code)); /* rax=(condition?1:0) */
+}
 static int n35_emit_machine(Compiler*c,N3IR31Op op,int*top){
  const int produces=op.op==I35_LITERAL||op.op==I35_STDIN||op.op==I35_READ_TEXT;
  if(produces&&*top)emit8(c,0x50); /* preserve previous value */

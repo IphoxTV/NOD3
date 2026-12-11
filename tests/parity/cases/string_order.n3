@@ -1,0 +1,9 @@
+fn main() -> int {
+    print("apple" < "pear", "pear" <= "apple", "pear" > "apple", "apple" >= "pear");
+    print("app" < "apple", "apple" <= "apple", "" < "a", "a" >= "");
+    let xs: list = list("pear", "apple");
+    let a: str = xs[0];
+    let b: str = xs[1];
+    print(a <= b, b <= a, a > b);
+    return 0;
+}
