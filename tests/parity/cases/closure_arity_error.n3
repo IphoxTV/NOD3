@@ -1,0 +1,6 @@
+fn main() -> int {
+    let f: fn = fn(x: int) -> int { return x; };
+    print("before");
+    print(f(1, 2));
+    return 0;
+}

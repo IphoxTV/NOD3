@@ -1,0 +1,21 @@
+fn heal(x: int) -> int { return x + 10; }
+fn apply(f: fn, x: int) -> int { return f(x); }
+fn main() -> int {
+    let base: int = 5;
+    let add: fn = fn(x: int) -> int { return x + base; };
+    print(add(37));
+    print(apply(add, 1));
+    let g: fn = heal;
+    print(g(32));
+    print(apply(heal, 2));
+    print(type(add), add, str(add));
+    print(add == add, add == g);
+    let h: fn = heal;
+    print(g == h);
+    let fact: fn = fn(n: int) -> int {
+        if (n <= 1) { return 1; }
+        return n * fact(n - 1);
+    };
+    print(fact(5));
+    return 0;
+}

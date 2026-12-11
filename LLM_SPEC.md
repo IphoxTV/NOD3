@@ -19,7 +19,7 @@ Compile errors: `file:line:col: msg near 'tok'`, no C emitted. Runtime errors: e
 ## Program shape
 Top level only, in any order after imports: `import`, `graph`, `type`, `fn`.
 Exactly one `fn main() -> int` (0 params; return `int`/`num`/`nil`/`any`, exit code 0..255
-or `nil`=0). No global variables, nested functions, closures, classes, exceptions, async,
+or `nil`=0). No global variables, classes, exceptions, async,
 generics, default/vararg params, package manager, networking.
 Comments: `#...` or `//...`. Semicolons required. Braces required for blocks.
 Identifiers: `[A-Za-z_][A-Za-z0-9_]*`, max 63 chars. Reserved (never declare):
@@ -41,7 +41,7 @@ outputs plus `"proofs_ok": bool`; `g_seek(x, ...)` -> same plus `"seek_found": b
 Graph inputs are `num`, count fixed by the graph file.
 
 ## Types and values
-`any num int bool str list map nil` + declared record names. Annotations optional
+`any num int bool str list map nil fn` + declared record names. Annotations optional
 (default `any`) on params, return, `let`/`var`, record fields. Known mismatches are
 compile errors; the rest are checked at runtime on bind/assign/param/return/field-write.
 Annotate everything: it catches errors earlier and documents intent.
@@ -56,8 +56,15 @@ allowed and checked at runtime; it is not a compile error.
   semantics, insertion-ordered `keys()`. Missing map key -> `nil`.
 - Record: nominal; constructor positional, all fields, in declaration order;
   `r.field` read, `r.field = v` write (type-checked). `type(r)` = type name.
-- Equality `==`/`!=`: scalars by value; list/map/record by identity; different kinds
-  are unequal. Ordering `< <= > >=`: two `num` or two `str` (byte order) only.
+- Equality `==`/`!=`: scalars by value; list/map/record/fn by identity; different
+  kinds are unequal. Ordering `< <= > >=`: two `num` or two `str` (byte order) only.
+- `fn`: function value. Lambda `fn(x: int) -> int { return x + base; }` captures
+  outer `let` by value and outer `var`/params by reference (shared cell: writes
+  are visible both ways; a `var` declared in a loop body gets a fresh cell per
+  iteration). Lambdas nest. A top-level function name without `()` is a `fn`
+  value (two references to it are equal). Call any `fn` value like a function; wrong arity or calling a non-`fn`
+  is a runtime error (exit 2). `type(f)` is `"fn"`; print/str give `<fn>`.
+  A lambda can call itself through its own `let`/`var` binding name.
 
 ## Statements and expressions
 ```text
@@ -86,9 +93,9 @@ Numbers: decimal literals (`3`, `3.5`, `.5`, `1e3`); non-finite results are erro
 ## Builtins (complete list; arity checked at compile time)
 ```text
 print(any...) -> nil        // space-separated + newline; num %.15g (145 not 145.0); list "<list:n>",
-                            // map "<map:n>", record "<Name>", nil "nil"
-str(any) -> str             // like print, but list/map/record -> "<list>"/"<map>"/"<Name>"
-type(any) -> str           // "nil"|"num"|"bool"|"str"|"list"|"map"|RecordName
+                            // map "<map:n>", record "<Name>", fn "<fn>", nil "nil"
+str(any) -> str             // like print, but list/map/record/fn -> "<list>"/"<map>"/"<Name>"/"<fn>"
+type(any) -> str           // "nil"|"num"|"bool"|"str"|"list"|"map"|"fn"|RecordName
 assert(bool [, str]) -> nil // failure = runtime error (msg if given)
 list(any...) -> list        map() -> map
 push(list, any) -> list     // appends, returns the list
@@ -142,16 +149,17 @@ std/text.n3  trim(str)->str  starts_with(str,str)->bool  ends_with(str,str)->boo
 std/list.n3  sum_num(list)->num  average_num(list)->num  min_num(list)->any (nil if empty)
              max_num(list)->any (nil if empty)  contains_value(list,any)->bool
              count_value(list,any)->int  reverse_list(list)->list
+             map_list(list,fn)->list  filter_list(list,fn)->list
 std/math.n3  clamp(num,num,num)->num  sign(num)->int  pow_int(num,int)->num
              gcd(int,int)->int  lcm(int,int)->int
 ```
 
 ## Limits (hard; exceeding = compile or runtime error)
-Source <=512 KiB/module, <=2 MiB total imported, <=32 modules, import depth <=12,
-<=16000 tokens total, <=128 functions, <=32 record types, <=24 fields/type,
+Source <=8 MiB/module, <=32 MiB total imported, <=256 modules, import depth <=12,
+<=262144 tokens total, <=1024 functions, <=256 record types, <=24 fields/type,
 <=24 params/args, <=2048 locals, nesting depth <=80, string literal <1024 bytes,
 recursion depth <=256, managed allocation <=64 MiB, list/map <=1,000,000 entries,
-index <=10,000,000. Generated C <=2 MiB. No sandbox: file/env access runs with the
+index <=10,000,000. Generated C <=32 MiB. No sandbox: file/env access runs with the
 process permissions.
 
 ## Examples (verified)

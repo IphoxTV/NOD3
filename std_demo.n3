@@ -37,6 +37,9 @@ fn main() -> int {
     print("min/max", min_num(nums), max_num(nums), min_num(list()));
     print("contains/count", contains_value(nums, 9), contains_value(nums, 4), count_value(nums, 3));
     print_nums("reversed", reverse_list(list(1, 2, 3)));
+    var factor: int = 10;
+    print_nums("mapped", map_list(list(1, 2, 3), fn(x: int) -> int { return x * factor; }));
+    print_nums("filtered", filter_list(nums, fn(x: int) -> bool { return x > 3; }));
 
     print("clamp", clamp(15, 0, 10), clamp(-3, 0, 10), clamp(5, 0, 10));
     print("sign", sign(-2.5), sign(0), sign(7));

@@ -68,12 +68,14 @@ static inline int n3g_remove(const char* path){return remove(path);}
 #define N3G_MAX_ALLOC (64u * 1024u * 1024u)
 #endif
 
-typedef enum { N3G_NIL, N3G_NUMBER, N3G_BOOLEAN, N3G_STRING, N3G_LIST, N3G_MAP, N3G_RECORD } N3GKind;
+typedef enum { N3G_NIL, N3G_NUMBER, N3G_BOOLEAN, N3G_STRING, N3G_LIST, N3G_MAP, N3G_RECORD, N3G_FUNCTION } N3GKind;
 typedef struct N3GValue N3GValue;
 typedef struct N3GList { size_t len, cap; N3GValue* data; } N3GList;
 typedef struct N3GMap { size_t len, cap; char** keys; N3GValue* values; } N3GMap;
 typedef struct N3GRecord { const char* nominal_type; size_t len; const char** fields; const char** types; N3GValue* values; } N3GRecord;
-struct N3GValue { N3GKind kind; union { double number; int boolean; const char* str; N3GList* list; N3GMap* map; N3GRecord* record; } as; };
+typedef struct N3GFunction N3GFunction;
+struct N3GValue { N3GKind kind; union { double number; int boolean; const char* str; N3GList* list; N3GMap* map; N3GRecord* record; N3GFunction* function; } as; };
+struct N3GFunction { int id; int arity; N3GValue env; };
 typedef struct N3GAlloc { void* ptr; size_t bytes; int mark; struct N3GAlloc* next; } N3GAlloc;
 typedef struct N3GFrame { N3GValue *locals,*temps; size_t nl,nt; } N3GFrame;
 static N3GFrame n3g_frames[256];
@@ -164,7 +166,7 @@ static inline N3GValue n3g_typed(N3GValue v, const char* type) {
     int ok=(!strcmp(type,"num") && v.kind==N3G_NUMBER) || (!strcmp(type,"int") && v.kind==N3G_NUMBER && floor(v.as.number)==v.as.number && fabs(v.as.number)<=9007199254740991.0)
         || (!strcmp(type,"bool") && v.kind==N3G_BOOLEAN) || (!strcmp(type,"str") && v.kind==N3G_STRING)
         || (!strcmp(type,"list") && v.kind==N3G_LIST) || (!strcmp(type,"map") && v.kind==N3G_MAP)
-        || (!strcmp(type,"nil") && v.kind==N3G_NIL)
+        || (!strcmp(type,"nil") && v.kind==N3G_NIL) || (!strcmp(type,"fn") && v.kind==N3G_FUNCTION)
         || (v.kind==N3G_RECORD && !strcmp(type,v.as.record->nominal_type));
     if(!ok) {char buf[160];snprintf(buf,sizeof(buf),"type mismatch: expected %s",type);n3g_error(buf);}
     return v;
@@ -196,6 +198,16 @@ static inline N3GValue n3g_return_fast(N3GValue v){
 static inline N3GValue n3g_return_int(N3GValue v){
     return n3g_return_fast(n3g_check_int(v));
 }
+/* Native-signature functions (all params/return int/num/bool) return
+ * unboxed; the frame pop is the same as n3g_return_fast. */
+static inline double n3g_leave_double(double v){
+    if(n3g_call_depth<=0)n3g_error("return outside function");
+    n3g_frames[--n3g_call_depth]=(N3GFrame){0};return v;
+}
+static inline int n3g_leave_bool(int v){
+    if(n3g_call_depth<=0)n3g_error("return outside function");
+    n3g_frames[--n3g_call_depth]=(N3GFrame){0};return !!v;
+}
 static inline double n3g_div_fast(double x,double y){
     if(y==0)n3g_error("division by zero");
     return x/y;
@@ -205,13 +217,44 @@ static inline double n3g_mod_fast(double x,double y){
     if(floor(x)!=x||floor(y)!=y)n3g_error("modulo needs integers");
     return fmod(x,y);
 }
-static inline const char* n3g_type(N3GValue v) { const char* names[]={"nil","num","bool","str","list","map","record"};
+/* Function values (closures): id indexes the generated dispatch,
+ * env is the capture list (cells for var/param captures, values for
+ * let captures). Created only by compiler-desugared code. */
+static inline N3GValue n3g_fn_new(N3GValue id,N3GValue arity,N3GValue env){
+    if(id.kind!=N3G_NUMBER||arity.kind!=N3G_NUMBER||env.kind!=N3G_LIST)
+        n3g_error("invalid function value construction");
+    N3GValue v=n3g_nil();v.kind=N3G_FUNCTION;
+    v.as.function=(N3GFunction*)n3g_malloc(sizeof(N3GFunction));
+    v.as.function->id=(int)id.as.number;
+    v.as.function->arity=(int)arity.as.number;
+    v.as.function->env=env;return v;
+}
+static inline N3GValue n3g_fn_id(N3GValue f,N3GValue argc){
+    if(f.kind!=N3G_FUNCTION)n3g_error("call requires a function value");
+    if(argc.kind!=N3G_NUMBER||(int)argc.as.number!=f.as.function->arity){
+        char buf[128];snprintf(buf,sizeof(buf),
+            "function arity mismatch: expected %d argument(s), got %d",
+            f.as.function->arity,argc.kind==N3G_NUMBER?(int)argc.as.number:-1);
+        n3g_error(buf);
+    }
+    /* Negative id = top-level reference; decode for dispatch. */
+    return n3g_num(f.as.function->id<0?-f.as.function->id-1
+                                      :f.as.function->id);
+}
+static inline N3GValue n3g_fn_env(N3GValue f){
+    if(f.kind!=N3G_FUNCTION)n3g_error("call requires a function value");
+    return f.as.function->env;
+}
+static inline N3GValue n3g_check_value(N3GValue v,const char* type){
+    return n3g_typed(v,type);
+}
+static inline const char* n3g_type(N3GValue v) { const char* names[]={"nil","num","bool","str","list","map","record","fn"};
     return v.kind==N3G_RECORD?v.as.record->nominal_type:names[v.kind]; }
 static inline void n3g_printvalue(N3GValue v) {
     switch(v.kind) {case N3G_NIL: fputs("nil",stdout);break;case N3G_NUMBER:printf("%.15g",v.as.number);break;
     case N3G_BOOLEAN:fputs(v.as.boolean?"true":"false",stdout);break;case N3G_STRING:fputs(v.as.str,stdout);break;
     case N3G_LIST:printf("<list:%zu>",v.as.list->len);break;case N3G_MAP:printf("<map:%zu>",v.as.map->len);break;
-    case N3G_RECORD:printf("<%s>",v.as.record->nominal_type);break;}
+    case N3G_RECORD:printf("<%s>",v.as.record->nominal_type);break;case N3G_FUNCTION:fputs("<fn>",stdout);break;}
 }
 static inline char* n3g_text(N3GValue v) {
     if(v.kind==N3G_STRING) return n3g_copy(v.as.str);
@@ -226,7 +269,9 @@ static inline int n3g_equal(N3GValue a,N3GValue b) {
     if(a.kind!=b.kind)return 0;
     switch(a.kind) {case N3G_NIL:return 1;case N3G_NUMBER:return a.as.number==b.as.number;case N3G_BOOLEAN:return a.as.boolean==b.as.boolean;
     case N3G_STRING:return strcmp(a.as.str,b.as.str)==0;case N3G_LIST:return a.as.list==b.as.list;case N3G_MAP:return a.as.map==b.as.map;
-    case N3G_RECORD:return a.as.record==b.as.record;}
+    case N3G_RECORD:return a.as.record==b.as.record;
+    case N3G_FUNCTION:return a.as.function==b.as.function||
+        (a.as.function->id<0&&a.as.function->id==b.as.function->id);}
     return 0;
 }
 static inline N3GValue n3g_unary(const char* op,N3GValue a) {
@@ -378,6 +423,10 @@ static size_t n3g_gc_collect(void){
                 n3g_mark_ptr(index,n,r->values);
                 for(size_t i=0;i<r->len;++i)n3g_queue_push(&q,r->values[i]);
             }break;
+        case N3G_FUNCTION:
+            if(n3g_mark_ptr(index,n,v.as.function))
+                n3g_queue_push(&q,v.as.function->env);
+            break;
         default:break;
         }
     }

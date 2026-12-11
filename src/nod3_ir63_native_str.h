@@ -78,6 +78,7 @@ static void n63_emit_str(Compiler*c,const N3IR31Module*m,size_t*formatter_call){
  size_t islist=n63_tag_branch(c,0x7ffc);
  size_t ismap=n63_tag_branch(c,0x7ffd);
  size_t isrecord=n63_tag_branch(c,0x7ffe);
+ size_t isfn=n63_tag_branch(c,0x7fff);
  size_t done[8]={0};int count=0;
  /* Numeric path: raw finite double bits, not a tagged NaN payload. */
  n42_finite(c);
@@ -126,6 +127,9 @@ static void n63_emit_str(Compiler*c,const N3IR31Module*m,size_t*formatter_call){
  rel(c,isrecord,c->n);
  n63_record_display(c,m);
  n43_untag_string(c);n63_clone_text(c);
+ emit8(c,0xE9);done[count++]=c->n;u32(c,0);
+ rel(c,isfn,c->n);
+ n63_literal_text(c,"<fn>",4);
  for(int i=0;i<count;i++)rel(c,done[i],c->n);
 }
 #endif

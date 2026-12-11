@@ -1,6 +1,10 @@
 /* N3TIR46: NaN-boxed 64-bit ABI for Windows direct PE64.
  * Numbers are finite IEEE754. Tags bool=7ff9, nil=7ffa, string=7ffb,
- * list=7ffc and map=7ffd. Heap objects use pointer48 + tagged type.
+ * list=7ffc, map=7ffd, record=7ffe and fn=7fff (verified free: no
+ * other tag check, finite check or GC path used 7fff). Heap objects
+ * use pointer48 + tagged type. Fn objects reuse the list segment
+ * layout [used=3][next][id,arity,env] with header bit58 set, so the
+ * GC scans their cells like a list while roots match the 7fff tag.
  * Managed strings/lists/maps share the explicit conservative collector
  * and a 64 MiB accounting budget; no automatic GC or hardened PE.
  * Must be included after nod3_ir42_native_num.h.
@@ -13,6 +17,8 @@
 #define N43_LIST UINT64_C(0x7ffc000000000000)
 #define N43_MAP UINT64_C(0x7ffd000000000000)
 #define N43_RECORD UINT64_C(0x7ffe000000000000)
+#define N43_FN UINT64_C(0x7fff000000000000)
+#define N43_FN_FLAG UINT64_C(0x0400000000000000) /* heap header bit 58 */
 #define N47_RECORD_FLAG UINT64_C(0x1000000000000000)
 #define N45_LIST_FLAG UINT64_C(0x4000000000000000)
 #define N46_MAP_FLAG UINT64_C(0x2000000000000000)
@@ -20,7 +26,7 @@
 #define N45_LIST_CAPACITY 128
 #define N43_LO48 UINT64_C(0x0000ffffffffffff)
 enum {N43_TFALSE=0,N43_TTRUE,N43_TNIL,N43_TNUM,N43_TBOOL,N43_TSTR,
-      N43_TLIST,N43_TMAP,N43_PRIVATE_LITERALS};
+      N43_TLIST,N43_TMAP,N43_TFN,N43_TFN_DISPLAY,N43_PRIVATE_LITERALS};
 static int n43_static_id(const N3IR31Module*m,int index){
  return m->text_literals+index;
 }
@@ -69,6 +75,7 @@ static void n43_checked_value(Compiler*c,int type){
  case T_STR:n43_checked_tag(c,0x7ffb);break;
  case N3T_LIST:n43_checked_tag(c,0x7ffc);break;
  case N3T_MAP:n43_checked_tag(c,0x7ffd);break;
+ case N3T_FN:n43_checked_tag(c,0x7fff);break;
  case N3T_ANY:break;
  default:
   if(type>=N3T_RECORD_BASE&&type<N3T_RECORD_BASE+GP_MAXTYPE)
@@ -104,6 +111,9 @@ static void n43_print_value(Compiler*c,const N3IR31Module*m){
   0x49,0x89,0xC2, /* mov r10,rax */
   0x49,0xC1,0xEA,0x30 /* shr r10,48 */
  };seq(c,type,sizeof(type));
+ const unsigned char fn_check[]={0x41,0x81,0xFA,0xFF,0x7F,0,0};
+ seq(c,fn_check,sizeof(fn_check));
+ size_t isfn=jcc(c,0x84);
  const unsigned char record_check[]={0x41,0x81,0xFA,0xFE,0x7F,0,0};
  seq(c,record_check,sizeof(record_check));
  size_t isrecord=jcc(c,0x84);
@@ -146,6 +156,10 @@ static void n43_print_value(Compiler*c,const N3IR31Module*m){
  emit8(c,0xE9);size_t done_list=c->n;u32(c,0);
  rel(c,ismap,c->n);
  n53_print_collection(c,1);
+ emit8(c,0xE9);size_t done_map=c->n;u32(c,0);
+ rel(c,isfn,c->n);
+ n43_print_literal(c,n43_static_id(m,N43_TFN_DISPLAY));
+ rel(c,done_map,c->n);
  rel(c,done_num,c->n);rel(c,done_str,c->n);
  rel(c,done_nil,c->n);rel(c,done_true,c->n);
  rel(c,done_false,c->n);rel(c,done_record,c->n);rel(c,done_list,c->n);
@@ -154,6 +168,8 @@ static void n43_type_name(Compiler*c,const N3IR31Module*m){
  /* RAX -> boxed string literal of finite number, bool, nil, str, list. */
  const unsigned char op[]={0x49,0x89,0xC2,0x49,0xC1,0xEA,0x30};
  seq(c,op,sizeof(op));
+ const unsigned char fn_check[]={0x41,0x81,0xFA,0xFF,0x7F,0,0};
+ seq(c,fn_check,sizeof(fn_check));size_t isfn=jcc(c,0x84);
  const unsigned char record_check[]={0x41,0x81,0xFA,0xFE,0x7F,0,0};
  seq(c,record_check,sizeof(record_check));size_t isrecord=jcc(c,0x84);
  const unsigned char map_check[]={0x41,0x81,0xFA,0xFD,0x7F,0,0};
@@ -186,6 +202,10 @@ static void n43_type_name(Compiler*c,const N3IR31Module*m){
  emit8(c,0xE9);size_t j_map=c->n;u32(c,0);
  rel(c,isrecord,c->n);
  n47_record_name(c,m,0);
+ emit8(c,0xE9);size_t j_record=c->n;u32(c,0);
+ rel(c,isfn,c->n);
+ n43_string_literal_ptr(c,n43_static_id(m,N43_TFN));
+ rel(c,j_record,c->n);
  rel(c,j_num,c->n);rel(c,j_str,c->n);rel(c,j_nil,c->n);
  rel(c,j_bool,c->n);rel(c,j_list,c->n);rel(c,j_map,c->n);
 }
@@ -221,6 +241,31 @@ static void n43_equals(Compiler*c,int inverted){
  movimm(c,(int64_t)(N43_BOOL+(inverted?0:1)));
  emit8(c,0xE9);size_t eqdone=c->n;u32(c,0);
  rel(c,unequal,c->n);
+ /* Top-level function references carry a negative id: two references
+  * to the same function are equal even as distinct allocations. */
+ {const unsigned char lhsfn[]={0x49,0x89,0xCA,0x49,0xC1,0xEA,0x30,
+                          0x41,0x81,0xFA,0xFF,0x7F,0,0};
+  seq(c,lhsfn,sizeof(lhsfn));}
+ size_t notlhsfn=jcc(c,0x85);
+ {const unsigned char rhsfn[]={0x49,0x89,0xC2,0x49,0xC1,0xEA,0x30,
+                          0x41,0x81,0xFA,0xFF,0x7F,0,0};
+  seq(c,rhsfn,sizeof(rhsfn));}
+ size_t notrhsfn=jcc(c,0x85);
+ {const unsigned char lhsid[]={0x49,0x89,0xCA};seq(c,lhsid,sizeof(lhsid));}
+ emit8(c,0x49);emit8(c,0xBB);u64(c,N43_LO48);
+ {const unsigned char m1[]={0x4D,0x21,0xDA,0x4D,0x8B,0x52,0x10};
+  seq(c,m1,sizeof(m1));} /* r10 = lhs id cell */
+ {const unsigned char rhsid[]={0x48,0x89,0xC2,0x4C,0x21,0xDA,
+                               0x48,0x8B,0x52,0x10};
+  seq(c,rhsid,sizeof(rhsid));} /* rdx = rhs id cell */
+ {const unsigned char cmpid[]={0x49,0x39,0xD2};seq(c,cmpid,sizeof(cmpid));}
+ size_t idsdiffer=jcc(c,0x85);
+ {const unsigned char neg[]={0x4D,0x85,0xD2};seq(c,neg,sizeof(neg));}
+ size_t idnonneg=jcc(c,0x89);
+ movimm(c,(int64_t)(N43_BOOL+(inverted?0:1)));
+ emit8(c,0xE9);size_t fndone=c->n;u32(c,0);
+ rel(c,notlhsfn,c->n);rel(c,notrhsfn,c->n);
+ rel(c,idsdiffer,c->n);rel(c,idnonneg,c->n);
  /* if both tagged strings, compare content; else if both finite numbers,
   * do IEEE equality; otherwise immediately return false. */
  const unsigned char lhsstr[]={0x49,0x89,0xCA,0x49,0xC1,0xEA,0x30,
@@ -262,7 +307,8 @@ static void n43_equals(Compiler*c,int inverted){
  emit8(c,0xE9);size_t numdone=c->n;u32(c,0);
  rel(c,lhsnotnum,c->n);rel(c,rhsnotnum,c->n);
  movimm(c,(int64_t)(N43_BOOL+(inverted?1:0)));
- rel(c,eqdone,c->n);rel(c,strdone,c->n);rel(c,numdone,c->n);
+ rel(c,eqdone,c->n);rel(c,fndone,c->n);
+ rel(c,strdone,c->n);rel(c,numdone,c->n);
 }
 static void n43_numeric_bin(Compiler*c,int op,int pop_pair,int64_t immediate){
  if(pop_pair){

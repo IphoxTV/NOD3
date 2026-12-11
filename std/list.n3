@@ -1,5 +1,4 @@
-# std/list.n3 - concrete list helpers (no closures in NOD3, so no
-# map/filter: these cover the common numeric/search cases).
+# std/list.n3 - concrete list helpers plus map/filter over fn values.
 # Import: import "std/list.n3";  (path relative to the importing file)
 
 # Sum of a list of num; empty list sums to 0.
@@ -72,5 +71,25 @@ fn reverse_list(xs: list) -> list {
     let out: list = list();
     var i: int = len(xs) - 1;
     while (i >= 0) { push(out, xs[i]); i = i - 1; }
+    return out;
+}
+
+# New list with f(element) for each element; input untouched.
+# f is any fn value: lambda, closure or top-level reference.
+fn map_list(xs: list, f: fn) -> list {
+    let out: list = list();
+    var i: int = 0;
+    while (i < len(xs)) { push(out, f(xs[i])); i = i + 1; }
+    return out;
+}
+
+# New list with the elements where f(element) is true.
+fn filter_list(xs: list, f: fn) -> list {
+    let out: list = list();
+    var i: int = 0;
+    while (i < len(xs)) {
+        if (f(xs[i])) { push(out, xs[i]); }
+        i = i + 1;
+    }
     return out;
 }

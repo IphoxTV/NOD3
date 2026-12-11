@@ -17,7 +17,7 @@ fn-decl ::= "fn" ws ident ws "(" ws params? ")" ws ("->" ws type-name ws)? block
 params ::= param (ws "," ws param)*
 param ::= ident ws (":" ws type-name)?
 
-type-name ::= "any" | "num" | "int" | "bool" | "str" | "list" | "map" | "nil" | ident
+type-name ::= "any" | "num" | "int" | "bool" | "str" | "list" | "map" | "nil" | "fn" | ident
 
 block ::= "{" ws statement* "}" ws
 statement ::= decl-stmt | if-stmt | while-stmt | return-stmt | break-stmt
@@ -40,9 +40,10 @@ cmp-expr ::= add-expr (ws ("<=" | ">=" | "<" | ">") ws add-expr)*
 add-expr ::= mul-expr (ws ("+" | "-") ws mul-expr)*
 mul-expr ::= unary-expr (ws ("*" | "/" | "%") ws unary-expr)*
 unary-expr ::= ("-" | "!" | "not") ws unary-expr | postfix-expr
-postfix-expr ::= primary (ws ("[" ws expr ws "]" | "." ws ident))*
+postfix-expr ::= primary (ws ("[" ws expr ws "]" | "." ws ident | "(" ws args? ws ")"))*
 primary ::= number | string | "true" | "false" | "nil"
-          | "(" ws expr ws ")" | call | ident
+          | "(" ws expr ws ")" | lambda | call | ident
+lambda ::= "fn" ws "(" ws params? ws ")" ws ("->" ws type-name ws)? block
 call ::= (builtin-name | ident) ws "(" ws args? ")" 
 args ::= expr (ws "," ws expr)*
 

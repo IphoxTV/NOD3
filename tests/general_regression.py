@@ -98,6 +98,10 @@ def main():
             ('safe_math','fn main(){print(sqrt(16),abs(-3),floor(2.9),ceil(2.1),5%2);}', '4 3 2 3 1\n'),
             ('range_keys','fn main(){let xs=range(2,5);let obj=map();set(obj,"foo",10);set(obj,"bar",20);print(len(xs),xs[0],xs[2],join(keys(obj),"-"));}', '3 2 4 foo-bar\n'),
             ('conditional_return','fn f(n:int)->int{if(n>2){return 1;}else{return 2;}}fn main(){print(f(3),f(1));}', '1 2\n'),
+            ('closure_counter','fn main(){var n:int=0;let inc:fn=fn()->int{n=n+1;return n;};print(inc(),inc());n=100;print(inc());}', '1 2\n101\n'),
+            ('closure_let_param','fn make(p:int)->fn{let base:int=p*2;return fn(x:int)->int{return x+base;};}fn main(){let f:fn=make(10);print(f(1),type(f),f);}', '21 fn <fn>\n'),
+            ('closure_self_ref','fn heal(x:int)->int{return x+1;}fn main(){let a:fn=heal;let b:fn=heal;let fact:fn=fn(n:int)->int{if(n<=1){return 1;}return n*fact(n-1);};print(a==b,fact(5));}', 'true 120\n'),
+            ('closure_nested_loop','fn main(){var fs:list=list();var i:int=0;while(i<3){var x:int=i*10;push(fs,fn()->int{x=x+1;return x;});i=i+1;}let a:fn=get(fs,0);let b:fn=get(fs,1);print(a(),b(),a());}', '1 11 2\n'),
         ]
         for name,src,expect in success:
             test_compile(src,d,name,expect);tests+=1
@@ -122,6 +126,8 @@ def main():
             ('wrong_value_type','fn main(){let n:int="text";}', 'static type mismatch'),
             ('condition_bool','fn main(){if(1){print("bad");}}', 'static type mismatch'),
             ('return_type','fn wrong()->int{return "oops";}fn main(){wrong();}', 'static type mismatch'),
+            ('closure_assign_let','fn main(){let a:int=1;let f:fn=fn()->int{a=2;return a;};print(f());}', 'immutable captured let'),
+            ('closure_reserved_name','fn main(){let __x:int=1;print(__x);}', 'reserved identifier'),
         ]
         for name,src,msg in negative:
             test_compile(src,d,name,expected_fail=msg);tests+=1
@@ -131,6 +137,8 @@ def main():
             ('assert_fail','fn main(){assert(false,"bad config");}', 'bad config'),
             ('recursion_guard','fn recurse(n:int)->int{if(n<0){return n;}return recurse(n+1);}fn main(){recurse(0);}', 'recursion depth exceeded'),
             ('modulo_type','fn main(){print(5.5 % 2);}', 'modulo needs integers'),
+            ('closure_arity','fn main(){let f:fn=fn(x:int)->int{return x;};print(f(1,2));}', 'function arity mismatch'),
+            ('closure_not_fn','fn main(){var x:any=42;print(x(1));}', 'expected fn'),
         ]
         for name,src,msg in runtime_errors:
             test_compile(src,d,name,runtime_fail=msg);tests+=1

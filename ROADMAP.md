@@ -101,3 +101,59 @@ accettazione su Windows pulito. Fino ad allora: preview, NO-GO.
   parità 22 PASS + 2 divergenze dichiarate; poi stdlib M5).
   Batch M6 + fix string_order pronti in locale, non caricati:
   prossima è una sola run CI a milestone completa.
+
+## Direzione copertura (Dario, 2026-12-11 sera)
+
+Obiettivo: coprire le zone utili di Python senza imitarlo, più
+prestazioni, eseguibile autonomo e sandbox a capacità. Linguaggio
+piccolo e congelato, copertura nei moduli, mini-spec per modulo,
+ogni modulo entra solo con parità General/PE64 verificata.
+
+- **M7 Fondamenta scala**: limiti dinamici (funzioni, moduli, token,
+  sorgente), riferimenti a funzione/chiusure limitate tipizzate,
+  firme native per funzioni interamente tipizzate.
+  Test: regressione, parità, fuzz, benchmark invariati o migliori,
+  programma grande sintetico oltre i vecchi limiti.
+- **M8 Dati**: JSON, CSV completo, date/ora, regex, hash/encoding
+  (base64, hex, SHA-256), numeri formattati.
+  Test: corpus parità per modulo, round-trip, casi limite dichiarati.
+- **M9 Sistema**: filesystem completo (cartelle, glob), processo e
+  ambiente, tempo/sleep, argomenti CLI strutturati, permessi a
+  capacità (file/rete/ambiente dichiarati e fatti rispettare).
+  Test: parità, programmi senza permesso rifiutati a compile time.
+- **M10 Rete e database**: HTTP client, socket TCP, SQLite.
+  Test: parità con server locale di prova, errori try_* dichiarati.
+- **M11 Pacchetti e target**: formato pacchetto con versioni e hash,
+  target WebAssembly dal backend C11, promozione IR80 se decisa.
+  Test: installazione pacchetto di prova, parità WASM su corpus.
+- **M12 Copertura dichiarata**: matrice zone Python coperte/non
+  coperte in TARGETS, benchmark LLM indipendente a contesto fresco
+  con confronto Python, gate 1.0 con decisioni di Dario.
+
+Stato M7 (2026-12-11 sera, locale, non caricato): limiti General
+alzati con array token dinamici (funzioni 128->1024, token
+16000->262144, moduli 32->256, tipi 32->256, sorgente 512KiB->8MiB,
+import totali 2->32MiB, C generato 2->32MiB); firme native per
+funzioni interamente int/num/bool (n3g_nfn_*, wrapper boxed per
+compatibilità); test tests/large_program.py 801 funzioni PASS.
+Chiusure complete (opzione B, Dario "fai tutto non tralasciare
+niente"): lambda con cattura let per valore e var/parametri per
+riferimento (celle condivise, cella fresca per iterazione quando la
+variabile e dichiarata nel corpo del loop), lambda annidate,
+riferimenti a funzioni top-level come valori fn (identita tra
+riferimenti allo stesso nome), lambda auto-ricorsiva tramite il
+proprio binding let/var, type/print/str
+"<fn>", uguaglianza per identita, errori runtime exit 2 per
+arita sbagliata e chiamata non-funzione su entrambi i backend,
+std/list.n3 map_list/filter_list. Implementazione: desugaring
+condiviso a token (src/nod3_closure_desugar.h) prima dei due
+backend, primitive interne __fn_new/__fn_id/__fn_env/__check (i
+builtin pubblici restano 36), tag NaN-boxing IR79 7fff + bit header
+58, GC che scansiona env. Gate locali: build -Wall -Wextra -Werror
+pulita, regressione 57 check, parita General 32/32 (6 casi nuovi),
+consistency PASS, fuzz zero crash, large_program PASS, benchmark
+fib 0,012s / loop 0,081s, compilazione nativa IR79 sotto ASan di
+tutti i 32 casi parita OK. Limiti dichiarati in TARGETS.md: lambda
+IR79 arita <=3 (env+params<=4), lambda/riferimenti+dispatch contano
+nel tetto 32 funzioni. Resta solo carico milestone + una CI
+(parita nativa runtime da verificare su Windows).

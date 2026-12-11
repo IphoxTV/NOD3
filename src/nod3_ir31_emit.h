@@ -498,7 +498,7 @@ static int n3ir31_cli(int argc,char**argv){
  N3IR31Module*m=(N3IR31Module*)calloc(1,sizeof(*m));
  if(!p||!m){free(p);free(m);return 2;}
  GPModules context={0};
- context.all=(GPToken*)calloc(GP_MAXTOK+1,sizeof(GPToken));
+ context.cap=4096;context.all=(GPToken*)calloc((size_t)context.cap,sizeof(GPToken));
  if(!context.all){free(p);free(m);return 2;}
  volatile int result=2;
  if(!setjmp(p->abort)){

@@ -1,6 +1,9 @@
 /* N3TIR56: conservative transitive mark/sweep for strings, growable
  * list/map segment chains, and nominal records. Heap header:
- * [next][charged_low32|nominal_id<<32|scanned59|record60|map61|list62|mark63].
+ * [next][charged_low32|nominal_id<<32|fn58|scanned59|record60|map61|list62|mark63].
+ * Fn objects (closures) carry list62+fn58 and the list segment layout
+ * [used=3][tagged_next][id,arity,env]: scanned like lists, but stack
+ * roots match the 7fff fn tag, not the list tag.
  * scanned59 is an internal per-cycle state, not a new heap object kind.
  * It is set once per reachable allocation and cleared for all survivors
  * during sweep; the nominal type occupies only bits 32..39.
@@ -62,6 +65,11 @@ static void n45_emit_gc_machine(Compiler*c){
  const size_t eachroot=c->n;
  const unsigned char tnode[]={0x4D,0x85,0xE4};seq(c,tnode,sizeof(tnode));
  size_t endroots=jcc(c,0x84);
+ n45_bt_mem(c,12,58,4);
+ size_t notfn=jcc(c,0x83); /* JNC -> not a fn object */
+ emit8(c,0x49);emit8(c,0xBB);u64(c,N43_FN);
+ emit8(c,0xE9);size_t fntypefinish=c->n;u32(c,0);
+ rel(c,notfn,c->n);
  n45_bt_mem(c,12,60,4);
  size_t notrecord=jcc(c,0x83); /* JNC -> not a record */
  emit8(c,0x49);emit8(c,0xBB);u64(c,N43_RECORD);
@@ -81,6 +89,7 @@ static void n45_emit_gc_machine(Compiler*c){
  rel(c,typefinish,c->n);
  rel(c,maptypefinish,c->n);
  rel(c,recordtypefinish,c->n);
+ rel(c,fntypefinish,c->n);
  const unsigned char target[]={
   0x4D,0x8D,0x54,0x24,0x10, /* lea r10,[r12+16] */
   0x4D,0x09,0xDA /* or r10,r11 */
@@ -168,10 +177,14 @@ static void n45_emit_gc_machine(Compiler*c){
  size_t element_map=jcc(c,0x84);
  const unsigned char cmp_rec[]={0x3D,0xFE,0x7F,0,0};
  seq(c,cmp_rec,sizeof(cmp_rec));
+ size_t element_record=jcc(c,0x84);
+ const unsigned char cmp_fn[]={0x3D,0xFF,0x7F,0,0};
+ seq(c,cmp_fn,sizeof(cmp_fn));
  size_t nextitem_type=jcc(c,0x85);
  rel(c,element_candidate,c->n);
  rel(c,element_list,c->n);
  rel(c,element_map,c->n);
+ rel(c,element_record,c->n);
  emit8(c,0x49);emit8(c,0xBB);u64(c,N43_LO48);
  const unsigned char untag[]={0x4D,0x21,0xDA};seq(c,untag,sizeof(untag));
  n57_gc_find_managed(c); /* RDI = exact target or zero */

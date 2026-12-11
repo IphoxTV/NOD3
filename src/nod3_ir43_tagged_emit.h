@@ -33,7 +33,7 @@
 
 static int n43_supported_value_type(int t){
  return t==T_INT||t==T_BOOL||t==T_STR||t==N3T_NUM||
-        t==N3T_NIL||t==N3T_ANY||t==N3T_LIST||t==N3T_MAP||
+        t==N3T_NIL||t==N3T_ANY||t==N3T_LIST||t==N3T_MAP||t==N3T_FN||
         (t>=N3T_RECORD_BASE&&t<N3T_RECORD_BASE+GP_MAXTYPE);
 }
 static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
@@ -131,7 +131,11 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
              o.arg==N3B_TRY_WRITE_TEXT_ATOMIC)&&o.value==2)||
           ((o.arg==N3B_SPLIT||o.arg==N3B_JOIN)&&o.value==2)||
           ((o.arg==N3B_PUSH||o.arg==N3B_GET||o.arg==N3B_HAS)&&o.value==2)||
-          (o.arg==N3B_SET&&o.value==3))){
+          (o.arg==N3B_SET&&o.value==3)||
+          (o.arg==N3B_FN_NEW&&o.value==3)||
+          (o.arg==N3B_FN_ID&&o.value==2)||
+          (o.arg==N3B_FN_ENV&&o.value==1)||
+          (o.arg==N3B_CHECK&&n43_supported_value_type((int)o.value)))){
       snprintf(error,capacity,
        "native-tagged v1 builtin %s/%lld unsupported",
        n3ir38_builtin_name(o.arg), (long long)o.value);return 0;
@@ -166,7 +170,7 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
 }
 static void n43_init_static_literals(Compiler*c,const N3IR31Module*m){
  static const char* const private_names[N43_PRIVATE_LITERALS]={
-  "false","true","nil","num","bool","str","list","map"
+  "false","true","nil","num","bool","str","list","map","fn","<fn>"
  };
  c->text_enabled=1;c->state_io_enabled=1;
  c->text_literals=m->text_literals+N43_PRIVATE_LITERALS+
@@ -244,6 +248,72 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  size_t*formatter_calls,int*formatter_count,
  size_t*args_calls,int*args_count){
  switch(o.arg){
+ case N3B_FN_NEW:{
+  /* Stack: id, arity, env(list). Fn object = list segment layout
+   * [used=3][next=nil][id,arity,env], header list+fn flags. */
+  n48_alloc_list_segment(c);
+  emit8(c,0x49);emit8(c,0xBA);u64(c,N43_FN_FLAG);
+  {const unsigned char kind[]={0x4D,0x09,0x54,0x24,0xF8};
+   seq(c,kind,sizeof(kind));} /* or [r12-8],r10 */
+  {const unsigned char length[]={0x49,0xC7,0x04,0x24,3,0,0,0};
+   seq(c,length,sizeof(length));} /* used=3 */
+  {const unsigned char total[]={0x49,0xC7,0x84,0x24};
+   seq(c,total,sizeof(total));u32(c,N48_LIST_TOTAL_OFFSET);u32(c,3);}
+  emit8(c,0x49);emit8(c,0xBA);u64(c,N43_NIL);
+  {const unsigned char next[]={0x4D,0x89,0x54,0x24,0x08};
+   seq(c,next,sizeof(next));} /* next=nil */
+  emit8(c,0x58); /* env */
+  {const unsigned char cell[]={0x49,0x89,0x44,0x24,0x20};
+   seq(c,cell,sizeof(cell));}
+  emit8(c,0x58); /* arity */
+  {const unsigned char cell[]={0x49,0x89,0x44,0x24,0x18};
+   seq(c,cell,sizeof(cell));}
+  emit8(c,0x58); /* id */
+  {const unsigned char cell[]={0x49,0x89,0x44,0x24,0x10};
+   seq(c,cell,sizeof(cell));}
+  {const unsigned char result[]={0x4C,0x89,0xE0};
+   seq(c,result,sizeof(result));}
+  n43_or_tag(c,N43_FN);emit8(c,0x50);break;
+ }
+ case N3B_FN_ID:{
+  /* Stack: f, argc(number). Returns id number; runtime error exit 2
+   * on non-fn or arity mismatch, matching General messages/exit. */
+  emit8(c,0x58); /* argc */
+  {const unsigned char save[]={0x48,0x89,0xC3};seq(c,save,sizeof(save));}
+  emit8(c,0x58); /* f */
+  n43_checked_tag(c,0x7fff);
+  emit8(c,0x49);emit8(c,0xBA);u64(c,N43_LO48);
+  {const unsigned char mask[]={0x4C,0x21,0xD0};seq(c,mask,sizeof(mask));}
+  {const unsigned char arity[]={0x48,0x8B,0x48,0x18,
+                                0x48,0x39,0xD9}; /* mov rcx,[rax+24]; cmp rcx,rbx */
+   seq(c,arity,sizeof(arity));}
+  failure(c,0x85); /* jne: arity mismatch */
+  {const unsigned char id[]={0x48,0x8B,0x40,0x10};seq(c,id,sizeof(id));}
+  /* Negative id = top-level reference: decode -id-1 for dispatch. */
+  {const unsigned char tst[]={0x48,0x85,0xC0};seq(c,tst,sizeof(tst));}
+  {size_t nonneg=jcc(c,0x89);
+   const unsigned char dec[]={0x66,0x48,0x0F,0x6E,0xC0, /* movq xmm0,rax */
+    0xF2,0x48,0x0F,0x2C,0xC8, /* cvttsd2si rcx,xmm0 */
+    0x48,0xF7,0xD9,           /* neg rcx */
+    0x48,0xFF,0xC9,           /* dec rcx */
+    0xF2,0x48,0x0F,0x2A,0xC1, /* cvtsi2sd xmm0,rcx */
+    0x66,0x48,0x0F,0x7E,0xC0};/* movq rax,xmm0 */
+   seq(c,dec,sizeof(dec));rel(c,nonneg,c->n);}
+  emit8(c,0x50);break;
+ }
+ case N3B_FN_ENV:{
+  emit8(c,0x58);
+  n43_checked_tag(c,0x7fff);
+  emit8(c,0x49);emit8(c,0xBA);u64(c,N43_LO48);
+  {const unsigned char mask[]={0x4C,0x21,0xD0};seq(c,mask,sizeof(mask));}
+  {const unsigned char env[]={0x48,0x8B,0x40,0x20};seq(c,env,sizeof(env));}
+  emit8(c,0x50);break;
+ }
+ case N3B_CHECK:{
+  emit8(c,0x58);
+  n43_checked_value(c,(int)o.value);
+  emit8(c,0x50);break;
+ }
  case N3B_LIST:n45_new_list(c,(int)o.value);break;
  case N3B_MAP:n46_new_map(c);break;
  case N3B_PUSH:n45_list_push(c);break;

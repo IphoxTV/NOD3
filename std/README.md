@@ -2,7 +2,7 @@
 
 Modules written in NOD3 itself, importable with the normal import syntax.
 They stay inside the declared General/IR79 subset (`TARGETS.md`): at most
-4 parameters per function, no closures, no tricks. Lists are never mutated
+4 parameters per function. Lists are never mutated
 by these functions: sort/reverse return new lists.
 
 > The older `core_math.n3` and `physics_kinematics.n3` in this folder are
@@ -25,7 +25,7 @@ Demo (repo root): `python3 tools/nod3.py run std_demo.n3`
 
 Note the native ceilings when importing several modules at once: IR79
 allows 32 functions total (including `main`) and 32 string-literal slots
-by default. All four modules together define 24 functions, so a program
+by default. All four modules together define 26 functions, so a program
 importing everything plus a small `main` still fits; a program with many
 of its own functions should import only the modules it needs.
 
@@ -53,7 +53,7 @@ of its own functions should import only the modules it needs.
 | `pad_left` | `(str, int, str) -> str` | pad char: use a 1-byte string |
 | `pad_right` | `(str, int, str) -> str` | pad char: use a 1-byte string |
 
-### `list.n3` — concrete list helpers (no closures, so no map/filter)
+### `list.n3` — list helpers, including map/filter over `fn` values
 
 | Function | Signature | Notes |
 |---|---|---|
@@ -64,6 +64,8 @@ of its own functions should import only the modules it needs.
 | `contains_value` | `(list, any) -> bool` | `==`: scalars by value, collections by identity |
 | `count_value` | `(list, any) -> int` | same equality |
 | `reverse_list` | `(list) -> list` | new list, input untouched |
+| `map_list` | `(list, fn) -> list` | new list of `f(element)` |
+| `filter_list` | `(list, fn) -> list` | elements where `f(element)` is true |
 
 ### `math.n3` — numeric helpers
 
@@ -79,6 +81,8 @@ of its own functions should import only the modules it needs.
 
 - `std_demo.n3` (repo root) exercises every function and prints
   deterministic output.
+- `std/parity_list_case.n3` is the `std_list_map_filter` parity case
+  (map/filter with capturing lambdas on both backends).
 - `std/parity_sort_case.n3` is the `std_sort` case in the General/IR79
   parity corpus (`tests/parity/manifest.json`); it lives here because
   imports cannot use `../` to reach `std/` from `tests/parity/cases/`.

@@ -33,7 +33,7 @@ static int n3gp29_general_signatures(const char*source){
  GPParser*p=(GPParser*)calloc(1,sizeof(GPParser));
  if(!p)return 2;
  GPModules ctx={0};
- ctx.all=(GPToken*)calloc(GP_MAXTOK+1,sizeof(GPToken));
+ ctx.cap=4096;ctx.all=(GPToken*)calloc((size_t)ctx.cap,sizeof(GPToken));
  if(!ctx.all){free(p);return 2;}
  N3TirModule ir={0};
  volatile int result=2;

@@ -57,7 +57,9 @@ needs a commit from Dario's browser/account, like the initial CI file.
   multi, division/modulo signs, recursion, collections/records,
   split/join empty fields, `try_parse_int`, file round-trip with output
   file check, stdin, dynamic `any`, short-circuit, GC cycles, env,
-  Unicode filename, assert failure exit code, container growth).
+  Unicode filename, assert failure exit code, container growth,
+  closures: let/var capture, counter factory, nested lambdas, loop
+  cells, fn in list, top-level reference, arity/non-function errors).
 - Reused programs: `examples/general/{records,recursive_and_collection,
   mod_main,graph_bridge}.n3` and LLM-benchmark candidates
   (`bench/llm/candidates/claude-baseline/{02,07,08,10}_*.n3`), so the

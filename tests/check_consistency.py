@@ -123,21 +123,21 @@ def check_limits() -> None:
     targets = read("TARGETS.md")
     checks: list[tuple[str, int | None, str]] = [
         ("GP_MAXFUNC", define_int("src/nod3_general_frontend.h", "GP_MAXFUNC"),
-         r"\| Functions \| 128 \| 32"),
+         r"\| Functions \| 1024 \| 32"),
         ("GP_MAXARGS", define_int("src/nod3_general_frontend.h", "GP_MAXARGS"),
          r"\| Parameters per function \| 24 \| 4 \|"),
         ("GP_MAXVAR", define_int("src/nod3_general_frontend.h", "GP_MAXVAR"),
          r"\| Locals per function \| 2048 slots \| 64 \|"),
         ("GP_MAXTYPE", define_int("src/nod3_general_frontend.h", "GP_MAXTYPE"),
-         r"\| Record types × fields \| 32 × 24 \|"),
+         r"\| Record types × fields \| 256 × 24 \|"),
         ("GP_MAXGRAPH", define_int("src/nod3_general_frontend.h", "GP_MAXGRAPH"),
          r"\| Graph modules / nodes / inputs \| 12 modules \| 4 modules"),
         ("N3IR31_MAX_FUNCTIONS",
          define_int("src/nod3_ir37_control_core.h", "N3IR31_MAX_FUNCTIONS"),
-         r"\| Functions \| 128 \| 32"),
+         r"\| Functions \| 1024 \| 32"),
     ]
-    expected = {"GP_MAXFUNC": 128, "GP_MAXARGS": 24, "GP_MAXVAR": 2048,
-                "GP_MAXTYPE": 32, "GP_MAXGRAPH": 12, "N3IR31_MAX_FUNCTIONS": 32}
+    expected = {"GP_MAXFUNC": 1024, "GP_MAXARGS": 24, "GP_MAXVAR": 2048,
+                "GP_MAXTYPE": 256, "GP_MAXGRAPH": 12, "N3IR31_MAX_FUNCTIONS": 32}
     for name, value, row in checks:
         if value != expected[name]:
             errors.append(f"code: {name}={value}, TARGETS.md declares {expected[name]}")

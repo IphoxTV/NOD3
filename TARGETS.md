@@ -45,17 +45,18 @@ be declared here, not discovered.
 
 | Limit | General C11 | PE64 IR79 |
 |---|---|---|
-| Functions | 128 | 32 (unwind profiles) |
+| Functions | 1024 | 32 (unwind profiles) |
 | Parameters per function | 24 | 4 |
 | Locals per function | 2048 slots | 64 |
 | String literals | <1024 bytes each, no declared count cap | 32 slots default (48 with `try_*`, 64 with atomic/lock/graph), 512 bytes each; record labels share the slots |
-| Record types × fields | 32 × 24 | bounded by label slots above |
+| Record types × fields | 256 × 24 | bounded by label slots above |
 | Graph modules / nodes / inputs | 12 modules | 4 modules, 16 nodes, 4 inputs/seek axes |
 | File read / text ops | 4 MiB | **32 KiB** (stdin 1 MiB on both) |
 | List / map size | up to ~1M entries | segments of 128 / 32 with checked growth |
 | Recursion | explicit cap 256, clean runtime error | no declared cap (Windows stack) |
 | Heap budget | 64 MiB | 64 MiB |
 | Builtins | 36 | same 36 names known to the IR (recounted M6; earlier "37" here was wrong) |
+| Function values / closures | lambda arity <=23, captures <=256 | lambda arity <=3 (env + params <= 4), captures <=256; each lambda/reference + one dispatch counts toward the 32-function ceiling |
 
 ## Declared semantic divergences (today)
 

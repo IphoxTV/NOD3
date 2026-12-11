@@ -1,0 +1,21 @@
+fn main() -> int {
+    var fs: list = list();
+    var i: int = 0;
+    while (i < 3) {
+        var x: int = i * 10;
+        push(fs, fn() -> int { x = x + 1; return x; });
+        i = i + 1;
+    }
+    let f0: fn = get(fs, 0);
+    let f1: fn = get(fs, 1);
+    let f2: fn = get(fs, 2);
+    print(f0(), f1(), f2(), f0());
+    let outer: fn = fn(p: int) -> fn {
+        var acc: int = p;
+        return fn(q: int) -> int { acc = acc + q; return acc; };
+    };
+    let inner: fn = outer(5);
+    print(inner(1), inner(2));
+    print(get(fs, 1)());
+    return 0;
+}

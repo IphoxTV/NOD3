@@ -40,7 +40,7 @@ enum {
 };
 /* Additional semantic kinds are carried only by the unified typed frontend.
  * The frozen GP36 ABI remains restricted to int/bool/str slots. */
-enum {N3T_NUM=101,N3T_NIL,N3T_ANY,N3T_LIST,N3T_MAP};
+enum {N3T_NUM=101,N3T_NIL,N3T_ANY,N3T_LIST,N3T_MAP,N3T_FN};
 #define N3T_RECORD_BASE 200
 #define N3IR39_MAX_ACCESS_FIELDS 128
 static int n3ir38_type(const char*name);
@@ -57,8 +57,15 @@ enum {N3B_LIST=1,N3B_MAP,N3B_PUSH,N3B_GET,N3B_SET,
  N3B_TRY_WRITE_TEXT,N3B_SPLIT,N3B_JOIN,N3B_LOWER,N3B_CONTAINS,
  N3B_SLICE,N3B_KEYS,N3B_RANGE,N3B_SQRT,N3B_ABS,N3B_FLOOR,N3B_CEIL,
  N3B_ARGS,N3B_FILE_EXISTS,N3B_ENV,N3B_APPEND_TEXT,N3B_READ_STDIN,
- N3B_TRY_PARSE_INT,N3B_TRY_WRITE_TEXT_ATOMIC,N3B_TRY_CLAIM_FILE_LOCK};
+ N3B_TRY_PARSE_INT,N3B_TRY_WRITE_TEXT_ATOMIC,N3B_TRY_CLAIM_FILE_LOCK,
+ N3B_FN_NEW,N3B_FN_ID,N3B_FN_ENV,N3B_CHECK};
 static const char*n3ir38_builtin_name(int id){
+ /* Internal closure primitives: not public builtins, not in the
+  * 36-name catalogue below. */
+ if(id==N3B_FN_NEW)return "__fn_new";
+ if(id==N3B_FN_ID)return "__fn_id";
+ if(id==N3B_FN_ENV)return "__fn_env";
+ if(id==N3B_CHECK)return "__check";
  static const char*names[]={"","list","map","push","get","set",
   "has","str","type","assert","gc","memory_used","len",
   "print","read_text","write_text","try_read_text","try_write_text",
@@ -69,7 +76,7 @@ static const char*n3ir38_builtin_name(int id){
  return id>=N3B_LIST&&id<=N3B_TRY_CLAIM_FILE_LOCK?names[id]:NULL;
 }
 static int n3ir38_builtin_id(const char*name){
- for(int i=N3B_LIST;i<=N3B_TRY_CLAIM_FILE_LOCK;i++)
+ for(int i=N3B_LIST;i<=N3B_CHECK;i++)
   if(!strcmp(name,n3ir38_builtin_name(i)))return i;
  return 0;
 }
@@ -82,6 +89,7 @@ static int n3ir38_type(const char*name){
  if(!strcmp(name,"any"))return N3T_ANY;
  if(!strcmp(name,"list"))return N3T_LIST;
  if(!strcmp(name,"map"))return N3T_MAP;
+ if(!strcmp(name,"fn"))return N3T_FN;
  return T_BAD;
 }
 static int n3ir38_accepts(int expected,int actual){
@@ -244,6 +252,11 @@ static int n3ir39_field_type(N3IR31Parser*x,int owner,const char*field){
 /* The parser uses the public General builtin arity catalogue. Dynamic
  * values marked 'any' defer checks to the existing C11 General runtime. */
 static void n3ir40_builtin_validate(GPParser*p,int id,int argc,const int*types){
+ if(id>=N3B_FN_NEW){
+  const int want=id==N3B_FN_NEW?3:id==N3B_FN_ENV?1:2;
+  if(argc!=want)gp_fail(p,"internal primitive arity");
+  return;
+ }
  gp_check_builtin_arity(p,n3ir38_builtin_name(id),argc);
  #define N3B_STRLIKE(t) ((t)==T_STR||(t)==N3T_ANY)
  #define N3B_NUMBERLIKE(t) (n3ir38_numeric(t)||(t)==N3T_ANY)
@@ -313,6 +326,10 @@ static int n3ir40_builtin_result(int id,int argc,const int*types){
  case N3B_APPEND_TEXT:return N3T_NUM;
  case N3B_LEN:return T_INT;
  case N3B_ENV:case N3B_GET:return N3T_ANY;
+ case N3B_FN_NEW:return N3T_FN;
+ case N3B_FN_ID:return T_INT;
+ case N3B_FN_ENV:return N3T_LIST;
+ case N3B_CHECK:return N3T_ANY;
  default:return N3T_ANY;
  }
 }
@@ -463,6 +480,25 @@ static int n3ir40_atom_base(N3IR31Parser*x){
     n3ir31_emit(x,I41_GRAPH,N3T_MAP,(int)(graph-p->graphs),
                 (int64_t)(argc|(seeking<<16)));
     n3ir31_push(x,N3T_MAP);return N3T_MAP;
+   }
+   if(!strcmp(name,"__check")){
+    int value_type=n3ir31_expr(x,1);
+    (void)value_type;
+    gp_expect(p,",");
+    if(p->ts[p->pos].kind!=GP_STRING)
+     gp_fail(p,"internal check expects type literal");
+    char type_name[64];
+    const char*lit=p->ts[p->pos].s;
+    size_t ln=strlen(lit);
+    if(ln<2||ln-2>=sizeof(type_name))gp_fail(p,"internal check type name");
+    memcpy(type_name,lit+1,ln-2);type_name[ln-2]=0;
+    p->pos++;
+    gp_expect(p,")");
+    int code=n3ir39_type(p,type_name);
+    if(code==T_BAD)gp_fail(p,"internal check unknown type");
+    (void)n3ir31_pop(x);
+    n3ir31_emit(x,I38_BUILTIN,N3T_ANY,N3B_CHECK,code);
+    n3ir31_push(x,N3T_ANY);return N3T_ANY;
    }
    const int builtin=n3ir38_builtin_id(name);
    if(builtin){

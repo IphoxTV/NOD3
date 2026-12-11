@@ -1,0 +1,16 @@
+fn make_counter(start: int) -> fn {
+    var n: int = start;
+    return fn() -> int { n = n + 1; return n; };
+}
+fn main() -> int {
+    var n: int = 0;
+    let inc: fn = fn() -> int { n = n + 1; return n; };
+    print(inc());
+    print(inc());
+    n = 100;
+    print(inc(), n);
+    let a: fn = make_counter(10);
+    let b: fn = make_counter(100);
+    print(a(), a(), b());
+    return 0;
+}

@@ -106,7 +106,7 @@
       "expected_exit": 0,
       "parity": "declared_divergence",
       "fixtures": {
-        "città.txt": "ciao"
+        "citt\u00e0.txt": "ciao"
       },
       "divergence_reason": "IR79 rejects non-ASCII paths (invalid_path). General opens UTF-8 paths on every platform (wide _wfopen on Windows); IR80 is the native fix."
     },
@@ -210,6 +210,48 @@
       "id": "string_order",
       "file": "tests/parity/cases/string_order.n3",
       "expected_stdout": "true false true false\ntrue true true true\nfalse true true\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "closure_capture_let",
+      "file": "tests/parity/cases/closure_capture_let.n3",
+      "expected_stdout": "42\n6\n42\n12\nfn <fn> <fn>\ntrue false\ntrue\n120\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "closure_counter_var",
+      "file": "tests/parity/cases/closure_counter_var.n3",
+      "expected_stdout": "1\n2\n101 101\n11 12 101\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "closure_nested_loop",
+      "file": "tests/parity/cases/closure_nested_loop.n3",
+      "expected_stdout": "1 11 21 2\n6 8\n12\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "closure_arity_error",
+      "file": "tests/parity/cases/closure_arity_error.n3",
+      "expected_stdout": "before\n",
+      "expected_exit": 2,
+      "parity": "identical"
+    },
+    {
+      "id": "closure_not_function",
+      "file": "tests/parity/cases/closure_not_function.n3",
+      "expected_stdout": "before\n",
+      "expected_exit": 2,
+      "parity": "identical"
+    },
+    {
+      "id": "std_list_map_filter",
+      "file": "std/parity_list_case.n3",
+      "expected_stdout": "6 10 60\n4 30 40 50\n21 180\n",
       "expected_exit": 0,
       "parity": "identical"
     }

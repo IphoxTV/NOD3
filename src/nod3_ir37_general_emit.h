@@ -11,7 +11,8 @@ static const char* n3ir37_gentype(const N3IR31Module*m,int type){
   return m->record_defs[type-N3T_RECORD_BASE].name;
  return type==T_INT?"int":type==T_BOOL?"bool":type==T_STR?"str":
   type==N3T_NUM?"num":type==N3T_NIL?"nil":
-  type==N3T_LIST?"list":type==N3T_MAP?"map":"any";
+  type==N3T_LIST?"list":type==N3T_MAP?"map":
+  type==N3T_FN?"fn":"any";
 }
 static const char* n3ir37_genoperator(int op){
  switch(op){
@@ -222,6 +223,20 @@ static int n3ir37_emit_general(const N3IR31Module*m,const char*destination){
             "s[sp++]=n3g_get(obj,key);}\n",f);break;
     case I38_DROP:fputs("(void)n3t_pop(s,&sp);\n",f);break;
     case I38_BUILTIN:{
+      if(o.arg==N3B_CHECK){
+       fprintf(f,"s[sp-1]=n3g_check_value(s[sp-1],\"%s\");\n",
+               n3ir37_gentype(m,(int)o.value));
+       break;
+      }
+      if(o.arg>=N3B_FN_NEW){
+       const int argc=(int)o.value;
+       const char*fn=o.arg==N3B_FN_NEW?"n3g_fn_new":
+         o.arg==N3B_FN_ID?"n3g_fn_id":"n3g_fn_env";
+       fprintf(f,"{int n3base=sp-%d;N3GValue out=%s(",argc,fn);
+       for(int a=0;a<argc;a++)fprintf(f,"%ss[n3base+%d]",a?",":"",a);
+       fputs(");while(sp>n3base)(void)n3t_pop(s,&sp);s[sp++]=out;}\n",f);
+       break;
+      }
       const int argc=(int)o.value;
       const char*name=n3ir38_builtin_name(o.arg);
       if(!name||argc<0||argc>GP_MAXARGS){fclose(f);remove(temp);return 0;}
