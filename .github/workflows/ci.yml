@@ -84,3 +84,26 @@ jobs:
         env:
           CC: cl
         run: python tests\general_regression.py
+
+            # ---- Windows parity: General C11 vs PE64 IR79 ----
+      - name: Build unified compiler (Windows MSVC)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call BUILD_NOD3_UNIFIED_WINDOWS.bat
+          build_general\unified\nod3c_unified.exe --help
+
+      - name: General vs PE64 IR79 parity (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          CC: cl
+        run: python tests\parity\run_parity.py --json parity-results.json
+
+      - name: Upload parity results
+        if: runner.os == 'Windows' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-results
+          path: parity-results.json
+          if-no-files-found: ignore
