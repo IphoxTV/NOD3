@@ -1,0 +1,23 @@
+fn main() -> int {
+    let words: list = split("red blue red green blue red", " ");
+    let counts: map = map();
+    var i: int = 0;
+    while (i < len(words)) {
+        let w: str = words[i];
+        if (has(counts, w)) { set(counts, w, get(counts, w) + 1); }
+        else { set(counts, w, 1); }
+        i = i + 1;
+    }
+    let ks: list = keys(counts);
+    var best: str = "";
+    var best_n: int = 0;
+    i = 0;
+    while (i < len(ks)) {
+        let w: str = ks[i];
+        let n: int = get(counts, w);
+        if (n > best_n) { best_n = n; best = w; }
+        i = i + 1;
+    }
+    print(best, best_n);
+    return 0;
+}

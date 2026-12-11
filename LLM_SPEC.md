@@ -45,6 +45,8 @@ Graph inputs are `num`, count fixed by the graph file.
 (default `any`) on params, return, `let`/`var`, record fields. Known mismatches are
 compile errors; the rest are checked at runtime on bind/assign/param/return/field-write.
 Annotate everything: it catches errors earlier and documents intent.
+Assigning an `any` value (e.g. `get(m,k)`, `r["value"]`) to a typed local is
+allowed and checked at runtime; it is not a compile error.
 - `num`: finite IEEE-754 double. `int`: whole `num`, |x| <= 2^53-1 (not bigint).
   `type(3)` is `"num"`; there is no distinct runtime int.
 - `str`: immutable byte string (UTF-8 passes through; `len`/`slice` are BYTES,
@@ -71,6 +73,8 @@ expr;                   // call for effect, e.g. print(...); push(xs, 1);
 No `for`, `do`, `switch`, ternary `?:`, `+=`/`++`/`--`, list/map literals `[]`/`{}`,
 index assignment, string interpolation, single-quoted strings, `null`/`None`.
 Use `while` + counter, `list(...)`, `map()`, `set(...)`, `nil`, `+`/`str(...)`.
+No `sort` builtin: sort manually with nested `while` + `get`/`set`.
+Loop idiom: `var i: int = 0; while (i < len(xs)) { ...; i = i + 1; }`
 Precedence (low->high, left-assoc): `or`/`||`, `and`/`&&` (both short-circuit, bool
 only), `==` `!=`, `<` `>` `<=` `>=`, `+` `-`, `*` `/` `%`, unary `-` `!` `not`,
 postfix call `f(...)`, index `a[i]`/`m["k"]`, field `r.f`. Operands/args evaluate
@@ -81,7 +85,7 @@ Numbers: decimal literals (`3`, `3.5`, `.5`, `1e3`); non-finite results are erro
 
 ## Builtins (complete list; arity checked at compile time)
 ```text
-print(any...) -> nil        // space-separated + newline; num %.15g; list "<list:n>",
+print(any...) -> nil        // space-separated + newline; num %.15g (145 not 145.0); list "<list:n>",
                             // map "<map:n>", record "<Name>", nil "nil"
 str(any) -> str             // like print, but list/map/record -> "<list>"/"<map>"/"<Name>"
 type(any) -> str           // "nil"|"num"|"bool"|"str"|"list"|"map"|RecordName
@@ -90,14 +94,17 @@ list(any...) -> list        map() -> map
 push(list, any) -> list     // appends, returns the list
 get(list|map, int|str) -> any      set(list|map, int|str, any) -> collection
 len(str|list|map) -> int    has(map, str) -> bool    keys(map) -> list of str
+                            // (annotation int, but type(len(x)) is "num")
 range(int, int) -> list     // [a,b), b>=a, b-a<=100000, bounds within +-10000000
-split(str, str) -> list     // non-empty separator; join(list of str, str) -> str
+split(str, str) -> list     // non-empty separator; empty fields kept, incl. trailing
+                            // split("a,,c,",",") = ["a","","c",""]; split("",",") = [""]
+join(list, str) -> str      // every element must already be str: join needs str(x) per item
 lower(str) -> str           contains(str, str) -> bool
 slice(str, int, int) -> str // bytes [from, end), 0<=from<=end<=len
 sqrt(num) abs(num) floor(num) ceil(num) -> num   // sqrt(x<0) = runtime error
 args() -> list of str       // CLI args, excluding program name
 env(str) -> str|nil         file_exists(str) -> bool
-read_text(str) -> str       // fatal on error; max 4 MiB; NUL byte rejected
+read_text(str) -> str       // path relative to process cwd; fatal on error; max 4 MiB; NUL rejected
 write_text(str, str) -> int // overwrite, returns bytes written; fatal on error
 append_text(str, str) -> int
 read_stdin() -> str         // max 1 MiB, NUL rejected

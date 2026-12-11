@@ -1,0 +1,11 @@
+fn main() -> int {
+    let words: list = split("nod3 makes llm code cheap", " ");
+    let reversed: list = list();
+    var i: int = len(words) - 1;
+    while (i >= 0) {
+        push(reversed, words[i]);
+        i = i - 1;
+    }
+    print(join(reversed, " "));
+    return 0;
+}

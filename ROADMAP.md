@@ -32,10 +32,11 @@ boxing solo ai confini generici. Loop 10M: 0,74 → **0,076 s** (totale da M0:
 regressione 49/49. Resta da fare in seguito: firme native per funzioni
 interamente tipizzate.
 
-### M2 — Universalità provata
-CI verde su tutte le piattaforme della matrice; correzioni che emergono;
-build riproducibile documentata; esempi che girano identici ovunque.
-Target: stessa revisione, stessi 49 check, 4 toolchain.
+### M2 — Universalità provata (fatto, 2026-12-11)
+CI run #1 verde 4/4: Linux GCC, Linux Clang, macOS Clang (arm64),
+Windows MSVC — stessa revisione, stessi 49 check di regressione.
+Commit: M0+M1 `cdc8be1`, workflow CI `7763f5a` (creato via browser:
+l'integrazione Muse non ha il permesso workflows).
 
 ### M3 — Costo LLM misurato
 Benchmark LLM veri: task fissi, modello con sola `LLM_SPEC.md`, misura di
@@ -61,5 +62,5 @@ evidenze. Fino ad allora: preview, NO-GO dichiarato.
 
 ## Stato
 
-- 2026-12-11: M0 e M1 completate in locale e caricate su GitHub su
-  decisione di Dario; CI multipiattaforma da verificare (M2).
+- 2026-12-11: M0, M1 e M2 completate e su GitHub; CI 4/4 verde.
+  M3 baseline 10/10; prossima M4 linguaggio unico.
