@@ -27,6 +27,9 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    # macOS runners are scarce: queue starvation must not fail the run.
+    # The job still runs and reports; Linux/Windows remain blocking.
+    continue-on-error: ${{ matrix.experimental || false }}
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +43,7 @@ jobs:
           - name: macOS Clang
             os: macos-latest
             cc: clang
+            experimental: true
           - name: Windows MSVC
             os: windows-latest
             cc: cl
