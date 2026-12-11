@@ -16,7 +16,8 @@ static int n68_uses_env(const N3IR31Module*m){
 static void n68_emit_env(Compiler*c){
  emit8(c,0x58);n43_untag_string(c);
  emit8(c,0x41);emit8(c,0x55); /* preserve nonvolatile r13 */
- size_t bad[3];n65_try_path(c,bad); /* validates size and embedded NUL */
+ size_t bad[4];n65_try_path(c,bad); /* validates size and embedded NUL;
+  * bad[3] is the checked-path arm (non-ASCII/invalid UTF-8), always written */
  n35_io_frame_enter(c);n64_path_copy(c);
  const unsigned char first[]={
   0x31,0xD2,        /* xor edx,edx lpBuffer=NULL */
@@ -71,7 +72,7 @@ static void n68_emit_env(Compiler*c){
  size_t done_empty=0;n65_jump(c,&done_empty);
  rel(c,nil,c->n);
  n35_io_frame_leave(c);
- for(int k=0;k<3;k++)rel(c,bad[k],c->n);
+ for(int k=0;k<(n64_checked_path_mode()?4:3);k++)rel(c,bad[k],c->n);
  emit8(c,0x41);emit8(c,0x5D);
  n43_push_u64(c,N43_NIL);
  rel(c,done,c->n);rel(c,done_empty,c->n);
