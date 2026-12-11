@@ -65,8 +65,9 @@ be declared here, not discovered.
    Corpus case: `print_single_multi` (declared divergence).
 2. **Unicode filenames.** IR79 rejects non-ASCII paths (`invalid_path`
    for `try_*`); General passes UTF-8 bytes to `fopen` (correct on
-   Linux/macOS, ANSI codepage on Windows/MSVC). IR80 WinAPI-W is the
-   experimental fix. Corpus case: `unicode_filename` (declared).
+   Linux/macOS; on Windows/MSVC the ANSI codepage makes it fail
+   `not_found`, verified CI run #4). IR80 / wide fopen is the fix.
+   Corpus case: `unicode_filename` (declared, platform-expected).
 3. **args/env encoding.** Native uses Windows ANSI APIs; General sees raw
    argv/getenv bytes. ASCII values agree (corpus case `env_lookup`,
    `llm_cli_args`); non-ASCII is divergence class 2.
