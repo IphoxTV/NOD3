@@ -1,0 +1,9 @@
+import "std/task.n3";
+fn main()->int{
+ var tasks:list=list(); var i:int=0;
+ while(i<1000){ var spec:map=map(); set(spec,"name",join(list("t",str(i)),""));
+  set(spec,"fn",fn(ctx:map)->map{ if(ctx["step"]<=10){return task_yield();} return task_done(ctx["step"]); });
+  push(tasks,spec); i=i+1; }
+ let r:map=run_tasks(tasks,map());
+ print("tasks",r["value"]["completed"],"steps",r["value"]["steps"],"virtual_ms",r["value"]["now_ms"]);
+ return 0;}

@@ -1,0 +1,90 @@
+{
+  "data_nod3_sqlite": {
+    "query_ms_median": 105.961950999699,
+    "cold_wall_s": 1.8269082049991994,
+    "exe_bytes": 140800
+  },
+  "data_nod3_columnar": {
+    "query_ms_median": 0.7855269996071,
+    "cold_wall_s": 0.02233741599957284,
+    "exe_bytes": 111616
+  },
+  "data_python_sqlite3": {
+    "query_ms_median": 107.9602559993873,
+    "cold_wall_s": 1.9859228839995922
+  },
+  "data_pandas": {
+    "query_ms_median": 16.356352999537194,
+    "cold_wall_s": 1.237718663999658
+  },
+  "data_rows": 200000,
+  "data_groups": 100,
+  "game_nod3": {
+    "frames": 3600,
+    "wall_s_median": 1.4218143589996544,
+    "fps": 2531.9761171443306,
+    "exe_bytes": 174104,
+    "output": "frames 3600 score 650 lives 3 level 1 bricks_left 12 alive true beeps 61 hash 045ed534a1266bed png 922218 wav 4012"
+  },
+  "game_python": {
+    "frames": 3600,
+    "wall_s_median": 5.610186064000118,
+    "fps": 641.6899473443069,
+    "script_bytes": 3133,
+    "output": "frames 3600 score 650 lives 3 level 1 bricks_left 12 alive True beeps 61 hash 786a1dffa0dad4d0 elapsed 5.396943137000562"
+  },
+  "game_x11": {
+    "returncode": 0,
+    "wall_s": 2.048042919999716,
+    "output": [
+      "backend x11",
+      "frames 120 score 10 lives 2 level 1 bricks_left 39 alive true beeps 2 hash e1df35103a65ba1d png 922218 wav 4012"
+    ]
+  },
+  "mobile_toolchain": {
+    "qemu": "/home/hatch/workspace/nod3/toolchains/qemu-extract/usr/bin/qemu-aarch64-static",
+    "qemu_present": true,
+    "cross_gcc": "/home/hatch/workspace/nod3/toolchains/apt-root/usr/bin/aarch64-linux-gnu-gcc",
+    "cross_present": true
+  },
+  "arm64_embedded_control": {
+    "exe_bytes": 1081352,
+    "qemu_wall_s": 0.23011587400014832,
+    "output": [
+      "steps 100000 pos 10.0000000259331 vel -4.3483126746342e-09 worst_iter_ms 0.281261000054656 memory_used 686 gc 431"
+    ]
+  },
+  "arm64_ml_demo": {
+    "exe_bytes": 1082856,
+    "qemu_wall_s": 1.553556466000373,
+    "output": [
+      "kmeans centroid0 0.523956159528945 0.487776621720339",
+      "kmeans centroid1 10.52178792211 10.4247881717785",
+      "kmeans centroid2 20.4717258028865 20.5095644667323"
+    ]
+  },
+  "embedded_arena": {
+    "arena_bytes": 65536,
+    "exe_bytes": 73184,
+    "wall_s_1m_steps": 0.239607077999608,
+    "rss_kb": 11536,
+    "output": "steps 1000000 pos 10 vel -8.83679561620787e-13 worst_iter_ms 0.31258900071407 memory_used 687 gc 0"
+  },
+  "embedded_churn_arena": {
+    "returncode": 2,
+    "stderr": [
+      "[NOD3 runtime] memory budget exceeded"
+    ]
+  },
+  "embedded_churn_gc": {
+    "returncode": 0,
+    "wall_s": 0.15349716899982013,
+    "output": "total 19999900000 memory_used 9645536"
+  },
+  "arm64_embedded_arena": {
+    "exe_bytes_stripped_static": 925752,
+    "arena_bytes": 65536,
+    "qemu_wall_s": 0.23690935499962507,
+    "output": "steps 100000 pos 10.0000000259331 vel -4.3483126746342e-09 worst_iter_ms 0.280239999483456 memory_used 686 gc 0"
+  }
+}

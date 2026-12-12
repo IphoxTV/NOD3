@@ -47,6 +47,16 @@ cc -O2 -std=c11 -Iinclude build_general/nod3_program.c -lm -o build_general/nod3
 `bash RUN_GENERAL_LINUX.sh examples/general/mod_main.n3` does the same in
 one step (GCC).
 
+M14 capability packs (typed `native fn` declarations, `std/https.n3`,
+`std/sqlite.n3`, `std/event.n3`, `std/graphics.n3`, `std/ml.n3` —
+see `docs/native.md`, `docs/graphics.md`, `docs/ml.md`) need no
+extra build dependency: system libraries (OpenSSL, libsqlite3,
+libX11 for the optional graphics window) are loaded
+at runtime by declared base name, and absent libraries are defined
+errors. The only build note: on Linux with glibc < 2.34, generated C
+using a pack carries a `NOD3-LINK: dl` marker and the manual `cc`
+line above needs `-ldl` added (`tools/nod3.py` does it for you).
+
 ## Windows (MSVC)
 
 From a Visual Studio x64 Developer Command Prompt:
@@ -142,7 +152,8 @@ Offline, hash-verified packages: see `PACKAGES.md`.
   divergence; M8-M12 green in CI run #20). The M13 batch (native
   ceilings, binary I/O, TCP server, numeric builtins, merge sort,
   test framework) is verified locally (regression 90/90, parity
-  General 68/68, native compile ASan/UBSan 68/68, new native cases
+  General 68/68 at M13 (69/69 at M14 Blocco C, local Linux),
+  native compile ASan/UBSan 68/68, new native cases
   in the Unicorn PE emulator with dirty 0xAA stack, WASM corpus
   60 PASS / 0 FAIL / 8 SKIPPED with a downloaded wasi-sdk) and owes
   one milestone CI run, including Windows native runtime parity

@@ -1,0 +1,15 @@
+# Leva2 locality: declared price -- collections that stay empty
+# charge their inline capacity.
+fn main() -> int {
+    var lists: list = list();
+    var maps: list = list();
+    var i: int = 0;
+    while (i < 30000) {
+        push(lists, list());
+        push(maps, map());
+        i = i + 1;
+    }
+    print("mem_live", memory_used());
+    print("checksum", len(lists) + len(maps));
+    return 0;
+}

@@ -1,0 +1,13 @@
+fn main() -> int {
+    var n: int = 2026;
+    let values: list = list(1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1);
+    let symbols: list = list("M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I");
+    var out: str = "";
+    var i: int = 0;
+    while (i < len(values)) {
+        while (n >= values[i]) { out = out + symbols[i]; n = n - values[i]; }
+        i = i + 1;
+    }
+    print(out);
+    return 0;
+}

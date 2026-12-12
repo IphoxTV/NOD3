@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>NOD3 playground (locale, WASM)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 52rem; padding: 0 1rem; }
+  pre { background: #111; color: #eee; padding: 1rem; overflow-x: auto; border-radius: .4rem; }
+  #out { min-height: 3rem; white-space: pre-wrap; }
+  label { display: block; margin: .8rem 0 .3rem; font-weight: 600; }
+  input, select, button { font: inherit; padding: .35rem .6rem; }
+  button { cursor: pointer; }
+  .note { color: #555; font-size: .92rem; }
+</style>
+</head>
+<body>
+<h1>NOD3 playground</h1>
+<p class="note">Programmi NOD3 precompilati in WebAssembly/WASI, eseguiti nel
+browser con lo shim WASI di questo repo (<code>playground.js</code>, nessuna
+dipendenza esterna). Gli argomenti sono editabili; la ricompilazione del
+sorgente nel browser non è inclusa (serve nod3c + compilatore C&rarr;wasm
+nella pagina: prossimo passo dichiarato in <code>README.md</code>).</p>
+
+<label for="demo">Programma</label>
+<select id="demo"></select>
+
+<label for="args">Argomenti (argv)</label>
+<input id="args" size="32">
+<button id="run">Esegui</button>
+
+<label>Output</label>
+<pre id="out">(premi Esegui)</pre>
+
+<label>Sorgente NOD3</label>
+<pre id="src"></pre>
+
+<script src="playground.js"></script>
+<script src="demos.js"></script>
+<script>
+"use strict";
+const sel = document.getElementById("demo");
+const argsEl = document.getElementById("args");
+const outEl = document.getElementById("out");
+const srcEl = document.getElementById("src");
+NOD3_DEMOS.forEach((d, i) => {
+  const o = document.createElement("option");
+  o.value = i;
+  o.textContent = d.name + " (" + d.source_path + ", " + d.wasm_bytes + " B wasm)";
+  sel.appendChild(o);
+});
+function show() {
+  const d = NOD3_DEMOS[Number(sel.value)];
+  argsEl.value = d.default_args;
+  srcEl.textContent = d.source;
+}
+sel.addEventListener("change", show);
+show();
+document.getElementById("run").addEventListener("click", async () => {
+  const d = NOD3_DEMOS[Number(sel.value)];
+  const bin = atob(d.wasm_b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const args = argsEl.value.trim() === "" ? [] : argsEl.value.trim().split(/\s+/);
+  outEl.textContent = "esecuzione...";
+  const t0 = performance.now();
+  const r = await runWasm(bytes, args, "");
+  const ms = (performance.now() - t0).toFixed(1);
+  outEl.textContent =
+    r.stdout + (r.stderr ? "[stderr] " + r.stderr : "") +
+    "[exit " + r.exit + ", " + ms + " ms]";
+});
+</script>
+</body>
+</html>

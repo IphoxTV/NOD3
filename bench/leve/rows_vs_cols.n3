@@ -1,0 +1,36 @@
+# Leva2 locality: row-of-lists (strided) vs columns (dense lists).
+fn main() -> int {
+    var rows: list = list();
+    var ca: list = list();
+    var cb: list = list();
+    var cc: list = list();
+    var cd: list = list();
+    var i: int = 0;
+    while (i < 50000) {
+        push(rows, list(i % 997, i % 991, i % 983, i % 977));
+        push(ca, i % 997);
+        push(cb, i % 991);
+        push(cc, i % 983);
+        push(cd, i % 977);
+        i = i + 1;
+    }
+    print("mem_live", memory_used());
+    var total: int = 0;
+    var pass: int = 0;
+    while (pass < 30) {
+        i = 0;
+        while (i < len(rows)) {
+            let r: list = rows[i];
+            total = total + r[1];
+            i = i + 1;
+        }
+        i = 0;
+        while (i < len(cb)) {
+            total = total + cb[i];
+            i = i + 1;
+        }
+        pass = pass + 1;
+    }
+    print("checksum", total);
+    return 0;
+}

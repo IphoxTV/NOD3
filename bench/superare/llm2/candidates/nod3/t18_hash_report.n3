@@ -1,0 +1,6 @@
+import idiom;
+import encoding;
+import hash;
+let enc = ok_or(base64_encode("hello nod3"), "");
+let dig = slice(ok_or(sha256("nod3"), ""), 0, 16);
+print(report_kv({"b64": enc, "sha": dig}));

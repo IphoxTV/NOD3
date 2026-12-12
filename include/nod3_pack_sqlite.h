@@ -1,0 +1,436 @@
+/* M14 capability pack: real SQLite over the system library.
+ *
+ * Included only when the program uses a try_sqlite_* builtin (normally
+ * via std/sqlite.n3). Decision (docs/sqlite.md): NO vendored
+ * amalgamation (9.8 MB sqlite3.c + ~38 s compile in every program
+ * that touches a database is exactly the sad dependency this project
+ * refuses) and NO home-grown SQL. The declared system library
+ * "sqlite3" is loaded at runtime through nod3_pack_native.h:
+ * libsqlite3.so.0 on Linux (present even without the -dev package),
+ * libsqlite3.dylib on macOS (system), sqlite3.dll / winsqlite3.dll
+ * on Windows. Absent library = defined error "sqlite_unavailable";
+ * the binary still runs. Nothing is linked at build time.
+ *
+ * The declared surface is the stable SQLite C API (opaque sqlite3 /
+ * sqlite3_stmt, unchanged for two decades); only the functions below
+ * are resolved, each by name, and any missing one makes the whole
+ * pack sqlite_unavailable rather than half-working.
+ *
+ * Contract (docs/sqlite.md): handles are generation-tagged ints (max
+ * 16 open, use-after-close = invalid_handle). Parameters are ALWAYS
+ * bound (sqlite3_bind_*), never concatenated: nil/bool/int/num/str,
+ * plus list-of-bytes as BLOB. Query rows are maps column->value
+ * (nil/num/str, BLOB as list of bytes), at most 10000 rows and 64
+ * columns per query. exec with parameters runs exactly one statement;
+ * exec without parameters may run several (DDL, BEGIN/COMMIT/
+ * ROLLBACK: transactions are plain SQL through exec). SQL text at
+ * most 65536 bytes, at most 128 parameters. "file:" URIs are
+ * rejected (invalid_path); ":memory:" is allowed. Errors:
+ * sqlite_unavailable, invalid_path, sqlite_open_failed,
+ * invalid_handle, invalid_sql, invalid_params,
+ * sqlite_multiple_statements, sqlite_too_many_rows,
+ * sqlite_too_many_columns, sqlite_binary_text, and
+ * "sqlite_error: <sqlite message>" for engine errors (constraint
+ * violations, no such table, ...). Requires file_read + file_write
+ * when capabilities are declared (a database file is read and
+ * written; ":memory:" included, declared).
+ */
+#ifndef NOD3_PACK_SQLITE_H
+#define NOD3_PACK_SQLITE_H
+
+typedef struct n3g_sqlite3 n3g_sqlite3;
+typedef struct n3g_sqlite3_stmt n3g_sqlite3_stmt;
+
+#define N3G_SQLITE_OK 0
+#define N3G_SQLITE_ROW 100
+#define N3G_SQLITE_DONE 101
+#define N3G_SQLITE_INTEGER 1
+#define N3G_SQLITE_FLOAT 2
+#define N3G_SQLITE_TEXT 3
+#define N3G_SQLITE_BLOB 4
+#define N3G_SQLITE_NULL 5
+#define N3G_SQLITE_OPEN_READWRITE 0x00000002
+#define N3G_SQLITE_OPEN_CREATE 0x00000004
+#define N3G_SQLITE_OPEN_FULLMUTEX 0x00010000
+#define N3G_SQLITE_MAX_CONN 16
+#define N3G_SQLITE_MAX_ROWS 10000
+#define N3G_SQLITE_MAX_COLS 64
+#define N3G_SQLITE_MAX_SQL 65536
+#define N3G_SQLITE_MAX_PARAMS 128
+#define N3G_SQLITE_MAX_BLOB 262144
+
+typedef struct {
+    int (*open_v2)(const char*,n3g_sqlite3**,int,const char*);
+    int (*close)(n3g_sqlite3*);
+    int (*prepare_v2)(n3g_sqlite3*,const char*,int,
+                      n3g_sqlite3_stmt**,const char**);
+    int (*step)(n3g_sqlite3_stmt*);
+    int (*reset)(n3g_sqlite3_stmt*);
+    int (*clear_bindings)(n3g_sqlite3_stmt*);
+    int (*finalize)(n3g_sqlite3_stmt*);
+    int (*exec)(n3g_sqlite3*,const char*,void*,void*,char**);
+    void (*free_fn)(void*);
+    const char* (*errmsg)(n3g_sqlite3*);
+    int (*busy_timeout)(n3g_sqlite3*,int);
+    int (*changes)(n3g_sqlite3*);
+    long long (*last_insert_rowid)(n3g_sqlite3*);
+    int (*bind_parameter_count)(n3g_sqlite3_stmt*);
+    int (*bind_null)(n3g_sqlite3_stmt*,int);
+    int (*bind_int64)(n3g_sqlite3_stmt*,int,long long);
+    int (*bind_double)(n3g_sqlite3_stmt*,int,double);
+    int (*bind_text)(n3g_sqlite3_stmt*,int,const char*,int,void*);
+    int (*bind_blob)(n3g_sqlite3_stmt*,int,const void*,int,void*);
+    int (*column_count)(n3g_sqlite3_stmt*);
+    const char* (*column_name)(n3g_sqlite3_stmt*,int);
+    int (*column_type)(n3g_sqlite3_stmt*,int);
+    long long (*column_int64)(n3g_sqlite3_stmt*,int);
+    double (*column_double)(n3g_sqlite3_stmt*,int);
+    const unsigned char* (*column_text)(n3g_sqlite3_stmt*,int);
+    const void* (*column_blob)(n3g_sqlite3_stmt*,int);
+    int (*column_bytes)(n3g_sqlite3_stmt*,int);
+    int loaded; /* 0 untried, 1 ready, -1 unavailable */
+} N3GSqlite;
+static N3GSqlite n3g_sqlite_api;
+/* One cached prepared statement per handle (same SQL text): the
+ * insert-in-a-loop case pays prepare once, like Python executemany.
+ * Invalidated by close and by any parameterless exec (DDL may
+ * change the schema under a cached statement). */
+static struct { n3g_sqlite3* db; double gen; int used;
+                n3g_sqlite3_stmt* cached_stmt; char* cached_sql; }
+    n3g_sqlite_table[N3G_SQLITE_MAX_CONN];
+
+N3G_COLD int n3g_sqlite_load(void){
+    if(n3g_sqlite_api.loaded)return n3g_sqlite_api.loaded>0;
+    n3g_sqlite_api.loaded=-1;
+    void* lib=n3g_native_open("sqlite3");
+    if(!lib)return 0;
+#define N3G_SQLITE_SYM(field,name) \
+    do{ void* fn=n3g_native_sym(lib,name); if(!fn)return 0; \
+        memcpy(&n3g_sqlite_api.field,&fn,sizeof(fn)); }while(0)
+    N3G_SQLITE_SYM(open_v2,"sqlite3_open_v2");
+    N3G_SQLITE_SYM(close,"sqlite3_close");
+    N3G_SQLITE_SYM(prepare_v2,"sqlite3_prepare_v2");
+    N3G_SQLITE_SYM(step,"sqlite3_step");
+    N3G_SQLITE_SYM(reset,"sqlite3_reset");
+    N3G_SQLITE_SYM(clear_bindings,"sqlite3_clear_bindings");
+    N3G_SQLITE_SYM(finalize,"sqlite3_finalize");
+    N3G_SQLITE_SYM(exec,"sqlite3_exec");
+    N3G_SQLITE_SYM(free_fn,"sqlite3_free");
+    N3G_SQLITE_SYM(errmsg,"sqlite3_errmsg");
+    N3G_SQLITE_SYM(busy_timeout,"sqlite3_busy_timeout");
+    N3G_SQLITE_SYM(changes,"sqlite3_changes");
+    N3G_SQLITE_SYM(last_insert_rowid,"sqlite3_last_insert_rowid");
+    N3G_SQLITE_SYM(bind_parameter_count,"sqlite3_bind_parameter_count");
+    N3G_SQLITE_SYM(bind_null,"sqlite3_bind_null");
+    N3G_SQLITE_SYM(bind_int64,"sqlite3_bind_int64");
+    N3G_SQLITE_SYM(bind_double,"sqlite3_bind_double");
+    N3G_SQLITE_SYM(bind_text,"sqlite3_bind_text");
+    N3G_SQLITE_SYM(bind_blob,"sqlite3_bind_blob");
+    N3G_SQLITE_SYM(column_count,"sqlite3_column_count");
+    N3G_SQLITE_SYM(column_name,"sqlite3_column_name");
+    N3G_SQLITE_SYM(column_type,"sqlite3_column_type");
+    N3G_SQLITE_SYM(column_int64,"sqlite3_column_int64");
+    N3G_SQLITE_SYM(column_double,"sqlite3_column_double");
+    N3G_SQLITE_SYM(column_text,"sqlite3_column_text");
+    N3G_SQLITE_SYM(column_blob,"sqlite3_column_blob");
+    N3G_SQLITE_SYM(column_bytes,"sqlite3_column_bytes");
+#undef N3G_SQLITE_SYM
+    n3g_sqlite_api.loaded=1;
+    return 1;
+}
+
+N3G_COLD N3GValue n3g_sqlite_error(n3g_sqlite3* db,const char* fallback){
+    const char* message=db?n3g_sqlite_api.errmsg(db):NULL;
+    if(!message||!message[0])message=fallback;
+    size_t n=strlen(message);
+    if(n>400)n=400;
+    char* text=(char*)n3g_malloc(n+16);
+    snprintf(text,n+16,"sqlite_error: %.*s",(int)n,message);
+    return n3g_io_result(0,n3g_nil(),text);
+}
+
+N3G_COLD int n3g_sqlite_handle_slot(N3GValue v){
+    if(v.kind!=N3G_NUMBER||floor(v.as.number)!=v.as.number||
+       v.as.number<1)return -1;
+    double h=v.as.number;
+    int slot=(int)fmod(h-1,N3G_SQLITE_MAX_CONN);
+    double gen=floor((h-1)/N3G_SQLITE_MAX_CONN);
+    if(slot<0||slot>=N3G_SQLITE_MAX_CONN)return -1;
+    if(!n3g_sqlite_table[slot].used||n3g_sqlite_table[slot].gen!=gen)
+        return -1;
+    return slot;
+}
+
+N3G_COLD int n3g_sqlite_available(void){
+    return n3g_sqlite_load();
+}
+
+N3G_COLD N3GValue n3g_try_sqlite_open(const char* path){
+    if(!path[0]||strlen(path)>1024||
+       (strlen(path)>=5&&!strncmp(path,"file:",5)))
+        return n3g_io_result(0,n3g_nil(),"invalid_path");
+    if(!n3g_sqlite_load())
+        return n3g_io_result(0,n3g_nil(),"sqlite_unavailable");
+    int slot=-1;
+    for(int i=0;i<N3G_SQLITE_MAX_CONN;++i)
+        if(!n3g_sqlite_table[i].used){slot=i;break;}
+    if(slot<0)return n3g_io_result(0,n3g_nil(),"too_many_connections");
+    n3g_sqlite3* db=NULL;
+    int rc=n3g_sqlite_api.open_v2(path,&db,
+        N3G_SQLITE_OPEN_READWRITE|N3G_SQLITE_OPEN_CREATE|
+        N3G_SQLITE_OPEN_FULLMUTEX,NULL);
+    if(rc!=N3G_SQLITE_OK||!db){
+        N3GValue result=db?n3g_sqlite_error(db,"open failed")
+            :n3g_io_result(0,n3g_nil(),"sqlite_open_failed");
+        if(db)n3g_sqlite_api.close(db);
+        return result;
+    }
+    n3g_sqlite_api.busy_timeout(db,5000);
+    n3g_sqlite_table[slot].db=db;
+    n3g_sqlite_table[slot].used=1;
+    double handle=n3g_sqlite_table[slot].gen*N3G_SQLITE_MAX_CONN+slot+1;
+    return n3g_io_result(1,n3g_num(handle),NULL);
+}
+
+N3G_COLD void n3g_sqlite_cache_clear(int slot){
+    if(n3g_sqlite_table[slot].cached_stmt)
+        n3g_sqlite_api.finalize(n3g_sqlite_table[slot].cached_stmt);
+    n3g_sqlite_table[slot].cached_stmt=NULL;
+    n3g_sqlite_table[slot].cached_sql=NULL; /* GC-owned copy */
+}
+N3G_COLD N3GValue n3g_try_sqlite_close(N3GValue handle_v){
+    int slot=n3g_sqlite_handle_slot(handle_v);
+    if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
+    n3g_sqlite_cache_clear(slot);
+    n3g_sqlite_api.close(n3g_sqlite_table[slot].db);
+    n3g_sqlite_table[slot].db=NULL;
+    n3g_sqlite_table[slot].used=0;
+    n3g_sqlite_table[slot].gen+=1;
+    return n3g_io_result(1,n3g_nil(),NULL);
+}
+
+/* Validate + bind params. Returns NULL on success, error code else.
+ * Every value is bound; SQL text is never built from values. */
+N3G_COLD const char* n3g_sqlite_bind(n3g_sqlite3_stmt* stmt,
+                                     N3GValue params){
+    if(params.kind!=N3G_LIST)return "invalid_params";
+    if(params.as.list->len>N3G_SQLITE_MAX_PARAMS)return "invalid_params";
+    int expected=n3g_sqlite_api.bind_parameter_count(stmt);
+    if(expected!=(int)params.as.list->len)return "invalid_params";
+    void* transient=(void*)(intptr_t)-1; /* SQLITE_TRANSIENT */
+    for(size_t i=0;i<params.as.list->len;++i){
+        N3GValue v=params.as.list->data[i];
+        int at=(int)i+1,rc;
+        switch(v.kind){
+        case N3G_NIL:
+            rc=n3g_sqlite_api.bind_null(stmt,at);break;
+        case N3G_BOOLEAN:
+            rc=n3g_sqlite_api.bind_int64(stmt,at,v.as.boolean?1:0);break;
+        case N3G_NUMBER:
+            if(floor(v.as.number)==v.as.number&&
+               fabs(v.as.number)<=9007199254740991.0)
+                rc=n3g_sqlite_api.bind_int64(stmt,at,(long long)v.as.number);
+            else
+                rc=n3g_sqlite_api.bind_double(stmt,at,v.as.number);
+            break;
+        case N3G_STRING:
+            rc=n3g_sqlite_api.bind_text(stmt,at,v.as.str,
+                                        (int)strlen(v.as.str),transient);
+            break;
+        case N3G_LIST: {
+            size_t n=v.as.list->len;
+            if(n>N3G_SQLITE_MAX_BLOB)return "invalid_params";
+            unsigned char* bytes=(unsigned char*)n3g_malloc(n?n:1);
+            for(size_t j=0;j<n;++j){
+                N3GValue b=v.as.list->data[j];
+                if(b.kind!=N3G_NUMBER||floor(b.as.number)!=b.as.number||
+                   b.as.number<0||b.as.number>255)
+                    return "invalid_params";
+                bytes[j]=(unsigned char)b.as.number;
+            }
+            rc=n3g_sqlite_api.bind_blob(stmt,at,bytes,(int)n,transient);
+            break;
+        }
+        default:
+            return "invalid_params";
+        }
+        if(rc!=N3G_SQLITE_OK)return "sqlite_error";
+    }
+    return NULL;
+}
+
+/* Prepare exactly one statement. On success *stmt_out set (may be
+ * NULL for empty SQL); trailing non-space SQL is an error here. */
+N3G_COLD N3GValue n3g_sqlite_prepare(n3g_sqlite3* db,const char* sql,
+                                     n3g_sqlite3_stmt** stmt_out){
+    *stmt_out=NULL;
+    if(strlen(sql)>N3G_SQLITE_MAX_SQL)
+        return n3g_io_result(0,n3g_nil(),"invalid_sql");
+    const char* tail=NULL;
+    int rc=n3g_sqlite_api.prepare_v2(db,sql,-1,stmt_out,&tail);
+    if(rc!=N3G_SQLITE_OK){
+        if(*stmt_out)n3g_sqlite_api.finalize(*stmt_out);
+        *stmt_out=NULL;
+        return n3g_sqlite_error(db,"prepare failed");
+    }
+    if(tail){
+        while(*tail==' '||*tail=='\t'||*tail=='\n'||*tail=='\r'||*tail==';')
+            tail++;
+        if(*tail){
+            if(*stmt_out)n3g_sqlite_api.finalize(*stmt_out);
+            *stmt_out=NULL;
+            return n3g_io_result(0,n3g_nil(),"sqlite_multiple_statements");
+        }
+    }
+    return n3g_io_result(1,n3g_nil(),NULL);
+}
+
+N3G_COLD N3GValue n3g_try_sqlite_exec(N3GValue handle_v,const char* sql,
+                                      N3GValue params){
+    int slot=n3g_sqlite_handle_slot(handle_v);
+    if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
+    if(params.kind!=N3G_LIST)
+        return n3g_io_result(0,n3g_nil(),"invalid_params");
+    if(strlen(sql)>N3G_SQLITE_MAX_SQL)
+        return n3g_io_result(0,n3g_nil(),"invalid_sql");
+    n3g_sqlite3* db=n3g_sqlite_table[slot].db;
+    if(params.as.list->len==0){
+        n3g_sqlite_cache_clear(slot);
+        /* No values to bind: sqlite3_exec runs the whole script
+         * (DDL, BEGIN/COMMIT/ROLLBACK, several statements). */
+        char* message=NULL;
+        int rc=n3g_sqlite_api.exec(db,sql,NULL,NULL,&message);
+        if(rc!=N3G_SQLITE_OK){
+            N3GValue result=n3g_sqlite_error(db,
+                message?message:"exec failed");
+            if(message)n3g_sqlite_api.free_fn(message);
+            return result;
+        }
+    }else{
+        n3g_sqlite3_stmt* stmt=NULL;
+        if(n3g_sqlite_table[slot].cached_stmt&&
+           n3g_sqlite_table[slot].cached_sql&&
+           !strcmp(n3g_sqlite_table[slot].cached_sql,sql)){
+            stmt=n3g_sqlite_table[slot].cached_stmt;
+            n3g_sqlite_api.reset(stmt);
+            n3g_sqlite_api.clear_bindings(stmt);
+        }else{
+            n3g_sqlite_cache_clear(slot);
+            N3GValue prepared=n3g_sqlite_prepare(db,sql,&stmt);
+            if(!n3g_get(prepared,n3g_str("ok")).as.boolean)
+                return prepared;
+            if(!stmt)return n3g_io_result(0,n3g_nil(),"invalid_sql");
+            n3g_sqlite_table[slot].cached_stmt=stmt;
+            n3g_sqlite_table[slot].cached_sql=n3g_copy(sql);
+        }
+        const char* bind_error=n3g_sqlite_bind(stmt,params);
+        if(bind_error){
+            n3g_sqlite_api.reset(stmt);
+            if(!strcmp(bind_error,"sqlite_error"))
+                return n3g_sqlite_error(db,"bind failed");
+            return n3g_io_result(0,n3g_nil(),bind_error);
+        }
+        int rc;
+        do{ rc=n3g_sqlite_api.step(stmt); }while(rc==N3G_SQLITE_ROW);
+        n3g_sqlite_api.reset(stmt);
+        if(rc!=N3G_SQLITE_DONE)
+            return n3g_sqlite_error(db,"exec failed");
+    }
+    N3GValue value=n3g_map();
+    n3g_set(value,n3g_str("changes"),
+            n3g_num((double)n3g_sqlite_api.changes(db)));
+    n3g_set(value,n3g_str("last_insert_rowid"),
+            n3g_num((double)n3g_sqlite_api.last_insert_rowid(db)));
+    return n3g_io_result(1,value,NULL);
+}
+
+N3G_COLD N3GValue n3g_try_sqlite_query(N3GValue handle_v,const char* sql,
+                                       N3GValue params){
+    int slot=n3g_sqlite_handle_slot(handle_v);
+    if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
+    if(params.kind!=N3G_LIST)
+        return n3g_io_result(0,n3g_nil(),"invalid_params");
+    n3g_sqlite3* db=n3g_sqlite_table[slot].db;
+    n3g_sqlite3_stmt* stmt=NULL;
+    N3GValue prepared=n3g_sqlite_prepare(db,sql,&stmt);
+    if(!n3g_get(prepared,n3g_str("ok")).as.boolean)return prepared;
+    if(!stmt)return n3g_io_result(0,n3g_nil(),"invalid_sql");
+    const char* bind_error=n3g_sqlite_bind(stmt,params);
+    if(bind_error){
+        n3g_sqlite_api.finalize(stmt);
+        if(!strcmp(bind_error,"sqlite_error"))
+            return n3g_sqlite_error(db,"bind failed");
+        return n3g_io_result(0,n3g_nil(),bind_error);
+    }
+    int cols=n3g_sqlite_api.column_count(stmt);
+    if(cols>N3G_SQLITE_MAX_COLS){
+        n3g_sqlite_api.finalize(stmt);
+        return n3g_io_result(0,n3g_nil(),"sqlite_too_many_columns");
+    }
+    N3GValue rows=n3g_list();
+    const char* error=NULL;
+    for(;;){
+        int rc=n3g_sqlite_api.step(stmt);
+        if(rc==N3G_SQLITE_DONE)break;
+        if(rc!=N3G_SQLITE_ROW){
+            n3g_sqlite_api.finalize(stmt);
+            return n3g_sqlite_error(db,"query failed");
+        }
+        if(rows.as.list->len>=N3G_SQLITE_MAX_ROWS){
+            error="sqlite_too_many_rows";break;
+        }
+        N3GValue row=n3g_map();
+        for(int c=0;c<cols&&!error;++c){
+            const char* name=n3g_sqlite_api.column_name(stmt,c);
+            if(!name)name="?";
+            N3GValue cell=n3g_nil();
+            switch(n3g_sqlite_api.column_type(stmt,c)){
+            case N3G_SQLITE_NULL:
+                cell=n3g_nil();break;
+            case N3G_SQLITE_INTEGER:
+                cell=n3g_num((double)n3g_sqlite_api.column_int64(stmt,c));
+                break;
+            case N3G_SQLITE_FLOAT: {
+                double d=n3g_sqlite_api.column_double(stmt,c);
+                if(!isfinite(d)){error="sqlite_nonfinite";break;}
+                cell=n3g_num(d);break;
+            }
+            case N3G_SQLITE_TEXT: {
+                const unsigned char* text=
+                    n3g_sqlite_api.column_text(stmt,c);
+                int bytes=n3g_sqlite_api.column_bytes(stmt,c);
+                if(bytes<0||(bytes>0&&!text)){error="sqlite_error";break;}
+                if(bytes>0&&memchr(text,'\0',(size_t)bytes)){
+                    error="sqlite_binary_text";break;
+                }
+                char* copy=(char*)n3g_malloc((size_t)bytes+1);
+                if(bytes>0)memcpy(copy,text,(size_t)bytes);
+                copy[bytes]=0;
+                cell=n3g_str(copy);break;
+            }
+            case N3G_SQLITE_BLOB: {
+                const unsigned char* blob=(const unsigned char*)
+                    n3g_sqlite_api.column_blob(stmt,c);
+                int bytes=n3g_sqlite_api.column_bytes(stmt,c);
+                if(bytes<0||bytes>N3G_SQLITE_MAX_BLOB){
+                    error="sqlite_too_many_rows";break;
+                }
+                cell=n3g_list();
+                for(int j=0;j<bytes;++j)
+                    n3g_push(cell,n3g_num(blob?blob[j]:0));
+                break;
+            }
+            default:
+                error="sqlite_error";break;
+            }
+            if(!error)n3g_set(row,n3g_str(n3g_copy(name)),cell);
+        }
+        if(error)break;
+        n3g_push(rows,row);
+    }
+    n3g_sqlite_api.finalize(stmt);
+    if(error)return n3g_io_result(0,n3g_nil(),error);
+    return n3g_io_result(1,rows,NULL);
+}
+
+#endif /* NOD3_PACK_SQLITE_H */

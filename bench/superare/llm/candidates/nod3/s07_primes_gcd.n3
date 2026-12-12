@@ -1,0 +1,17 @@
+import "std/math.n3";
+fn main() -> int {
+    var count: int = 0;
+    var n: int = 2;
+    while (n < 100) {
+        var prime: bool = true;
+        var d: int = 2;
+        while (d * d <= n) {
+            if (n % d == 0) { prime = false; }
+            d = d + 1;
+        }
+        if (prime) { count = count + 1; }
+        n = n + 1;
+    }
+    print(count, gcd(1071, 462), lcm(21, 6));
+    return 0;
+}

@@ -1,0 +1,15 @@
+import "std/csv.n3";
+fn main() -> int {
+    let r: map = parse_csv("name,score\nAstra,10\nBorin,7");
+    let rows: list = r["value"];
+    var total: int = 0;
+    var i: int = 1;
+    while (i < len(rows)) {
+        let row: list = rows[i];
+        let parsed: map = try_parse_int(row[1]);
+        total = total + parsed["value"];
+        i = i + 1;
+    }
+    print(len(rows) - 1, total);
+    return 0;
+}

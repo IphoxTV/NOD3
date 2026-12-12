@@ -1,0 +1,5 @@
+import idiom;
+import csv;
+let rows = drop(ok_or(parse_csv("city,sales\nroma,10\nmilano,7\nroma,5"), []), 1);
+let data = map_list(rows, fn(r) { return [r[0], parse_int_or(r[1], 0)]; });
+print(report_kv(group_sum(data, 0, 1)));

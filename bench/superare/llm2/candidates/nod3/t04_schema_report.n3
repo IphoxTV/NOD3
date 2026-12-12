@@ -1,0 +1,5 @@
+import idiom;
+let data = {"name": "astra", "age": 3, "city": "roma"};
+let r = schema_check({"name": "str", "age": "int", "city": "str"}, data);
+print(r["ok"]);
+print(report_kv(r["value"]));

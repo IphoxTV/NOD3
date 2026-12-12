@@ -3,5 +3,7 @@
   "version": "1.0.0",
   "entry": "main.n3",
   "dependencies": {},
-  "files": ["main.n3"]
+  "files": {
+    "main.n3": "c37bde51eb3d5e462bc9648e66561c7cfaff6e902e5e3fa7b52cfa155a1ee876"
+  }
 }

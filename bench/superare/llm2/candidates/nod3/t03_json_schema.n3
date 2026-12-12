@@ -1,0 +1,5 @@
+import idiom;
+import json;
+let data = ok_or(parse_json("{\"name\":\"astra\",\"age\":\"3\",\"x\":1}"), map());
+let r = schema_check({"name": "str", "age": "int"}, data);
+print(r["ok"], join(r["errors"], ","));

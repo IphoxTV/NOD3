@@ -1,0 +1,43 @@
+{
+  "nod3": {
+    "agg_ms_median": 0.846969999997782,
+    "encode_ms_median": 3.49300700008826,
+    "join_lookup_ms_median": 2.93668300002992,
+    "join_sum": 4999950000.0,
+    "cold_wall_s": 0.20027377399992474,
+    "exe_bytes": 140968
+  },
+  "pandas": {
+    "agg_ms_median": 29.910966999977973,
+    "encode_ms_median": 6.89067200005411,
+    "join_lookup_ms_median": 26.11658900002567,
+    "join_sum": 4999950000.0,
+    "cold_wall_s": 1.5545516649999627
+  },
+  "sqlite3": {
+    "agg_ms_median": 152.55781100006516,
+    "join_lookup_ms_median": 125.76816299997517,
+    "join_sum": 4999950000.0,
+    "cold_wall_s": 5.075038532000008
+  },
+  "rows": 200000,
+  "groups": 100,
+  "breakout_nod3": {
+    "frames": 3600,
+    "fps": 2741.1342110417468,
+    "exe_bytes": 187272,
+    "output": "frames 3600 score 650 lives 3 level 1 bricks_left 12 alive true beeps 61 hash 045ed534a1266bed png 922218 wav 4012"
+  },
+  "breakout_python": {
+    "frames": 3600,
+    "fps": 611.2364855148279,
+    "script_bytes": 3133,
+    "output": "frames 3600 score 650 lives 3 level 1 bricks_left 12 alive True beeps 61 hash 786a1dffa0dad4d0 elapsed 5.782223042000055"
+  },
+  "dashboard_nod3": {
+    "rows": 200000,
+    "wall_s_median": 0.054731071999981395,
+    "exe_bytes": 192320,
+    "first_line": "rows 200000 categories 12 lines 10 focus games hover games clicked games hash 053de00a395a0043 png 922218 wav 5336 tone_frames 2646 tone_peak 25708"
+  }
+}

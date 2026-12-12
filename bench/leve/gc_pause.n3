@@ -1,0 +1,35 @@
+# Leva2 locality: explicit GC pause with a large live heap.
+fn main() -> int {
+    var live: list = list();
+    var i: int = 0;
+    while (i < 40000) {
+        var m: map = map();
+        set(m, "a", i % 997);
+        set(m, "b", "value-" + str(i % 100));
+        push(live, m);
+        i = i + 1;
+    }
+    print("mem_live", memory_used());
+    var total: int = 0;
+    var worst: num = 0.0;
+    var sum: num = 0.0;
+    var round: int = 0;
+    while (round < 100) {
+        i = 0;
+        while (i < 2000) {
+            let s: str = "garbage-" + str(i) + "-x";
+            let xs: list = list(s, i, i + 1);
+            total = total + len(xs[0]);
+            i = i + 1;
+        }
+        let t0: num = monotonic();
+        gc();
+        let dt: num = monotonic() - t0;
+        sum = sum + dt;
+        if (dt > worst) { worst = dt; }
+        round = round + 1;
+    }
+    print("checksum", total, len(live));
+    print("gc_ms_sum", floor(sum * 1000), "gc_ms_max", floor(worst * 1000));
+    return 0;
+}

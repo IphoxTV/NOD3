@@ -1,0 +1,17 @@
+{
+ "compile_refused": 168,
+ "runtime_denied": 49,
+ "inside_fence_ok": 24,
+ "failures": [],
+ "env_scrubbed": true,
+ "file_quota_bytes": 1048576,
+ "mutations": 241,
+ "runtime_cases": 73,
+ "pe64": {
+  "unified_build": true,
+  "benign_mz": true,
+  "benign_bytes": 14848,
+  "agent_refused": "40/40"
+ },
+ "seconds": 88.2
+}

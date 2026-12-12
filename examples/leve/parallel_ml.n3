@@ -1,0 +1,30 @@
+# Leva1 example: dense-array ops that use deterministic physical
+# parallelism under the hood (docs/leve-parallel.md). The program is
+# ordinary std/ml.n3 code: no new syntax, no capability, and the
+# printed results are bit-identical for any NOD3_THREADS value.
+#   python3 tools/nod3.py run examples/leve/parallel_ml.n3
+#   NOD3_THREADS=1 python3 tools/nod3.py run examples/leve/parallel_ml.n3
+import "std/ml.n3";
+
+fn main() -> int {
+    let a: int = ml_pattern(512, 512)["value"];
+    let b: int = ml_pattern(512, 512)["value"];
+    let t0: num = monotonic();
+    let c: int = ml_matmul(a, b)["value"];
+    let t1: num = monotonic();
+    print("matmul 512 ms", (t1 - t0) * 1000,
+          "checksum", ml_sum(c)["value"]);
+    let x: int = ml_pattern(2000, 1000)["value"];
+    let t2: num = monotonic();
+    let y: int = ml_sigmoid(x)["value"];
+    let t3: num = monotonic();
+    print("sigmoid 2M ms", (t3 - t2) * 1000,
+          "checksum", ml_sum(y)["value"]);
+    print("sum", ml_sum(x)["value"], "std", ml_std(x)["value"]);
+    ml_close(a);
+    ml_close(b);
+    ml_close(c);
+    ml_close(x);
+    ml_close(y);
+    return 0;
+}

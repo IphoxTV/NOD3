@@ -1,0 +1,73 @@
+# SQLite pack (M14): `std/sqlite.n3`
+
+Real SQLite from the **system library**, loaded at runtime by declared
+base name (`libsqlite3.so.0` on Linux — present even without the `-dev`
+package — `libsqlite3.dylib` on macOS, `sqlite3.dll` /
+`winsqlite3.dll` on Windows). Absent library → `sqlite_available()`
+is `false` and every call returns `sqlite_unavailable`.
+General C11 only; requires `file_read` + `file_write` when
+capabilities are declared.
+
+**Vendoring decision:** the official amalgamation (SQLite 3.55.0,
+`sqlite3.c` 9,796,105 bytes, ~38 s compile, ~1.2 MB binary — M13
+evidence) is deliberately **not** vendored. Adding ~10.5 MB to the
+repo and ~38 s to every database program's build, to replace a
+library every target OS already ships, is exactly the sad dependency
+this project refuses. The declared runtime surface is the stable
+SQLite C API (opaque `sqlite3`/`sqlite3_stmt`); if a future target
+genuinely lacks a system SQLite, vendoring can be revisited as an
+opt-in pack variant with the size declared up front.
+
+```nod3
+import "std/sqlite.n3";
+capabilities file_read, file_write;
+fn main() -> int {
+    let db: int = sqlite_open("app.db")["value"];
+    sqlite_exec(db, "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT)",
+                list());
+    sqlite_exec(db, "INSERT INTO t(name) VALUES (?)", list("o'reilly"));
+    let rows: map = sqlite_query(db, "SELECT id, name FROM t", list());
+    print(rows["value"][0]["name"]);
+    sqlite_close(db);
+    return 0;
+}
+```
+
+API:
+
+- `sqlite_available() -> bool`, `sqlite_version() -> str|nil`.
+- `sqlite_open(path) -> map`, value = int handle (`":memory:"`
+  allowed, `"file:"` URIs rejected `invalid_path`, max 16 open,
+  generation-tagged: use-after-close = `invalid_handle`).
+- `sqlite_exec(db, sql, params) -> map`, value
+  `{changes, last_insert_rowid}`. With parameters: exactly one
+  statement (`sqlite_multiple_statements` otherwise). Without: a
+  whole script (DDL, `BEGIN`/`COMMIT`/`ROLLBACK` — transactions are
+  plain SQL; `sqlite_begin/commit/rollback(db)` helpers included).
+- `sqlite_query(db, sql, params) -> map`, value = list of row maps
+  `column -> nil/num/str/list-of-bytes` (BLOB), ≤ 10000 rows
+  (`sqlite_too_many_rows`), ≤ 64 columns. Duplicate column names
+  overwrite: alias them.
+- `sqlite_close(db) -> map`.
+- **Parameters are always bound** (`sqlite3_bind_*`), never
+  concatenated: `nil`, `bool`, `int`, `num`, `str`, list of bytes
+  0..255 (BLOB), ≤ 128 params, SQL ≤ 65536 bytes. One prepared
+  statement is cached per handle+SQL, so insert loops pay prepare
+  once (like Python `executemany`).
+- Errors: `sqlite_unavailable`, `invalid_path`, `invalid_handle`,
+  `invalid_sql`, `invalid_params`, `sqlite_multiple_statements`,
+  `sqlite_too_many_rows`, `sqlite_too_many_columns`,
+  `sqlite_binary_text`, and `sqlite_error: <message>` for engine
+  errors (constraints, missing table, …). Busy timeout 5 s.
+
+Measured locally (`bench/m14_packs_bench.py`, median of 3, startup
+included): 10000 parameterized inserts in one transaction + aggregate
+query — NOD3 0.034 s, Python `sqlite3` (`executemany`) 0.044 s, same
+SQL and rows. Equivalent program: NOD3 19 lines, Python 9 lines.
+Evidence: `tests/m14_packs_integration.py` (injection string stored
+verbatim, rollback, BLOB round-trip, real `SQLite format 3` file).
+
+PE64 IR79: no SQLite surface (the only candidate, `winsqlite3.dll`,
+is undocumented); the builtins are rejected at compile time there —
+declared divergence, not a silent stub. `std/db.n3` remains the
+portable tabular engine for both backends.

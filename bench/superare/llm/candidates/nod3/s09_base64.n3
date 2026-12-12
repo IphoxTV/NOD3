@@ -1,0 +1,8 @@
+import "std/encoding.n3";
+fn main() -> int {
+    let enc: map = base64_encode("hello nod3");
+    print(enc["value"]);
+    let dec: map = base64_decode(enc["value"]);
+    print(dec["value"]);
+    return 0;
+}

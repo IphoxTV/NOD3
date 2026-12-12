@@ -1,0 +1,10 @@
+capabilities file_read "data", file_write "out";
+fn main() -> int {
+    let r: map = try_read_text("data/in.txt");
+    let text: str = r["value"];
+    print(slice(text, 0, len(text) - 1));
+    let denied: map = try_read_text("../secret.txt");
+    print(denied["error"]);
+    try_write_text("out/result.txt", "done");
+    return 0;
+}

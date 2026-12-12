@@ -1,0 +1,145 @@
+# std/exact.n3 - exact decimal arithmetic as a pack (idee batch).
+# No new numeric type in the core: a decimal is a map
+# {sign: -1|0|1, digits: str of decimal digits, scale: int} meaning
+# sign * digits * 10^-scale. Arbitrary length, exact add/sub/mul/cmp.
+import "bytes.n3";
+import "text.n3";
+
+fn exact_make(sign: int, digits: str, scale: int) -> map {
+    var d: str = digits;
+    var sc: int = scale;
+    while (len(d) > 1 and slice(d, 0, 1) == "0") { d = slice(d, 1, len(d)); }
+    while (sc > 0 and len(d) > 1 and slice(d, len(d) - 1, len(d)) == "0") {
+        d = slice(d, 0, len(d) - 1); sc = sc - 1;
+    }
+    var sg: int = sign;
+    if (d == "0") { sg = 0; sc = 0; }
+    let out: map = map();
+    set(out, "sign", sg); set(out, "digits", d); set(out, "scale", sc);
+    return out;
+}
+fn exact_parse(s: str) -> map {
+    var t: str = trim(s);
+    var sign: int = 1;
+    if (starts_with(t, "-")) { sign = -1; t = slice(t, 1, len(t)); }
+    else { if (starts_with(t, "+")) { t = slice(t, 1, len(t)); } }
+    let parts: list = split(t, ".");
+    if (len(parts) > 2) { return result_err("invalid_decimal"); }
+    var digits: str = parts[0];
+    var scale: int = 0;
+    if (len(parts) == 2) { digits = digits + parts[1]; scale = len(parts[1]); }
+    if (len(digits) == 0) { return result_err("invalid_decimal"); }
+    var i: int = 0;
+    while (i < len(digits)) {
+        let c: str = slice(digits, i, i + 1);
+        if (c < "0" or c > "9") { return result_err("invalid_decimal"); }
+        i = i + 1;
+    }
+    return result_ok(exact_make(sign, digits, scale));
+}
+fn exact_format(x: map) -> str {
+    let d: str = get(x, "digits");
+    let sc: int = get(x, "scale");
+    var body: str = d;
+    if (sc > 0) {
+        var padded: str = d;
+        while (len(padded) <= sc) { padded = "0" + padded; }
+        body = slice(padded, 0, len(padded) - sc) + "." + slice(padded, len(padded) - sc, len(padded));
+    }
+    if (get(x, "sign") < 0) { return "-" + body; }
+    return body;
+}
+fn exact_digit(s: str, i: int) -> int {
+    if (i < 0 or i >= len(s)) { return 0; }
+    return byte_value(slice(s, i, i + 1)) - 48;
+}
+# Compare magnitudes of digit strings (no leading zeros unless "0").
+fn exact_cmp_mag(a: str, b: str) -> int {
+    if (len(a) != len(b)) { if (len(a) > len(b)) { return 1; } return -1; }
+    if (a == b) { return 0; }
+    if (a > b) { return 1; }
+    return -1;
+}
+fn exact_add_mag(a: str, b: str) -> str {
+    var out: str = empty_str();
+    var carry: int = 0;
+    var i: int = len(a) - 1;
+    var j: int = len(b) - 1;
+    while (i >= 0 or j >= 0 or carry > 0) {
+        let s: int = exact_digit(a, i) + exact_digit(b, j) + carry;
+        out = byte_char(48 + s % 10) + out;
+        carry = floor(s / 10);
+        i = i - 1; j = j - 1;
+    }
+    return out;
+}
+# a - b, requires a >= b in magnitude.
+fn exact_sub_mag(a: str, b: str) -> str {
+    var out: str = empty_str();
+    var borrow: int = 0;
+    var i: int = len(a) - 1;
+    var j: int = len(b) - 1;
+    while (i >= 0) {
+        var d: int = exact_digit(a, i) - exact_digit(b, j) - borrow;
+        if (d < 0) { d = d + 10; borrow = 1; } else { borrow = 0; }
+        out = byte_char(48 + d) + out;
+        i = i - 1; j = j - 1;
+    }
+    return out;
+}
+fn exact_align(x: map, scale: int) -> str {
+    var d: str = get(x, "digits");
+    var i: int = get(x, "scale");
+    while (i < scale) { d = d + "0"; i = i + 1; }
+    return d;
+}
+fn exact_add(x: map, y: map) -> map {
+    var scale: int = get(x, "scale");
+    if (get(y, "scale") > scale) { scale = get(y, "scale"); }
+    let a: str = exact_align(x, scale);
+    let b: str = exact_align(y, scale);
+    let sa: int = get(x, "sign");
+    let sb: int = get(y, "sign");
+    if (sa == 0) { return exact_make(sb, b, scale); }
+    if (sb == 0) { return exact_make(sa, a, scale); }
+    if (sa == sb) { return exact_make(sa, exact_add_mag(a, b), scale); }
+    let cmp: int = exact_cmp_mag(a, b);
+    if (cmp == 0) { return exact_make(0, "0", 0); }
+    if (cmp > 0) { return exact_make(sa, exact_sub_mag(a, b), scale); }
+    return exact_make(sb, exact_sub_mag(b, a), scale);
+}
+fn exact_neg(x: map) -> map {
+    return exact_make(0 - get(x, "sign"), get(x, "digits"), get(x, "scale"));
+}
+fn exact_sub(x: map, y: map) -> map { return exact_add(x, exact_neg(y)); }
+fn exact_mul(x: map, y: map) -> map {
+    let a: str = get(x, "digits");
+    let b: str = get(y, "digits");
+    var acc: list = list();
+    var t: int = 0;
+    while (t < len(a) + len(b)) { acc = push(acc, 0); t = t + 1; }
+    var i: int = len(a) - 1;
+    while (i >= 0) {
+        var j: int = len(b) - 1;
+        while (j >= 0) {
+            let idx: int = i + j + 1;
+            set(acc, idx, acc[idx] + exact_digit(a, i) * exact_digit(b, j));
+            j = j - 1;
+        }
+        i = i - 1;
+    }
+    var out: str = empty_str();
+    var carry: int = 0;
+    var k: int = len(acc) - 1;
+    while (k >= 0) {
+        let v: int = acc[k] + carry;
+        out = byte_char(48 + v % 10) + out;
+        carry = floor(v / 10);
+        k = k - 1;
+    }
+    return exact_make(get(x, "sign") * get(y, "sign"), out, get(x, "scale") + get(y, "scale"));
+}
+fn exact_cmp(x: map, y: map) -> int {
+    let d: map = exact_sub(x, y);
+    return get(d, "sign");
+}

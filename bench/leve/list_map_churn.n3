@@ -1,0 +1,18 @@
+# Leva2 locality: small list + small map churn.
+fn main() -> int {
+    var total: int = 0;
+    var i: int = 0;
+    while (i < 250000) {
+        let xs: list = list(i % 100, i % 97, i % 89);
+        var m: map = map();
+        set(m, "a", xs[0]);
+        set(m, "b", xs[1]);
+        set(m, "c", xs[2]);
+        total = total + m["a"] + m["b"] - m["c"];
+        i = i + 1;
+    }
+    print("mem_churn", memory_used());
+    gc();
+    print("checksum", total, "mem_after_gc", memory_used());
+    return 0;
+}

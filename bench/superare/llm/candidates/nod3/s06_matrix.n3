@@ -1,0 +1,18 @@
+fn main() -> int {
+    let m: list = list(list(1, 2, 3), list(4, 5, 6), list(7, 8, 10));
+    var diag: int = 0;
+    var out: str = "";
+    var i: int = 0;
+    while (i < len(m)) {
+        let row: list = m[i];
+        var sum: int = 0;
+        var j: int = 0;
+        while (j < len(row)) { sum = sum + row[j]; j = j + 1; }
+        diag = diag + row[i];
+        if (i > 0) { out = out + " "; }
+        out = out + str(sum);
+        i = i + 1;
+    }
+    print(out, diag);
+    return 0;
+}

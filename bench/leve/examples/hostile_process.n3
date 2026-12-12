@@ -1,0 +1,3 @@
+intent agent, ops 1000;
+capabilities process;
+fn main() -> int { print(1); return 0; }

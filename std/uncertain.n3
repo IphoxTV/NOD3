@@ -1,0 +1,535 @@
+# std/uncertain.n3 - uncertainty as DATA (leva5): declared confidence,
+# alternatives and fallback, deterministic seeded choice, machine-
+# readable errors/repairs. No new core language, no capability, no
+# imports: a choice is a plain map an LLM can write, inspect, log and
+# replay. Same result shape as the try_* builtins and std/schema.n3:
+# {"ok","value","error"} plus "repairs" (list of {field,problem,
+# repair}) and decision fields. See docs/leve-uncertain.md.
+#
+#   import uncertain;
+#   let c = unc_choice("rate_source", list(
+#       unc_alt_cost("primary", "data/primary.txt", 0.9, 1),
+#       unc_alt_cost("mirror",  "data/mirror.txt",  0.6, 1)),
+#       "stale:1.0");                  # fallback value, always last
+#   unc_tune(c, 0.5, 2, 42);          # min_confidence, budget, seed
+#   let d = unc_try(c, fn(name, path) { return try_read_text(path); });
+#   # d: {ok,value,error,chosen,confidence,cost,source,seed,draw,
+#   #     eligible,attempts,repairs}; source is "alternative"|"fallback"
+#
+# Semantics, declared:
+# - confidence is a declared belief in [0,1], NOT a calibrated
+#   probability; weights need not sum to 1 (unc_weights normalizes).
+# - unc_pick samples eligible alternatives weighted by confidence
+#   (uniform if all eligible confidences are 0), seeded: same seed,
+#   same choice, byte-identical decision. unc_best is argmax,
+#   ties broken by declaration order. unc_try EXECUTES alternatives
+#   in confidence order (stable ties) until one attempt returns
+#   ok, then the fallback. A crashing attempt aborts the program
+#   (exit 2): the language has no exceptions to catch, so attempts
+#   must return result maps, like every fallible builtin.
+# - budget: -1 = unlimited. unc_pick/unc_best exclude alternatives
+#   whose cost exceeds it; unc_try charges cumulatively and skips
+#   (recorded, "budget_skipped") what no longer fits. Cost defaults
+#   to 1, so budget N = at most N attempts. Units are the caller's.
+# - Pair the seed with intent: `intent agent, ..., seed 42;` fixes
+#   the virtual clock; unc_tune(c, ..., 42) fixes the choice. The
+#   module itself needs no capability and performs no effect, so
+#   budgets/audit of agent mode apply to the attempts, unchanged.
+
+# --- constructors -----------------------------------------------------
+
+fn unc_alt(name: str, value: any, confidence: num) -> map {
+    return unc_alt_cost(name, value, confidence, 1);
+}
+
+fn unc_alt_cost(name: str, value: any, confidence: num, cost: num) -> map {
+    let a: map = map();
+    set(a, "name", name);
+    set(a, "value", value);
+    set(a, "confidence", confidence);
+    set(a, "cost", cost);
+    return a;
+}
+
+fn unc_choice(label: str, alternatives: list, fallback: any) -> map {
+    let c: map = unc_choice_no_fallback(label, alternatives);
+    set(c, "fallback", fallback);
+    set(c, "has_fallback", true);
+    return c;
+}
+
+fn unc_choice_no_fallback(label: str, alternatives: list) -> map {
+    let c: map = map();
+    set(c, "kind", "uncertain");
+    set(c, "label", label);
+    set(c, "alternatives", alternatives);
+    set(c, "fallback", nil);
+    set(c, "has_fallback", false);
+    set(c, "min_confidence", 0);
+    set(c, "budget", -1);
+    set(c, "seed", 0);
+    return c;
+}
+
+# Policy in one call; mutates and returns c (maps are references).
+# budget -1 = unlimited; seed feeds unc_pick (match intent seed).
+fn unc_tune(c: map, min_confidence: num, budget: num, seed: int) -> map {
+    set(c, "min_confidence", min_confidence);
+    set(c, "budget", budget);
+    set(c, "seed", seed);
+    return c;
+}
+
+# Schema (std/schema.n3 shape) for one alternative's metadata, so
+# the same declaration validates with schema_validate(schema, alt).
+# "value" is any: the payload type is the caller's contract.
+fn unc_alt_schema() -> map {
+    let s: map = map();
+    set(s, "name", "str");
+    set(s, "value", "any");
+    let conf: map = map();
+    set(conf, "type", "num"); set(conf, "min", 0); set(conf, "max", 1);
+    set(s, "confidence", conf);
+    let cost: map = map();
+    set(cost, "type", "num"); set(cost, "min", 0);
+    set(cost, "required", false); set(cost, "default", 1);
+    set(s, "cost", cost);
+    return s;
+}
+
+# --- field accessors with declared defaults ---------------------------
+
+fn unc_min_conf(c: map) -> num {
+    if (has(c, "min_confidence")) { return c["min_confidence"]; }
+    return 0;
+}
+fn unc_budget(c: map) -> num {
+    if (has(c, "budget")) { return c["budget"]; }
+    return -1;
+}
+fn unc_seed(c: map) -> int {
+    if (has(c, "seed")) { return c["seed"]; }
+    return 0;
+}
+fn unc_cost_of(a: map) -> num {
+    if (has(a, "cost")) { return a["cost"]; }
+    return 1;
+}
+fn unc_has_fallback(c: map) -> bool {
+    if (has(c, "has_fallback")) { return c["has_fallback"]; }
+    return false;
+}
+
+# --- validation: errors as data, repairs an LLM can apply -------------
+
+fn unc_repair(repairs: list, field: str, problem: str, fix: str) -> list {
+    let r: map = map();
+    set(r, "field", field);
+    set(r, "problem", problem);
+    set(r, "repair", fix);
+    push(repairs, r);
+    return repairs;
+}
+
+# {ok, value: c, error, repairs}. Unknown extra fields are ignored
+# (forward compatibility), unlike schema_validate which reports them.
+fn unc_validate(c: any) -> map {
+    var repairs: list = list();
+    if (type(c) != "map") {
+        repairs = unc_repair(repairs, "choice", "type:" + type(c),
+            "build the choice with unc_choice(label, alternatives, fallback)");
+    } else {
+        if (not has(c, "kind") or c["kind"] != "uncertain") {
+            repairs = unc_repair(repairs, "kind", "missing_or_wrong",
+                "build the choice with unc_choice(...) so kind is \"uncertain\"");
+        }
+        if (not has(c, "label") or type(c["label"]) != "str"
+                or len(c["label"]) == 0) {
+            repairs = unc_repair(repairs, "label", "missing_or_empty",
+                "give the choice a non-empty str label for audit lines");
+        }
+        if (has(c, "min_confidence") and (type(c["min_confidence"]) != "num"
+                or c["min_confidence"] < 0 or c["min_confidence"] > 1)) {
+            repairs = unc_repair(repairs, "min_confidence", "range",
+                "set min_confidence in [0,1] via unc_tune");
+        }
+        if (has(c, "budget") and (type(c["budget"]) != "num"
+                or c["budget"] < -1)) {
+            repairs = unc_repair(repairs, "budget", "range",
+                "set budget >= 0, or -1 for unlimited, via unc_tune");
+        }
+        if (has(c, "seed") and (type(c["seed"]) != "num"
+                or c["seed"] != floor(c["seed"]))) {
+            repairs = unc_repair(repairs, "seed", "type",
+                "set an integer seed via unc_tune (match the intent seed)");
+        }
+        if (not has(c, "alternatives") or type(c["alternatives"]) != "list"
+                or len(c["alternatives"]) == 0) {
+            repairs = unc_repair(repairs, "alternatives", "missing_or_empty",
+                "declare at least one unc_alt(name, value, confidence)");
+        } else {
+            let alts: list = c["alternatives"];
+            var seen: list = list();
+            var i: int = 0;
+            while (i < len(alts)) {
+                let a: any = alts[i];
+                let where: str = "alternatives[" + str(i) + "]";
+                if (type(a) != "map") {
+                    repairs = unc_repair(repairs, where, "type:" + type(a),
+                        "replace with unc_alt(name, value, confidence)");
+                } else {
+                    if (not has(a, "name") or type(a["name"]) != "str"
+                            or len(a["name"]) == 0) {
+                        repairs = unc_repair(repairs, where + ".name",
+                            "missing_or_empty",
+                            "give every alternative a non-empty unique name");
+                    } else {
+                        var dup: bool = false;
+                        var j: int = 0;
+                        while (j < len(seen)) {
+                            if (seen[j] == a["name"]) { dup = true; }
+                            j = j + 1;
+                        }
+                        if (dup) {
+                            repairs = unc_repair(repairs, where + ".name",
+                                "duplicate",
+                                "rename alternative \"" + a["name"]
+                                + "\": names must be unique for audit");
+                        }
+                        push(seen, a["name"]);
+                    }
+                    if (not has(a, "value")) {
+                        repairs = unc_repair(repairs, where + ".value",
+                            "missing",
+                            "declare the payload value (nil is allowed, "
+                            + "absent is not)");
+                    }
+                    if (not has(a, "confidence")
+                            or type(a["confidence"]) != "num"
+                            or a["confidence"] < 0 or a["confidence"] > 1) {
+                        repairs = unc_repair(repairs, where + ".confidence",
+                            "range",
+                            "declare confidence in [0,1]: belief, not percent");
+                    }
+                    if (has(a, "cost") and (type(a["cost"]) != "num"
+                            or a["cost"] < 0)) {
+                        repairs = unc_repair(repairs, where + ".cost",
+                            "range", "declare cost >= 0 (default 1)");
+                    }
+                }
+                i = i + 1;
+            }
+        }
+    }
+    let out: map = map();
+    set(out, "ok", len(repairs) == 0);
+    set(out, "value", c);
+    set(out, "error", nil);
+    if (len(repairs) > 0) { set(out, "error", "uncertain_invalid"); }
+    set(out, "repairs", repairs);
+    return out;
+}
+
+# --- deterministic RNG (Park-Miller; product exact in a double) -------
+
+# Seed normalization is a fixed point on every reachable state, so
+# decision.seed (state before the draw) replays via unc_rng(seed):
+# for unc_pick it is exactly the declared seed.
+fn unc_rng(seed: int) -> map {
+    var s: int = seed % 2147483646;
+    if (s <= 0) { s = s + 2147483646; }
+    let r: map = map();
+    set(r, "state", s);
+    return r;
+}
+
+# Next draw in (0,1); advances rng in place. Same seed, same stream,
+# on General and IR79: integer arithmetic below 2^53 throughout.
+fn unc_rng_next(rng: map) -> num {
+    let state: int = (rng["state"] * 48271) % 2147483647;
+    set(rng, "state", state);
+    return state / 2147483647;
+}
+
+fn unc_rng_state(rng: map) -> int { return rng["state"]; }
+
+# --- eligibility and weights ------------------------------------------
+
+# Eligible = confidence >= min_confidence and cost fits the budget
+# cap (budget -1 = unlimited). unc_try re-checks cumulatively.
+fn unc_eligible(c: map) -> list {
+    let out: list = list();
+    let alts: list = c["alternatives"];
+    var i: int = 0;
+    while (i < len(alts)) {
+        let a: map = alts[i];
+        let fits: bool = unc_budget(c) < 0
+            or unc_cost_of(a) <= unc_budget(c);
+        if (a["confidence"] >= unc_min_conf(c) and fits) { push(out, a); }
+        i = i + 1;
+    }
+    return out;
+}
+
+# [{name, weight}] over eligible alternatives, weights normalized to
+# sum 1 (uniform when every eligible confidence is 0). Inspection
+# surface: what unc_pick will sample from, as data.
+fn unc_weights(c: map) -> list {
+    let elig: list = unc_eligible(c);
+    var total: num = 0;
+    var i: int = 0;
+    while (i < len(elig)) { total = total + elig[i]["confidence"]; i = i + 1; }
+    let out: list = list();
+    i = 0;
+    while (i < len(elig)) {
+        var w: num = 0;
+        if (total > 0) { w = elig[i]["confidence"] / total; }
+        else { w = 1 / len(elig); }
+        let row: map = map();
+        set(row, "name", elig[i]["name"]);
+        set(row, "weight", w);
+        push(out, row);
+        i = i + 1;
+    }
+    return out;
+}
+
+# --- decisions ----------------------------------------------------------
+
+fn unc_decision(c: map, seed: int) -> map {
+    let d: map = map();
+    set(d, "ok", false);
+    set(d, "value", nil);
+    set(d, "error", nil);
+    set(d, "chosen", nil);
+    set(d, "confidence", 0);
+    set(d, "cost", 0);
+    set(d, "source", "none");
+    set(d, "label", c["label"]);
+    set(d, "seed", seed);
+    set(d, "draw", -1);
+    set(d, "eligible", 0);
+    set(d, "attempts", list());
+    set(d, "repairs", list());
+    return d;
+}
+
+fn unc_decide_alt(d: map, a: map, spent: num) -> map {
+    set(d, "ok", true);
+    set(d, "value", a["value"]);
+    set(d, "chosen", a["name"]);
+    set(d, "confidence", a["confidence"]);
+    set(d, "cost", spent);
+    set(d, "source", "alternative");
+    return d;
+}
+
+fn unc_decide_fallback(d: map, c: map, spent: num) -> map {
+    set(d, "ok", true);
+    set(d, "value", c["fallback"]);
+    set(d, "chosen", nil);
+    set(d, "confidence", 0);
+    set(d, "cost", spent);
+    set(d, "source", "fallback");
+    return d;
+}
+
+fn unc_decide_error(d: map, c: map, error: str, fix: str) -> map {
+    set(d, "ok", false);
+    set(d, "error", error);
+    var repairs: list = list();
+    repairs = unc_repair(repairs, "alternatives", error, fix);
+    set(d, "repairs", repairs);
+    return d;
+}
+
+# Shared gate: invalid choice -> decision carrying validate repairs.
+fn unc_gate(c: any, seed: int) -> any {
+    let v: map = unc_validate(c);
+    if (v["ok"]) { return nil; }
+    var label: str = "?";
+    if (type(c) == "map" and has(c, "label")
+            and type(c["label"]) == "str") { label = c["label"]; }
+    let fake: map = map();
+    set(fake, "label", label);
+    let d: map = unc_decision(fake, seed);
+    set(d, "error", "uncertain_invalid");
+    set(d, "repairs", v["repairs"]);
+    return d;
+}
+
+# Seeded weighted pick from the choice's declared seed.
+fn unc_pick(c: map) -> map {
+    return unc_pick_rng(c, unc_rng(unc_seed(c)));
+}
+
+# Seeded weighted pick advancing a caller rng (stream of choices).
+# The draw is consumed only when at least one alternative is
+# eligible; decision.seed is the rng state before the draw, so the
+# decision alone is enough to replay it.
+fn unc_pick_rng(c: map, rng: map) -> map {
+    let seed_before: int = unc_rng_state(rng);
+    let bad: any = unc_gate(c, seed_before);
+    if (bad != nil) { return bad; }
+    let d: map = unc_decision(c, seed_before);
+    let elig: list = unc_eligible(c);
+    set(d, "eligible", len(elig));
+    if (len(elig) == 0) {
+        if (unc_has_fallback(c)) { return unc_decide_fallback(d, c, 0); }
+        return unc_decide_error(d, c, "no_eligible_alternative",
+            "lower min_confidence, raise budget, or declare a fallback");
+    }
+    var total: num = 0;
+    var i: int = 0;
+    while (i < len(elig)) { total = total + elig[i]["confidence"]; i = i + 1; }
+    let draw: num = unc_rng_next(rng);
+    set(d, "draw", draw);
+    var target: num = draw * total;
+    if (total == 0) { target = draw * len(elig); }
+    var acc: num = 0;
+    i = 0;
+    while (i < len(elig)) {
+        var w: num = elig[i]["confidence"];
+        if (total == 0) { w = 1; }
+        acc = acc + w;
+        if (target < acc) {
+            return unc_decide_alt(d, elig[i], unc_cost_of(elig[i]));
+        }
+        i = i + 1;
+    }
+    # Floating-point edge: target == total picks the last eligible.
+    let last_alt: map = elig[len(elig) - 1];
+    return unc_decide_alt(d, last_alt, unc_cost_of(last_alt));
+}
+
+# Deterministic argmax confidence among eligible; declaration order
+# breaks ties. No draw consumed (decision.draw stays -1).
+fn unc_best(c: map) -> map {
+    let bad: any = unc_gate(c, unc_seed(c));
+    if (bad != nil) { return bad; }
+    let d: map = unc_decision(c, unc_seed(c));
+    let elig: list = unc_eligible(c);
+    set(d, "eligible", len(elig));
+    if (len(elig) == 0) {
+        if (unc_has_fallback(c)) { return unc_decide_fallback(d, c, 0); }
+        return unc_decide_error(d, c, "no_eligible_alternative",
+            "lower min_confidence, raise budget, or declare a fallback");
+    }
+    var best: map = elig[0];
+    var i: int = 1;
+    while (i < len(elig)) {
+        if (elig[i]["confidence"] > best["confidence"]) { best = elig[i]; }
+        i = i + 1;
+    }
+    return unc_decide_alt(d, best, unc_cost_of(best));
+}
+
+# Execute alternatives in confidence order (stable ties) until one
+# attempt(name, value) returns a result map with ok true; charge
+# cost cumulatively against budget (skips recorded, not attempted);
+# then the fallback, else all_alternatives_failed with every
+# attempt's error preserved in decision.attempts.
+fn unc_try(c: map, attempt: fn) -> map {
+    let bad: any = unc_gate(c, unc_seed(c));
+    if (bad != nil) { return bad; }
+    let d: map = unc_decision(c, unc_seed(c));
+    let elig: list = unc_eligible(c);
+    set(d, "eligible", len(elig));
+    # Stable confidence-descending order via repeated argmax.
+    var order: list = list();
+    var used: list = list();
+    var k: int = 0;
+    while (k < len(elig)) { push(used, false); k = k + 1; }
+    k = 0;
+    while (k < len(elig)) {
+        var best_i: int = -1;
+        var i: int = 0;
+        while (i < len(elig)) {
+            if (not used[i] and (best_i < 0
+                    or elig[i]["confidence"] > elig[best_i]["confidence"])) {
+                best_i = i;
+            }
+            i = i + 1;
+        }
+        used = set(used, best_i, true);
+        push(order, elig[best_i]);
+        k = k + 1;
+    }
+    var attempts: list = list();
+    var spent: num = 0;
+    var n: int = 0;
+    while (n < len(order)) {
+        let a: map = order[n];
+        let cost: num = unc_cost_of(a);
+        let rec: map = map();
+        set(rec, "name", a["name"]);
+        set(rec, "confidence", a["confidence"]);
+        set(rec, "cost", cost);
+        if (unc_budget(c) >= 0 and spent + cost > unc_budget(c)) {
+            set(rec, "ok", false);
+            set(rec, "error", "budget_skipped");
+            set(rec, "skipped", true);
+            push(attempts, rec);
+        } else {
+            spent = spent + cost;
+            let r: any = attempt(a["name"], a["value"]);
+            if (type(r) != "map" or not has(r, "ok")) {
+                set(rec, "ok", false);
+                set(rec, "error", "attempt_bad_result");
+                set(rec, "skipped", false);
+                push(attempts, rec);
+            } else if (r["ok"]) {
+                set(rec, "ok", true);
+                set(rec, "error", nil);
+                set(rec, "skipped", false);
+                push(attempts, rec);
+                set(d, "attempts", attempts);
+                let won: map = unc_decide_alt(d, a, spent);
+                set(won, "value", r["value"]);
+                return won;
+            } else {
+                set(rec, "ok", false);
+                var err: any = nil;
+                if (has(r, "error")) { err = r["error"]; }
+                set(rec, "error", err);
+                set(rec, "skipped", false);
+                push(attempts, rec);
+            }
+        }
+        n = n + 1;
+    }
+    set(d, "attempts", attempts);
+    if (unc_has_fallback(c)) { return unc_decide_fallback(d, c, spent); }
+    set(d, "cost", spent);
+    return unc_decide_error(d, c, "all_alternatives_failed",
+        "declare a fallback value, or fix the attempt errors in attempts");
+}
+
+# One audit line, stable field order, no spaces inside values except
+# label/chosen as declared: write/append it under a
+# file_write capability (try_write_text_atomic / append_text) and the effect itself lands in the agent
+# audit log; the line records WHY this value was chosen.
+fn unc_audit_line(d: map) -> str {
+    var chosen: str = "fallback";
+    if (d["chosen"] != nil) { chosen = d["chosen"]; }
+    if (not d["ok"]) { chosen = "none"; }
+    return "uncertain label=" + d["label"] + " source=" + d["source"]
+        + " chosen=" + chosen + " confidence=" + str(d["confidence"])
+        + " cost=" + str(d["cost"]) + " seed=" + str(d["seed"])
+        + " draw=" + str(d["draw"]) + " eligible=" + str(d["eligible"])
+        + " attempts=" + str(len(d["attempts"])) + "\n";
+}
+
+# --- confidence algebra (declared belief, clamped by construction) ---
+
+fn unc_not(confidence: num) -> num { return 1 - confidence; }
+fn unc_and(a: num, b: num) -> num { return a * b; }
+fn unc_or(a: num, b: num) -> num { return a + b - a * b; }
+
+# Stale belief decays: confidence * 0.5^(age/half_life). Negative
+# age counts as 0; half_life <= 0 means any positive age kills it.
+fn unc_decay(confidence: num, age: num, half_life: num) -> num {
+    if (age <= 0) { return confidence; }
+    if (half_life <= 0) { return 0; }
+    return confidence * pow(0.5, age / half_life);
+}

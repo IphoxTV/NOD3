@@ -1,0 +1,52 @@
+# Leva5 demo agent: uncertainty declared as data. Three rate sources
+# with confidence/cost, a stale fallback, budget = 3 attempts, seed
+# matching the intent seed. Under injected faults (missing/corrupt
+# source files) unc_try walks alternatives in confidence order and
+# only then degrades to the fallback; the decision line is written
+# to out/decision.txt and every effect lands in the agent audit.
+import uncertain;
+intent agent, time_ms 5000, ops 2000000, memory_kb 16384,
+       output_bytes 4096, seed 42;
+capabilities file_read "data", file_write "out";
+
+fn attempt(name: str, path: any) -> map {
+    let r: map = try_read_text(path);
+    if (not r["ok"]) { return r; }
+    let p: map = try_parse_int(r["value"]);
+    if (not p["ok"]) {
+        let bad: map = map();
+        set(bad, "ok", false);
+        set(bad, "value", nil);
+        set(bad, "error", "corrupt");
+        return bad;
+    }
+    let ok: map = map();
+    set(ok, "ok", true);
+    set(ok, "value", str(p["value"]));
+    set(ok, "error", nil);
+    return ok;
+}
+
+fn main() -> int {
+    let c: map = unc_choice("rate_source", list(
+        unc_alt_cost("primary", "data/primary.txt", 0.9, 1),
+        unc_alt_cost("mirror", "data/mirror.txt", 0.6, 1),
+        unc_alt_cost("archive", "data/archive.txt", 0.3, 1)),
+        "100");
+    unc_tune(c, 0.2, 3, 42);
+    let d: map = unc_try(c, attempt);
+    if (not d["ok"]) {
+        print("failed", d["error"]);
+        return 1;
+    }
+    var source: str = "fallback";
+    if (d["chosen"] != nil) { source = d["chosen"]; }
+    let report: str = "rate=" + d["value"] + " source=" + source + "\n";
+    let w: map = try_write_text_atomic("out/report.txt", report);
+    if (not w["ok"]) { print("write failed", w["error"]); return 1; }
+    let a: map = try_write_text_atomic("out/decision.txt",
+                                       unc_audit_line(d));
+    if (not a["ok"]) { print("audit failed", a["error"]); return 1; }
+    print(report);
+    return 0;
+}

@@ -27,10 +27,9 @@ relative imports and `pkg:` imports of its dependencies work as
 usual. Plain path imports of an installed tree
 (`import "vendor/demo-greet/main.n3";`) also work, unadorned.
 
-The compiler does **not** re-verify hashes at import time; integrity
-is enforced by the installer (below) and can be re-checked any time
-with `verify --project`. Do not hand-edit installed trees: the next
-`verify --project` will report the mismatch against the lockfile.
+The compiler re-verifies the imported module's SHA-256 at compile
+time (below); `verify --project` re-checks the whole installed
+tree against the lockfile. Do not hand-edit installed trees.
 
 ## Package format
 
@@ -118,10 +117,10 @@ commands are reachable as `python tools/nod3.py pkg ...`.
 
 ## Declared limits
 
-- No registry, no publishing, no signing: SHA-256 detects corruption
-  and tampering relative to the manifest you received; it does not
-  authenticate the publisher. Treat a `.nod3pkg` from an untrusted
-  source as untrusted code, exactly like a source file.
+- No network registry and no public PKI: the offline registry
+  below is HMAC-signed with a local key (custody = trust root, no
+  revocation). A `.nod3pkg` from an untrusted source is untrusted
+  code, exactly like a source file.
 - One installed version per package name per project (no side-by-side
   versions); conflicting constraints are an error, not a nest.
 - Package code runs with the importing program's capabilities: the
@@ -129,3 +128,53 @@ commands are reachable as `python tools/nod3.py pkg ...`.
   inside packages too (shared front-end enforcement).
 - IR79 ceilings (32 functions, literal slots) apply to the whole
   program including package modules, as with `std/` imports.
+
+## Generation + signed offline registry (SUPERARE blocco 3)
+
+A new package end-to-end in one session, no registry account, no
+network:
+
+```sh
+python tools/nod3pkg.py registry-keygen --key registry.key
+python tools/nod3pkg.py gen schema.json --out mypkg \
+    --registry ./registry --key registry.key --project ./consumer
+```
+
+The schema/intent JSON declares `name`, `version`, `intent`,
+`dependencies`, typed `functions` (each with an `expr` or `body` of
+NOD3 code; imports/capabilities/native declarations inside a body
+are refused - generated packages are pure, dependencies are
+declared) and `tests` (`{call, expect}`). `gen` emits the module,
+a mini-spec (`SPEC.md`: intent, import line, signatures, verified
+examples) and `test.n3`, then verifies with the real compiler and
+by running the tests; a generated package that fails is a defined
+refusal and is never published or installed.
+
+The registry is a local directory: `<name>-<version>.nod3pkg`
+archives plus `index.json`, HMAC-SHA256 signed with the key file.
+Each index entry records the archive SHA-256, per-file hashes, the
+exact resolved dependency versions, and a **graph hash** over
+(name, version, file hashes, dependency graph hashes) - so the
+whole dependency graph is pinned, not just each archive.
+`publish` requires dependencies to already be in the registry (the
+graph hash names exact versions, never a floating constraint).
+`registry-verify` and `install --registry DIR --key FILE` verify
+the signature, every archive hash, manifest/file hashes and the
+hash graph before installing anything; the lockfile then records
+each package's `graph_hash`.
+
+Compile-time integrity: `import "pkg:..."` re-verifies the module's
+SHA-256 in the compiler (shared frontend, so General and PE64
+resolve identically) against the packed manifest and, for
+`vendor/`/`.nod3/packages/` trees, against `nod3.lock.json` - the
+anchor outside the package, so re-hashing a tampered manifest does
+not help. A source vendor tree with unhashed file lists and no
+lockfile stays importable (legacy untrusted local code, like a
+plain path import).
+
+Declared limits: the HMAC key authenticates the registry to
+whoever holds the key; it is not a public PKI and there is no
+revocation list. Treat key custody as the trust root. Measured:
+`bench/superare/ecosystem_bench.py` (2 generated packages, one
+with a dependency, consumer included, plus hostile tampering of
+module/manifest/index/archive/key).

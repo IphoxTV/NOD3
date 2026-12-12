@@ -1,0 +1,16 @@
+type Item { name: str; price: num; stock: int; }
+fn main() -> int {
+    let items: list = list(Item("pen", 2.5, 10), Item("book", 12, 3), Item("lamp", 30, 0));
+    var total: num = 0;
+    var best: str = "";
+    var best_price: num = -1;
+    var i: int = 0;
+    while (i < len(items)) {
+        let item: Item = items[i];
+        total = total + item.price * item.stock;
+        if (item.price > best_price) { best_price = item.price; best = item.name; }
+        i = i + 1;
+    }
+    print(total, best);
+    return 0;
+}

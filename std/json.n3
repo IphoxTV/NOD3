@@ -370,30 +370,52 @@ fn parse_json(s: str) -> map {
 
 # Escape a string for JSON output, or nil + error state.
 fn json_escape(st: list, s: str) -> any {
-    var out: str = byte_char(34);
+    # Scan once with cheap range compares: printable ASCII needs
+    # no work, the five escapable characters set a flag, and only
+    # out-of-range bytes pay byte_value (which also rejects the
+    # unsupported set, exactly as the old per-byte loop did).
+    # Escaping itself is split/join replacement in an order that
+    # cannot re-escape its own output (backslash first).
+    var needs: bool = false;
     var i: int = 0;
     while (i < len(s)) {
-        let b: int = byte_value(slice(s, i, i + 1));
-        if (b < 0) { return json_fail(st, 3); }
-        if (b == 34 or b == 92) {
-            out = out + byte_char(92) + byte_char(b);
-        } else if (b == 10) { out = out + byte_char(92) + byte_char(110); }
-        else if (b == 13) { out = out + byte_char(92) + byte_char(114); }
-        else if (b == 9) { out = out + byte_char(92) + byte_char(116); }
-        else { out = out + slice(s, i, i + 1); }
+        let c: str = slice(s, i, i + 1);
+        if (c == "\"" or c == "\\" or c == "\n" or c == "\r" or
+            c == "\t") {
+            needs = true;
+        } else if (c < " " or c > "~") {
+            if (byte_value(c) < 0) { return json_fail(st, 3); }
+        }
         i = i + 1;
     }
-    return out + byte_char(34);
+    var out: str = s;
+    if (needs) {
+        if (contains(out, "\\")) {
+            out = join(split(out, "\\"), "\\\\");
+        }
+        if (contains(out, "\"")) {
+            out = join(split(out, "\""), "\\\"");
+        }
+        if (contains(out, "\n")) {
+            out = join(split(out, "\n"), "\\n");
+        }
+        if (contains(out, "\r")) {
+            out = join(split(out, "\r"), "\\r");
+        }
+        if (contains(out, "\t")) {
+            out = join(split(out, "\t"), "\\t");
+        }
+    }
+    return "\"" + out + "\"";
 }
 
 fn json_write(st: list, v: any, depth: int) -> any {
     if (depth > 64) { return json_fail(st, 2); }
     let code: int = type_code(v);
-    if (code == 0 or code == 2) {
-        let words: list = split("null true false", byte_char(32));
-        if (code == 0) { return words[0]; }
-        if (v) { return words[1]; }
-        return words[2];
+    if (code == 0) { return "null"; }
+    if (code == 2) {
+        if (v) { return "true"; }
+        return "false";
     }
     if (code == 1) { return str(v); }
     if (code == 3) { return json_escape(st, v); }

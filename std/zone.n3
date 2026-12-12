@@ -1,0 +1,44 @@
+# std/zone.n3 - time zones as RULE DATA (idee batch). No tz database
+# dependency: a zone is a map describing its offset rule; conversion is
+# pure arithmetic over std/datetime.n3. EU rule included; fixed-offset
+# zones are one line of data. Historical transitions are out of scope,
+# declared.
+import "bytes.n3";
+import "datetime.n3";
+
+fn zone_fixed(offset_min: int) -> map {
+    let z: map = map();
+    set(z, "kind", "fixed"); set(z, "offset_min", offset_min);
+    return z;
+}
+# Europe/Rome-style: CET +60, CEST +120 from last Sun of March 01:00 UTC
+# to last Sun of October 01:00 UTC.
+fn zone_eu() -> map {
+    let z: map = map();
+    set(z, "kind", "eu"); set(z, "std_min", 60); set(z, "dst_min", 120);
+    return z;
+}
+fn zone_last_sunday(year: int, month: int) -> int {
+    var day: int = days_in_month(year, month);
+    while (weekday_from_days(days_from_civil(year, month, day)) != 6) { day = day - 1; }
+    return day;
+}
+fn zone_offset_min(z: map, epoch: int) -> int {
+    if (get(z, "kind") == "fixed") { return get(z, "offset_min"); }
+    let civil: list = epoch_to_civil(epoch);
+    let year: int = civil[0];
+    let start_civil: list = list(year, 3, zone_last_sunday(year, 3), 1, 0, 0);
+    let end_civil: list = list(year, 10, zone_last_sunday(year, 10), 1, 0, 0);
+    let start_r: map = civil_to_epoch(start_civil);
+    let end_r: map = civil_to_epoch(end_civil);
+    if (epoch >= start_r["value"] and epoch < end_r["value"]) { return get(z, "dst_min"); }
+    return get(z, "std_min");
+}
+# Local civil fields [y,mo,d,h,mi,s] plus offset, as a map.
+fn zone_local(z: map, epoch: int) -> map {
+    let off: int = zone_offset_min(z, epoch);
+    let civil: list = epoch_to_civil(epoch + off * 60);
+    let out: map = map();
+    set(out, "civil", civil); set(out, "offset_min", off);
+    return out;
+}

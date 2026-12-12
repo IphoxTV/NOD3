@@ -1,0 +1,237 @@
+# std/kit.n3 - small pure-NOD3 utilities (idee batch 2026-12-12).
+# NOD3-native choices: randomness is DATA supplied by the caller (bytes
+# read under a declared file_read capability, e.g. /dev/urandom), never
+# hidden ambient authority; fallible ops return result maps.
+import "bytes.n3";
+import "hash.n3";
+import "text.n3";
+import "sort.n3";
+
+fn kit_hex2(b: int) -> str {
+    let d: str = "0123456789ABCDEF";
+    return slice(d, floor(b / 16), floor(b / 16) + 1) + slice(d, b % 16, b % 16 + 1);
+}
+fn kit_hexval(c: str) -> int {
+    let d: str = "0123456789abcdef";
+    let p: list = split(d, lower(c));
+    if (len(p) == 1) { return -1; }
+    return len(p[0]);
+}
+# Percent-encode every byte except unreserved A-Za-z0-9-_.~
+fn url_encode(s: str) -> map {
+    let bytes: any = bytes_of(s);
+    if (type_code(bytes) == 0) { return result_err("unsupported_byte"); }
+    var out: str = empty_str();
+    var i: int = 0;
+    while (i < len(bytes)) {
+        let b: int = bytes[i];
+        let unres: bool = (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 45 or b == 95 or b == 46 or b == 126;
+        if (unres) { out = out + byte_char(b); } else { out = out + "%" + kit_hex2(b); }
+        i = i + 1;
+    }
+    return result_ok(out);
+}
+fn url_decode(s: str) -> map {
+    var bytes: list = list();
+    var i: int = 0;
+    while (i < len(s)) {
+        let c: str = slice(s, i, i + 1);
+        if (c == "%") {
+            if (i + 2 >= len(s)) { return result_err("invalid_url_encoding"); }
+            let hi: int = kit_hexval(slice(s, i + 1, i + 2));
+            let lo: int = kit_hexval(slice(s, i + 2, i + 3));
+            if (hi < 0 or lo < 0) { return result_err("invalid_url_encoding"); }
+            bytes = push(bytes, hi * 16 + lo);
+            i = i + 3;
+        } else {
+            if (c == "+") { bytes = push(bytes, 32); }
+            else {
+                let one: any = bytes_of(c);
+                if (type_code(one) == 0) { return result_err("unsupported_byte"); }
+                bytes = push(bytes, one[0]);
+            }
+            i = i + 1;
+        }
+    }
+    let out: any = string_of_bytes(bytes);
+    if (type_code(out) == 0) { return result_err("unsupported_byte"); }
+    return result_ok(out);
+}
+# SHA-256 over a byte list (all 256 values), reusing hash.n3 core.
+fn sha256_bytes(input: list) -> map {
+    if (not is_byte_list(input)) { return result_err("invalid_byte"); }
+    var bytes: list = list();
+    var i: int = 0;
+    while (i < len(input)) { bytes = push(bytes, input[i]); i = i + 1; }
+    let bit_len: num = len(bytes) * 8;
+    bytes = push(bytes, 128);
+    while (len(bytes) % 64 != 56) { bytes = push(bytes, 0); }
+    var shift: num = 72057594037927936;
+    var li: int = 0;
+    while (li < 8) { bytes = push(bytes, floor(bit_len / shift) % 256); shift = floor(shift / 256); li = li + 1; }
+    let h: list = list(1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225);
+    let k: list = hash_k();
+    var block: int = 0;
+    while (block < len(bytes)) { hash_compress(h, bytes, block, k); block = block + 64; }
+    var out: list = list();
+    var j: int = 0;
+    while (j < 8) {
+        var place: num = 16777216;
+        var w: num = h[j];
+        var t: int = 0;
+        while (t < 4) { out = push(out, floor(w / place)); w = w % place; place = floor(place / 256); t = t + 1; }
+        j = j + 1;
+    }
+    return result_ok(out);
+}
+fn kit_hex_of_bytes(bytes: list) -> str {
+    var out: str = empty_str();
+    var i: int = 0;
+    while (i < len(bytes)) { out = out + lower(kit_hex2(bytes[i])); i = i + 1; }
+    return out;
+}
+# HMAC-SHA256(key,msg) -> hex. Keys/messages are strings (UTF-8 bytes).
+fn hmac_sha256(key: str, msg: str) -> map {
+    var kb: any = bytes_of(key);
+    let mb: any = bytes_of(msg);
+    if (type_code(kb) == 0 or type_code(mb) == 0) { return result_err("unsupported_byte"); }
+    if (len(kb) > 64) { let r: map = sha256_bytes(kb); kb = r["value"]; }
+    while (len(kb) < 64) { kb = push(kb, 0); }
+    var inner: list = list();
+    var outer: list = list();
+    var i: int = 0;
+    while (i < 64) {
+        inner = push(inner, hash_xor(kb[i], 54));
+        outer = push(outer, hash_xor(kb[i], 92));
+        i = i + 1;
+    }
+    var j: int = 0;
+    while (j < len(mb)) { inner = push(inner, mb[j]); j = j + 1; }
+    let ih: map = sha256_bytes(inner);
+    let digest: list = ih["value"];
+    var t: int = 0;
+    while (t < len(digest)) { outer = push(outer, digest[t]); t = t + 1; }
+    let oh: map = sha256_bytes(outer);
+    return result_ok(kit_hex_of_bytes(oh["value"]));
+}
+# UUID v4 from 16 caller-supplied random bytes (capability stays visible
+# at the call site that reads the entropy source).
+fn uuid_from_bytes(bytes: list) -> map {
+    if (len(bytes) != 16 or not is_byte_list(bytes)) { return result_err("invalid_entropy"); }
+    var b: list = list();
+    var i: int = 0;
+    while (i < 16) { b = push(b, bytes[i]); i = i + 1; }
+    set(b, 6, (b[6] % 16) + 64);
+    set(b, 8, (b[8] % 64) + 128);
+    let hex: str = kit_hex_of_bytes(b);
+    return result_ok(slice(hex, 0, 8) + "-" + slice(hex, 8, 12) + "-" + slice(hex, 12, 16) + "-" + slice(hex, 16, 20) + "-" + slice(hex, 20, 32));
+}
+# INI subset: [section] key=value, #/; comments. Value: map section->map.
+fn ini_parse(s: str) -> map {
+    let root: map = map();
+    var section: str = "";
+    set(root, section, map());
+    let lines: list = split(s, "\n");
+    var i: int = 0;
+    while (i < len(lines)) {
+        let line: str = trim(lines[i]);
+        if (len(line) > 0) {
+            let c0: str = slice(line, 0, 1);
+            if (c0 != "#" and c0 != ";") {
+                if (c0 == "[") {
+                    if (slice(line, len(line) - 1, len(line)) != "]") { return result_err("invalid_ini"); }
+                    section = trim(slice(line, 1, len(line) - 1));
+                    if (not has(root, section)) { set(root, section, map()); }
+                } else {
+                    let parts: list = split(line, "=");
+                    if (len(parts) < 2) { return result_err("invalid_ini"); }
+                    let key: str = trim(parts[0]);
+                    var val: str = trim(parts[1]);
+                    var j: int = 2;
+                    while (j < len(parts)) { val = val + "=" + parts[j]; j = j + 1; }
+                    if (len(key) == 0) { return result_err("invalid_ini"); }
+                    set(get(root, section), key, val);
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return result_ok(root);
+}
+fn kit_escape_html(s: str) -> str {
+    var out: str = replace(s, "&", "&amp;");
+    out = replace(out, "<", "&lt;");
+    out = replace(out, ">", "&gt;");
+    out = replace(out, "\"", "&quot;");
+    return out;
+}
+# Template {{key}} HTML-escaped, {{{key}}} raw. Missing key = error,
+# never silent empty (an LLM repair signal, not a blank page).
+fn template_render(tpl: str, data: map) -> map {
+    var out: str = empty_str();
+    var i: int = 0;
+    while (i < len(tpl)) {
+        if (slice(tpl, i, i + 3) == "{{{") {
+            let rest: list = split(slice(tpl, i + 3, len(tpl)), "}}}");
+            if (len(rest) < 2) { return result_err("invalid_template"); }
+            let key: str = trim(rest[0]);
+            if (not has(data, key)) { return result_err("missing_key:" + key); }
+            out = out + str(get(data, key));
+            i = i + 3 + len(rest[0]) + 3;
+        } else {
+            if (slice(tpl, i, i + 2) == "{{") {
+                let rest2: list = split(slice(tpl, i + 2, len(tpl)), "}}");
+                if (len(rest2) < 2) { return result_err("invalid_template"); }
+                let key2: str = trim(rest2[0]);
+                if (not has(data, key2)) { return result_err("missing_key:" + key2); }
+                out = out + kit_escape_html(str(get(data, key2)));
+                i = i + 2 + len(rest2[0]) + 2;
+            } else {
+                out = out + slice(tpl, i, i + 1);
+                i = i + 1;
+            }
+        }
+    }
+    return result_ok(out);
+}
+# Statistics over a numeric list. Empty = defined error.
+fn stats_summary(xs: list) -> map {
+    if (len(xs) == 0) { return result_err("empty_list"); }
+    let sorted: list = sort_num(xs);
+    var sum: num = 0;
+    var i: int = 0;
+    while (i < len(xs)) { sum = sum + xs[i]; i = i + 1; }
+    let mean: num = sum / len(xs);
+    var sq: num = 0;
+    i = 0;
+    while (i < len(xs)) { let d: num = xs[i] - mean; sq = sq + d * d; i = i + 1; }
+    let mid: int = floor(len(sorted) / 2);
+    var median: num = sorted[mid];
+    if (len(sorted) % 2 == 0) { median = (sorted[mid - 1] + sorted[mid]) / 2; }
+    let p90i: int = floor(0.9 * (len(sorted) - 1));
+    let out: map = map();
+    set(out, "count", len(xs)); set(out, "sum", sum); set(out, "mean", mean);
+    set(out, "median", median); set(out, "min", sorted[0]);
+    set(out, "max", sorted[len(sorted) - 1]); set(out, "p90", sorted[p90i]);
+    set(out, "variance", sq / len(xs)); set(out, "stddev", sqrt(sq / len(xs)));
+    return result_ok(out);
+}
+# Sets as maps (value true), queues as lists with head index in a map:
+# no new types, identity/equality semantics stay the language's own.
+fn set_of(xs: list) -> map {
+    let out: map = map();
+    var i: int = 0;
+    while (i < len(xs)) { set(out, str(xs[i]), true); i = i + 1; }
+    return out;
+}
+fn set_has(s: map, v: any) -> bool { return has(s, str(v)); }
+fn queue_new() -> map { let q: map = map(); set(q, "items", list()); set(q, "head", 0); return q; }
+fn queue_push(q: map, v: any) -> map { set(q, "items", push(get(q, "items"), v)); return q; }
+fn queue_pop(q: map) -> map {
+    let items: list = get(q, "items");
+    let head: int = get(q, "head");
+    if (head >= len(items)) { return result_err("empty_queue"); }
+    set(q, "head", head + 1);
+    return result_ok(items[head]);
+}
+fn queue_len(q: map) -> int { return len(get(q, "items")) - get(q, "head"); }

@@ -1,0 +1,848 @@
+{
+ "summary": {
+  "corpus_programs": 92,
+  "declaring_capabilities_or_intent": 18,
+  "proofs_emitted_and_verified": 4,
+  "accepted_modes": {
+   "agent": 3,
+   "capped": 1
+  },
+  "accepted_termination": {
+   "statically-bounded": 3,
+   "ops-budget": 1
+  },
+  "conservative_rejections_compiler_valid": [
+   "examples/general/breakout.n3",
+   "examples/general/dashboard.n3",
+   "examples/general/embedded_control.n3",
+   "examples/general/embedded_sensor.n3",
+   "examples/general/native_packs.n3",
+   "examples/general/snake.n3",
+   "examples/general/web_app.n3",
+   "bench/llm/candidates/m12-nod3/13_capabilities.n3",
+   "bench/llm/candidates/m12-nod3/14_http_errors.n3",
+   "bench/superare/llm/candidates/nod3/s19_capabilities.n3",
+   "bench/superare/llm2/candidates/nod3/t15_sandbox.n3",
+   "bench/tesi/native.n3",
+   "bench/tesi/traversal.n3"
+  ],
+  "hostile_examples_refused": "6/6",
+  "emit_ms_median_of_medians": 0.654,
+  "verify_ms_median_of_medians": 0.486,
+  "proof_to_source_ratio_median": 4.63,
+  "cli_check_agent_report_wall_ms_median": 875.3,
+  "note": "process_time for emit/verify (shared-CPU wall clock is noisy); CLI is wall incl. interpreter startup"
+ },
+ "hostile": [
+  {
+   "file": "hostile_host.n3",
+   "refused": true,
+   "rule": "literal-hosts-allowlisted"
+  },
+  {
+   "file": "hostile_legacy.n3",
+   "refused": true,
+   "rule": "capabilities-declared"
+  },
+  {
+   "file": "hostile_network.n3",
+   "refused": true,
+   "rule": "effect-categories-declared"
+  },
+  {
+   "file": "hostile_process.n3",
+   "refused": true,
+   "rule": "agent-coherence"
+  },
+  {
+   "file": "hostile_traversal.n3",
+   "refused": true,
+   "rule": "literal-paths-under-roots"
+  },
+  {
+   "file": "hostile_unbounded.n3",
+   "refused": true,
+   "rule": "loops-bounded-or-budgeted"
+  }
+ ],
+ "corpus": [
+  {
+   "file": "examples/general/agent_report.n3",
+   "source_bytes": 3135,
+   "declares": true,
+   "proof": "emitted+verified",
+   "rule": null,
+   "mode": "agent",
+   "termination": "ops-budget",
+   "proof_bytes_compact": 5261,
+   "emit_ms_median": 28.109,
+   "verify_ms_median": 19.93,
+   "effects": 8,
+   "loops": 37,
+   "imports": 4
+  },
+  {
+   "file": "examples/general/breakout.n3",
+   "source_bytes": 10589,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "loops-bounded-or-budgeted",
+   "detail": "breakout.n3:20: while loop not provably bounded and no intent ops budget",
+   "nod3c_check": true
+  },
+  {
+   "file": "examples/general/canon_demo.n3",
+   "source_bytes": 1745,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/cli_summary.n3",
+   "source_bytes": 534,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/dashboard.n3",
+   "source_bytes": 4984,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "literal-paths-under-roots",
+   "detail": "std/sqlite.n3:64: literal path ':memory:' outside file_write roots ['.']",
+   "nod3c_check": true
+  },
+  {
+   "file": "examples/general/embedded_control.n3",
+   "source_bytes": 1635,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "loops-bounded-or-budgeted",
+   "detail": "embedded_control.n3:25: while loop not provably bounded and no intent ops budget",
+   "nod3c_check": true
+  },
+  {
+   "file": "examples/general/embedded_sensor.n3",
+   "source_bytes": 2832,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "loops-bounded-or-budgeted",
+   "detail": "embedded_sensor.n3:44: while loop not provably bounded and no intent ops budget",
+   "nod3c_check": true
+  },
+  {
+   "file": "examples/general/evaluation_order.n3",
+   "source_bytes": 294,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/graph_bridge.n3",
+   "source_bytes": 299,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/graph_gc_bridge.n3",
+   "source_bytes": 1486,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/hybrid_program.n3",
+   "source_bytes": 701,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/idee_demo.n3",
+   "source_bytes": 2126,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/ir75_graph_unwind.n3",
+   "source_bytes": 222,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/log_audit.n3",
+   "source_bytes": 914,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/ml_demo.n3",
+   "source_bytes": 2803,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/mod_main.n3",
+   "source_bytes": 209,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/native_graph_auto_gc_stress.n3",
+   "source_bytes": 587,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/native_graph_div_fallback.n3",
+   "source_bytes": 575,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/native_graph_safe_div.n3",
+   "source_bytes": 579,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/native_graph_variants.n3",
+   "source_bytes": 899,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/native_packs.n3",
+   "source_bytes": 2562,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "no-native-graph-escape",
+   "detail": "native_packs.n3:14: native declaration outside subset (escape surface)",
+   "nod3c_check": true
+  },
+  {
+   "file": "examples/general/records.n3",
+   "source_bytes": 380,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/recursive_and_collection.n3",
+   "source_bytes": 877,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/snake.n3",
+   "source_bytes": 6406,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "loops-bounded-or-budgeted",
+   "detail": "snake.n3:13: while loop not provably bounded and no intent ops budget",
+   "nod3c_check": true
+  },
+  {
+   "file": "examples/general/std_import_probe.n3",
+   "source_bytes": 185,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/text_report.n3",
+   "source_bytes": 855,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "examples/general/web_app.n3",
+   "source_bytes": 3723,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "loops-bounded-or-budgeted",
+   "detail": "std/web.n3:103: while loop not provably bounded and no intent ops budget",
+   "nod3c_check": true
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/01_word_count.n3",
+   "source_bytes": 293,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/02_fizzbuzz.n3",
+   "source_bytes": 273,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/03_records.n3",
+   "source_bytes": 535,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/04_csv_parse.n3",
+   "source_bytes": 382,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/05_recursion.n3",
+   "source_bytes": 257,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/06_frequency_map.n3",
+   "source_bytes": 481,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/07_file_io_try.n3",
+   "source_bytes": 334,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/08_sort_list.n3",
+   "source_bytes": 597,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/09_split_join.n3",
+   "source_bytes": 276,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/10_cli_args.n3",
+   "source_bytes": 332,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/11_json_std.n3",
+   "source_bytes": 617,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/12_regex_std.n3",
+   "source_bytes": 410,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/13_capabilities.n3",
+   "source_bytes": 366,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "literal-paths-under-roots",
+   "detail": "13_capabilities.n3:6: literal path 'secret.txt' outside file_read roots ['data']",
+   "nod3c_check": true
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/14_http_errors.n3",
+   "source_bytes": 248,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "loops-bounded-or-budgeted",
+   "detail": "std/http.n3:70: while loop not provably bounded and no intent ops budget",
+   "nod3c_check": true
+  },
+  {
+   "file": "bench/llm/candidates/m12-nod3/15_package_import.n3",
+   "source_bytes": 86,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "imports-pinned-by-hash",
+   "detail": "15_package_import.n3:1: import 'pkg:demo-greet' outside subset"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s01_collatz.n3",
+   "source_bytes": 281,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s02_roman.n3",
+   "source_bytes": 434,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s03_rle.n3",
+   "source_bytes": 335,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s04_two_sum.n3",
+   "source_bytes": 319,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s05_parens.n3",
+   "source_bytes": 912,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s06_matrix.n3",
+   "source_bytes": 487,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s07_primes_gcd.n3",
+   "source_bytes": 401,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s08_sha256.n3",
+   "source_bytes": 127,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s09_base64.n3",
+   "source_bytes": 207,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s10_csv_std.n3",
+   "source_bytes": 403,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s11_json_std.n3",
+   "source_bytes": 299,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s12_regex_numbers.n3",
+   "source_bytes": 586,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s13_file_roundtrip.n3",
+   "source_bytes": 211,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s14_args_sum.n3",
+   "source_bytes": 327,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s15_closures.n3",
+   "source_bytes": 448,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s16_inventory.n3",
+   "source_bytes": 520,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s17_palindrome.n3",
+   "source_bytes": 614,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s18_binary_search.n3",
+   "source_bytes": 416,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s19_capabilities.n3",
+   "source_bytes": 333,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "literal-paths-under-roots",
+   "detail": "s19_capabilities.n3:6: literal path '../secret.txt' outside file_read roots ['data']",
+   "nod3c_check": true
+  },
+  {
+   "file": "bench/superare/llm/candidates/nod3/s20_agent_budget.n3",
+   "source_bytes": 192,
+   "declares": true,
+   "proof": "emitted+verified",
+   "rule": null,
+   "mode": "agent",
+   "termination": "statically-bounded",
+   "proof_bytes_compact": 1012,
+   "emit_ms_median": 0.726,
+   "verify_ms_median": 0.451,
+   "effects": 0,
+   "loops": 1,
+   "imports": 0
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t01_wordfreq.n3",
+   "source_bytes": 87,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t02_csv_group.n3",
+   "source_bytes": 226,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t03_json_schema.n3",
+   "source_bytes": 209,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t04_schema_report.n3",
+   "source_bytes": 190,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t05_stats.n3",
+   "source_bytes": 57,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t06_table.n3",
+   "source_bytes": 95,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t07_log_ints.n3",
+   "source_bytes": 91,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t08_top_items.n3",
+   "source_bytes": 163,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t09_dedup.n3",
+   "source_bytes": 62,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t10_parens.n3",
+   "source_bytes": 384,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t11_collatz.n3",
+   "source_bytes": 179,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t12_roman.n3",
+   "source_bytes": 249,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t13_file_report.n3",
+   "source_bytes": 202,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t14_args.n3",
+   "source_bytes": 148,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t15_sandbox.n3",
+   "source_bytes": 207,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "literal-paths-under-roots",
+   "detail": "t15_sandbox.n3:4: literal path '../secret.txt' outside file_read roots ['data']",
+   "nod3c_check": true
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t16_agent_budget.n3",
+   "source_bytes": 97,
+   "declares": true,
+   "proof": "emitted+verified",
+   "rule": null,
+   "mode": "agent",
+   "termination": "statically-bounded",
+   "proof_bytes_compact": 1009,
+   "emit_ms_median": 0.525,
+   "verify_ms_median": 0.298,
+   "effects": 0,
+   "loops": 1,
+   "imports": 0
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t17_ini.n3",
+   "source_bytes": 172,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t18_hash_report.n3",
+   "source_bytes": 189,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t19_group_sorted.n3",
+   "source_bytes": 182,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/superare/llm2/candidates/nod3/t20_matrix.n3",
+   "source_bytes": 191,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/tesi/data.n3",
+   "source_bytes": 534,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/tesi/db.n3",
+   "source_bytes": 512,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/tesi/glue.n3",
+   "source_bytes": 236,
+   "declares": true,
+   "proof": "emitted+verified",
+   "rule": null,
+   "mode": "capped",
+   "termination": "statically-bounded",
+   "proof_bytes_compact": 943,
+   "emit_ms_median": 0.582,
+   "verify_ms_median": 0.521,
+   "effects": 1,
+   "loops": 0,
+   "imports": 0
+  },
+  {
+   "file": "bench/tesi/hello.n3",
+   "source_bytes": 47,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/tesi/hostile.n3",
+   "source_bytes": 127,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "effect-categories-declared",
+   "detail": "hostile.n3:2: try_tcp_connect requires network (not declared)",
+   "nod3c_check": false
+  },
+  {
+   "file": "bench/tesi/loop.n3",
+   "source_bytes": 173,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/tesi/native.n3",
+   "source_bytes": 131,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "no-native-graph-escape",
+   "detail": "native.n3:1: native declaration outside subset (escape surface)",
+   "nod3c_check": true
+  },
+  {
+   "file": "bench/tesi/tasks.n3",
+   "source_bytes": 445,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  },
+  {
+   "file": "bench/tesi/traversal.n3",
+   "source_bytes": 131,
+   "declares": true,
+   "proof": "rejected",
+   "rule": "literal-paths-under-roots",
+   "detail": "traversal.n3:2: literal path '../secret.txt' outside file_read roots ['data']",
+   "nod3c_check": true
+  },
+  {
+   "file": "bench/tesi/ui_exact.n3",
+   "source_bytes": 300,
+   "declares": false,
+   "proof": "rejected",
+   "rule": "capabilities-declared",
+   "detail": "no capabilities declaration: legacy full access is outside the subset, no proof"
+  }
+ ]
+}

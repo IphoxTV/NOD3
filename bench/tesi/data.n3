@@ -1,0 +1,9 @@
+import "std/json.n3"; import "std/schema.n3"; import "std/csv.n3"; import "std/kit.n3";
+fn main()->int{
+ let schema:map=map(); set(schema,"name","str");
+ let hp:map=map(); set(hp,"type","int"); set(hp,"min",0); set(hp,"max",999); set(schema,"hp",hp);
+ let bad:map=schema_from_json(schema,"{\"hp\":5000,\"extra\":1}");
+ let rows:map=parse_csv("name,score\nAstra,90\nBo,70\n");
+ let st:map=stats_summary(list(90,70,100));
+ print("repairs",len(bad["repairs"]),"rows",len(rows["value"])-1,"median",get(st["value"],"median"));
+ return 0;}

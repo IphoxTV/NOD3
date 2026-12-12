@@ -1,0 +1,94 @@
+# Web webapp (M14 Blocco B): routing, form + JSON bodies, signed session
+# cookie, escaped template, static CSS and a cooperative background
+# task, served by std/web.n3.
+#   python3 tools/nod3.py run examples/general/web_app.n3 8080 0
+# then curl http://127.0.0.1:8080/  (second arg: max requests,
+# 0 = forever; tests pass a finite count). Run from the repo root so
+# the static root examples/general/www resolves.
+import "std/web.n3";
+capabilities network, file_read "examples", file_write "examples";
+
+fn main() -> int {
+    let argv: list = args();
+    var port_num: int = 8080;
+    var max_requests: int = 0;
+    if (len(argv) >= 1) {
+        let parsed: map = try_parse_int(argv[0]);
+        if (parsed["ok"]) { port_num = parsed["value"]; }
+    }
+    if (len(argv) >= 2) {
+        let parsed2: map = try_parse_int(argv[1]);
+        if (parsed2["ok"]) { max_requests = parsed2["value"]; }
+    }
+    var shared: map = map();
+    set(shared, "heartbeats", 0);
+    set(shared, "visits", 0);
+    let webapp: map = web_app();
+    web_secret(webapp, "demo-secret-change-me-please");
+    web_static(webapp, "/static/", "examples/general/www");
+    web_route(webapp, "GET", "/", fn(req: map) -> map {
+        set(shared, "visits", shared["visits"] + 1);
+        var values: map = map();
+        set(values, "visits", shared["visits"]);
+        set(values, "heartbeats", shared["heartbeats"]);
+        var user: str = "guest";
+        if (has(req["session"], "user")) {
+            user = req["session"]["user"];
+        }
+        set(values, "user", user);
+        return web_html(200, web_template(
+            "<link rel=\"stylesheet\" href=\"/static/style.css\">" +
+            "<h1>Hello {{user}}</h1><p>visits {{visits}}, " +
+            "heartbeats {{heartbeats}}</p>", values));
+    });
+    web_route(webapp, "POST", "/login", fn(req: map) -> map {
+        var user: str = "";
+        if (has(req["form"], "user")) { user = req["form"]["user"]; }
+        if (len(user) == 0) {
+            return web_text(400, "missing user");
+        }
+        var session: map = map();
+        set(session, "user", user);
+        set(session, "exp", now_epoch() + 3600);
+        var response: map = web_redirect("/");
+        set(response, "session", session);
+        return response;
+    });
+    web_route(webapp, "GET", "/users/:id", fn(req: map) -> map {
+        var values: map = map();
+        set(values, "id", req["params"]["id"]);
+        return web_html(200,
+            web_template("<h1>User {{id}}</h1>", values));
+    });
+    web_route(webapp, "POST", "/api/echo", fn(req: map) -> map {
+        var out: map = map();
+        set(out, "echo", req["json"]);
+        set(out, "query", req["query"]);
+        return web_json(200, out);
+    });
+    web_route(webapp, "GET", "/api/status", fn(req: map) -> map {
+        var out: map = map();
+        set(out, "ok", true);
+        set(out, "heartbeats", shared["heartbeats"]);
+        set(out, "visits", shared["visits"]);
+        return web_json(200, out);
+    });
+    var heartbeat: map = map();
+    set(heartbeat, "name", "heartbeat");
+    set(heartbeat, "fn", fn(ctx: map) -> map {
+        set(shared, "heartbeats", shared["heartbeats"] + 1);
+        return task_sleep(100);
+    });
+    print("listening", port_num);
+    let served: map = web_serve_tasks(webapp, "127.0.0.1", port_num,
+                                      max_requests, 5000,
+                                      list(heartbeat));
+    print("served", served["ok"], served["error"]);
+    if (served["ok"]) {
+        print("requests", served["value"]["served"],
+              "errors", served["value"]["errors"],
+              "heartbeats", shared["heartbeats"]);
+        return 0;
+    }
+    return 1;
+}

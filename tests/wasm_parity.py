@@ -9,7 +9,9 @@ declared output files against tests/parity/manifest.json.
 Cases excluded, with reasons (declared in TARGETS.md): network/HTTP
 fixture cases and system_run (WASI preview 1 has no sockets/process:
 try_tcp_* = network_unsupported, try_run = process_unsupported), and
-unicode_filename (host-filesystem encoding case). Everything else --
+unicode_filename (host-filesystem encoding case), and
+std_sqlite_pack (M14 runtime-loaded system library; WASI has no
+dlopen, sqlite_unavailable by design). Everything else --
 core language, closures, std data/system modules, file I/O under the
 preopened workdir, env/args/stdin, package import -- must match.
 
@@ -43,6 +45,11 @@ EXCLUDED = {
     "std_http_server": "WASI preview 1 has no sockets (network_unsupported)",
     "system_run": "WASI preview 1 has no processes (process_unsupported)",
     "unicode_filename": "host filesystem filename-encoding case",
+    # M14 packs: SQLite/TLS/native load system libraries at runtime;
+    # WASI preview 1 has no dlopen, so sqlite_available() is false
+    # there by design (defined unavailable, docs/sqlite.md). The
+    # array pack (std_ml_pack) is pure C11 and must PASS.
+    "std_sqlite_pack": "WASI preview 1 has no dlopen (sqlite_unavailable)",
 }
 NOD3C = ROOT / "build_general" / ("nod3c.exe" if os.name == "nt" else "nod3c")
 

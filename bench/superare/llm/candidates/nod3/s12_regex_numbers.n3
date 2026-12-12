@@ -1,0 +1,19 @@
+import "std/regex.n3";
+fn main() -> int {
+    var text: str = "a12 b3 c456 d";
+    var count: int = 0;
+    var total: int = 0;
+    var searching: bool = true;
+    while (searching) {
+        let r: map = regex_search("[0-9]+", text);
+        if (r["ok"] and r["value"] != nil) {
+            let m: map = r["value"];
+            let parsed: map = try_parse_int(m["text"]);
+            total = total + parsed["value"];
+            count = count + 1;
+            text = slice(text, m["end"], len(text));
+        } else { searching = false; }
+    }
+    print(count, total);
+    return 0;
+}

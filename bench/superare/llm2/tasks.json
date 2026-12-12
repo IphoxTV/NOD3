@@ -1,0 +1,217 @@
+{
+ "language": "NOD3 vs Python token bench llm2 (SUPERARE2 blocco2)",
+ "notes": "20 NEW tasks written for this run, not used to design idioms/sugar (helpers are generic). NOT independent: same session/model wrote tasks and both arms, candidates with LLM_SPEC_CORE.md as the only NOD3 context, Python no spec. Token estimate bytes/4 declared (no tokenizer available offline).",
+ "context_nod3": "LLM_SPEC_CORE.md",
+ "tasks": [
+  {
+   "id": "t01_wordfreq",
+   "difficulty": 1,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Count word frequencies in \"Red blue red GREEN blue red\" case-insensitively. Print one key=value line per word in first-seen order. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Count word frequencies in \"Red blue red GREEN blue red\" case-insensitively. Print one key=value line per word in first-seen order. Exit 0 unless stated.",
+   "expected_stdout": "red=3\nblue=2\ngreen=1\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t02_csv_group",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Parse CSV \"city,sales\\nroma,10\\nmilano,7\\nroma,5\" with a CSV parser, sum sales per city, print key=value lines in first-seen order. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Parse CSV \"city,sales\\nroma,10\\nmilano,7\\nroma,5\" with a CSV parser, sum sales per city, print key=value lines in first-seen order. Exit 0 unless stated.",
+   "expected_stdout": "roma=15\nmilano=7\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t03_json_schema",
+   "difficulty": 3,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Parse JSON {\"name\":\"astra\",\"age\":\"3\",\"x\":1}. Validate against schema name:str, age:int; unknown fields are errors. Print ok boolean (true/false) and comma-joined errors (type:field:kind, unknown:field) separated by a space. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Parse JSON {\"name\":\"astra\",\"age\":\"3\",\"x\":1}. Validate against schema name:str, age:int; unknown fields are errors. Print ok boolean (true/false) and comma-joined errors (type:field:kind, unknown:field) separated by a space. Exit 0 unless stated.",
+   "expected_stdout": "false type:age:str,unknown:x\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t04_schema_report",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Validate data name=astra age=3 city=roma against schema name:str age:int city:str. Print ok boolean, then key=value lines of the data in order. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Validate data name=astra age=3 city=roma against schema name:str age:int city:str. Print ok boolean, then key=value lines of the data in order. Exit 0 unless stated.",
+   "expected_stdout": "true\nname=astra\nage=3\ncity=roma\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t05_stats",
+   "difficulty": 1,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. For [4,8,15,16,23,42] print exactly: count=N sum=S mean=M min=Lo max=Hi on one line. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. For [4,8,15,16,23,42] print exactly: count=N sum=S mean=M min=Lo max=Hi on one line. Exit 0 unless stated.",
+   "expected_stdout": "count=6 sum=108 mean=18 min=4 max=42\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t06_table",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Print an aligned table with headers name,score and rows astra/10, bo/7, cy/100: columns padded to widest cell, single space between, no trailing spaces. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Print an aligned table with headers name,score and rows astra/10, bo/7, cy/100: columns padded to widest cell, single space between, no trailing spaces. Exit 0 unless stated.",
+   "expected_stdout": "name  score\nastra 10\nbo    7\ncy    100\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t07_log_ints",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Extract all integers (including negative) from \"err 12 ok -3 retry 40 done\". Print count and sum separated by a space. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Extract all integers (including negative) from \"err 12 ok -3 retry 40 done\". Print count and sum separated by a space. Exit 0 unless stated.",
+   "expected_stdout": "3 49\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t08_top_items",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Items pen/3 book/12 lamp/30 cup/8. Print the two most expensive as name price lines, descending. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Items pen/3 book/12 lamp/30 cup/8. Print the two most expensive as name price lines, descending. Exit 0 unless stated.",
+   "expected_stdout": "lamp 30\nbook 12\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t09_dedup",
+   "difficulty": 1,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Deduplicate words of \"a b a c b d\" keeping first occurrences, print joined with '-'. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Deduplicate words of \"a b a c b d\" keeping first occurrences, print joined with '-'. Exit 0 unless stated.",
+   "expected_stdout": "a-b-c-d\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t10_parens",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Check balanced brackets (),[],{} ignoring other chars in \"({[a+b]})\" and \"([)]\". Print two booleans true/false separated by a space. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Check balanced brackets (),[],{} ignoring other chars in \"({[a+b]})\" and \"([)]\". Print two booleans true/false separated by a space. Exit 0 unless stated.",
+   "expected_stdout": "true false\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t11_collatz",
+   "difficulty": 1,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Collatz from 27: print steps to 1 and peak, space separated. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Collatz from 27: print steps to 1 and peak, space separated. Exit 0 unless stated.",
+   "expected_stdout": "111 9232\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t12_roman",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Convert 2026 to Roman numerals and print it. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Convert 2026 to Roman numerals and print it. Exit 0 unless stated.",
+   "expected_stdout": "MMXXVI\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t13_file_report",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Write lines 'alpha beta', 'gamma', 'alpha' (each newline-terminated) to notes.txt, read back, print line count and word count space separated, then word frequencies as key=value lines in first-seen order. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Write lines 'alpha beta', 'gamma', 'alpha' (each newline-terminated) to notes.txt, read back, print line count and word count space separated, then word frequencies as key=value lines in first-seen order. Exit 0 unless stated.",
+   "expected_stdout": "3 4\nalpha=2\nbeta=1\ngamma=1\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t14_args",
+   "difficulty": 2,
+   "args": [
+    "10",
+    "x",
+    "32",
+    "-5",
+    "1.5"
+   ],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Sum command-line arguments that parse as integers; count invalid ones. Print sum and invalid count. Args: 10 x 32 -5 1.5 Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Sum command-line arguments that parse as integers; count invalid ones. Print sum and invalid count. Args: 10 x 32 -5 1.5 Exit 0 unless stated.",
+   "expected_stdout": "37 2\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t15_sandbox",
+   "difficulty": 3,
+   "args": [],
+   "fixtures": {
+    "data/in.txt": "hello sandbox\n",
+    "secret.txt": "top secret\n",
+    "out/.keep": ""
+   },
+   "prompt_nod3": "Write a complete NOD3 General program. With a declared sandbox allowing reading only under data/ and writing only under out/ (Python: emulate roots manually, same error string): read data/in.txt and print it trimmed; attempt ../secret.txt and print error code capability_denied; write 'done' to out/result.txt. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. With a declared sandbox allowing reading only under data/ and writing only under out/ (Python: emulate roots manually, same error string): read data/in.txt and print it trimmed; attempt ../secret.txt and print error code capability_denied; write 'done' to out/result.txt. Exit 0 unless stated.",
+   "expected_stdout": "hello sandbox\ncapability_denied\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t16_agent_budget",
+   "difficulty": 3,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Loop adding 1 to a total 100000 times under an agent ops budget of 1000 (NOD3 intent agent ops 1000 + capabilities; Python emulate counter). Abort exit 2 before printing. Print nothing. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Loop adding 1 to a total 100000 times under an agent ops budget of 1000 (NOD3 intent agent ops 1000 + capabilities; Python emulate counter). Abort exit 2 before printing. Print nothing. Exit 0 unless stated.",
+   "expected_stdout": "",
+   "expected_exit": 2
+  },
+  {
+   "id": "t17_ini",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Parse INI [db] host=localhost port=5432 [ui] theme=dark. Print db entries as key=value lines, then theme. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Parse INI [db] host=localhost port=5432 [ui] theme=dark. Print db entries as key=value lines, then theme. Exit 0 unless stated.",
+   "expected_stdout": "host=localhost\nport=5432\ndark\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t18_hash_report",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Print b64=<base64 of 'hello nod3'> and sha=<first 16 hex of sha256('nod3')> as key=value lines. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Print b64=<base64 of 'hello nod3'> and sha=<first 16 hex of sha256('nod3')> as key=value lines. Exit 0 unless stated.",
+   "expected_stdout": "b64=aGVsbG8gbm9kMw==\nsha=093ba442fd960087\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t19_group_sorted",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Rows b/1 a/2 b/3 c/4 a/5: count rows per first column, print 'key count' lines sorted by key. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Rows b/1 a/2 b/3 c/4 a/5: count rows per first column, print 'key count' lines sorted by key. Exit 0 unless stated.",
+   "expected_stdout": "a 2\nb 2\nc 1\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "t20_matrix",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "prompt_nod3": "Write a complete NOD3 General program. Matrix [[1,2,3],[4,5,6],[7,8,10]]: print three row sums and diagonal sum space separated on one line. Exit 0 unless stated.",
+   "prompt_python": "Write a complete Python 3 program. Matrix [[1,2,3],[4,5,6],[7,8,10]]: print three row sums and diagonal sum space separated on one line. Exit 0 unless stated.",
+   "expected_stdout": "6 15 25 16\n",
+   "expected_exit": 0
+  }
+ ]
+}

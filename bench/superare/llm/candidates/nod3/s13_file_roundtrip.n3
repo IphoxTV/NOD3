@@ -1,0 +1,7 @@
+fn main() -> int {
+    write_text("notes.txt", "alpha\nbeta\ngamma\n");
+    let text: str = read_text("notes.txt");
+    let lines: list = split(text, "\n");
+    print(len(lines) - 1, len(text));
+    return 0;
+}

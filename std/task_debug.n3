@@ -1,0 +1,139 @@
+# std/task_debug.n3 - step debugger + deterministic replay for tasks.
+# Import: import "std/task_debug.n3";
+#
+# Built on the incremental scheduler (task_new/task_run_slice): one
+# slice of budget 1 is one debugger step. Virtual time makes the
+# trace deterministic: same specs, same trace, every run. Replay
+# takes a factory fn returning fresh task specs (closures carry
+# state, so replaying the same spec list would not be a replay),
+# runs it twice and compares the serialized traces.
+#
+# API (all fallible calls return result maps):
+#   task_debug_new(tasks, options) -> dbg
+#   task_debug_step(dbg) -> entry {slice, steps, now_ms, completed,
+#       cancelled, done, last_completed}   (one scheduler step)
+#   task_debug_run_until(dbg, name) -> entry, stops when task `name`
+#       completes, or the scheduler finishes/errors (breakpoint)
+#   task_debug_trace(dbg) -> list of entries recorded so far
+#   task_debug_replay(factory, options) -> {identical, trace, summary}
+# Limits, declared: steps are cooperative task steps, not source
+# lines; no variable inspection beyond ctx/state the tasks expose;
+# realtime mode traces are not deterministic by definition.
+import "task.n3";
+
+fn task_debug_new(tasks: list, options: map) -> map {
+    let created: map = task_new(tasks, options);
+    if (not created["ok"]) { return created; }
+    var dbg: map = map();
+    set(dbg, "sched", created["value"]);
+    set(dbg, "trace", list());
+    set(dbg, "done", false);
+    var out: map = map();
+    set(out, "ok", true);
+    set(out, "value", dbg);
+    set(out, "error", nil);
+    return out;
+}
+
+fn task_debug_entry(dbg: map, summary: map) -> map {
+    var entry: map = map();
+    set(entry, "slice", len(dbg["trace"]) + 1);
+    set(entry, "steps", summary["steps"]);
+    set(entry, "now_ms", summary["now_ms"]);
+    set(entry, "completed", summary["completed"]);
+    set(entry, "cancelled", summary["cancelled"]);
+    set(entry, "done", summary["done"]);
+    let order: list = summary["order"];
+    if (len(order) > 0) { set(entry, "last_completed", order[len(order) - 1]); }
+    else { set(entry, "last_completed", nil); }
+    return entry;
+}
+
+fn task_debug_step(dbg: map) -> map {
+    if (dbg["done"]) {
+        var out: map = map();
+        set(out, "ok", false);
+        set(out, "value", nil);
+        set(out, "error", "debug_finished");
+        return out;
+    }
+    let part: map = task_run_slice(dbg["sched"], 1);
+    if (not part["ok"]) { return part; }
+    let entry: map = task_debug_entry(dbg, part["value"]);
+    push(dbg["trace"], entry);
+    if (entry["done"]) { set(dbg, "done", true); }
+    var out: map = map();
+    set(out, "ok", true);
+    set(out, "value", entry);
+    set(out, "error", nil);
+    return out;
+}
+
+fn task_debug_run_until(dbg: map, name: str) -> map {
+    while (true) {
+        let step: map = task_debug_step(dbg);
+        if (not step["ok"]) { return step; }
+        let entry: map = step["value"];
+        if (entry["last_completed"] == name or entry["done"]) {
+            return step;
+        }
+    }
+}
+
+fn task_debug_trace(dbg: map) -> list {
+    return dbg["trace"];
+}
+
+fn task_debug_serialize(trace: list) -> str {
+    var lines: list = list();
+    var i: int = 0;
+    while (i < len(trace)) {
+        let e: map = trace[i];
+        var last: str = "-";
+        if (type(e["last_completed"]) == "str") { last = e["last_completed"]; }
+        push(lines, str(e["slice"]) + " steps=" + str(e["steps"])
+             + " now=" + str(e["now_ms"])
+             + " completed=" + str(e["completed"])
+             + " cancelled=" + str(e["cancelled"])
+             + " done=" + str(e["done"]) + " last=" + last);
+        i = i + 1;
+    }
+    return join(lines, "\n");
+}
+
+fn task_debug_replay(factory: fn, options: map) -> map {
+    var traces: list = list();
+    var summaries: list = list();
+    var run: int = 0;
+    while (run < 2) {
+        let specs: list = factory();
+        let created: map = task_debug_new(specs, options);
+        if (not created["ok"]) { return created; }
+        let dbg: map = created["value"];
+        var guard: int = 0;
+        while (not dbg["done"]) {
+            let step: map = task_debug_step(dbg);
+            if (not step["ok"]) { return step; }
+            guard = guard + 1;
+            if (guard > 1000000) {
+                var out: map = map();
+                set(out, "ok", false);
+                set(out, "value", nil);
+                set(out, "error", "step_budget_exceeded");
+                return out;
+            }
+        }
+        push(traces, task_debug_serialize(dbg["trace"]));
+        push(summaries, dbg["trace"][len(dbg["trace"]) - 1]);
+        run = run + 1;
+    }
+    var value: map = map();
+    set(value, "identical", traces[0] == traces[1]);
+    set(value, "trace", traces[0]);
+    set(value, "summary", summaries[0]);
+    var out: map = map();
+    set(out, "ok", true);
+    set(out, "value", value);
+    set(out, "error", nil);
+    return out;
+}

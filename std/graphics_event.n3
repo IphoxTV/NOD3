@@ -1,0 +1,87 @@
+# std/graphics_event.n3 - frame loop through the std/event.n3 single
+# event loop (M14 Blocco B). Import: import "std/graphics_event.n3";
+# Needs `capabilities graphics, network;` -- network only because
+# std/event.n3 contains try_poll (compile-time category check over
+# imported modules); no socket is opened by this module. Use
+# std/graphics.n3 gfx_run when you do not want that declaration.
+#
+# gfx_event_run(handle, on_frame, fps, max_frames) has the same
+# contract as gfx_run: on_frame(frame, events) -> commands | nil.
+# Each frame is one event_loop timer; window input events collected
+# by gfx_present are handed to the next frame.
+
+import "graphics.n3";
+import "event.n3";
+
+fn gfx_event_run(handle: int, on_frame: fn, fps: int,
+                 max_frames: int) -> map {
+    if (fps < 1 or fps > 240 or max_frames < 1 or
+        max_frames > 1000000) {
+        return gfx_err("invalid_frame_rate");
+    }
+    let frame_ms: int = floor(1000 / fps);
+    var state: map = map();
+    set(state, "events", list());
+    set(state, "last_hash", "");
+    set(state, "closed", false);
+    set(state, "error", nil);
+    set(state, "frames", 0);
+    set(state, "stop", false);
+    var frame: int = 0;
+    while (frame < max_frames and not state["stop"]) {
+        let current: int = frame;
+        var timers: list = list();
+        var timer: map = map();
+        if (frame == 0) { set(timer, "delay_ms", 0); }
+        else { set(timer, "delay_ms", frame_ms); }
+        set(timer, "fn", fn(event: map) -> nil {
+            let commands: any = on_frame(current, state["events"]);
+            if (type(commands) == "nil") {
+                set(state, "stop", true);
+                return nil;
+            }
+            if (type(commands) != "list") {
+                set(state, "error", "invalid_commands");
+                set(state, "stop", true);
+                return nil;
+            }
+            let drawn: map = try_gfx_draw(handle, commands);
+            if (not drawn["ok"]) {
+                set(state, "error", drawn["error"]);
+                set(state, "stop", true);
+                return nil;
+            }
+            let presented: map = try_gfx_present(handle);
+            if (not presented["ok"]) {
+                set(state, "error", presented["error"]);
+                set(state, "stop", true);
+                return nil;
+            }
+            set(state, "last_hash", presented["value"]["hash"]);
+            set(state, "events", presented["value"]["events"]);
+            set(state, "frames", state["frames"] + 1);
+            var e: int = 0;
+            let evs: list = state["events"];
+            while (e < len(evs)) {
+                if (evs[e]["kind"] == "close") {
+                    set(state, "closed", true);
+                    set(state, "stop", true);
+                }
+                e = e + 1;
+            }
+            return nil;
+        });
+        push(timers, timer);
+        let looped: map = event_loop(timers, list(), frame_ms + 5000);
+        if (not looped["ok"]) { return looped; }
+        frame = frame + 1;
+    }
+    if (type(state["error"]) == "str") {
+        return gfx_err(state["error"]);
+    }
+    var value: map = map();
+    set(value, "frames", state["frames"]);
+    set(value, "last_hash", state["last_hash"]);
+    set(value, "closed", state["closed"]);
+    return gfx_ok(value);
+}

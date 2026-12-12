@@ -1,0 +1,27 @@
+# Leva2 locality: live small maps traversal (keys/values chase).
+fn main() -> int {
+    var rows: list = list();
+    var i: int = 0;
+    while (i < 60000) {
+        var m: map = map();
+        set(m, "a", i % 997);
+        set(m, "b", i % 991);
+        set(m, "c", i % 983);
+        push(rows, m);
+        i = i + 1;
+    }
+    print("mem_live", memory_used());
+    var total: int = 0;
+    var pass: int = 0;
+    while (pass < 30) {
+        i = 0;
+        while (i < len(rows)) {
+            let m: map = rows[i];
+            total = total + m["a"] + m["b"];
+            i = i + 1;
+        }
+        pass = pass + 1;
+    }
+    print("checksum", total, len(rows));
+    return 0;
+}

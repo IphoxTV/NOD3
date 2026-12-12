@@ -1,0 +1,19 @@
+# Leva5 baseline agent: same task, same intent/budgets/capabilities
+# as uncertain_agent.n3, but no declared alternatives or fallback:
+# one hard-coded source, any fault is a failure. This is the control
+# version for bench/leve/uncertain_bench.py fault injection.
+intent agent, time_ms 5000, ops 2000000, memory_kb 16384,
+       output_bytes 4096, seed 42;
+capabilities file_read "data", file_write "out";
+
+fn main() -> int {
+    let r: map = try_read_text("data/primary.txt");
+    if (not r["ok"]) { print("read failed", r["error"]); return 1; }
+    let p: map = try_parse_int(r["value"]);
+    if (not p["ok"]) { print("corrupt"); return 1; }
+    let report: str = "rate=" + str(p["value"]) + " source=primary\n";
+    let w: map = try_write_text_atomic("out/report.txt", report);
+    if (not w["ok"]) { print("write failed", w["error"]); return 1; }
+    print(report);
+    return 0;
+}

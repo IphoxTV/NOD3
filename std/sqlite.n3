@@ -1,41 +1,72 @@
-# std/sqlite.n3 - declared SQLite interface, currently BLOCKED (M10).
+# std/sqlite.n3 - real SQLite over the system library (M14).
 # Import: import "std/sqlite.n3";
+# Mini-spec: docs/sqlite.md. General C11 only (PE64 IR79 rejects the
+# try_sqlite_* builtins at compile time, declared divergence).
 #
-# Honest status: NOD3 does not ship SQLite today. Evidence checked
-# 2026-12-11: no sqlite3 amalgamation or header in this repo, no
-# /usr/include/sqlite3.h on the Linux build environment (only the
-# runtime libsqlite3.so.0, no development symlink/header), and the
-# PE64 IR79 target has no declared SQLite import surface. Downloading
-# the amalgamation was out of scope for M10, and a hand-rolled
-# "SQLite" would be a lie, so every entry point returns the defined
-# error "sqlite_unavailable" instead of pretending.
+# The system libsqlite3 is loaded at runtime (libsqlite3.so.0 /
+# libsqlite3.dylib / sqlite3.dll); nothing is vendored and nothing is
+# linked at build time. When the library is absent every call returns
+# the defined error "sqlite_unavailable" and sqlite_available() is
+# false. Requires file_read + file_write when the program declares
+# capabilities (a database file is read and written).
 #
-# Use std/db.n3 for the real embedded tabular engine (not
-# SQLite-format compatible). When SQLite lands, this module is the
-# harness-ready surface: sqlite_open(path), sqlite_exec(db, sql,
-# params) and sqlite_query(db, sql, params) with params always bound,
-# never concatenated into the SQL text.
+#   sqlite_available() -> bool
+#   sqlite_open(path) -> map          value = int handle (":memory:" ok)
+#   sqlite_exec(db, sql, params) -> map
+#       value = {changes, last_insert_rowid}; with params exactly one
+#       statement, without params a whole script (DDL, BEGIN/COMMIT/
+#       ROLLBACK: transactions are plain SQL through exec)
+#   sqlite_query(db, sql, params) -> map
+#       value = list of row maps column -> nil/num/str/list-of-bytes
+#       (BLOB), at most 10000 rows, 64 columns
+#   sqlite_close(db) -> map           double close = invalid_handle
+#   sqlite_version() -> str|nil
+#   sqlite_begin/commit/rollback(db) -> map
+#
+# Parameters are ALWAYS bound, never concatenated into SQL text:
+# nil, bool, int, num, str, or list of bytes 0..255 (BLOB), at most
+# 128. Engine errors are "sqlite_error: <message>".
 
 fn sqlite_available() -> bool {
-    return false;
-}
-
-fn sqlite_unavailable() -> map {
-    var r: map = map();
-    set(r, "ok", false);
-    set(r, "value", nil);
-    set(r, "error", "sqlite_unavailable");
-    return r;
+    return try_sqlite_available();
 }
 
 fn sqlite_open(path: str) -> map {
-    return sqlite_unavailable();
+    return try_sqlite_open(path);
 }
 
-fn sqlite_exec(db: map, sql: str, params: list) -> map {
-    return sqlite_unavailable();
+fn sqlite_exec(db: int, sql: str, params: list) -> map {
+    return try_sqlite_exec(db, sql, params);
 }
 
-fn sqlite_query(db: map, sql: str, params: list) -> map {
-    return sqlite_unavailable();
+fn sqlite_query(db: int, sql: str, params: list) -> map {
+    return try_sqlite_query(db, sql, params);
+}
+
+fn sqlite_close(db: int) -> map {
+    return try_sqlite_close(db);
+}
+
+fn sqlite_begin(db: int) -> map {
+    return try_sqlite_exec(db, "BEGIN", list());
+}
+
+fn sqlite_commit(db: int) -> map {
+    return try_sqlite_exec(db, "COMMIT", list());
+}
+
+fn sqlite_rollback(db: int) -> map {
+    return try_sqlite_exec(db, "ROLLBACK", list());
+}
+
+fn sqlite_version() -> any {
+    if (not try_sqlite_available()) { return nil; }
+    let opened: map = try_sqlite_open(":memory:");
+    if (not opened["ok"]) { return nil; }
+    let db: int = opened["value"];
+    let rows: map = try_sqlite_query(
+        db, "SELECT sqlite_version() AS v", list());
+    try_sqlite_close(db);
+    if (not rows["ok"] or len(rows["value"]) != 1) { return nil; }
+    return rows["value"][0]["v"];
 }

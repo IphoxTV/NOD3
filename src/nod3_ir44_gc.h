@@ -27,6 +27,17 @@ static void n44_allocate(Compiler*c){
  seq(c,used,sizeof(used));fix(c,F36_USED,0);
  const unsigned char add[]={0x4C,0x03,0x54,0x24,0x38};
  seq(c,add,sizeof(add));
+ if(c->agent_enabled){
+  /* Agent memory budget: charged managed bytes, checked before
+   * allocating, with the identical budget_exceeded:memory_kb
+   * error. Charged sizes are this backend's allocation accounting
+   * (declared divergence at the exact crossing point, like
+   * memory_used()). */
+  const unsigned char acmp[]={0x49,0x81,0xFA};
+  seq(c,acmp,sizeof(acmp));
+  u32(c,(uint32_t)c->agent_memory_bytes);
+  n85_patch_jump(c,N85_PATCH_BUDGET_MEMORY,0x87); /* ja */
+ }
  const unsigned char cmp[]={0x49,0x81,0xFA};
  seq(c,cmp,sizeof(cmp));u32(c,N36_TOTAL_BUDGET);
  failure(c,0x87);

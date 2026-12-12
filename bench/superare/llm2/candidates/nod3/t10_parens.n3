@@ -1,0 +1,14 @@
+import idiom;
+fn balanced(s) {
+  var stack = [];
+  for c in chars(s) {
+    if (contains("([{", c)) { push(stack, c); }
+    else if (contains(")]}", c)) {
+      let want = get_or({")": "(", "]": "[", "}": "{"}, c, "");
+      if (last(stack) != want) { return false; }
+      stack = pop_list(stack);
+    }
+  }
+  return len(stack) == 0;
+}
+print(balanced("({[a+b]})"), balanced("([)]"));

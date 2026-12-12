@@ -23,6 +23,7 @@ def cc_command(source, output):
            '-I' + str(ROOT / 'include'), source, '-o', output]
     if os.name != 'nt':
         cmd.append('-lm')
+        cmd.append('-ldl') if sys.platform.startswith('linux') else None  # M14 packs
     else:
         cmd.append('-lws2_32')  # M10 sockets (MSVC: runtime pragma)
     return cmd

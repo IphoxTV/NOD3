@@ -48,6 +48,8 @@ def cc_command(source: pathlib.Path, output: pathlib.Path) -> list[str]:
     cmd = [cc, "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror",
            "-I" + str(ROOT / "include"), str(source), "-o", str(output)]
     cmd.append("-lm" if os.name != "nt" else "-lws2_32")
+    if os.name != "nt":
+        cmd.append("-ldl") if sys.platform.startswith("linux") else None  # M14 packs
     return cmd
 
 
@@ -187,14 +189,28 @@ fn main() -> int {
                    "invalid_query\ninvalid_query\ntrue\n"
                    "invalid_db_file\ntrue\ninvalid_db_file\n")
 
+            # M14: real SQLite pack (system library) or the defined
+            # sqlite_unavailable when the library is absent.
             out = run_program("sqlite_probe", """
 import "std/sqlite.n3";
 fn main() -> int {
-    print(sqlite_available(), sqlite_open("x.db")["error"]);
+    print(sqlite_available());
+    if (sqlite_available()) {
+        let db: int = sqlite_open(":memory:")["value"];
+        sqlite_exec(db, "CREATE TABLE t(x)", list());
+        sqlite_exec(db, "INSERT INTO t VALUES (?)", list(42));
+        let rows: map = sqlite_query(db, "SELECT x FROM t", list());
+        print(rows["value"][0]["x"]);
+        sqlite_close(db);
+    } else {
+        print(sqlite_open("x.db")["error"]);
+    }
     return 0;
 }
 """, work, env)
-            expect("sqlite_probe", out, "false sqlite_unavailable\n")
+            expect("sqlite_probe", out,
+                   "true\n42\n" if out.startswith("true")
+                   else "false\nsqlite_unavailable\n")
 
             # M13: NOD3 server + Python client (ephemeral port file).
             def run_server_client(name, source_text, payload):
@@ -313,11 +329,10 @@ fn main() -> int {
     finally:
         server.stop()
 
-    # Evidence for the declared SQLite status, checked live.
-    header = pathlib.Path("/usr/include/sqlite3.h").exists()
-    amalgamation = any(ROOT.rglob("*sqlite3*"))
-    print(f"sqlite evidence: /usr/include/sqlite3.h present={header}, "
-          f"repo sqlite3 files={amalgamation}")
+    # M14: no vendored amalgamation in the repo (system library only).
+    amalgamation = [str(p) for p in ROOT.rglob("sqlite3.c")]
+    print(f"sqlite evidence: vendored sqlite3.c in repo={amalgamation}")
+    assert not amalgamation
     print(f"[PASS] M10+M13 network/db integration: {CHECKS} checks "
           f"(fixture server 127.0.0.1:{server.port})")
     return 0

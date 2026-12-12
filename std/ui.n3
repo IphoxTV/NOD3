@@ -1,0 +1,352 @@
+# std/ui.n3 - declarative UI as DATA (idee batch). Instead of an
+# imperative widget toolkit, a screen is a list of node maps; one pure
+# function lowers it to the graphics pack's draw commands, another
+# answers hit-testing. Same tree renders headless (hashable in tests),
+# in a window, or to a future backend without changing the program.
+# Node: {kind:"rect"|"text"|"button", x,y,w,h, r,g,b, text, id}
+# No imports: UI data must not drag file capabilities into a
+# graphics-only program (bytes.n3 wrappers need file_read/write).
+fn ui_ok(value: any) -> map {
+    let r: map = map();
+    set(r, "ok", true); set(r, "value", value); set(r, "error", nil);
+    return r;
+}
+fn ui_err(error: str) -> map {
+    let r: map = map();
+    set(r, "ok", false); set(r, "value", nil); set(r, "error", error);
+    return r;
+}
+
+fn ui_node(kind: str, x: int, y: int, w: int, h: int) -> map {
+    let n: map = map();
+    set(n, "kind", kind); set(n, "x", x); set(n, "y", y);
+    set(n, "w", w); set(n, "h", h);
+    set(n, "r", 255); set(n, "g", 255); set(n, "b", 255);
+    set(n, "text", ""); set(n, "id", "");
+    return n;
+}
+fn ui_color(n: map, r: int, g: int, b: int) -> map {
+    set(n, "r", r); set(n, "g", g); set(n, "b", b); return n;
+}
+fn ui_label(n: map, text: str, id: str) -> map {
+    set(n, "text", text); set(n, "id", id); return n;
+}
+# Lower a tree (list of nodes) to graphics draw commands.
+fn ui_render(nodes: list, bg: list) -> map {
+    var cmds: list = list(list("clear", bg[0], bg[1], bg[2]));
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let n: map = nodes[i];
+        let kind: str = get(n, "kind");
+        if (kind == "rect" or kind == "button") {
+            cmds = push(cmds, list("rect", get(n, "x"), get(n, "y"), get(n, "w"), get(n, "h"), get(n, "r"), get(n, "g"), get(n, "b")));
+            if (kind == "button" and len(get(n, "text")) > 0) {
+                cmds = push(cmds, list("text", get(n, "x") + 4, get(n, "y") + 4, 2, 0, 0, 0, get(n, "text")));
+            }
+        } else {
+            if (kind == "text") {
+                cmds = push(cmds, list("text", get(n, "x"), get(n, "y"), 2, get(n, "r"), get(n, "g"), get(n, "b"), get(n, "text")));
+            } else { return ui_err("invalid_ui_node:" + kind); }
+        }
+        i = i + 1;
+    }
+    return ui_ok(cmds);
+}
+# Topmost node id at a point, or nil. Pure: events stay data too.
+fn ui_hit(nodes: list, x: int, y: int) -> any {
+    var i: int = len(nodes) - 1;
+    while (i >= 0) {
+        let n: map = nodes[i];
+        if (len(get(n, "id")) > 0 and x >= get(n, "x") and x < get(n, "x") + get(n, "w") and y >= get(n, "y") and y < get(n, "y") + get(n, "h")) {
+            return get(n, "id");
+        }
+        i = i - 1;
+    }
+    return nil;
+}
+
+# ---- Layout + input state (SUPERARE blocco 7) ----
+# Layout is a pure function over node data: ui_layout_row/col assign
+# x/y in place (nodes keep their w/h), with padding and gap, and
+# return the total extent {w,h}. ui_layout_grid assigns row-major
+# cells of fixed size. Input is data too: ui_input_new() state,
+# ui_input_event(state, nodes, event) folds one graphics-pack event
+# ({kind:"key",key,down} / {kind:"mouse",x,y,button,down} /
+# {kind:"close"}) into {focus, pressed, clicked, closed}:
+# Tab/Down/Right move focus to the next id node, Up/Left to the
+# previous, Return/space press the focused id, a mouse press clicks
+# the topmost id node under the point and focuses it.
+fn ui_layout_row(nodes: list, x: int, y: int, pad: int,
+                  gap: int) -> map {
+    var cx: int = x + pad;
+    var max_h: int = 0;
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let n: map = nodes[i];
+        set(n, "x", cx);
+        set(n, "y", y + pad);
+        cx = cx + get(n, "w") + gap;
+        if (get(n, "h") > max_h) { max_h = get(n, "h"); }
+        i = i + 1;
+    }
+    var extent: map = map();
+    var total_w: int = pad * 2;
+    if (len(nodes) > 0) { total_w = cx - gap - x + pad; }
+    set(extent, "w", total_w);
+    set(extent, "h", max_h + pad * 2);
+    return extent;
+}
+fn ui_layout_col(nodes: list, x: int, y: int, pad: int,
+                  gap: int) -> map {
+    var cy: int = y + pad;
+    var max_w: int = 0;
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let n: map = nodes[i];
+        set(n, "x", x + pad);
+        set(n, "y", cy);
+        cy = cy + get(n, "h") + gap;
+        if (get(n, "w") > max_w) { max_w = get(n, "w"); }
+        i = i + 1;
+    }
+    var extent: map = map();
+    var total_h: int = pad * 2;
+    if (len(nodes) > 0) { total_h = cy - gap - y + pad; }
+    set(extent, "w", max_w + pad * 2);
+    set(extent, "h", total_h);
+    return extent;
+}
+fn ui_layout_grid(nodes: list, x: int, y: int, cols: int,
+                   cell_w: int, cell_h: int, gap: int) -> map {
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let n: map = nodes[i];
+        let col: int = i % cols;
+        let row: int = floor(i / cols);
+        set(n, "x", x + col * (cell_w + gap));
+        set(n, "y", y + row * (cell_h + gap));
+        set(n, "w", cell_w);
+        set(n, "h", cell_h);
+        i = i + 1;
+    }
+    var extent: map = map();
+    var rows: int = 0;
+    if (len(nodes) > 0) {
+        rows = floor((len(nodes) + cols - 1) / cols);
+    }
+    set(extent, "w", cols * cell_w + (cols - 1) * gap);
+    var total_h: int = 0;
+    if (rows > 0) { total_h = rows * cell_h + (rows - 1) * gap; }
+    set(extent, "h", total_h);
+    return extent;
+}
+fn ui_focus_ids(nodes: list) -> list {
+    var ids: list = list();
+    var i: int = 0;
+    while (i < len(nodes)) {
+        if (len(get(nodes[i], "id")) > 0 and
+            not (has(nodes[i], "disabled") and
+                 get(nodes[i], "disabled"))) {
+            push(ids, get(nodes[i], "id"));
+        }
+        i = i + 1;
+    }
+    return ids;
+}
+fn ui_input_new() -> map {
+    var state: map = map();
+    set(state, "focus", "");
+    set(state, "pressed", "");
+    set(state, "clicked", "");
+    set(state, "closed", false);
+    set(state, "hover", "");
+    return state;
+}
+fn ui_input_event(state: map, nodes: list, event: map) -> map {
+    set(state, "pressed", "");
+    set(state, "clicked", "");
+    let kind: str = get(event, "kind");
+    if (kind == "close") {
+        set(state, "closed", true);
+        return state;
+    }
+    let ids: list = ui_focus_ids(nodes);
+    if (kind == "mouse") {
+        # Hover tracks every mouse event; clicks only on down,
+        # and disabled nodes are transparent to both.
+        var i2: int = len(nodes) - 1;
+        var hit2: any = nil;
+        while (i2 >= 0 and type(hit2) != "str") {
+            let n2: map = nodes[i2];
+            if (len(get(n2, "id")) > 0 and
+                not (has(n2, "disabled") and get(n2, "disabled")) and
+                get(event, "x") >= get(n2, "x") and
+                get(event, "x") < get(n2, "x") + get(n2, "w") and
+                get(event, "y") >= get(n2, "y") and
+                get(event, "y") < get(n2, "y") + get(n2, "h")) {
+                hit2 = get(n2, "id");
+            }
+            i2 = i2 - 1;
+        }
+        if (type(hit2) == "str") { set(state, "hover", hit2); }
+        else { set(state, "hover", ""); }
+        if (get(event, "down") and type(hit2) == "str") {
+            set(state, "clicked", hit2);
+            set(state, "focus", hit2);
+        }
+        return state;
+    }
+    if (kind == "key" and get(event, "down")) {
+        let key: str = get(event, "key");
+        if (len(ids) == 0) { return state; }
+        var at: int = -1;
+        var i: int = 0;
+        while (i < len(ids)) {
+            if (ids[i] == get(state, "focus")) { at = i; }
+            i = i + 1;
+        }
+        if (key == "Tab" or key == "Down" or key == "Right") {
+            set(state, "focus", ids[(at + 1) % len(ids)]);
+        } else if (key == "Up" or key == "Left") {
+            var prev: int = at - 1;
+            if (prev < 0) { prev = len(ids) - 1; }
+            set(state, "focus", ids[prev]);
+        } else if (key == "Home") {
+            set(state, "focus", ids[0]);
+        } else if (key == "End") {
+            set(state, "focus", ids[len(ids) - 1]);
+        } else if (key == "Return" or key == "space") {
+            if (at >= 0) { set(state, "pressed", ids[at]); }
+        }
+    }
+    return state;
+}
+# Render with a focus ring: ui_render plus a box around the
+# focused node (drawn last, on top).
+fn ui_render_focus(nodes: list, bg: list, focus: str) -> map {
+    let rendered: map = ui_render(nodes, bg);
+    if (not rendered["ok"]) { return rendered; }
+    let cmds: list = rendered["value"];
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let n: map = nodes[i];
+        if (len(focus) > 0 and get(n, "id") == focus) {
+            push(cmds, list("box", get(n, "x") - 2, get(n, "y") - 2,
+                            get(n, "w") + 4, get(n, "h") + 4,
+                            2, 255, 255, 0));
+        }
+        i = i + 1;
+    }
+    return ui_ok(cmds);
+}
+
+# ---- Refinements (SUPERARE2 blocco 6): disabled, hover, wrap ----
+# A node may carry "disabled": true. Disabled nodes render dimmed
+# (colors halved), never take focus, and clicks/hover pass over
+# them (hit-testing skips them, so a node below can still win).
+# Input state gains "hover" (id under the mouse, "" for none),
+# updated on every mouse event, down or move. Home/End jump to
+# the first/last focusable id. ui_layout_wrap flows nodes left to
+# right and wraps to a new line past max_w (per-line height = max
+# node height on the line); returns total extent {w,h,lines}.
+fn ui_disabled(n: map) -> bool {
+    return has(n, "disabled") and get(n, "disabled");
+}
+fn ui_set_disabled(n: map, disabled: bool) -> map {
+    set(n, "disabled", disabled);
+    return n;
+}
+fn ui_hit_enabled(nodes: list, x: int, y: int) -> any {
+    var i: int = len(nodes) - 1;
+    while (i >= 0) {
+        let n: map = nodes[i];
+        if (not ui_disabled(n) and len(get(n, "id")) > 0 and
+            x >= get(n, "x") and x < get(n, "x") + get(n, "w") and
+            y >= get(n, "y") and y < get(n, "y") + get(n, "h")) {
+            return get(n, "id");
+        }
+        i = i - 1;
+    }
+    return nil;
+}
+fn ui_layout_wrap(nodes: list, x: int, y: int, max_w: int,
+                  pad: int, gap: int) -> map {
+    var cx: int = x + pad;
+    var cy: int = y + pad;
+    var line_h: int = 0;
+    var lines: int = 0;
+    var widest: int = 0;
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let n: map = nodes[i];
+        if (lines == 0) { lines = 1; }
+        if (cx > x + pad and cx + get(n, "w") > x + max_w - pad) {
+            if (cx - gap - x > widest) { widest = cx - gap - x; }
+            cx = x + pad;
+            cy = cy + line_h + gap;
+            line_h = 0;
+            lines = lines + 1;
+        }
+        set(n, "x", cx);
+        set(n, "y", cy);
+        cx = cx + get(n, "w") + gap;
+        if (get(n, "h") > line_h) { line_h = get(n, "h"); }
+        i = i + 1;
+    }
+    if (len(nodes) > 0 and cx - gap - x > widest) {
+        widest = cx - gap - x;
+    }
+    var extent: map = map();
+    set(extent, "w", widest + pad);
+    set(extent, "h", cy + line_h - y + pad);
+    if (len(nodes) == 0) { set(extent, "h", pad * 2); }
+    set(extent, "lines", lines);
+    return extent;
+}
+# Full render: disabled dimmed, hover outlined thin, focus ring
+# on top. Same command data as ui_render/ui_render_focus.
+fn ui_render_state(nodes: list, bg: list, focus: str,
+                   hover: str) -> map {
+    var cmds: list = list(list("clear", bg[0], bg[1], bg[2]));
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let n: map = nodes[i];
+        let kind: str = get(n, "kind");
+        var r: int = get(n, "r");
+        var g: int = get(n, "g");
+        var b: int = get(n, "b");
+        if (ui_disabled(n)) {
+            r = floor(r / 2); g = floor(g / 2); b = floor(b / 2);
+        }
+        if (kind == "rect" or kind == "button") {
+            push(cmds, list("rect", get(n, "x"), get(n, "y"),
+                            get(n, "w"), get(n, "h"), r, g, b));
+            if (kind == "button" and len(get(n, "text")) > 0) {
+                push(cmds, list("text", get(n, "x") + 4,
+                                get(n, "y") + 4, 2, 0, 0, 0,
+                                get(n, "text")));
+            }
+        } else if (kind == "text") {
+            push(cmds, list("text", get(n, "x"), get(n, "y"), 2,
+                            r, g, b, get(n, "text")));
+        } else { return ui_err("invalid_ui_node:" + kind); }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < len(nodes)) {
+        let n: map = nodes[i];
+        if (len(hover) > 0 and get(n, "id") == hover and
+            not ui_disabled(n)) {
+            push(cmds, list("box", get(n, "x") - 1, get(n, "y") - 1,
+                            get(n, "w") + 2, get(n, "h") + 2,
+                            1, 255, 255, 255));
+        }
+        if (len(focus) > 0 and get(n, "id") == focus) {
+            push(cmds, list("box", get(n, "x") - 2, get(n, "y") - 2,
+                            get(n, "w") + 4, get(n, "h") + 4,
+                            2, 255, 255, 0));
+        }
+        i = i + 1;
+    }
+    return ui_ok(cmds);
+}

@@ -1,0 +1,13 @@
+fn main() -> int {
+    let s: str = "aaabbbbcdd";
+    var out: str = "";
+    var i: int = 0;
+    while (i < len(s)) {
+        var j: int = i;
+        while (j < len(s) and slice(s, j, j + 1) == slice(s, i, i + 1)) { j = j + 1; }
+        out = out + slice(s, i, i + 1) + str(j - i);
+        i = j;
+    }
+    print(out);
+    return 0;
+}

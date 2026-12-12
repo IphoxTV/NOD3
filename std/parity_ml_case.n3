@@ -1,0 +1,19 @@
+# M14 Blocco C parity: dense array pack on General; PE64 IR79
+# rejects the try_arr_* builtins at compile time (declared
+# divergence in tests/parity/manifest.json and TARGETS.md).
+import "ml.n3";
+
+fn main() -> int {
+    let a: int = ml_from(list(list(1, 2), list(3, 4)))["value"];
+    let b: int = ml_from(list(list(5, 6), list(7, 8)))["value"];
+    let c: int = ml_matmul(a, b)["value"];
+    let rows: list = ml_get(c)["value"];
+    print(rows[0][0], rows[0][1], rows[1][0], rows[1][1]);
+    print(ml_mean(a)["value"], ml_sum(a)["value"]);
+    print(ml_matmul(a, ml_ones(3, 1)["value"])["error"]);
+    print(ml_close(c)["ok"], ml_close(c)["error"]);
+    let fit: map = ml_linreg(list(1, 2, 3, 4),
+                             list(3, 5, 7, 9))["value"];
+    print(fit["slope"], fit["intercept"], fit["r2"]);
+    return 0;
+}

@@ -1,0 +1,101 @@
+# std/schema.n3 - schema as DATA, validation with machine-readable
+# repairs (idee batch). Instead of classes/generics/serializers per
+# type, one declarative map describes a record shape; the same schema
+# validates, cleans, and (via std/json.n3) serializes. Errors carry a
+# repair hint an LLM can apply without guessing.
+# Schema: map field -> "int"|"num"|"str"|"bool"|"list"|"map" or
+#   map{"type":..,"required":bool,"default":any,"min":num,"max":num}
+import "bytes.n3";
+import "json.n3";
+
+fn schema_type_ok(want: str, v: any) -> bool {
+    let t: str = type(v);
+    if (want == "any") { return true; }
+    if (want == "int") { return t == "num" and v == floor(v); }
+    if (want == "num") { return t == "num"; }
+    return t == want;
+}
+# Returns {ok, value: cleaned map, error, repairs: list of maps
+# {field, problem, repair}}. Unknown fields are reported, not kept.
+fn schema_validate(schema: map, data: map) -> map {
+    let cleaned: map = map();
+    var repairs: list = list();
+    let fields: list = keys(schema);
+    var i: int = 0;
+    while (i < len(fields)) {
+        let field: str = fields[i];
+        let rule: any = get(schema, field);
+        var want: str = "any";
+        var required: bool = true;
+        var has_default: bool = false;
+        var def: any = nil;
+        if (type(rule) == "str") { want = rule; }
+        else {
+            want = get(rule, "type");
+            if (has(rule, "required")) { required = get(rule, "required"); }
+            if (has(rule, "default")) { has_default = true; def = get(rule, "default"); }
+        }
+        if (not has(data, field)) {
+            if (has_default) { set(cleaned, field, def); }
+            else {
+                if (required) {
+                    let r: map = map();
+                    set(r, "field", field); set(r, "problem", "missing");
+                    set(r, "repair", "add field \"" + field + "\" of type " + want);
+                    repairs = push(repairs, r);
+                }
+            }
+        } else {
+            let v: any = get(data, field);
+            if (not schema_type_ok(want, v)) {
+                let r2: map = map();
+                set(r2, "field", field); set(r2, "problem", "type:" + type(v));
+                set(r2, "repair", "convert field \"" + field + "\" to " + want);
+                repairs = push(repairs, r2);
+            } else {
+                var bad: bool = false;
+                if (type(rule) == "map" and type(v) == "num") {
+                    if (has(rule, "min") and v < get(rule, "min")) { bad = true; }
+                    if (has(rule, "max") and v > get(rule, "max")) { bad = true; }
+                }
+                if (bad) {
+                    let r3: map = map();
+                    set(r3, "field", field); set(r3, "problem", "range");
+                    set(r3, "repair", "clamp field \"" + field + "\" into the declared range");
+                    repairs = push(repairs, r3);
+                } else { set(cleaned, field, v); }
+            }
+        }
+        i = i + 1;
+    }
+    let given: list = keys(data);
+    var j: int = 0;
+    while (j < len(given)) {
+        if (not has(schema, given[j])) {
+            let r4: map = map();
+            set(r4, "field", given[j]); set(r4, "problem", "unknown");
+            set(r4, "repair", "remove field \"" + given[j] + "\" or add it to the schema");
+            repairs = push(repairs, r4);
+        }
+        j = j + 1;
+    }
+    let out: map = map();
+    set(out, "ok", len(repairs) == 0);
+    set(out, "value", cleaned);
+    set(out, "error", nil);
+    if (len(repairs) > 0) { set(out, "error", "schema_invalid"); }
+    set(out, "repairs", repairs);
+    return out;
+}
+# One schema drives the wire format both ways.
+fn schema_to_json(schema: map, data: map) -> map {
+    let v: map = schema_validate(schema, data);
+    if (not v["ok"]) { return v; }
+    return to_json(v["value"]);
+}
+fn schema_from_json(schema: map, text: str) -> map {
+    let p: map = parse_json(text);
+    if (not p["ok"]) { return p; }
+    if (type(p["value"]) != "map") { return result_err("schema_not_object"); }
+    return schema_validate(schema, p["value"]);
+}

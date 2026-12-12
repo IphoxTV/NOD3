@@ -1,0 +1,634 @@
+# std/task.n3 - cooperative tasks over the single event loop model
+# (M14 Blocco B). Import: import "std/task.n3"; Mini-spec: docs/task.md.
+#
+# No threads and no async/await syntax: a task is a step function
+# fn(ctx: map) -> map. Each call is one cooperative step; the returned
+# instruction says what happens next:
+#   task_yield()                  run again after the other tasks
+#   task_sleep(ms)                wake after ms (virtual or real time)
+#   task_wait(channel, timeout)   wake on a message, or "timeout"
+#   task_done(value)              finish with a result value
+# ctx is persistent per task: {id, name, step, now_ms, wake, value,
+# cancelled, state (your map), channels (shared map name -> list)}.
+# Send with channel_send(ctx, name, value); a waiting task wakes with
+# ctx["wake"] == "message" and ctx["value"] == the message. Wake kinds:
+# "start", "yield", "sleep", "message", "timeout".
+#
+# Scheduling is deterministic round-robin in spawn order. Virtual time
+# (default) fast-forwards to the next timer: 1000 sleeping tasks cost
+# no wall time and always produce the same order. Realtime mode
+# (options {"realtime": true}) wakes sleepers by the monotonic clock
+# and never fast-forwards. Deadlines (spec "deadline_ms") and
+# task_cancel(ctx, name) cancel a task: it is never stepped again and
+# its optional spec "on_cancel" fn(ctx) runs once. A scheduler where
+# every live task waits on an empty channel is a defined "deadlock"
+# error naming the waiters, never a silent hang; step/time budgets are
+# the watchdog ("step_budget_exceeded" / "time_budget_exceeded").
+# A runtime error inside a task propagates like any call (no try/catch
+# in the language); expected failures are result maps.
+#
+# run_tasks(tasks, options) -> result map; value:
+#   {completed, cancelled, steps, now_ms, results (name -> value),
+#    order (completion order), cancelled_names}
+# tasks: list of {name: str, fn: fn, deadline_ms?: int,
+#                  on_cancel?: fn}; names unique, at most 10000 tasks.
+# options (may be an empty map): {max_steps (default 1000000),
+#   max_ms (default 3600000 virtual/wall budget), realtime (bool)}.
+# Incremental use (web server background tasks): task_new(tasks,
+# options) -> scheduler, task_run_slice(scheduler, max_steps) ->
+# result value {done, steps, completed, cancelled, now_ms, ...};
+# in realtime mode a slice returns instead of sleeping.
+
+fn task_err(error: str) -> map {
+    var r: map = map();
+    set(r, "ok", false);
+    set(r, "value", nil);
+    set(r, "error", error);
+    return r;
+}
+
+fn task_ok(value: any) -> map {
+    var r: map = map();
+    set(r, "ok", true);
+    set(r, "value", value);
+    set(r, "error", nil);
+    return r;
+}
+
+fn task_instruction(kind: str, ms: int, channel: str, value: any) -> map {
+    var m: map = map();
+    set(m, "kind", kind);
+    set(m, "ms", ms);
+    set(m, "channel", channel);
+    set(m, "value", value);
+    return m;
+}
+
+fn task_yield() -> map { return task_instruction("yield", 0, "", nil); }
+fn task_sleep(ms: int) -> map {
+    return task_instruction("sleep", ms, "", nil);
+}
+fn task_wait(channel: str, timeout_ms: int) -> map {
+    return task_instruction("wait", timeout_ms, channel, nil);
+}
+fn task_done(value: any) -> map {
+    return task_instruction("done", 0, "", value);
+}
+
+# Queue a message; false when the channel name is invalid or the
+# queue is at its 100000-message cap (backpressure is visible).
+fn channel_send(ctx: map, channel: str, value: any) -> bool {
+    if (len(channel) == 0 or len(channel) > 128) { return false; }
+    let channels: map = ctx["channels"];
+    if (not has(channels, channel)) {
+        set(channels, channel, list());
+    }
+    let queue: list = channels[channel];
+    if (len(queue) >= 100000) { return false; }
+    push(queue, value);
+    return true;
+}
+
+# Non-blocking receive: result value is the message, error "empty".
+fn channel_recv_now(ctx: map, channel: str) -> map {
+    let channels: map = ctx["channels"];
+    if (not has(channels, channel)) { return task_err("empty"); }
+    let queue: list = channels[channel];
+    if (len(queue) == 0) { return task_err("empty"); }
+    let value: any = queue[0];
+    var rest: list = list();
+    var i: int = 1;
+    while (i < len(queue)) { push(rest, queue[i]); i = i + 1; }
+    set(channels, channel, rest);
+    return task_ok(value);
+}
+
+# Ask the scheduler to cancel another task by name (or yourself).
+fn task_cancel(ctx: map, name: str) -> nil {
+    push(ctx["cancel_requests"], name);
+    return nil;
+}
+
+fn task_is_int(v: any, lo: int, hi: int) -> bool {
+    if (type(v) != "num") { return false; }
+    if (v != floor(v)) { return false; }
+    return v >= lo and v <= hi;
+}
+
+fn task_new(tasks: list, options: map) -> map {
+    if (len(tasks) > 10000) { return task_err("too_many_tasks"); }
+    var max_steps: int = 1000000;
+    var max_ms: int = 3600000;
+    var realtime: bool = false;
+    if (has(options, "max_steps")) {
+        if (not task_is_int(options["max_steps"], 1, 100000000)) {
+            return task_err("invalid_option");
+        }
+        max_steps = options["max_steps"];
+    }
+    if (has(options, "max_ms")) {
+        if (not task_is_int(options["max_ms"], 1, 3600000)) {
+            return task_err("invalid_option");
+        }
+        max_ms = options["max_ms"];
+    }
+    if (has(options, "realtime")) {
+        if (type(options["realtime"]) != "bool") {
+            return task_err("invalid_option");
+        }
+        realtime = options["realtime"];
+    }
+    var channels: map = map();
+    var cancel_requests: list = list();
+    var states: list = list();
+    var seen: map = map();
+    var i: int = 0;
+    while (i < len(tasks)) {
+        let spec: any = tasks[i];
+        if (type(spec) != "map" or not has(spec, "name") or
+            not has(spec, "fn") or type(spec["name"]) != "str" or
+            len(spec["name"]) == 0 or len(spec["name"]) > 128 or
+            type(spec["fn"]) != "fn" or has(seen, spec["name"])) {
+            return task_err("invalid_task");
+        }
+        set(seen, spec["name"], true);
+        var deadline: int = 0;
+        if (has(spec, "deadline_ms")) {
+            if (not task_is_int(spec["deadline_ms"], 1, 3600000)) {
+                return task_err("invalid_task");
+            }
+            deadline = spec["deadline_ms"];
+        }
+        if (has(spec, "on_cancel") and
+            type(spec["on_cancel"]) != "fn") {
+            return task_err("invalid_task");
+        }
+        var ctx: map = map();
+        set(ctx, "id", i + 1);
+        set(ctx, "name", spec["name"]);
+        set(ctx, "step", 0);
+        set(ctx, "now_ms", 0);
+        set(ctx, "wake", "start");
+        set(ctx, "value", nil);
+        set(ctx, "cancelled", false);
+        set(ctx, "state", map());
+        set(ctx, "channels", channels);
+        set(ctx, "cancel_requests", cancel_requests);
+        var state: map = map();
+        set(state, "name", spec["name"]);
+        set(state, "fn", spec["fn"]);
+        if (has(spec, "on_cancel")) {
+            set(state, "on_cancel", spec["on_cancel"]);
+        } else {
+            set(state, "on_cancel", nil);
+        }
+        set(state, "ctx", ctx);
+        set(state, "status", "ready");
+        set(state, "wake_at", 0);
+        set(state, "channel", "");
+        set(state, "wait_until", 0);
+        set(state, "deadline", deadline);
+        push(states, state);
+        i = i + 1;
+    }
+    var sched: map = map();
+    set(sched, "tasks", states);
+    set(sched, "channels", channels);
+    set(sched, "cancel_requests", cancel_requests);
+    set(sched, "now_ms", 0);
+    set(sched, "steps", 0);
+    set(sched, "max_steps", max_steps);
+    set(sched, "max_ms", max_ms);
+    set(sched, "realtime", realtime);
+    set(sched, "started", monotonic());
+    set(sched, "cursor", 0);
+    var ready: list = list();
+    var ri: int = 0;
+    while (ri < len(states)) { push(ready, ri); ri = ri + 1; }
+    set(sched, "ready", ready);
+    set(sched, "ready_head", 0);
+    set(sched, "waiting", list());
+    set(sched, "sleeping", list());
+    set(sched, "sleep_heap", list());
+    set(sched, "sleep_heap_size", 0);
+    set(sched, "live", len(states));
+    set(sched, "completed", 0);
+    set(sched, "cancelled", 0);
+    set(sched, "results", map());
+    set(sched, "order", list());
+    set(sched, "cancelled_names", list());
+    set(sched, "finished", false);
+    set(sched, "error", nil);
+    return task_ok(sched);
+}
+
+fn task_live(sched: map) -> int {
+    return sched["live"];
+}
+
+fn task_cancel_state(sched: map, state: map) -> nil {
+    set(state, "status", "cancelled");
+    let ctx: map = state["ctx"];
+    set(ctx, "cancelled", true);
+    set(ctx, "now_ms", sched["now_ms"]);
+    set(sched, "cancelled", sched["cancelled"] + 1);
+    set(sched, "live", sched["live"] - 1);
+    push(sched["cancelled_names"], state["name"]);
+    if (type(state["on_cancel"]) == "fn") {
+        let hook: fn = state["on_cancel"];
+        hook(ctx);
+    }
+    return nil;
+}
+
+# Apply pending cancel requests. Deadlines are checked when a task
+# is chosen and when virtual time advances, so the hot path never
+# scans every task. Requests are consumed once.
+fn task_apply_cancels(sched: map) -> int {
+    let requests: list = sched["cancel_requests"];
+    if (len(requests) == 0) { return 0; }
+    var wanted: map = map();
+    var r: int = 0;
+    while (r < len(requests)) {
+        set(wanted, requests[r], true);
+        r = r + 1;
+    }
+    var count: int = 0;
+    let states: list = sched["tasks"];
+    var i: int = 0;
+    while (i < len(states)) {
+        let state: map = states[i];
+        let status: str = state["status"];
+        if (status != "done" and status != "cancelled" and
+            has(wanted, state["name"])) {
+            task_cancel_state(sched, state);
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    var empty: list = list();
+    set(sched, "cancel_requests", empty);
+    i = 0;
+    while (i < len(states)) {
+        set(states[i]["ctx"], "cancel_requests", empty);
+        i = i + 1;
+    }
+    return count;
+}
+
+# Move waiting tasks whose channel now has a message (or whose wait
+# timed out) to the ready queue. Returns how many woke.
+fn task_wake_waiting(sched: map) -> int {
+    let waiting: list = sched["waiting"];
+    if (len(waiting) == 0) { return 0; }
+    let states: list = sched["tasks"];
+    let channels: map = sched["channels"];
+    var still: list = list();
+    var woke: int = 0;
+    var i: int = 0;
+    while (i < len(waiting)) {
+        let idx: int = waiting[i];
+        let state: map = states[idx];
+        if (state["status"] != "waiting") { i = i + 1; continue; }
+        let channel: str = state["channel"];
+        if (has(channels, channel) and len(channels[channel]) > 0) {
+            let queue: list = channels[channel];
+            set(state["ctx"], "value", queue[0]);
+            var rest: list = list();
+            var q: int = 1;
+            while (q < len(queue)) { push(rest, queue[q]); q = q + 1; }
+            set(channels, channel, rest);
+            set(state["ctx"], "wake", "message");
+            set(state, "status", "ready");
+            push(sched["ready"], idx);
+            woke = woke + 1;
+        } else if (state["wait_until"] > 0 and
+                   sched["now_ms"] >= state["wait_until"]) {
+            set(state["ctx"], "value", nil);
+            set(state["ctx"], "wake", "timeout");
+            set(state, "status", "ready");
+            push(sched["ready"], idx);
+            woke = woke + 1;
+        } else {
+            push(still, idx);
+        }
+        i = i + 1;
+    }
+    set(sched, "waiting", still);
+    return woke;
+}
+
+# Binary heap of [wake_key, task_index] for sleepers, with an
+# explicit size (NOD3 lists cannot shrink): waking 1000 timers is
+# O(n log n), not a full scan per distinct wake time.
+fn task_heap_push(sched: map, key: int, idx: int) -> nil {
+    let heap: list = sched["sleep_heap"];
+    let size: int = sched["sleep_heap_size"];
+    if (size < len(heap)) { set(heap, size, list(key, idx)); }
+    else { push(heap, list(key, idx)); }
+    set(sched, "sleep_heap_size", size + 1);
+    var i: int = size;
+    while (i > 0) {
+        let parent: int = floor((i - 1) / 2);
+        if (heap[parent][0] <= heap[i][0]) { break; }
+        let tmp: list = heap[parent];
+        set(heap, parent, heap[i]);
+        set(heap, i, tmp);
+        i = parent;
+    }
+    return nil;
+}
+
+fn task_heap_pop(sched: map) -> list {
+    let heap: list = sched["sleep_heap"];
+    let size: int = sched["sleep_heap_size"];
+    let top: list = heap[0];
+    set(sched, "sleep_heap_size", size - 1);
+    if (size - 1 > 0) {
+        set(heap, 0, heap[size - 1]);
+        var i: int = 0;
+        while (true) {
+            var smallest: int = i;
+            let left: int = i * 2 + 1;
+            let right: int = i * 2 + 2;
+            if (left < size - 1 and
+                heap[left][0] < heap[smallest][0]) {
+                smallest = left;
+            }
+            if (right < size - 1 and
+                heap[right][0] < heap[smallest][0]) {
+                smallest = right;
+            }
+            if (smallest == i) { break; }
+            let tmp: list = heap[smallest];
+            set(heap, smallest, heap[i]);
+            set(heap, i, tmp);
+            i = smallest;
+        }
+    }
+    return top;
+}
+
+# Move due sleepers to the ready queue; cancel expired deadlines.
+# Stale heap entries (cancelled tasks) are skipped.
+fn task_wake_sleeping(sched: map) -> int {
+    let states: list = sched["tasks"];
+    var woke: int = 0;
+    while (sched["sleep_heap_size"] > 0 and
+           sched["sleep_heap"][0][0] <= sched["now_ms"]) {
+        let entry: list = task_heap_pop(sched);
+        let state: map = states[entry[1]];
+        if (state["status"] != "sleeping") { continue; }
+        if (state["deadline"] > 0 and
+            sched["now_ms"] >= state["deadline"] and
+            state["deadline"] <= state["wake_at"]) {
+            task_cancel_state(sched, state);
+        } else if (sched["now_ms"] >= state["wake_at"]) {
+            set(state["ctx"], "wake", "sleep");
+            set(state, "status", "ready");
+            push(sched["ready"], entry[1]);
+            woke = woke + 1;
+        }
+    }
+    return woke;
+}
+
+fn task_summary(sched: map, done: bool) -> map {
+    var value: map = map();
+    set(value, "done", done);
+    set(value, "completed", sched["completed"]);
+    set(value, "cancelled", sched["cancelled"]);
+    set(value, "steps", sched["steps"]);
+    set(value, "now_ms", sched["now_ms"]);
+    set(value, "results", sched["results"]);
+    set(value, "order", sched["order"]);
+    set(value, "cancelled_names", sched["cancelled_names"]);
+    return value;
+}
+
+# One slice: at most budget steps. Virtual time fast-forwards inside
+# the slice; realtime returns when only future timers remain. The
+# ready queue makes the common step O(1); sleeping/waiting lists are
+# scanned only to wake tasks, never the whole task table per step.
+fn task_run_slice(sched: map, budget: int) -> map {
+    if (budget < 1 or budget > 1000000) {
+        return task_err("invalid_budget");
+    }
+    if (type(sched["error"]) == "str") {
+        return task_err(sched["error"]);
+    }
+    let states: list = sched["tasks"];
+    var ran: int = 0;
+    while (ran < budget) {
+        if (sched["realtime"]) {
+            set(sched, "now_ms",
+                floor((monotonic() - sched["started"]) * 1000));
+        }
+        if (sched["now_ms"] > sched["max_ms"]) {
+            set(sched, "error", "time_budget_exceeded");
+            return task_err("time_budget_exceeded");
+        }
+        task_apply_cancels(sched);
+        if (sched["live"] == 0) {
+            set(sched, "finished", true);
+            return task_ok(task_summary(sched, true));
+        }
+        if (sched["steps"] >= sched["max_steps"]) {
+            set(sched, "error", "step_budget_exceeded");
+            return task_err("step_budget_exceeded");
+        }
+        # Pop the next ready task (skipping cancelled entries).
+        var chosen: int = -1;
+        let ready: list = sched["ready"];
+        while (sched["ready_head"] < len(ready)) {
+            let idx: int = ready[sched["ready_head"]];
+            set(sched, "ready_head", sched["ready_head"] + 1);
+            if (states[idx]["status"] == "ready") {
+                chosen = idx;
+                break;
+            }
+        }
+        if (chosen < 0) {
+            # Compact the consumed queue, then try to wake tasks.
+            set(sched, "ready", list());
+            set(sched, "ready_head", 0);
+            task_wake_waiting(sched);
+            task_wake_sleeping(sched);
+            if (len(sched["ready"]) > 0) { continue; }
+            if (sched["live"] == 0) {
+                set(sched, "finished", true);
+                return task_ok(task_summary(sched, true));
+            }
+            # Nothing runnable: advance to the next timer/deadline,
+            # or declare deadlock when only channel waits remain.
+            var next_at: int = -1;
+            if (sched["sleep_heap_size"] > 0) {
+                next_at = sched["sleep_heap"][0][0];
+            }
+            var i: int = 0;
+            let waiting: list = sched["waiting"];
+            while (i < len(waiting)) {
+                let state3: map = states[waiting[i]];
+                if (state3["status"] == "waiting") {
+                    var at2: int = -1;
+                    if (state3["wait_until"] > 0) {
+                        at2 = state3["wait_until"];
+                    }
+                    if (state3["deadline"] > 0 and
+                        (at2 < 0 or state3["deadline"] < at2)) {
+                        at2 = state3["deadline"];
+                    }
+                    if (at2 >= 0 and (next_at < 0 or at2 < next_at)) {
+                        next_at = at2;
+                    }
+                }
+                i = i + 1;
+            }
+            if (next_at < 0) {
+                var names: str = "";
+                i = 0;
+                while (i < len(waiting)) {
+                    let state4: map = states[waiting[i]];
+                    if (state4["status"] == "waiting") {
+                        if (len(names) > 0) { names = names + ","; }
+                        names = names + state4["name"];
+                    }
+                    i = i + 1;
+                }
+                set(sched, "error", "deadlock:" + names);
+                return task_err("deadlock:" + names);
+            }
+            if (sched["realtime"]) {
+                return task_ok(task_summary(sched, false));
+            }
+            if (next_at > sched["max_ms"]) {
+                set(sched, "error", "time_budget_exceeded");
+                return task_err("time_budget_exceeded");
+            }
+            set(sched, "now_ms", next_at);
+            continue;
+        }
+        let state5: map = states[chosen];
+        if (state5["deadline"] > 0 and
+            sched["now_ms"] >= state5["deadline"]) {
+            task_cancel_state(sched, state5);
+            continue;
+        }
+        let ctx: map = state5["ctx"];
+        set(ctx, "now_ms", sched["now_ms"]);
+        set(ctx, "step", ctx["step"] + 1);
+        let step_fn: fn = state5["fn"];
+        let instruction: any = step_fn(ctx);
+        set(sched, "steps", sched["steps"] + 1);
+        ran = ran + 1;
+        if (type(instruction) != "map" or
+            not has(instruction, "kind") or
+            type(instruction["kind"]) != "str") {
+            set(sched, "error", "invalid_instruction");
+            return task_err("invalid_instruction");
+        }
+        let kind: str = instruction["kind"];
+        if (kind == "yield") {
+            set(ctx, "wake", "yield");
+            set(state5, "status", "ready");
+            push(sched["ready"], chosen);
+        } else if (kind == "sleep") {
+            if (not task_is_int(instruction["ms"], 0, 3600000)) {
+                set(sched, "error", "invalid_instruction");
+                return task_err("invalid_instruction");
+            }
+            if (instruction["ms"] == 0) {
+                set(ctx, "wake", "yield");
+                set(state5, "status", "ready");
+                push(sched["ready"], chosen);
+            } else {
+                set(state5, "status", "sleeping");
+                set(state5, "wake_at",
+                    sched["now_ms"] + instruction["ms"]);
+                var wake_key: int = state5["wake_at"];
+                if (state5["deadline"] > 0 and
+                    state5["deadline"] < wake_key) {
+                    wake_key = state5["deadline"];
+                }
+                task_heap_push(sched, wake_key, chosen);
+            }
+        } else if (kind == "wait") {
+            if (type(instruction["channel"]) != "str" or
+                len(instruction["channel"]) == 0 or
+                len(instruction["channel"]) > 128 or
+                not task_is_int(instruction["ms"], 0, 3600000)) {
+                set(sched, "error", "invalid_instruction");
+                return task_err("invalid_instruction");
+            }
+            set(state5, "status", "waiting");
+            set(state5, "channel", instruction["channel"]);
+            if (instruction["ms"] > 0) {
+                set(state5, "wait_until",
+                    sched["now_ms"] + instruction["ms"]);
+            } else {
+                set(state5, "wait_until", 0);
+            }
+            push(sched["waiting"], chosen);
+        } else if (kind == "done") {
+            set(state5, "status", "done");
+            set(sched, "completed", sched["completed"] + 1);
+            set(sched, "live", sched["live"] - 1);
+            set(sched["results"], state5["name"],
+                instruction["value"]);
+            push(sched["order"], state5["name"]);
+        } else {
+            set(sched, "error", "invalid_instruction");
+            return task_err("invalid_instruction");
+        }
+        # Messages sent by this step wake waiters promptly, even
+        # while other tasks are ready (no starvation by spinners).
+        task_wake_waiting(sched);
+    }
+    if (sched["live"] == 0) {
+        set(sched, "finished", true);
+        return task_ok(task_summary(sched, true));
+    }
+    return task_ok(task_summary(sched, false));
+}
+
+fn run_tasks(tasks: list, options: map) -> map {
+    let created: map = task_new(tasks, options);
+    if (not created["ok"]) { return created; }
+    let sched: map = created["value"];
+    while (true) {
+        let part: map = task_run_slice(sched, 10000);
+        if (not part["ok"]) { return part; }
+        if (part["value"]["done"]) { return part; }
+        if (sched["realtime"]) {
+            # Sleep until the next wake (bounded), then slice again.
+            var next_at: int = -1;
+            if (sched["sleep_heap_size"] > 0) {
+                next_at = sched["sleep_heap"][0][0];
+            }
+            let states: list = sched["tasks"];
+            var i: int = 0;
+            while (i < len(sched["waiting"])) {
+                let state: map = states[sched["waiting"][i]];
+                if (state["status"] == "waiting" and
+                    state["wait_until"] > 0 and
+                    (next_at < 0 or
+                     state["wait_until"] < next_at)) {
+                    next_at = state["wait_until"];
+                }
+                i = i + 1;
+            }
+            if (next_at < 0) {
+                # Only channel waits and no producer can run: the
+                # slice would have declared deadlock already unless
+                # a deadline exists; wait briefly and re-check.
+                sleep_ms(1);
+            } else {
+                var wait: int = next_at - sched["now_ms"];
+                if (wait < 1) { wait = 1; }
+                if (wait > 1000) { wait = 1000; }
+                sleep_ms(wait);
+            }
+        }
+    }
+    return task_err("invalid_instruction");
+}

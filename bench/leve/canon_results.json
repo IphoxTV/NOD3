@@ -1,0 +1,118 @@
+{
+  "python": "3.12.3",
+  "platform": "Linux-7.0.0-56-generic-x86_64-with-glibc2.39",
+  "datasets": [
+    {
+      "dataset": "manifest_20files",
+      "canon_bytes": 1612,
+      "json_compact_bytes": 1689,
+      "json_pretty_bytes": 1852,
+      "canon_vs_compact_pct": 4.6,
+      "canon_encode_s": 6.610900027226307e-05,
+      "json_encode_s": 1.5102999896043912e-05,
+      "canon_decode_s": 6.758100016668322e-05,
+      "json_decode_s": 1.181800007543643e-05,
+      "canon_hash_s": 6.861300016680616e-05,
+      "json_canonical_hash_s": 1.8587999875308014e-05
+    },
+    {
+      "dataset": "records_10k",
+      "canon_bytes": 521488,
+      "json_compact_bytes": 708707,
+      "json_pretty_bytes": 1068708,
+      "canon_vs_compact_pct": 26.4,
+      "canon_encode_s": 0.4814547880000646,
+      "json_encode_s": 0.016485688000102527,
+      "canon_decode_s": 0.6894905899998776,
+      "json_decode_s": 0.09757701399985308,
+      "canon_hash_s": 0.40325736099975984,
+      "json_canonical_hash_s": 0.02755266100029985
+    },
+    {
+      "dataset": "ints_100k",
+      "canon_bytes": 399181,
+      "json_compact_bytes": 738888,
+      "json_pretty_bytes": 1038889,
+      "canon_vs_compact_pct": 46.0,
+      "canon_encode_s": 0.40550744499978464,
+      "json_encode_s": 0.007900635999703809,
+      "canon_decode_s": 0.8039345440001853,
+      "json_decode_s": 0.03475715400008994,
+      "canon_hash_s": 0.3884416469995813,
+      "json_canonical_hash_s": 0.009275407000131963
+    },
+    {
+      "dataset": "floats_10k",
+      "canon_bytes": 89953,
+      "json_compact_bytes": 116763,
+      "json_pretty_bytes": 146764,
+      "canon_vs_compact_pct": 23.0,
+      "canon_encode_s": 0.016054170999723283,
+      "json_encode_s": 0.009076749000087148,
+      "canon_decode_s": 0.08516214000019318,
+      "json_decode_s": 0.010345562000111386,
+      "canon_hash_s": 0.08251728400000502,
+      "json_canonical_hash_s": 0.07998263400031647
+    },
+    {
+      "dataset": "strings_1k",
+      "canon_bytes": 48897,
+      "json_compact_bytes": 49891,
+      "json_pretty_bytes": 52892,
+      "canon_vs_compact_pct": 2.0,
+      "canon_encode_s": 0.0041890109996529645,
+      "json_encode_s": 0.0001733999997668434,
+      "canon_decode_s": 0.001809472999866557,
+      "json_decode_s": 0.00010136200035049114,
+      "canon_hash_s": 0.003966326999943703,
+      "json_canonical_hash_s": 0.00021375999995143502
+    },
+    {
+      "dataset": "wide_map_5k",
+      "canon_bytes": 64943,
+      "json_compact_bytes": 83891,
+      "json_pretty_bytes": 103892,
+      "canon_vs_compact_pct": 22.6,
+      "canon_encode_s": 0.08043876799956706,
+      "json_encode_s": 0.00214653900002304,
+      "canon_decode_s": 0.015768142999604606,
+      "json_decode_s": 0.0010288729999956558,
+      "canon_hash_s": 0.009150039000360266,
+      "json_canonical_hash_s": 0.0012863180004387686
+    },
+    {
+      "dataset": "nested_config",
+      "canon_bytes": 17316,
+      "json_compact_bytes": 23071,
+      "json_pretty_bytes": 37212,
+      "canon_vs_compact_pct": 24.9,
+      "canon_encode_s": 0.005173257000024023,
+      "json_encode_s": 0.000368582999726641,
+      "canon_decode_s": 0.002619027000037022,
+      "json_decode_s": 0.0002420929999971122,
+      "canon_hash_s": 0.0034652560002541577,
+      "json_canonical_hash_s": 0.0003869009997288231
+    },
+    {
+      "dataset": "source_std_json_n3_tokens",
+      "canon_bytes": 18242,
+      "json_compact_bytes": 15913,
+      "json_pretty_bytes": 15913,
+      "canon_vs_compact_pct": -14.6,
+      "tokens": 3646,
+      "note": "json columns hold raw source bytes for this row"
+    }
+  ],
+  "nod3": {
+    "nod3_canon_encode_s": 0.024349920000077,
+    "nod3_canon_bytes": 25241.0,
+    "nod3_canon_decode_s": 0.0699421290000828,
+    "nod3_canon_hash_s": 2.49665240200011,
+    "nod3_canon_sha256": "c251e8e476c61b10d3c02174059d233f57ade9e4a93c41dad76ef12e3c95014c",
+    "nod3_json_encode_s": 0.0282314999999471,
+    "nod3_json_bytes": 33124.0,
+    "nod3_json_decode_s": 0.682994230000077,
+    "python_sha256_same_dataset": "c251e8e476c61b10d3c02174059d233f57ade9e4a93c41dad76ef12e3c95014c",
+    "hash_agrees": true
+  }
+}

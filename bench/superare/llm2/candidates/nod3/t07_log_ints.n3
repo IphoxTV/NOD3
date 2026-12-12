@@ -1,0 +1,3 @@
+import idiom;
+let xs = ints_in("err 12 ok -3 retry 40 done");
+print(len(xs), sum_num(xs));

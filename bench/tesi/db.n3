@@ -1,0 +1,10 @@
+import "std/db.n3";
+fn main()->int{
+ let opened:map=db_open("bench/tesi/tesi.db"); let db:map=opened["value"];
+ db_create_table(db,"users",list("name","score"));
+ db_insert(db,"users",list("x'; DROP TABLE users; --",90));
+ db_insert(db,"users",list("Astra",70));
+ var q:map=map(); set(q,"where_col","name"); set(q,"where_op","="); set(q,"where_value","x'; DROP TABLE users; --");
+ let sel:map=db_select(db,"users",q);
+ print("injection_rows",len(sel["value"]),"count",db_count(db,"users")["value"]);
+ return 0;}

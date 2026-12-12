@@ -1,0 +1,15 @@
+# Agente con prova: legge data/, scrive out/, host dichiarato,
+# budget ops dichiarato; il while e' anche limitato staticamente.
+intent agent, ops 100000, time_ms 2000, host "127.0.0.1";
+capabilities file_read "data", file_write "out", network;
+fn main() -> int {
+    let r: map = try_read_text("data/in.txt");
+    if (r["ok"] == false) { print(r["error"]); return 1; }
+    var i: int = 0;
+    var total: int = 0;
+    while (i < 10) { total = total + i; i = i + 1; }
+    let c: map = try_tcp_connect("127.0.0.1", 9, 100);
+    print(total, c["ok"]);
+    try_write_text("out/result.txt", str(total));
+    return 0;
+}

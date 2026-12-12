@@ -1,0 +1,207 @@
+# std/https.n3 - HTTPS client over the system OpenSSL (M14).
+# Import: import "std/https.n3";
+# Mini-spec: docs/https.md. General C11 only (PE64 IR79 rejects
+# try_https_request at compile time, declared divergence).
+#
+# TLS and certificate verification are OpenSSL's, loaded at runtime
+# from the system libssl; no home-grown cryptography, nothing linked
+# at build time. Absent OpenSSL = defined error "https_unavailable".
+# Verification is always on and cannot be disabled: the *_ca variants
+# trust exactly one PEM CA file (private CA / local test server), the
+# plain variants use the system trust store. Hostname is verified and
+# sent as SNI. Requires the network capability when declared.
+#
+# Same result shape and limits as std/http.n3: value
+# {status, headers, body}, body <= 256 KiB, head <= 32 KiB, POST/PUT
+# body <= 32 KiB, redirects <= 5. One deliberate difference: a
+# redirect from https:// to http:// is the error
+# "redirect_downgrade", never followed silently.
+# Transport errors: https_unavailable, tls_verify_failed,
+# tls_handshake_failed, tls_ca_invalid, dns_failed, connect_failed,
+# timeout, closed, response_too_large, binary_unsupported.
+# Protocol errors: invalid_url, malformed_response,
+# too_many_redirects, redirect_downgrade, request_too_large,
+# invalid_timeout.
+
+import "http.n3";
+
+fn https_parse_url(url: str) -> map {
+    if (len(url) < 8 or slice(url, 0, 8) != "https://") {
+        return http_err("invalid_url");
+    }
+    if (contains(url, " ")) { return http_err("invalid_url"); }
+    let rest: str = slice(url, 8, len(url));
+    var slash: int = http_find(rest, "/", 0);
+    var authority: str = rest;
+    var path: str = "/";
+    if (slash >= 0) {
+        authority = slice(rest, 0, slash);
+        path = slice(rest, slash, len(rest));
+    }
+    let hash: int = http_find(path, "#", 0);
+    if (hash >= 0) { path = slice(path, 0, hash); }
+    if (len(path) == 0) { path = "/"; }
+    if (len(authority) == 0 or contains(authority, "@")) {
+        return http_err("invalid_url");
+    }
+    var host: str = authority;
+    var port_num: int = 443;
+    let colon: int = http_find(authority, ":", 0);
+    if (colon >= 0) {
+        host = slice(authority, 0, colon);
+        let port_text: str = slice(authority, colon + 1, len(authority));
+        if (contains(port_text, ":")) { return http_err("invalid_url"); }
+        let parsed: map = try_parse_int(port_text);
+        if (not parsed["ok"]) { return http_err("invalid_url"); }
+        port_num = parsed["value"];
+        if (port_num < 1 or port_num > 65535) {
+            return http_err("invalid_url");
+        }
+    }
+    if (len(host) == 0) { return http_err("invalid_url"); }
+    var value: map = map();
+    set(value, "host", host);
+    set(value, "port", port_num);
+    set(value, "path", path);
+    return http_ok(value);
+}
+
+# Parse one raw response (head + body) with http.n3 framing rules.
+fn https_parse_response(raw: str) -> map {
+    var head_end: int = http_find(raw, "\r\n\r\n", 0);
+    var head_len: int = 4;
+    if (head_end < 0) {
+        head_end = http_find(raw, "\n\n", 0);
+        head_len = 2;
+    }
+    if (head_end < 0) { return http_err("malformed_response"); }
+    if (head_end > 32768) { return http_err("response_too_large"); }
+    let parsed: map = http_parse_head(slice(raw, 0, head_end));
+    if (not parsed["ok"]) { return parsed; }
+    let info: map = parsed["value"];
+    let body_raw: str = slice(raw, head_end + head_len, len(raw));
+    var body: str = "";
+    let status: int = info["status"];
+    if (status == 204 or status == 304) {
+        body = "";
+    } else if (info["chunked"]) {
+        let decoded: map = http_decode_chunked(body_raw);
+        if (not decoded["ok"]) {
+            if (decoded["error"] == "incomplete") {
+                return http_err("malformed_response");
+            }
+            return decoded;
+        }
+        body = decoded["value"];
+    } else if (info["length"] >= 0) {
+        if (info["length"] > 262144) {
+            return http_err("response_too_large");
+        }
+        if (len(body_raw) < info["length"]) {
+            return http_err("malformed_response");
+        }
+        body = slice(body_raw, 0, info["length"]);
+    } else {
+        if (len(body_raw) > 262144) {
+            return http_err("response_too_large");
+        }
+        body = body_raw;
+    }
+    var value: map = map();
+    set(value, "status", status);
+    set(value, "headers", info["headers"]);
+    set(value, "body", body);
+    return http_ok(value);
+}
+
+fn https_once(method: str, url: str, body: str, timeout_ms: int,
+              ca_file: str) -> map {
+    if (timeout_ms < 1 or timeout_ms > 600000) {
+        return http_err("invalid_timeout");
+    }
+    let parsed: map = https_parse_url(url);
+    if (not parsed["ok"]) { return parsed; }
+    let target: map = parsed["value"];
+    let raw: map = try_https_request(method, target["host"],
+                                     target["port"], target["path"],
+                                     body, timeout_ms, ca_file);
+    if (not raw["ok"]) { return raw; }
+    return https_parse_response(raw["value"]);
+}
+
+fn https_resolve(url: str, location: str) -> str {
+    if (contains(location, "://")) { return location; }
+    let parsed: map = https_parse_url(url);
+    if (not parsed["ok"]) { return location; }
+    let target: map = parsed["value"];
+    var base: str = "https://" + target["host"] + ":" + str(target["port"]);
+    if (len(location) > 0 and slice(location, 0, 1) == "/") {
+        return base + location;
+    }
+    let path: str = target["path"];
+    var last_slash: int = 0;
+    var i: int = 0;
+    while (i < len(path)) {
+        if (slice(path, i, i + 1) == "/") { last_slash = i; }
+        i = i + 1;
+    }
+    return base + slice(path, 0, last_slash + 1) + location;
+}
+
+fn https_follow(method: str, url: str, body: str, timeout_ms: int,
+                ca_file: str) -> map {
+    var cur_method: str = method;
+    var cur_url: str = url;
+    var cur_body: str = body;
+    var redirects: int = 0;
+    while (true) {
+        let response: map = https_once(cur_method, cur_url, cur_body,
+                                       timeout_ms, ca_file);
+        if (not response["ok"]) { return response; }
+        let value: map = response["value"];
+        let status: int = value["status"];
+        var is_redirect: bool = false;
+        if (status == 301 or status == 302 or status == 303 or
+            status == 307 or status == 308) {
+            is_redirect = true;
+        }
+        if (not is_redirect) { return response; }
+        let headers: map = value["headers"];
+        if (not has(headers, "location")) { return response; }
+        if (redirects >= 5) { return http_err("too_many_redirects"); }
+        redirects = redirects + 1;
+        let next_url: str = https_resolve(cur_url, headers["location"]);
+        if (len(next_url) >= 7 and slice(next_url, 0, 7) == "http://") {
+            return http_err("redirect_downgrade");
+        }
+        cur_url = next_url;
+        if (status == 303 or
+            ((status == 301 or status == 302) and cur_method == "POST")) {
+            cur_method = "GET";
+            cur_body = "";
+        }
+    }
+    return http_err("malformed_response");
+}
+
+fn https_request(method: str, url: str, body: str, timeout_ms: int,
+                 ca_file: str) -> map {
+    return https_follow(method, url, body, timeout_ms, ca_file);
+}
+
+fn https_get(url: str, timeout_ms: int) -> map {
+    return https_follow("GET", url, "", timeout_ms, "");
+}
+
+fn https_get_ca(url: str, timeout_ms: int, ca_file: str) -> map {
+    return https_follow("GET", url, "", timeout_ms, ca_file);
+}
+
+fn https_post(url: str, body: str, timeout_ms: int) -> map {
+    return https_follow("POST", url, body, timeout_ms, "");
+}
+
+fn https_post_ca(url: str, body: str, timeout_ms: int,
+                 ca_file: str) -> map {
+    return https_follow("POST", url, body, timeout_ms, ca_file);
+}

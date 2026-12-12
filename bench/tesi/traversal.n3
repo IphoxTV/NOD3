@@ -1,0 +1,2 @@
+capabilities file_read "data";
+fn main() -> int { let r:map=try_read_text("../secret.txt"); print(r["ok"],r["error"]); return 0; }

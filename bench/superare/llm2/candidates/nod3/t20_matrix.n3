@@ -1,0 +1,5 @@
+import idiom;
+let m = [[1,2,3],[4,5,6],[7,8,10]];
+var diag = 0; let sums = [];
+for p in enumerate_list(m) { push(sums, sum_num(p[1])); diag += p[1][p[0]]; }
+print(join_str(sums, " "), diag);

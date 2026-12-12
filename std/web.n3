@@ -1,0 +1,1706 @@
+# std/web.n3 - web backend (M14 Blocco B): routing, sessions,
+# templates, static files and a cooperative multi-client server over
+# the M13 TCP server builtins. Import: import "std/web.n3";
+# Mini-spec: docs/web.md. Needs `capabilities network;` plus
+# file_read (with roots covering the static root) for static files.
+# General and PE64 both run this module (pure NOD3); the cooperative
+# server uses try_poll, which is General-only, so web_serve itself is
+# General-only in practice (PE64 rejects try_poll at compile time).
+#
+#   let webapp: map = web_app();
+#   web_route(webapp, "GET", "/users/:id", fn(req: map) -> map {
+#       return web_html(200, web_template("<h1>{{name}}</h1>",
+#                                         req["params"]));
+#   });
+#   web_static(webapp, "/static/", "www");
+#   web_secret(webapp, "a-long-random-secret");
+#   web_serve(webapp, "127.0.0.1", 8080, 0, 5000);  # 0 = serve forever
+#
+# Handler request map: {method, path, query, headers, body, form,
+# json, json_error, params, cookies, session}. Handler returns a str
+# (200 text/html) or a response map from web_text/web_html/web_json/
+# web_redirect, or {status, body, content_type, headers, session,
+# set_cookie}. A "session" map in the response is signed into the
+# session cookie (base64url JSON + SHA-256 of secret.payload, our own
+# std/hash.n3); a tampered or expired ("exp" epoch) cookie yields an
+# empty session, never an error page. Template {{key}} is HTML-escaped,
+# {{{key}}} is raw.
+#
+# Server model: one process, cooperative. Up to 60 clients are held
+# at once; readiness is try_poll, each client buffers until its head
+# and Content-Length body are complete, then the handler runs.
+# HTTP/1.1 keep-alive is the default (Connection: close opts out;
+# HTTP/1.0 needs an explicit keep-alive header), pipelined requests
+# in one buffer are dispatched in order, web_stream responses use
+# chunked transfer encoding, and web_ws_route upgrades to WebSocket
+# (RFC 6455 text/binary/ping/pong/close, fragmentation reassembly,
+# masked client frames enforced, RSV bits and non-minimal length
+# encodings rejected with close 1002, oversized messages 1009,
+# unrepresentable payload bytes 1003). No chunked *requests*, and
+# no WebSocket frame pipelined into the handshake segment (400:
+# clients must wait for the 101, as browsers do). A slow client
+# does not block the others; a slow handler blocks everything
+# (declared, same contract as the event loop). Deadlines are
+# absolute: once a request/message has started arriving it must
+# complete within timeout_ms of its first byte (trickling does
+# not extend it); an idle keep-alive/WebSocket connection is
+# closed timeout_ms after its last completed request/message.
+# Internal client/route state is lists, not maps: map access is a
+# linear key scan and this loop is the hot path. The public
+# surface (webapp map, request/response maps) is unchanged.
+# Multi-core: run N isolated worker processes on one port with
+# tools/nod3_serve.py (SO_REUSEPORT, kernel load balancing).
+# Background cooperative tasks (std/task.n3) run between polls with
+# web_serve_tasks. Limits: head 32 KiB, body webapp max_body (default
+# 65536, at most 262144), per-connection deadline timeout_ms.
+# Static files are text (html/css/js/json/txt/svg/...): binary static
+# content is a defined 415, traversal outside the root is 404.
+# No TLS server: HTTPS termination is not implemented (the M14 HTTPS
+# pack is client-only); put a reverse proxy in front for TLS.
+
+import "http.n3";
+import "json.n3";
+import "hash.n3";
+import "encoding.n3";
+import "text.n3";
+import "task.n3";
+
+fn web_err(error: str) -> map {
+    var r: map = map();
+    set(r, "ok", false);
+    set(r, "value", nil);
+    set(r, "error", error);
+    return r;
+}
+
+fn web_ok(value: any) -> map {
+    var r: map = map();
+    set(r, "ok", true);
+    set(r, "value", value);
+    set(r, "error", nil);
+    return r;
+}
+
+fn web_app() -> map {
+    var webapp: map = map();
+    set(webapp, "routes", list());
+    set(webapp, "static_prefix", "");
+    set(webapp, "static_root", "");
+    set(webapp, "secret", "");
+    set(webapp, "cookie_name", "nod3_session");
+    set(webapp, "max_body", 65536);
+    set(webapp, "ws_routes", list());
+    return webapp;
+}
+
+# Register a route; false when the method/pattern is invalid.
+# Pattern segments are literals or :param (one segment, decoded).
+fn web_route(webapp: map, method: str, pattern: str, handler: fn) -> bool {
+    let methods: list = list("GET", "POST", "PUT", "PATCH", "DELETE",
+                             "HEAD", "OPTIONS");
+    var method_ok: bool = false;
+    var i: int = 0;
+    while (i < len(methods)) {
+        if (methods[i] == method) { method_ok = true; }
+        i = i + 1;
+    }
+    if (not method_ok) { return false; }
+    if (len(pattern) == 0 or slice(pattern, 0, 1) != "/") {
+        return false;
+    }
+    if (contains(pattern, " ") or contains(pattern, "?") or
+        contains(pattern, "#")) {
+        return false;
+    }
+    # Route list: [method, pattern, handler, exact, segments,
+    # param_names]. Segments/params are split once here, not per
+    # request; exact routes match by string equality.
+    let seg: list = web_route_segments(pattern);
+    push(webapp["routes"],
+         list(method, pattern, handler, seg[0], seg[1], seg[2]));
+    return true;
+}
+
+# [exact, segments, param_names] for a route pattern.
+fn web_route_segments(pattern: str) -> list {
+    let segments: list = split(pattern, "/");
+    var names: list = list();
+    var exact: bool = true;
+    var i: int = 0;
+    while (i < len(segments)) {
+        let segment: str = segments[i];
+        if (len(segment) > 1 and slice(segment, 0, 1) == ":") {
+            exact = false;
+            push(names, slice(segment, 1, len(segment)));
+        } else {
+            push(names, "");
+        }
+        i = i + 1;
+    }
+    return list(exact, segments, names);
+}
+
+fn web_static(webapp: map, prefix: str, root: str) -> bool {
+    if (len(prefix) < 2 or slice(prefix, 0, 1) != "/" or
+        slice(prefix, len(prefix) - 1, len(prefix)) != "/") {
+        return false;
+    }
+    if (len(root) == 0 or contains(root, "..")) { return false; }
+    set(webapp, "static_prefix", prefix);
+    set(webapp, "static_root", root);
+    return true;
+}
+
+fn web_secret(webapp: map, secret: str) -> bool {
+    if (len(secret) < 16) { return false; }
+    set(webapp, "secret", secret);
+    return true;
+}
+
+fn web_max_body(webapp: map, bytes: int) -> bool {
+    if (bytes < 0 or bytes > 262144) { return false; }
+    set(webapp, "max_body", bytes);
+    return true;
+}
+
+fn web_response(status: int, body: str, content_type: str) -> map {
+    var r: map = map();
+    set(r, "status", status);
+    set(r, "body", body);
+    set(r, "content_type", content_type);
+    set(r, "headers", map());
+    return r;
+}
+
+fn web_text(status: int, body: str) -> map {
+    return web_response(status, body, "text/plain; charset=utf-8");
+}
+
+fn web_html(status: int, body: str) -> map {
+    return web_response(status, body, "text/html; charset=utf-8");
+}
+
+fn web_json(status: int, value: any) -> map {
+    let encoded: map = to_json(value);
+    if (not encoded["ok"]) {
+        return web_response(500, "{\"error\":\"json_encode_failed\"}",
+                            "application/json");
+    }
+    return web_response(status, encoded["value"], "application/json");
+}
+
+fn web_redirect(location: str) -> map {
+    var r: map = web_response(302, "", "text/plain; charset=utf-8");
+    set(r["headers"], "Location", location);
+    return r;
+}
+
+# Streaming response: chunks are sent as HTTP chunked encoding, in
+# order, coalesced into one send (they are already in memory).
+# Handler returns this like web_text.
+fn web_stream(status: int, chunks: list, content_type: str) -> map {
+    var r: map = web_response(status, "", content_type);
+    set(r, "stream", chunks);
+    return r;
+}
+
+# WebSocket route: handler(msg: str, req: map) -> str (reply text
+# frame) | nil (no reply) | false (close). req is the upgrade
+# request map (params/query/headers/session like HTTP handlers).
+fn web_ws_route(webapp: map, pattern: str, handler: fn) -> bool {
+    if (len(pattern) == 0 or slice(pattern, 0, 1) != "/") {
+        return false;
+    }
+    if (contains(pattern, " ") or contains(pattern, "?") or
+        contains(pattern, "#")) {
+        return false;
+    }
+    # WS route list: [pattern, handler, exact, segments, names].
+    let seg: list = web_route_segments(pattern);
+    push(webapp["ws_routes"],
+         list(pattern, handler, seg[0], seg[1], seg[2]));
+    return true;
+}
+
+fn web_escape_html(s: str) -> str {
+    if (not contains(s, "&") and not contains(s, "<") and
+        not contains(s, ">") and not contains(s, "\"") and
+        not contains(s, "'")) {
+        return s;
+    }
+    var out: str = "";
+    var i: int = 0;
+    while (i < len(s)) {
+        let ch: str = slice(s, i, i + 1);
+        if (ch == "&") { out = out + "&amp;"; }
+        else if (ch == "<") { out = out + "&lt;"; }
+        else if (ch == ">") { out = out + "&gt;"; }
+        else if (ch == "\"") { out = out + "&quot;"; }
+        else if (ch == "'") { out = out + "&#39;"; }
+        else { out = out + ch; }
+        i = i + 1;
+    }
+    return out;
+}
+
+# {{key}} escaped, {{{key}}} raw; unknown keys render empty.
+fn web_template(template: str, values: map) -> str {
+    if (not contains(template, "{{")) { return template; }
+    var out: str = "";
+    var i: int = 0;
+    while (i < len(template)) {
+        if (i + 3 <= len(template) and
+            slice(template, i, i + 3) == "{{{") {
+            let close_at: int = http_find(template, "}}}", i + 3);
+            if (close_at < 0) {
+                out = out + slice(template, i, len(template));
+                i = len(template);
+            } else {
+                let key: str = trim(slice(template, i + 3, close_at));
+                if (has(values, key)) {
+                    out = out + str(values[key]);
+                }
+                i = close_at + 3;
+            }
+        } else if (i + 2 <= len(template) and
+                   slice(template, i, i + 2) == "{{") {
+            let close_at2: int = http_find(template, "}}", i + 2);
+            if (close_at2 < 0) {
+                out = out + slice(template, i, len(template));
+                i = len(template);
+            } else {
+                let key2: str = trim(slice(template, i + 2, close_at2));
+                if (has(values, key2)) {
+                    out = out + web_escape_html(str(values[key2]));
+                }
+                i = close_at2 + 2;
+            }
+        } else {
+            out = out + slice(template, i, i + 1);
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+fn web_hex_value(ch: str) -> int {
+    let digits: str = "0123456789abcdef";
+    return http_find(digits, lower(ch), 0);
+}
+
+# Percent-decoding; plus_as_space for query/form. Error
+# "malformed_encoding" on a bad % escape or unsupported byte.
+fn web_url_decode(s: str, plus_as_space: bool) -> map {
+    # Fast path: nothing to decode (most paths/query values).
+    if (not contains(s, "%") and
+        (not plus_as_space or not contains(s, "+"))) {
+        return web_ok(s);
+    }
+    var out: str = "";
+    var i: int = 0;
+    while (i < len(s)) {
+        let ch: str = slice(s, i, i + 1);
+        if (ch == "%") {
+            if (i + 2 >= len(s)) {
+                return web_err("malformed_encoding");
+            }
+            let hi: int = web_hex_value(slice(s, i + 1, i + 2));
+            let lo: int = web_hex_value(slice(s, i + 2, i + 3));
+            if (hi < 0 or lo < 0) {
+                return web_err("malformed_encoding");
+            }
+            let decoded: str = byte_char(hi * 16 + lo);
+            if (len(decoded) == 0) {
+                return web_err("malformed_encoding");
+            }
+            out = out + decoded;
+            i = i + 3;
+        } else if (ch == "+" and plus_as_space) {
+            out = out + " ";
+            i = i + 1;
+        } else {
+            out = out + ch;
+            i = i + 1;
+        }
+    }
+    return web_ok(out);
+}
+
+# "a=1&b=two+words" -> map; repeated keys keep the last value.
+fn web_parse_pairs(s: str) -> map {
+    var out: map = map();
+    if (len(s) == 0) { return web_ok(out); }
+    let parts: list = split(s, "&");
+    var i: int = 0;
+    while (i < len(parts)) {
+        let part: str = parts[i];
+        if (len(part) > 0) {
+            let eq: int = http_find(part, "=", 0);
+            var raw_key: str = part;
+            var raw_value: str = "";
+            if (eq >= 0) {
+                raw_key = slice(part, 0, eq);
+                raw_value = slice(part, eq + 1, len(part));
+            }
+            let key: map = web_url_decode(raw_key, true);
+            let value: map = web_url_decode(raw_value, true);
+            if (not key["ok"] or not value["ok"]) {
+                return web_err("malformed_encoding");
+            }
+            set(out, key["value"], value["value"]);
+        }
+        i = i + 1;
+    }
+    return web_ok(out);
+}
+
+fn web_parse_cookies(header: str) -> map {
+    var out: map = map();
+    let parts: list = split(header, ";");
+    var i: int = 0;
+    while (i < len(parts)) {
+        let part: str = trim(parts[i]);
+        let eq: int = http_find(part, "=", 0);
+        if (eq > 0) {
+            set(out, trim(slice(part, 0, eq)),
+                trim(slice(part, eq + 1, len(part))));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn web_b64url_encode(s: str) -> map {
+    let encoded: map = base64_encode(s);
+    if (not encoded["ok"]) { return encoded; }
+    var out: str = replace(encoded["value"], "+", "-");
+    out = replace(out, "/", "_");
+    out = replace(out, "=", "");
+    return web_ok(out);
+}
+
+fn web_b64url_decode(s: str) -> map {
+    var text: str = replace(s, "-", "+");
+    text = replace(text, "_", "/");
+    while (len(text) % 4 != 0) { text = text + "="; }
+    return base64_decode(text);
+}
+
+# Signed session cookie value, or "" when it cannot be produced.
+fn web_sign_session(webapp: map, session: map) -> str {
+    if (len(webapp["secret"]) < 16) { return ""; }
+    let json: map = to_json(session);
+    if (not json["ok"]) { return ""; }
+    let payload: map = web_b64url_encode(json["value"]);
+    if (not payload["ok"]) { return ""; }
+    let digest: map = sha256(webapp["secret"] + "." + payload["value"]);
+    if (not digest["ok"]) { return ""; }
+    return payload["value"] + "." + digest["value"];
+}
+
+fn web_read_session(webapp: map, cookies: map) -> map {
+    var empty: map = map();
+    if (len(webapp["secret"]) < 16) { return empty; }
+    if (not has(cookies, webapp["cookie_name"])) { return empty; }
+    let raw: str = cookies[webapp["cookie_name"]];
+    let dot: int = http_find(raw, ".", 0);
+    if (dot <= 0) { return empty; }
+    let payload: str = slice(raw, 0, dot);
+    let signature: str = slice(raw, dot + 1, len(raw));
+    let digest: map = sha256(webapp["secret"] + "." + payload);
+    if (not digest["ok"]) { return empty; }
+    # Compare the whole signature without early exit on mismatch.
+    let expected: str = digest["value"];
+    if (len(signature) != len(expected)) { return empty; }
+    var same: bool = true;
+    var i: int = 0;
+    while (i < len(expected)) {
+        if (slice(signature, i, i + 1) !=
+            slice(expected, i, i + 1)) {
+            same = false;
+        }
+        i = i + 1;
+    }
+    if (not same) { return empty; }
+    let decoded: map = web_b64url_decode(payload);
+    if (not decoded["ok"]) { return empty; }
+    let parsed: map = parse_json(decoded["value"]);
+    if (not parsed["ok"] or type(parsed["value"]) != "map") {
+        return empty;
+    }
+    let session: map = parsed["value"];
+    if (has(session, "exp") and type(session["exp"]) == "num" and
+        session["exp"] < now_epoch()) {
+        return empty;
+    }
+    return session;
+}
+
+fn web_reason(status: int) -> str {
+    if (status == 200) { return "OK"; }
+    if (status == 201) { return "Created"; }
+    if (status == 204) { return "No Content"; }
+    if (status == 301) { return "Moved Permanently"; }
+    if (status == 302) { return "Found"; }
+    if (status == 304) { return "Not Modified"; }
+    if (status == 400) { return "Bad Request"; }
+    if (status == 401) { return "Unauthorized"; }
+    if (status == 403) { return "Forbidden"; }
+    if (status == 404) { return "Not Found"; }
+    if (status == 405) { return "Method Not Allowed"; }
+    if (status == 408) { return "Request Timeout"; }
+    if (status == 413) { return "Payload Too Large"; }
+    if (status == 415) { return "Unsupported Media Type"; }
+    if (status == 500) { return "Internal Server Error"; }
+    if (status == 503) { return "Service Unavailable"; }
+    return "Status";
+}
+
+fn web_match_route(pattern: str, path: str) -> map {
+    let seg: list = web_route_segments(pattern);
+    if (seg[0]) {
+        if (pattern == path) { return web_ok(map()); }
+        return web_err("no_match");
+    }
+    let params: any = web_match_segments(seg[1], seg[2],
+                                         split(path, "/"));
+    if (type(params) != "map") { return web_err("no_match"); }
+    return web_ok(params);
+}
+
+# Params map when segments match path_parts, else nil.
+fn web_match_segments(segments: list, names: list,
+                      path_parts: list) -> any {
+    if (len(segments) != len(path_parts)) { return nil; }
+    var params: map = map();
+    var i: int = 0;
+    while (i < len(segments)) {
+        if (len(names[i]) > 0) {
+            if (len(path_parts[i]) == 0) { return nil; }
+            set(params, names[i], path_parts[i]);
+        } else if (segments[i] != path_parts[i]) {
+            return nil;
+        }
+        i = i + 1;
+    }
+    return params;
+}
+
+fn web_content_type(path: str) -> str {
+    if (ends_with(path, ".html")) { return "text/html; charset=utf-8"; }
+    if (ends_with(path, ".css")) { return "text/css; charset=utf-8"; }
+    if (ends_with(path, ".js")) {
+        return "text/javascript; charset=utf-8";
+    }
+    if (ends_with(path, ".json")) { return "application/json"; }
+    if (ends_with(path, ".svg")) { return "image/svg+xml"; }
+    if (ends_with(path, ".txt")) { return "text/plain; charset=utf-8"; }
+    if (ends_with(path, ".md")) { return "text/markdown; charset=utf-8"; }
+    if (ends_with(path, ".xml")) { return "application/xml"; }
+    return "";
+}
+
+fn web_serve_static(webapp: map, path: str) -> map {
+    let prefix: str = webapp["static_prefix"];
+    let relative: str = slice(path, len(prefix), len(path));
+    if (len(relative) == 0 or contains(relative, "..") or
+        contains(relative, "\\") or
+        slice(relative, 0, 1) == "/") {
+        return web_text(404, "not found");
+    }
+    let content_type: str = web_content_type(relative);
+    if (len(content_type) == 0) {
+        return web_text(415, "unsupported static type");
+    }
+    let read: map = try_read_text(webapp["static_root"] + "/" + relative);
+    if (not read["ok"]) {
+        if (read["error"] == "binary_unsupported") {
+            return web_text(415, "binary static unsupported");
+        }
+        return web_text(404, "not found");
+    }
+    return web_response(200, read["value"], content_type);
+}
+
+# Build the request map and dispatch. Returns a response map.
+fn web_dispatch(webapp: map, method: str, raw_path: str,
+                 headers: map, body: str) -> map {
+    var path: str = raw_path;
+    var query_text: str = "";
+    let question: int = http_find(raw_path, "?", 0);
+    if (question >= 0) {
+        path = slice(raw_path, 0, question);
+        query_text = slice(raw_path, question + 1, len(raw_path));
+    }
+    let decoded_path: map = web_url_decode(path, false);
+    if (not decoded_path["ok"]) {
+        return web_text(400, "malformed path encoding");
+    }
+    path = decoded_path["value"];
+    if (contains(path, "\\")) {
+        return web_text(400, "malformed path");
+    }
+    var query: map = map();
+    if (len(query_text) > 0) {
+        let parsed_query: map = web_parse_pairs(query_text);
+        if (not parsed_query["ok"]) {
+            return web_text(400, "malformed query encoding");
+        }
+        query = parsed_query["value"];
+    }
+    var form: map = map();
+    var json_value: any = nil;
+    var json_error: any = nil;
+    if (has(headers, "content-type")) {
+        let content_type: str = lower(headers["content-type"]);
+        if (contains(content_type,
+                     "application/x-www-form-urlencoded")) {
+            let parsed_form: map = web_parse_pairs(body);
+            if (not parsed_form["ok"]) {
+                return web_text(400, "malformed form encoding");
+            }
+            form = parsed_form["value"];
+        }
+        if (contains(content_type, "application/json") and
+            len(trim(body)) > 0) {
+            let parsed_json: map = parse_json(body);
+            if (not parsed_json["ok"]) {
+                return web_json(400, web_error_body("invalid_json"));
+            }
+            json_value = parsed_json["value"];
+        }
+    }
+    var cookies: map = map();
+    if (has(headers, "cookie")) {
+        cookies = web_parse_cookies(headers["cookie"]);
+    }
+    var request: map = map();
+    set(request, "method", method);
+    set(request, "path", path);
+    set(request, "query", query);
+    set(request, "headers", headers);
+    set(request, "body", body);
+    set(request, "form", form);
+    set(request, "json", json_value);
+    set(request, "json_error", json_error);
+    set(request, "params", map());
+    set(request, "cookies", cookies);
+    set(request, "session", web_read_session(webapp, cookies));
+    let routes: list = webapp["routes"];
+    var allowed: any = nil;
+    var path_parts: any = nil;
+    var i: int = 0;
+    while (i < len(routes)) {
+        # Route: [method, pattern, handler, exact, segments, names]
+        let route: list = routes[i];
+        var params: any = nil;
+        if (route[3]) {
+            if (route[1] == path) { params = map(); }
+        } else {
+            if (type(path_parts) != "list") {
+                path_parts = split(path, "/");
+            }
+            params = web_match_segments(route[4], route[5],
+                                        path_parts);
+        }
+        if (type(params) == "map") {
+            var method_matches: bool = route[0] == method;
+            if (method == "HEAD" and route[0] == "GET") {
+                method_matches = true;
+            }
+            if (method_matches) {
+                set(request, "params", params);
+                let handler: fn = route[2];
+                let response: any = handler(request);
+                return web_normalize(webapp, response);
+            }
+            if (type(allowed) != "list") { allowed = list(); }
+            push(allowed, route[0]);
+        }
+        i = i + 1;
+    }
+    if (type(allowed) == "list") {
+        var r: map = web_text(405, "method not allowed");
+        set(r["headers"], "Allow", join(allowed, ", "));
+        return r;
+    }
+    if (len(webapp["static_prefix"]) > 0 and
+        starts_with(path, webapp["static_prefix"]) and
+        (method == "GET" or method == "HEAD")) {
+        return web_serve_static(webapp, path);
+    }
+    return web_text(404, "not found");
+}
+
+fn web_error_body(code: str) -> map {
+    var body: map = map();
+    set(body, "error", code);
+    return body;
+}
+
+fn web_header_safe(s: str) -> bool {
+    return not contains(s, "\r") and not contains(s, "\n");
+}
+
+# Handler return -> checked response map (500 on invalid shape).
+fn web_normalize(webapp: map, response: any) -> map {
+    if (type(response) == "str") {
+        return web_html(200, response);
+    }
+    if (type(response) != "map") {
+        return web_text(500, "invalid handler response");
+    }
+    if (not has(response, "status") or not has(response, "body") or
+        type(response["status"]) != "num" or
+        response["status"] != floor(response["status"]) or
+        response["status"] < 100 or response["status"] > 599 or
+        type(response["body"]) != "str") {
+        return web_text(500, "invalid handler response");
+    }
+    # Fast path: the shape web_text/web_html/web_json produce
+    # (checked content_type, empty headers, no session/cookie/
+    # stream) is already a valid response map; return it as-is
+    # instead of validating and copying it field by field. The
+    # handler is not running concurrently, so sharing is safe.
+    if (has(response, "content_type") and
+        type(response["content_type"]) == "str" and
+        web_header_safe(response["content_type"]) and
+        has(response, "headers") and
+        type(response["headers"]) == "map" and
+        len(response["headers"]) == 0 and
+        not has(response, "session") and
+        not has(response, "set_cookie") and
+        not has(response, "stream")) {
+        return response;
+    }
+    var content_type: str = "text/html; charset=utf-8";
+    if (has(response, "content_type")) {
+        if (type(response["content_type"]) != "str" or
+            not web_header_safe(response["content_type"])) {
+            return web_text(500, "invalid handler response");
+        }
+        content_type = response["content_type"];
+    }
+    var headers: map = map();
+    if (has(response, "headers")) {
+        if (type(response["headers"]) != "map") {
+            return web_text(500, "invalid handler response");
+        }
+        let names: list = keys(response["headers"]);
+        var i: int = 0;
+        while (i < len(names)) {
+            let value: any = response["headers"][names[i]];
+            if (type(value) != "str" or
+                not web_header_safe(names[i]) or
+                not web_header_safe(value) or
+                contains(names[i], ":")) {
+                return web_text(500, "invalid handler response");
+            }
+            set(headers, names[i], value);
+            i = i + 1;
+        }
+    }
+    if (has(response, "session")) {
+        if (type(response["session"]) != "map") {
+            return web_text(500, "invalid handler response");
+        }
+        let signed: str = web_sign_session(webapp, response["session"]);
+        if (len(signed) == 0) {
+            return web_text(500, "session signing unavailable");
+        }
+        set(headers, "Set-Cookie", webapp["cookie_name"] + "=" + signed +
+            "; Path=/; HttpOnly; SameSite=Lax");
+    }
+    if (has(response, "set_cookie")) {
+        if (type(response["set_cookie"]) != "str" or
+            not web_header_safe(response["set_cookie"])) {
+            return web_text(500, "invalid handler response");
+        }
+        set(headers, "Set-Cookie", response["set_cookie"]);
+    }
+    var out: map = web_response(response["status"], response["body"],
+                                content_type);
+    set(out, "headers", headers);
+    if (has(response, "stream")) {
+        if (type(response["stream"]) != "list") {
+            return web_text(500, "invalid handler response");
+        }
+        var ci: int = 0;
+        while (ci < len(response["stream"])) {
+            if (type(response["stream"][ci]) != "str") {
+                return web_text(500, "invalid handler response");
+            }
+            ci = ci + 1;
+        }
+        set(out, "stream", response["stream"]);
+    }
+    return out;
+}
+
+fn web_hex_len(n: int) -> str {
+    if (n == 0) { return "0"; }
+    let digits: str = "0123456789abcdef";
+    var out: str = "";
+    var v: int = n;
+    while (v > 0) {
+        out = slice(digits, v % 16, v % 16 + 1) + out;
+        v = floor(v / 16);
+    }
+    return out;
+}
+
+fn web_send_response(client: int, method: str, response: map,
+                     timeout_ms: int, keep_alive: bool) -> map {
+    let streaming: bool = has(response, "stream") and method != "HEAD";
+    var conn: str = "Connection: close\r\n\r\n";
+    if (keep_alive) { conn = "Connection: keep-alive\r\n\r\n"; }
+    var head: str = "HTTP/1.1 " + str(response["status"]) + " " +
+        web_reason(response["status"]) + "\r\n" +
+        "Content-Type: " + response["content_type"] + "\r\n";
+    if (streaming) {
+        head = head + "Transfer-Encoding: chunked\r\n";
+    } else {
+        head = head + "Content-Length: " +
+            str(len(response["body"])) + "\r\n";
+    }
+    if (len(response["headers"]) > 0) {
+        let names: list = keys(response["headers"]);
+        var i: int = 0;
+        while (i < len(names)) {
+            head = head + names[i] + ": " +
+                response["headers"][names[i]] + "\r\n";
+            i = i + 1;
+        }
+    }
+    head = head + conn;
+    if (not streaming) {
+        var payload: str = head;
+        if (method != "HEAD") { payload = head + response["body"]; }
+        return http_send_all(client, payload, timeout_ms);
+    }
+    # Streaming chunks are already fully in memory (web_stream
+    # takes a list), so coalesce head+chunks+terminator into one
+    # send: identical bytes, no per-chunk syscall/Nagle stall.
+    var pieces: list = list(head);
+    let chunks: list = response["stream"];
+    var ci: int = 0;
+    while (ci < len(chunks)) {
+        if (len(chunks[ci]) > 0) {
+            push(pieces, web_hex_len(len(chunks[ci])) + "\r\n" +
+                 chunks[ci] + "\r\n");
+        }
+        ci = ci + 1;
+    }
+    push(pieces, "0\r\n\r\n");
+    return http_send_all(client, join(pieces, ""), timeout_ms);
+}
+
+fn web_serve(webapp: map, host: str, port_num: int, max_requests: int,
+             timeout_ms: int) -> map {
+    return web_serve_tasks(webapp, host, port_num, max_requests, timeout_ms,
+                           list());
+}
+
+# tasks: std/task.n3 specs run cooperatively (realtime) between
+# polls; they finish or keep running while the server serves.
+fn web_serve_tasks(webapp: map, host: str, port_num: int,
+                   max_requests: int, timeout_ms: int,
+                   tasks: list) -> map {
+    if (max_requests < 0 or timeout_ms < 100 or
+        timeout_ms > 600000) {
+        return web_err("invalid_serve_options");
+    }
+    var scheduler: any = nil;
+    if (len(tasks) > 0) {
+        var options: map = map();
+        set(options, "realtime", true);
+        set(options, "max_ms", 3600000);
+        let created: map = task_new(tasks, options);
+        if (not created["ok"]) { return created; }
+        scheduler = created["value"];
+    }
+    let listened: map = try_tcp_listen(host, port_num);
+    if (not listened["ok"]) { return listened; }
+    let listener: int = listened["value"]["handle"];
+    let bound_port: int = listened["value"]["port"];
+    # Client state list (internal, indices):
+    #  0 handle        1 mode (0 http, 1 ws)   2 http buffer str
+    #  3 ws buffer     4 ws offset             5 frag parts list
+    #  6 frag opcode   7 deadline (monotonic)  8 ws handler
+    #  9 ws request   10 out pieces           11 out bytes
+    # 12 partial since (0 = idle)            13 frag length
+    # 14 frag has unrepresentable byte       15 ws tables
+    var clients: list = list();
+    var handles: list = list(listener);
+    let listener_only: list = list(listener);
+    var served: int = 0;
+    var errors: int = 0;
+    let timeout_s: num = timeout_ms / 1000;
+    while (max_requests == 0 or served < max_requests) {
+        if (type(scheduler) == "map") {
+            let part: map = task_run_slice(scheduler, 200);
+            if (not part["ok"]) {
+                var c: int = 0;
+                while (c < len(clients)) {
+                    try_tcp_close(clients[c][0]);
+                    c = c + 1;
+                }
+                try_tcp_close(listener);
+                return part;
+            }
+        }
+        # Poll until I/O or the nearest deadline (capped at 1 s so
+        # deadline checks stay timely); with a task scheduler the
+        # slice cadence needs the short poll. Arrival wakes poll
+        # immediately either way, so a longer wait costs no latency
+        # and removes the old 1 ms busy loop with idle clients.
+        var poll_ms: int = 100;
+        if (type(scheduler) == "map") {
+            poll_ms = 1;
+        } else if (len(clients) > 0) {
+            var nearest: num = clients[0][7];
+            var ni: int = 1;
+            while (ni < len(clients)) {
+                if (clients[ni][7] < nearest) {
+                    nearest = clients[ni][7];
+                }
+                ni = ni + 1;
+            }
+            let wait: int = floor((nearest - monotonic()) * 1000);
+            poll_ms = wait;
+            if (poll_ms < 0) { poll_ms = 0; }
+            if (poll_ms > 1000) { poll_ms = 1000; }
+        }
+        let polled: map = try_poll(handles, poll_ms);
+        if (not polled["ok"]) {
+            try_tcp_close(listener);
+            return polled;
+        }
+        let ready: list = polled["value"];
+        let now: num = monotonic();
+        # Accept (a burst drains in this iteration, bounded).
+        var listener_ready: bool = false;
+        var r: int = 0;
+        while (r < len(ready)) {
+            if (ready[r] == listener) { listener_ready = true; }
+            r = r + 1;
+        }
+        if (listener_ready) {
+            var accepted_count: int = 0;
+            while (accepted_count < 16) {
+                let accepted: map = try_tcp_accept(listener, 100);
+                if (not accepted["ok"]) { break; }
+                accepted_count = accepted_count + 1;
+                if (len(clients) >= 60) {
+                    web_send_response(accepted["value"], "GET",
+                        web_text(503, "too many clients"),
+                        timeout_ms, false);
+                    try_tcp_close(accepted["value"]);
+                    served = served + 1;
+                    errors = errors + 1;
+                } else {
+                    push(clients, list(
+                        accepted["value"], 0, "", list(), 0, list(),
+                        0, now + timeout_s, nil, nil, list(), 0, 0,
+                        0, false, nil));
+                    push(handles, accepted["value"]);
+                }
+                if (accepted_count >= 16) { break; }
+                let again: map = try_poll(listener_only, 0);
+                if (not again["ok"] or len(again["value"]) == 0) {
+                    break;
+                }
+            }
+        }
+        # Service ready clients in place; the client/handle lists
+        # are rebuilt only when someone actually died.
+        var died: bool = false;
+        var i: int = 0;
+        while (i < len(clients)) {
+            let client: list = clients[i];
+            let handle: int = client[0];
+            var keep: bool = true;
+            var is_ready: bool = false;
+            r = 0;
+            while (r < len(ready)) {
+                if (ready[r] == handle) { is_ready = true; }
+                r = r + 1;
+            }
+            if (is_ready and client[1] == 1) {
+                let chunk: map = try_tcp_recv_bytes(handle, 8192,
+                                                    100);
+                if (not chunk["ok"]) {
+                    keep = false;
+                    try_tcp_close(handle);
+                } else {
+                    if (len(client[3]) == 0 and client[4] == 0) {
+                        set(client, 3, chunk["value"]);
+                    } else {
+                        var bi: int = 0;
+                        let bytes: list = chunk["value"];
+                        while (bi < len(bytes)) {
+                            push(client[3], bytes[bi]);
+                            bi = bi + 1;
+                        }
+                    }
+                    # Outcome: [done, error, served]
+                    let outcome: list = web_ws_progress(
+                        webapp, client, timeout_ms);
+                    if (outcome[1]) { errors = errors + 1; }
+                    if (outcome[0]) {
+                        keep = false;
+                        try_tcp_close(handle);
+                    } else if (client[4] < len(client[3]) or
+                               client[6] != 0) {
+                        # Partial frame/message: absolute deadline
+                        # from its first byte, never extended.
+                        if (client[12] == 0) {
+                            set(client, 12, now);
+                            set(client, 7, now + timeout_s);
+                        }
+                    } else {
+                        set(client, 12, 0);
+                        set(client, 7, now + timeout_s);
+                    }
+                }
+            } else if (is_ready) {
+                let chunk: map = try_tcp_recv(handle, 8192, 100);
+                if (not chunk["ok"]) {
+                    keep = false;
+                    if (len(client[2]) > 0) { errors = errors + 1; }
+                    try_tcp_close(handle);
+                } else {
+                    if (len(client[2]) == 0) {
+                        set(client, 2, chunk["value"]);
+                    } else {
+                        set(client, 2, client[2] + chunk["value"]);
+                    }
+                    let outcome: list = web_client_progress(
+                        webapp, client, timeout_ms);
+                    served = served + outcome[2];
+                    if (outcome[1]) { errors = errors + 1; }
+                    if (outcome[0]) {
+                        keep = false;
+                        try_tcp_close(handle);
+                    } else if (len(client[2]) > 0 and
+                               client[1] == 0) {
+                        if (client[12] == 0) {
+                            set(client, 12, now);
+                            set(client, 7, now + timeout_s);
+                        }
+                    } else {
+                        set(client, 12, 0);
+                        set(client, 7, now + timeout_s);
+                    }
+                }
+            }
+            if (keep and now > client[7]) {
+                if (client[1] == 0 and len(client[2]) > 0) {
+                    web_send_response(handle, "GET",
+                        web_text(408, "request timeout"), 1000, false);
+                    served = served + 1;
+                    errors = errors + 1;
+                }
+                try_tcp_close(handle);
+                keep = false;
+            }
+            if (not keep) {
+                died = true;
+                set(clients, i, nil);
+            }
+            i = i + 1;
+        }
+        if (died) {
+            var survivors: list = list();
+            var new_handles: list = list(listener);
+            var si: int = 0;
+            while (si < len(clients)) {
+                if (type(clients[si]) == "list") {
+                    push(survivors, clients[si]);
+                    push(new_handles, clients[si][0]);
+                }
+                si = si + 1;
+            }
+            clients = survivors;
+            handles = new_handles;
+        }
+        if (max_requests > 0 and served >= max_requests) { break; }
+    }
+    var c2: int = 0;
+    while (c2 < len(clients)) {
+        try_tcp_close(clients[c2][0]);
+        c2 = c2 + 1;
+    }
+    try_tcp_close(listener);
+    var value: map = map();
+    set(value, "served", served);
+    set(value, "errors", errors);
+    set(value, "port", bound_port);
+    if (type(scheduler) == "map") {
+        set(value, "task_completed", scheduler["completed"]);
+        set(value, "task_cancelled", scheduler["cancelled"]);
+        set(value, "task_steps", scheduler["steps"]);
+    }
+    return web_ok(value);
+}
+
+fn web_wants_keep_alive(headers: map, version: str) -> bool {
+    if (not has(headers, "connection")) {
+        return version == "HTTP/1.1";
+    }
+    let conn: str = lower(headers["connection"]);
+    if (contains(conn, "close")) { return false; }
+    if (version == "HTTP/1.1") { return true; }
+    return contains(conn, "keep-alive");
+}
+
+# Inspect one client's buffer; dispatch every complete request in
+# it (keep-alive + pipelining). Returns [done, error, served]:
+# done = close the connection, served = requests completed.
+fn web_client_progress(webapp: map, client: list,
+                       timeout_ms: int) -> list {
+    var served: int = 0;
+    var had_error: bool = false;
+    while (true) {
+        let buffer: str = client[2];
+        if (len(buffer) == 0) {
+            return list(false, had_error, served);
+        }
+        var head_end: int = http_find(buffer, "\r\n\r\n", 0);
+        var head_len: int = 4;
+        if (head_end < 0) {
+            head_end = http_find(buffer, "\n\n", 0);
+            head_len = 2;
+        }
+        if (head_end < 0) {
+            if (len(buffer) > 32768) {
+                web_send_response(client[0], "GET",
+                    web_text(413, "request head too large"),
+                    timeout_ms, false);
+                return list(true, true, served + 1);
+            }
+            return list(false, had_error, served);
+        }
+        if (head_end > 32768) {
+            web_send_response(client[0], "GET",
+                web_text(413, "request head too large"),
+                timeout_ms, false);
+            return list(true, true, served + 1);
+        }
+        # info: [ok, method, path, version, headers, length]
+        let info: list = http_parse_request_head_list(
+            slice(buffer, 0, head_end));
+        if (not info[0]) {
+            web_send_response(client[0], "GET",
+                web_text(400, "malformed request"), timeout_ms, false);
+            return list(true, true, served + 1);
+        }
+        if (info[5] > webapp["max_body"]) {
+            web_send_response(client[0], info[1],
+                web_text(413, "request body too large"),
+                timeout_ms, false);
+            return list(true, true, served + 1);
+        }
+        let body_start: int = head_end + head_len;
+        if (len(buffer) - body_start < info[5]) {
+            return list(false, had_error, served);
+        }
+        let body: str = slice(buffer, body_start,
+                               body_start + info[5]);
+        let rest_at: int = body_start + info[5];
+        if (rest_at >= len(buffer)) {
+            set(client, 2, "");
+        } else {
+            set(client, 2, slice(buffer, rest_at, len(buffer)));
+        }
+        # WebSocket upgrade?
+        if (info[1] == "GET" and
+            has(info[4], "upgrade") and
+            contains(lower(info[4]["upgrade"]),
+                     "websocket")) {
+            if (len(client[2]) > 0) {
+                # A frame pipelined into the handshake segment
+                # cannot be recovered from the text buffer (it may
+                # hold bytes the string form cannot represent):
+                # defined 400 instead of silently dropping it and
+                # hanging. Clients must wait for the 101.
+                web_send_response(client[0], "GET",
+                    web_text(400, "pipelined websocket frame"),
+                    timeout_ms, false);
+                return list(true, true, served + 1);
+            }
+            let upgraded: map = web_ws_upgrade(
+                webapp, client, info, timeout_ms);
+            served = served + 1;
+            if (not upgraded["ok"]) {
+                return list(true, true, served);
+            }
+            return list(false, had_error, served);
+        }
+        let response: map = web_dispatch(webapp, info[1],
+                                         info[2],
+                                         info[4], body);
+        let keep_alive: bool = web_wants_keep_alive(info[4],
+                                                    info[3]);
+        let sent: map = web_send_response(client[0],
+                                          info[1], response,
+                                          timeout_ms, keep_alive);
+        served = served + 1;
+        if (not sent["ok"]) {
+            return list(true, true, served);
+        }
+        if (response["status"] >= 400) { had_error = true; }
+        if (not keep_alive) {
+            return list(true, had_error, served);
+        }
+    }
+    return list(false, had_error, served);
+}
+
+# ---- WebSocket (RFC 6455) -----------------------------------------
+# Server frames are unmasked; client frames must be masked.
+# Payload cap 262144 per reassembled message. Handler contract is
+# on web_ws_route. Binary messages reach the handler as str when
+# their bytes are representable (std/bytes.n3), else close 1003.
+
+fn web_b64_of_bytes(bytes: list) -> str {
+    let alphabet: str =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    var out: str = "";
+    var i: int = 0;
+    while (i < len(bytes)) {
+        var b0: int = bytes[i];
+        var b1: int = 0;
+        var b2: int = 0;
+        var pad: int = 0;
+        if (i + 1 < len(bytes)) { b1 = bytes[i + 1]; }
+        else { pad = pad + 1; }
+        if (i + 2 < len(bytes)) { b2 = bytes[i + 2]; }
+        else { pad = pad + 1; }
+        let n: int = b0 * 65536 + b1 * 256 + b2;
+        out = out + slice(alphabet, floor(n / 262144) % 64,
+                          floor(n / 262144) % 64 + 1);
+        out = out + slice(alphabet, floor(n / 4096) % 64,
+                          floor(n / 4096) % 64 + 1);
+        if (pad < 2) {
+            out = out + slice(alphabet, floor(n / 64) % 64,
+                              floor(n / 64) % 64 + 1);
+        } else {
+            out = out + "=";
+        }
+        if (pad < 1) {
+            out = out + slice(alphabet, n % 64, n % 64 + 1);
+        } else {
+            out = out + "=";
+        }
+        i = i + 3;
+    }
+    return out;
+}
+
+fn web_ws_accept_key(key: str) -> str {
+    let digest: map = sha1_bytes(
+        key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    if (not digest["ok"]) { return ""; }
+    return web_b64_of_bytes(digest["value"]);
+}
+
+# Cached byte tables, built once per webapp on first upgrade:
+# [chars, xor_nibbles, hi_nibbles, lo_nibbles]. chars[v] is the
+# 1-byte string for byte v ("" when unrepresentable, the
+# std/bytes.n3 supported set); xor_nibbles[a*16+b] = a xor b for
+# nibbles. Unmasking is then table lookups in int64 locals
+# instead of an 8-iteration bit loop per byte, and message text
+# is built by join instead of bytes_of/string_of_bytes (which
+# split a table per character).
+fn web_ws_tables(webapp: map) -> list {
+    if (has(webapp, "_ws_tables")) { return webapp["_ws_tables"]; }
+    var chars: list = list();
+    var hi: list = list();
+    var lo: list = list();
+    var i: int = 0;
+    while (i < 256) {
+        push(chars, byte_char(i));
+        push(hi, floor(i / 16));
+        push(lo, i % 16);
+        i = i + 1;
+    }
+    var xor_tab: list = list();
+    var a: int = 0;
+    while (a < 16) {
+        var b: int = 0;
+        while (b < 16) {
+            var v: int = 0;
+            var place: int = 1;
+            var x: int = a;
+            var y: int = b;
+            var bit: int = 0;
+            while (bit < 4) {
+                if (x % 2 != y % 2) { v = v + place; }
+                x = floor(x / 2);
+                y = floor(y / 2);
+                place = place * 2;
+                bit = bit + 1;
+            }
+            push(xor_tab, v);
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    let tables: list = list(chars, xor_tab, hi, lo);
+    set(webapp, "_ws_tables", tables);
+    return tables;
+}
+
+# Frame header bytes for an unmasked server frame.
+fn web_ws_header(opcode: int, n: int) -> list {
+    var frame: list = list(128 + opcode);
+    if (n < 126) {
+        push(frame, n);
+    } else if (n < 65536) {
+        push(frame, 126);
+        push(frame, floor(n / 256));
+        push(frame, n % 256);
+    } else {
+        push(frame, 127);
+        var div: num = 72057594037927936;
+        var i: int = 0;
+        while (i < 8) {
+            push(frame, floor(n / div) % 256);
+            div = floor(div / 256);
+            i = i + 1;
+        }
+    }
+    return frame;
+}
+
+# Send a small control frame (close/ping/pong payload <= 125).
+fn web_ws_send_frame(client: int, opcode: int, payload: list,
+                     timeout_ms: int) -> map {
+    var frame: list = web_ws_header(opcode, len(payload));
+    var j: int = 0;
+    while (j < len(payload)) {
+        push(frame, payload[j]);
+        j = j + 1;
+    }
+    return try_tcp_send_bytes(client, frame, timeout_ms);
+}
+
+# Flush coalesced reply pieces in one send. True on success.
+fn web_ws_flush(client: list, timeout_ms: int) -> bool {
+    if (len(client[10]) == 0) { return true; }
+    let data: str = join(client[10], "");
+    set(client, 10, list());
+    set(client, 11, 0);
+    let sent: map = http_send_all(client[0], data, timeout_ms);
+    return sent["ok"];
+}
+
+# Queue one text reply. When the frame header bytes are
+# representable as a string (the common small-reply case), the
+# reply joins the coalescing queue and a batch of frames costs
+# one send; otherwise flush, send the header as bytes, then the
+# reply string itself. Either way the reply payload is never
+# converted to a byte list. True on success.
+fn web_ws_queue_reply(client: list, reply: str,
+                      timeout_ms: int) -> bool {
+    let header: list = web_ws_header(1, len(reply));
+    let chars: list = client[15][0];
+    var header_str: str = "";
+    var representable: bool = true;
+    var i: int = 0;
+    while (i < len(header)) {
+        let c: str = chars[header[i]];
+        if (len(c) == 0) { representable = false; }
+        header_str = header_str + c;
+        i = i + 1;
+    }
+    if (representable) {
+        push(client[10], header_str);
+        push(client[10], reply);
+        set(client, 11, client[11] + len(header_str) + len(reply));
+        if (client[11] >= 16384) {
+            return web_ws_flush(client, timeout_ms);
+        }
+        return true;
+    }
+    if (not web_ws_flush(client, timeout_ms)) { return false; }
+    let sent: map = try_tcp_send_bytes(client[0], header,
+                                       timeout_ms);
+    if (not sent["ok"]) { return false; }
+    # http_send_all, not try_tcp_send: replies may exceed the
+    # 32768-byte per-call cap.
+    let sent2: map = http_send_all(client[0], reply, timeout_ms);
+    return sent2["ok"];
+}
+
+# Unmask a payload in place into text: fused xor-table + char
+# table + join. Returns the string, or nil when any byte is
+# unrepresentable (the caller closes 1003 at message end).
+fn web_ws_unmask_text(client: list, buf: list, start: int,
+                       length: int, m0: int, m1: int, m2: int,
+                       m3: int) -> any {
+    let tables: list = client[15];
+    let chars: list = tables[0];
+    let xor_tab: list = tables[1];
+    let hi: list = tables[2];
+    let lo: list = tables[3];
+    let mh0: int = hi[m0];
+    let ml0: int = lo[m0];
+    let mh1: int = hi[m1];
+    let ml1: int = lo[m1];
+    let mh2: int = hi[m2];
+    let ml2: int = lo[m2];
+    let mh3: int = hi[m3];
+    let ml3: int = lo[m3];
+    var parts: list = list();
+    var bad: bool = false;
+    var i: int = 0;
+    while (i + 4 <= length) {
+        var byte: int = buf[start + i];
+        var c: str = chars[xor_tab[hi[byte] * 16 + mh0] * 16 +
+                           xor_tab[lo[byte] * 16 + ml0]];
+        if (len(c) == 0) { bad = true; } else { push(parts, c); }
+        byte = buf[start + i + 1];
+        c = chars[xor_tab[hi[byte] * 16 + mh1] * 16 +
+                  xor_tab[lo[byte] * 16 + ml1]];
+        if (len(c) == 0) { bad = true; } else { push(parts, c); }
+        byte = buf[start + i + 2];
+        c = chars[xor_tab[hi[byte] * 16 + mh2] * 16 +
+                  xor_tab[lo[byte] * 16 + ml2]];
+        if (len(c) == 0) { bad = true; } else { push(parts, c); }
+        byte = buf[start + i + 3];
+        c = chars[xor_tab[hi[byte] * 16 + mh3] * 16 +
+                  xor_tab[lo[byte] * 16 + ml3]];
+        if (len(c) == 0) { bad = true; } else { push(parts, c); }
+        i = i + 4;
+    }
+    let mh: list = list(mh0, mh1, mh2, mh3);
+    let ml: list = list(ml0, ml1, ml2, ml3);
+    while (i < length) {
+        let byte2: int = buf[start + i];
+        let c2: str = chars[xor_tab[hi[byte2] * 16 + mh[i % 4]] * 16 +
+                            xor_tab[lo[byte2] * 16 + ml[i % 4]]];
+        if (len(c2) == 0) { bad = true; } else { push(parts, c2); }
+        i = i + 1;
+    }
+    if (bad) { return nil; }
+    return join(parts, "");
+}
+
+# Unmask a small payload (control frames) into a byte list.
+fn web_ws_unmask_bytes(client: list, buf: list, start: int,
+                        length: int, m0: int, m1: int, m2: int,
+                        m3: int) -> list {
+    let tables: list = client[15];
+    let xor_tab: list = tables[1];
+    let hi: list = tables[2];
+    let lo: list = tables[3];
+    let mh: list = list(hi[m0], hi[m1], hi[m2], hi[m3]);
+    let ml: list = list(lo[m0], lo[m1], lo[m2], lo[m3]);
+    var out: list = list();
+    var i: int = 0;
+    while (i < length) {
+        let byte: int = buf[start + i];
+        push(out, xor_tab[hi[byte] * 16 + mh[i % 4]] * 16 +
+             xor_tab[lo[byte] * 16 + ml[i % 4]]);
+        i = i + 1;
+    }
+    return out;
+}
+
+# Flush pending replies, then send a close frame. Always done.
+fn web_ws_close_with(client: list, code: int,
+                      timeout_ms: int) -> nil {
+    web_ws_flush(client, timeout_ms);
+    web_ws_send_frame(client[0], 8,
+                      list(floor(code / 256), code % 256),
+                      timeout_ms);
+    return nil;
+}
+
+fn web_ws_upgrade(webapp: map, client: list, info: list,
+                  timeout_ms: int) -> map {
+    let headers: map = info[4];
+    var path: str = info[2];
+    let question: int = http_find(path, "?", 0);
+    var query_text: str = "";
+    if (question >= 0) {
+        query_text = slice(path, question + 1, len(path));
+        path = slice(path, 0, question);
+    }
+    let decoded: map = web_url_decode(path, false);
+    if (not decoded["ok"]) {
+        web_send_response(client[0], "GET",
+            web_text(400, "malformed path encoding"),
+            timeout_ms, false);
+        return web_err("bad_path");
+    }
+    path = decoded["value"];
+    var route_found: any = nil;
+    var params: map = map();
+    let routes: list = webapp["ws_routes"];
+    var path_parts: any = nil;
+    var i: int = 0;
+    while (i < len(routes)) {
+        # WS route: [pattern, handler, exact, segments, names]
+        let route: list = routes[i];
+        var matched: any = nil;
+        if (route[2]) {
+            if (route[0] == path) { matched = map(); }
+        } else {
+            if (type(path_parts) != "list") {
+                path_parts = split(path, "/");
+            }
+            matched = web_match_segments(route[3], route[4],
+                                         path_parts);
+        }
+        if (type(matched) == "map") {
+            route_found = route;
+            params = matched;
+        }
+        i = i + 1;
+    }
+    if (type(route_found) != "list" or
+        not has(headers, "sec-websocket-key") or
+        len(headers["sec-websocket-key"]) == 0 or
+        (has(headers, "sec-websocket-version") and
+         headers["sec-websocket-version"] != "13")) {
+        web_send_response(client[0], "GET",
+            web_text(400, "bad websocket upgrade"), timeout_ms, false);
+        return web_err("bad_upgrade");
+    }
+    let accept: str = web_ws_accept_key(headers["sec-websocket-key"]);
+    if (len(accept) == 0) {
+        web_send_response(client[0], "GET",
+            web_text(500, "websocket accept failed"),
+            timeout_ms, false);
+        return web_err("accept_failed");
+    }
+    let head: str = "HTTP/1.1 101 Switching Protocols\r\n" +
+        "Upgrade: websocket\r\nConnection: Upgrade\r\n" +
+        "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+    let sent: map = http_send_all(client[0], head, timeout_ms);
+    if (not sent["ok"]) { return sent; }
+    var request: map = map();
+    set(request, "method", "GET");
+    set(request, "path", path);
+    var query: map = map();
+    if (len(query_text) > 0) {
+        let parsed_query: map = web_parse_pairs(query_text);
+        if (not parsed_query["ok"]) {
+            web_send_response(client[0], "GET",
+                web_text(400, "malformed query encoding"),
+                timeout_ms, false);
+            return web_err("bad_query");
+        }
+        query = parsed_query["value"];
+    }
+    set(request, "query", query);
+    set(request, "headers", headers);
+    set(request, "params", params);
+    var cookies: map = map();
+    if (has(headers, "cookie")) {
+        cookies = web_parse_cookies(headers["cookie"]);
+    }
+    set(request, "cookies", cookies);
+    set(request, "session", web_read_session(webapp, cookies));
+    set(client, 1, 1);
+    set(client, 8, route_found[1]);
+    set(client, 9, request);
+    set(client, 2, "");
+    set(client, 3, list());
+    set(client, 4, 0);
+    set(client, 15, web_ws_tables(webapp));
+    return web_ok(true);
+}
+
+# Dispatch every complete frame in the ws buffer (offset-based:
+# consumed frames are never copied out). Returns
+# [done, error, served]; served is always 0 for WebSocket.
+fn web_ws_progress(webapp: map, client: list,
+                   timeout_ms: int) -> list {
+    while (true) {
+        let buf: list = client[3];
+        let offset: int = client[4];
+        let avail: int = len(buf) - offset;
+        if (avail < 2) { break; }
+        let b0: int = buf[offset];
+        let b1: int = buf[offset + 1];
+        let fin: bool = b0 >= 128;
+        let opcode: int = b0 % 16;
+        var rsv: int = b0 - opcode;
+        if (fin) { rsv = rsv - 128; }
+        let masked: bool = b1 >= 128;
+        var payload_len: int = b1 % 128;
+        var at: int = offset + 2;
+        var too_big: bool = false;
+        var non_minimal: bool = false;
+        if (payload_len == 126) {
+            if (avail < 4) { break; }
+            payload_len = buf[offset + 2] * 256 + buf[offset + 3];
+            at = offset + 4;
+            if (payload_len < 126) { non_minimal = true; }
+        } else if (payload_len == 127) {
+            if (avail < 10) { break; }
+            payload_len = 0;
+            var li: int = 0;
+            while (li < 8) {
+                if (not too_big) {
+                    payload_len = payload_len * 256 +
+                                  buf[offset + 2 + li];
+                    if (payload_len > 262144) { too_big = true; }
+                }
+                li = li + 1;
+            }
+            at = offset + 10;
+            if (not too_big and payload_len < 65536) {
+                non_minimal = true;
+            }
+        }
+        if (payload_len > 262144) { too_big = true; }
+        if (rsv != 0 or not masked or non_minimal or
+            (opcode >= 8 and (not fin or payload_len > 125))) {
+            web_ws_close_with(client, 1002, timeout_ms);
+            return list(true, true, 0);
+        }
+        if (too_big) {
+            web_ws_close_with(client, 1009, timeout_ms);
+            return list(true, true, 0);
+        }
+        if (avail < (at - offset) + 4 + payload_len) { break; }
+        let m0: int = buf[at];
+        let m1: int = buf[at + 1];
+        let m2: int = buf[at + 2];
+        let m3: int = buf[at + 3];
+        let payload_at: int = at + 4;
+        set(client, 4, payload_at + payload_len);
+        if (opcode == 8) {
+            if (payload_len == 1) {
+                web_ws_close_with(client, 1002, timeout_ms);
+                return list(true, true, 0);
+            }
+            let payload: list = web_ws_unmask_bytes(
+                client, buf, payload_at, payload_len, m0, m1, m2, m3);
+            if (payload_len >= 2) {
+                let code: int = payload[0] * 256 + payload[1];
+                var code_ok: bool = code >= 3000 and code <= 4999;
+                if (code >= 1000 and code <= 1014 and code != 1004 and
+                    code != 1005 and code != 1006) {
+                    code_ok = true;
+                }
+                if (not code_ok) {
+                    web_ws_close_with(client, 1002, timeout_ms);
+                    return list(true, true, 0);
+                }
+            }
+            web_ws_flush(client, timeout_ms);
+            web_ws_send_frame(client[0], 8, payload, timeout_ms);
+            return list(true, false, 0);
+        }
+        if (opcode == 9) {
+            let payload2: list = web_ws_unmask_bytes(
+                client, buf, payload_at, payload_len, m0, m1, m2, m3);
+            if (not web_ws_flush(client, timeout_ms)) {
+                return list(true, true, 0);
+            }
+            let pong: map = web_ws_send_frame(client[0], 10,
+                                              payload2, timeout_ms);
+            if (not pong["ok"]) { return list(true, true, 0); }
+        } else if (opcode == 10) {
+            # pong: ignore
+        } else if (opcode == 1 or opcode == 2 or opcode == 0) {
+            if (opcode != 0 and client[6] != 0) {
+                web_ws_close_with(client, 1002, timeout_ms);
+                return list(true, true, 0);
+            }
+            if (opcode == 0 and client[6] == 0) {
+                web_ws_close_with(client, 1002, timeout_ms);
+                return list(true, true, 0);
+            }
+            let piece: any = web_ws_unmask_text(
+                client, buf, payload_at, payload_len, m0, m1, m2, m3);
+            if (opcode != 0 and fin) {
+                if (type(piece) != "str") {
+                    web_ws_close_with(client, 1003, timeout_ms);
+                    return list(true, true, 0);
+                }
+                let outcome: list = web_ws_deliver(
+                    client, piece, timeout_ms);
+                if (outcome[0]) { return outcome; }
+            } else {
+                if (opcode != 0) {
+                    set(client, 6, opcode);
+                    set(client, 5, list());
+                    set(client, 13, 0);
+                    set(client, 14, false);
+                }
+                set(client, 13, client[13] + payload_len);
+                if (client[13] > 262144) {
+                    web_ws_close_with(client, 1009, timeout_ms);
+                    return list(true, true, 0);
+                }
+                if (type(piece) != "str") {
+                    set(client, 14, true);
+                } else {
+                    push(client[5], piece);
+                }
+                if (fin) {
+                    let bad: bool = client[14];
+                    let message: str = join(client[5], "");
+                    set(client, 6, 0);
+                    set(client, 5, list());
+                    set(client, 13, 0);
+                    set(client, 14, false);
+                    if (bad) {
+                        web_ws_close_with(client, 1003, timeout_ms);
+                        return list(true, true, 0);
+                    }
+                    let outcome2: list = web_ws_deliver(
+                        client, message, timeout_ms);
+                    if (outcome2[0]) { return outcome2; }
+                }
+            }
+        } else {
+            web_ws_close_with(client, 1002, timeout_ms);
+            return list(true, true, 0);
+        }
+    }
+    if (not web_ws_flush(client, timeout_ms)) {
+        return list(true, true, 0);
+    }
+    # Compact the consumed prefix occasionally (amortized).
+    if (client[4] >= len(client[3])) {
+        set(client, 3, list());
+        set(client, 4, 0);
+    } else if (client[4] >= 8192) {
+        var rest: list = list();
+        var ri: int = client[4];
+        while (ri < len(client[3])) {
+            push(rest, client[3][ri]);
+            ri = ri + 1;
+        }
+        set(client, 3, rest);
+        set(client, 4, 0);
+    }
+    return list(false, false, 0);
+}
+
+# One complete message to the handler. [done, error, 0].
+fn web_ws_deliver(client: list, message: str,
+                  timeout_ms: int) -> list {
+    let handler: fn = client[8];
+    let reply: any = handler(message, client[9]);
+    if (type(reply) == "str") {
+        if (not web_ws_queue_reply(client, reply, timeout_ms)) {
+            return list(true, true, 0);
+        }
+        return list(false, false, 0);
+    }
+    if (type(reply) == "bool" and not reply) {
+        web_ws_close_with(client, 1000, timeout_ms);
+        return list(true, false, 0);
+    }
+    # nil (and any other value, as before): no reply.
+    return list(false, false, 0);
+}

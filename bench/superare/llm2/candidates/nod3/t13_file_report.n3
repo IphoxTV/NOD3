@@ -1,0 +1,5 @@
+import idiom;
+write_text("notes.txt", "alpha beta\ngamma\nalpha\n");
+let ls = lines(read_text("notes.txt"));
+print(len(ls), len(words(join(ls, " "))));
+print(report_kv(count_by(words(join(ls, " ")))));

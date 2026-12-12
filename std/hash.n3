@@ -209,3 +209,113 @@ fn fnv1a32(s: str) -> map {
     }
     return result_ok(hash);
 }
+
+# SHA-1 (SUPERARE blocco 5: WebSocket handshake needs it; not a
+# security primitive here). sha1_bytes -> result map, value = list
+# of 20 byte values; sha1 -> 40 lowercase hex digits.
+fn hash_rotl(x: num, n: int) -> num {
+    var p: num = 1;
+    var i: int = 0;
+    while (i < n) { p = p * 2; i = i + 1; }
+    return ((x * p) % 4294967296) + floor(x / (4294967296 / p));
+}
+
+fn sha1_bytes(s: str) -> map {
+    var bytes: any = bytes_of(s);
+    if (type_code(bytes) == 0) { return result_err("unsupported_byte"); }
+    let bit_len: num = len(bytes) * 8;
+    bytes = push(bytes, 128);
+    while (len(bytes) % 64 != 56) { bytes = push(bytes, 0); }
+    var shift: num = 72057594037927936;
+    var li: int = 0;
+    while (li < 8) {
+        bytes = push(bytes, floor(bit_len / shift) % 256);
+        shift = floor(shift / 256);
+        li = li + 1;
+    }
+    var h: list = list(1732584193, 4023233417, 2562383102,
+                       271733878, 3285377520);
+    var block: int = 0;
+    while (block < len(bytes)) {
+        var w: list = list();
+        var i: int = 0;
+        while (i < 16) {
+            let o: int = block + i * 4;
+            w = push(w, bytes[o] * 16777216 + bytes[o + 1] * 65536 +
+                        bytes[o + 2] * 256 + bytes[o + 3]);
+            i = i + 1;
+        }
+        while (i < 80) {
+            w = push(w, hash_rotl(
+                hash_xor(hash_xor(w[i - 3], w[i - 8]),
+                         hash_xor(w[i - 14], w[i - 16])), 1));
+            i = i + 1;
+        }
+        var a: num = h[0];
+        var b: num = h[1];
+        var c: num = h[2];
+        var d: num = h[3];
+        var e: num = h[4];
+        i = 0;
+        while (i < 80) {
+            var f: num = 0;
+            var k: num = 0;
+            if (i < 20) {
+                f = hash_xor(d, hash_and(b, hash_xor(c, d)));
+                k = 1518500249;
+            } else if (i < 40) {
+                f = hash_xor(b, hash_xor(c, d));
+                k = 1859775393;
+            } else if (i < 60) {
+                f = hash_xor(hash_and(b, c),
+                             hash_and(d, hash_xor(b, c)));
+                k = 2400959708;
+            } else {
+                f = hash_xor(b, hash_xor(c, d));
+                k = 3395469782;
+            }
+            let tmp: num = (hash_rotl(a, 5) + f + e + k + w[i]) %
+                           4294967296;
+            e = d;
+            d = c;
+            c = hash_rotl(b, 30);
+            b = a;
+            a = tmp;
+            i = i + 1;
+        }
+        h = set(h, 0, (h[0] + a) % 4294967296);
+        h = set(h, 1, (h[1] + b) % 4294967296);
+        h = set(h, 2, (h[2] + c) % 4294967296);
+        h = set(h, 3, (h[3] + d) % 4294967296);
+        h = set(h, 4, (h[4] + e) % 4294967296);
+        block = block + 64;
+    }
+    var out: list = list();
+    var hi: int = 0;
+    while (hi < 5) {
+        var div: num = 16777216;
+        var j: int = 0;
+        while (j < 4) {
+            out = push(out, floor(h[hi] / div) % 256);
+            div = floor(div / 256);
+            j = j + 1;
+        }
+        hi = hi + 1;
+    }
+    return result_ok(out);
+}
+
+fn sha1(s: str) -> map {
+    let digest: map = sha1_bytes(s);
+    if (not digest["ok"]) { return digest; }
+    let bytes: list = digest["value"];
+    var out: str = empty_str();
+    var i: int = 0;
+    while (i < len(bytes)) {
+        let word: num = bytes[i] * 16777216 + bytes[i + 1] * 65536 +
+                        bytes[i + 2] * 256 + bytes[i + 3];
+        out = out + hash_hex_word(word);
+        i = i + 4;
+    }
+    return result_ok(out);
+}

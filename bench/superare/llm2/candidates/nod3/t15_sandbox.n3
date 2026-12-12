@@ -1,0 +1,5 @@
+import idiom;
+capabilities file_read "data", file_write "out";
+print(trim(ok_or(try_read_text("data/in.txt"), "")));
+print(try_read_text("../secret.txt")["error"]);
+try_write_text("out/result.txt", "done");

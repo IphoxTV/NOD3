@@ -1,0 +1,2 @@
+import idiom;
+print(join(unique(words("a b a c b d")), "-"));

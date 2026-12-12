@@ -1,0 +1,9 @@
+import "std/json.n3";
+fn main() -> int {
+    let r: map = parse_json("{\"user\":{\"name\":\"astra\",\"tags\":[\"x\",\"y\"]},\"n\":42}");
+    let root: map = r["value"];
+    let user: map = root["user"];
+    let tags: list = user["tags"];
+    print(user["name"], tags[1], root["n"]);
+    return 0;
+}

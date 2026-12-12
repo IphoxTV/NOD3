@@ -1,0 +1,2 @@
+import idiom;
+print(report_kv(count_by(words(lower("Red blue red GREEN blue red")))));

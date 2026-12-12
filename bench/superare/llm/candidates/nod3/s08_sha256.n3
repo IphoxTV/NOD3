@@ -1,0 +1,6 @@
+import "std/hash.n3";
+fn main() -> int {
+    let r: map = sha256("nod3");
+    print(slice(r["value"], 0, 16));
+    return 0;
+}

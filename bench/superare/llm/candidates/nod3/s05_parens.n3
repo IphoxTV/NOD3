@@ -1,0 +1,26 @@
+fn balanced(s: str) -> bool {
+    var stack: list = list();
+    var i: int = 0;
+    while (i < len(s)) {
+        let c: str = slice(s, i, i + 1);
+        if (c == "(" or c == "[" or c == "{") { push(stack, c); }
+        else if (c == ")" or c == "]" or c == "}") {
+            if (len(stack) == 0) { return false; }
+            let top: str = stack[len(stack) - 1];
+            if (c == ")" and top != "(") { return false; }
+            if (c == "]" and top != "[") { return false; }
+            if (c == "}" and top != "{") { return false; }
+            set(stack, len(stack) - 1, "");
+            let shrunk: list = list();
+            var k: int = 0;
+            while (k < len(stack) - 1) { push(shrunk, stack[k]); k = k + 1; }
+            stack = shrunk;
+        }
+        i = i + 1;
+    }
+    return len(stack) == 0;
+}
+fn main() -> int {
+    print(balanced("({[a+b]})"), balanced("([)]"));
+    return 0;
+}

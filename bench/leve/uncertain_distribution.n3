@@ -1,0 +1,27 @@
+# Leva5 distribution sanity: N seeded picks over weights 0.7/0.2/0.1.
+# Usage: uncertain_distribution [n] [seed] -> "a b c" counts.
+import uncertain;
+
+fn main() -> int {
+    let argv: list = args();
+    var n: int = 20000;
+    var seed: int = 12345;
+    if (len(argv) > 0) { n = try_parse_int(argv[0])["value"]; }
+    if (len(argv) > 1) { seed = try_parse_int(argv[1])["value"]; }
+    let c: map = unc_choice_no_fallback("dist", list(
+        unc_alt("a", "A", 0.7), unc_alt("b", "B", 0.2),
+        unc_alt("c", "C", 0.1)));
+    let rng: map = unc_rng(seed);
+    var counts: list = list(0, 0, 0);
+    var i: int = 0;
+    while (i < n) {
+        let chosen: str = unc_pick_rng(c, rng)["chosen"];
+        var idx: int = 2;
+        if (chosen == "a") { idx = 0; }
+        if (chosen == "b") { idx = 1; }
+        counts = set(counts, idx, counts[idx] + 1);
+        i = i + 1;
+    }
+    print(counts[0], counts[1], counts[2]);
+    return 0;
+}

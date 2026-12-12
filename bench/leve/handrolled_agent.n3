@@ -1,0 +1,44 @@
+# Leva5 control 2: same fallback behaviour hand-written, no module.
+# Same intent/budgets/capabilities and report as uncertain_agent.n3,
+# but no declared confidence, no decision/audit record, no repairs.
+intent agent, time_ms 5000, ops 2000000, memory_kb 16384,
+       output_bytes 4096, seed 42;
+capabilities file_read "data", file_write "out";
+
+fn read_rate(path: str) -> map {
+    let r: map = try_read_text(path);
+    if (not r["ok"]) { return r; }
+    let p: map = try_parse_int(r["value"]);
+    if (not p["ok"]) {
+        let bad: map = map();
+        set(bad, "ok", false);
+        set(bad, "value", nil);
+        set(bad, "error", "corrupt");
+        return bad;
+    }
+    let ok: map = map();
+    set(ok, "ok", true);
+    set(ok, "value", str(p["value"]));
+    set(ok, "error", nil);
+    return ok;
+}
+
+fn main() -> int {
+    var rate: str = "100";
+    var source: str = "fallback";
+    let a: map = read_rate("data/primary.txt");
+    if (a["ok"]) { rate = a["value"]; source = "primary"; }
+    else {
+        let b: map = read_rate("data/mirror.txt");
+        if (b["ok"]) { rate = b["value"]; source = "mirror"; }
+        else {
+            let c: map = read_rate("data/archive.txt");
+            if (c["ok"]) { rate = c["value"]; source = "archive"; }
+        }
+    }
+    let report: str = "rate=" + rate + " source=" + source + "\n";
+    let w: map = try_write_text_atomic("out/report.txt", report);
+    if (not w["ok"]) { print("write failed", w["error"]); return 1; }
+    print(report);
+    return 0;
+}

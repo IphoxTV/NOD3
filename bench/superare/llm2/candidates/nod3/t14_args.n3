@@ -1,0 +1,6 @@
+var sum = 0; var bad = 0;
+for a in args() {
+  let r = try_parse_int(a);
+  if (r["ok"]) { sum += r["value"]; } else { bad += 1; }
+}
+print(sum, bad);

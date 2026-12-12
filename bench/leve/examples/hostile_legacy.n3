@@ -1,0 +1,1 @@
+fn main() -> int { let r: map = try_read_text("/etc/passwd"); print(r["ok"]); return 0; }

@@ -1,0 +1,58 @@
+# Leva 3 bench, NOD3 side: canon vs std/json.n3 on the same data.
+# Run by bench/leve/canon_bench.py; prints key=value lines.
+# monotonic() is seconds. Hashing is pure-NOD3 SHA-256 (std/hash.n3),
+# whose declared cost is ~25k loop steps per 64-byte block, so the
+# hash line is measured on the full encoding and reported as-is.
+import "std/canon.n3";
+import "std/json.n3";
+
+fn main() -> int {
+    var rows: list = list();
+    var i: int = 0;
+    while (i < 500) {
+        var row: map = map();
+        set(row, "id", i);
+        set(row, "name", "player_" + str(i));
+        set(row, "hp", 50 + i % 100);
+        set(row, "active", i % 3 != 0);
+        set(row, "score", i * 1.5);
+        rows = push(rows, row);
+        i = i + 1;
+    }
+
+    var t0: num = monotonic();
+    let enc: map = canon_encode(rows);
+    var t1: num = monotonic();
+    assert(enc["ok"]);
+    print("nod3_canon_encode_s", t1 - t0);
+    print("nod3_canon_bytes", len(enc["value"]));
+
+    t0 = monotonic();
+    let dec: map = canon_decode(enc["value"]);
+    t1 = monotonic();
+    assert(dec["ok"]);
+    assert(len(dec["value"]) == 500);
+    print("nod3_canon_decode_s", t1 - t0);
+
+    t0 = monotonic();
+    let hash: map = canon_hash_bytes(enc["value"]);
+    t1 = monotonic();
+    assert(hash["ok"]);
+    print("nod3_canon_hash_s", t1 - t0);
+    print("nod3_canon_sha256", hash["value"]);
+
+    t0 = monotonic();
+    let js: map = to_json(rows);
+    t1 = monotonic();
+    assert(js["ok"]);
+    print("nod3_json_encode_s", t1 - t0);
+    print("nod3_json_bytes", len(js["value"]));
+
+    t0 = monotonic();
+    let parsed: map = parse_json(js["value"]);
+    t1 = monotonic();
+    assert(parsed["ok"]);
+    assert(len(parsed["value"]) == 500);
+    print("nod3_json_decode_s", t1 - t0);
+    return 0;
+}

@@ -52,6 +52,7 @@ def cc_command(source: pathlib.Path, output: pathlib.Path) -> list[str]:
            "-I" + str(ROOT / "include"), str(source), "-o", str(output)]
     if os.name != "nt":
         cmd.append("-lm")
+        cmd.append("-ldl") if sys.platform.startswith("linux") else None  # M14 packs
     else:
         # M10: General runtime sockets need Winsock on MinGW/Clang
         # (MSVC gets it from the #pragma comment in the runtime).

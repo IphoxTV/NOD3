@@ -1,0 +1,15 @@
+# Leva2 locality: ephemeral records (alloc + auto-GC churn).
+type Point { x: int; y: int; tag: str; }
+fn main() -> int {
+    var total: int = 0;
+    var i: int = 0;
+    while (i < 400000) {
+        let p: Point = Point(i % 997, i % 991, "pt");
+        total = total + p.x - p.y;
+        i = i + 1;
+    }
+    print("mem_churn", memory_used());
+    gc();
+    print("checksum", total, "mem_after_gc", memory_used());
+    return 0;
+}

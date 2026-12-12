@@ -1,0 +1,5 @@
+import idiom;
+import kit;
+let cfg = ok_or(ini_parse("[db]\nhost=localhost\nport=5432\n[ui]\ntheme=dark\n"), map());
+print(report_kv(cfg["db"]));
+print(cfg["ui"]["theme"]);

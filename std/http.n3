@@ -35,18 +35,36 @@ fn http_err(error: str) -> map {
     return r;
 }
 
-# Index of needle in s at or after from, or -1.
+# Index of needle in s at or after from, or -1. Implemented with
+# split (C strstr): the first piece length is the match index.
+# The per-byte slice loop this replaces cost ~35 us on a typical
+# request head; split costs ~1 us. Empty needle matches at from
+# (when in range), exactly like the loop did.
 fn http_find(s: str, needle: str, from: int) -> int {
-    var i: int = from;
-    let last: int = len(s) - len(needle);
-    while (i <= last) {
-        if (slice(s, i, i + len(needle)) == needle) { return i; }
-        i = i + 1;
+    if (from < 0) {
+        # Preserve the old defined slice-bounds error.
+        return len(slice(s, from, from));
     }
-    return -1;
+    if (len(needle) == 0) {
+        if (from <= len(s)) { return from; }
+        return -1;
+    }
+    if (from > len(s) - len(needle)) { return -1; }
+    var tail: str = s;
+    if (from > 0) { tail = slice(s, from, len(s)); }
+    let parts: list = split(tail, needle);
+    if (len(parts) == 1) { return -1; }
+    return from + len(parts[0]);
 }
 
 fn http_trim(s: str) -> str {
+    if (len(s) == 0) { return s; }
+    let first: str = slice(s, 0, 1);
+    let last: str = slice(s, len(s) - 1, len(s));
+    if (first != " " and first != "\t" and first != "\r" and
+        last != " " and last != "\t" and last != "\r") {
+        return s;
+    }
     var a: int = 0;
     var b: int = len(s);
     while (a < b) {
@@ -163,19 +181,61 @@ fn http_decode_chunked(raw: str) -> map {
 }
 
 # Header lines (after the status line) into a lowercased-name map.
-fn http_parse_headers(lines: list) -> map {
-    var headers: map = map();
+# Trim bounds [a, b) of s[from..to] over space/tab/CR, as a
+# two-element list. Lets header parsing slice once per field
+# instead of slice-then-trim copies.
+fn http_trim_bounds(s: str, from: int, to: int) -> list {
+    var a: int = from;
+    var b: int = to;
+    while (a < b) {
+        let ch: str = slice(s, a, a + 1);
+        if (ch != " " and ch != "\t" and ch != "\r") { break; }
+        a = a + 1;
+    }
+    while (b > a) {
+        let ch2: str = slice(s, b - 1, b);
+        if (ch2 != " " and ch2 != "\t" and ch2 != "\r") { break; }
+        b = b - 1;
+    }
+    return list(a, b);
+}
+
+# Header lines (after the first) into headers; false when a line
+# is malformed. Whitespace-only lines are skipped, names are
+# lowercased, last value wins (the http_parse_headers contract).
+fn http_parse_headers_into(lines: list, headers: map) -> bool {
     var i: int = 1;
     while (i < len(lines)) {
-        let line: str = http_trim(lines[i]);
+        let line: str = lines[i];
         if (len(line) > 0) {
             let colon: int = http_find(line, ":", 0);
-            if (colon <= 0) { return http_err("malformed_response"); }
-            let name: str = lower(http_trim(slice(line, 0, colon)));
-            let value: str = http_trim(slice(line, colon + 1, len(line)));
-            set(headers, name, value);
+            if (colon < 0) {
+                let bounds: list = http_trim_bounds(
+                    line, 0, len(line));
+                if (bounds[1] > bounds[0]) { return false; }
+            } else {
+                let name_bounds: list = http_trim_bounds(
+                    line, 0, colon);
+                if (name_bounds[1] <= name_bounds[0]) {
+                    return false;
+                }
+                let name: str = lower(slice(line, name_bounds[0],
+                                            name_bounds[1]));
+                let value_bounds: list = http_trim_bounds(
+                    line, colon + 1, len(line));
+                set(headers, name, slice(line, value_bounds[0],
+                                         value_bounds[1]));
+            }
         }
         i = i + 1;
+    }
+    return true;
+}
+
+fn http_parse_headers(lines: list) -> map {
+    var headers: map = map();
+    if (not http_parse_headers_into(lines, headers)) {
+        return http_err("malformed_response");
     }
     return http_ok(headers);
 }
@@ -205,9 +265,10 @@ fn http_parse_head(head: str) -> map {
         return http_err("malformed_response");
     }
     if (len(lines) > 129) { return http_err("response_too_large"); }
-    let headers_result: map = http_parse_headers(lines);
-    if (not headers_result["ok"]) { return headers_result; }
-    let headers: map = headers_result["value"];
+    var headers: map = map();
+    if (not http_parse_headers_into(lines, headers)) {
+        return http_err("malformed_response");
+    }
     var length: int = -1;
     if (has(headers, "content-length")) {
         let cl: map = try_parse_int(headers["content-length"]);
@@ -438,6 +499,10 @@ fn http_post(url: str, body: str, timeout_ms: int) -> map {
 # runtime error inside the handler propagates like any call.
 
 fn http_send_all(handle: int, data: str, timeout_ms: int) -> map {
+    if (len(data) <= 32768) {
+        # Common case: one send, no slice copy of the payload.
+        return try_tcp_send(handle, data, timeout_ms);
+    }
     var sent: int = 0;
     while (sent < len(data)) {
         var chunk_len: int = len(data) - sent;
@@ -495,38 +560,54 @@ fn http_read_request_head(client: int, timeout_ms: int) -> map {
     return http_ok(value);
 }
 
-# Value {method, path, headers, length} or a protocol error.
-fn http_parse_request_head(head: str) -> map {
+# List form of http_parse_request_head for the server hot loop:
+# [true, method, path, version, headers, length] on success,
+# [false, error] on a protocol error. Same validation.
+fn http_parse_request_head_list(head: str) -> list {
     let lines: list = split(head, "\n");
-    let first: str = http_trim(lines[0]);
+    let first_bounds: list = http_trim_bounds(
+        lines[0], 0, len(lines[0]));
+    let first: str = slice(lines[0], first_bounds[0],
+                            first_bounds[1]);
     let parts: list = split(first, " ");
     if (len(parts) != 3 or len(parts[0]) == 0 or
         slice(parts[1], 0, 1) != "/" or
         (parts[2] != "HTTP/1.1" and parts[2] != "HTTP/1.0")) {
-        return http_err("malformed_request");
+        return list(false, "malformed_request");
     }
-    let headers_result: map = http_parse_headers(lines);
-    if (not headers_result["ok"]) {
-        return http_err("malformed_request");
+    var headers: map = map();
+    if (not http_parse_headers_into(lines, headers)) {
+        return list(false, "malformed_request");
     }
-    let headers: map = headers_result["value"];
     if (has(headers, "transfer-encoding")) {
-        return http_err("malformed_request");
+        return list(false, "malformed_request");
     }
     var length: int = 0;
     if (has(headers, "content-length")) {
         let cl: map = try_parse_int(headers["content-length"]);
         if (not cl["ok"] or cl["value"] < 0) {
-            return http_err("malformed_request");
+            return list(false, "malformed_request");
         }
         length = cl["value"];
     }
-    if (length > 262144) { return http_err("request_too_large"); }
+    if (length > 262144) {
+        return list(false, "request_too_large");
+    }
+    return list(true, parts[0], parts[1], parts[2], headers,
+                length);
+}
+
+# Value {method, path, headers, length, version} or a protocol
+# error.
+fn http_parse_request_head(head: str) -> map {
+    let parsed: list = http_parse_request_head_list(head);
+    if (not parsed[0]) { return http_err(parsed[1]); }
     var value: map = map();
-    set(value, "method", parts[0]);
-    set(value, "path", parts[1]);
-    set(value, "headers", headers);
-    set(value, "length", length);
+    set(value, "method", parsed[1]);
+    set(value, "path", parsed[2]);
+    set(value, "version", parsed[3]);
+    set(value, "headers", parsed[4]);
+    set(value, "length", parsed[5]);
     return http_ok(value);
 }
 

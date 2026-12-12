@@ -52,7 +52,11 @@ needs a commit from Dario's browser/account, like the initial CI file.
   `expected_stdout`, `expected_exit`, `parity`
   (`identical` | `declared_divergence` + `divergence_reason`), optional
   `args`, `stdin`, `env`, `fixtures` (name→content written before run),
-  `expected_files` (name→exact content after run).
+  `expected_files` (name→exact content after run), `fixture_server`
+  (harness TCP/HTTP server, port via env) and, since M13,
+  `fixture_client` (`{port_file, send}`: the program listens on an
+  ephemeral port and writes it to `port_file`; the harness connects,
+  sends, reads to close, and compares `expected_client_received`).
 - `cases/*.n3` — targeted cases written for parity (print single vs
   multi, division/modulo signs, recursion, collections/records,
   split/join empty fields, `try_parse_int`, file round-trip with output

@@ -33,6 +33,7 @@
 #include "nod3_ir82_system.h"
 #include "nod3_ir83_network.h"
 #include "nod3_ir84_bytes.h"
+#include "nod3_ir85_agent.h"
 
 static int n43_supported_value_type(int t){
  return t==T_INT||t==T_BOOL||t==T_STR||t==N3T_NUM||
@@ -40,6 +41,14 @@ static int n43_supported_value_type(int t){
         (t>=N3T_RECORD_BASE&&t<N3T_RECORD_BASE+GP_MAXTYPE);
 }
 static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
+ if(m->graph_parser&&m->graph_parser->agent_declared&&
+    !(n3ir59_auto_gc_active&&n3ir76_combined_active&&
+      !n3ir80_unicode_active)){
+  snprintf(error,capacity,
+   "intent agent budgets/audit are enforced by PE64 IR79 only; "
+   "this profile refused (no silent downgrade)");
+  return 0;
+ }
  if(n64_unicode_path_mode()){
   /* IR80 unicode paths do not include the M9 ANSI system builtins
    * or the M10 network builtins yet (declared limit); capability
@@ -131,7 +140,8 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
     case I38_NUM_CONST:case I38_BOOL_CONST:case I38_NIL_CONST:
     case I38_BIN:case I38_UNARY:case I38_PRINT:case I38_DROP:
     case I38_INDEX:case I39_CLEAR:case I41_GRAPH:
-    case I39_RECORD_NEW:case I39_RECORD_GET:case I39_RECORD_SET:break;
+    case I39_RECORD_NEW:case I39_RECORD_GET:case I39_RECORD_SET:
+    case I85_TICK:break;
     case I38_BUILTIN:
      if(!((o.arg==N3B_PRINT&&o.value>=0&&o.value<=GP_MAXARGS)||
           (o.arg==N3B_TYPE&&o.value==1)||
@@ -422,11 +432,14 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  }
  case N3B_PRINT:
   if(o.value>=1){
+   n85_charge_print_args(c,m,(int)o.value,formatter_calls,
+                         formatter_count);
    /* Single-arg included: exact %.15g via the multi-arg path, which
     * drops the arguments and pushes nil. */
    n72_print_multi(c,m,(int)o.value,formatter_calls,formatter_count);
    break;
   }
+  n85_charge_print_empty(c);
   n43_print_empty(c);
   n43_emit_u64(c,N43_NIL);emit8(c,0x50);break;
  case N3B_TYPE:
@@ -451,6 +464,16 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
   n46_dispatch_len(c);
   emit8(c,0x50);break;
  }
+ case N3B_TRY_POLL:case N3B_TRY_HTTPS_REQUEST:
+ case N3B_TRY_SQLITE_AVAILABLE:case N3B_TRY_SQLITE_OPEN:
+ case N3B_TRY_SQLITE_EXEC:case N3B_TRY_SQLITE_QUERY:
+ case N3B_TRY_SQLITE_CLOSE:case N3B_TRY_GFX_OPEN:
+ case N3B_TRY_GFX_DRAW:case N3B_TRY_GFX_PRESENT:
+ case N3B_TRY_GFX_SAVE:case N3B_TRY_GFX_CLOSE:
+ case N3B_TRY_ARR_CREATE:case N3B_TRY_ARR_OP:case N3B_TRY_ARR_STATS:
+ case N3B_TRY_ARR_SHAPE:case N3B_TRY_ARR_GET:case N3B_TRY_ARR_CLOSE:
+ case N3B_TRY_TCP_SEND_BYTES:case N3B_TRY_TCP_RECV_BYTES:
+  bad(c,"builtin is a General-only capability pack (M14): not available on PE64 IR79");break;
  default:bad(c,"invalid tagged scalar builtin");break;
  }
 }
@@ -478,7 +501,9 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
    * PE section with a semantic limit of 24 runtime-function entries.
    */
   if(m->count<1||m->count>N3IR31_MAX_FUNCTIONS||
-     m->count+2*m->graph_count>N75_MAX_FRAMES){
+     m->count+2*m->graph_count+
+      ((m->graph_parser&&m->graph_parser->agent_declared)?4:0)>
+      N75_MAX_FRAMES){
    fprintf(stderr,"[NOD3 IR78] too many native function/graph frames\n");
    return 0;
   }
@@ -499,6 +524,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
  Compiler*c=(Compiler*)calloc(1,sizeof(*c));
  if(!c)return 0;
  c->line=1;c->src="";c->hot_a=-1;c->hot_b=-1;
+ n85_setup(c,m);
  n43_init_static_literals(c,m);
  /* M13: patch tables and label positions on the heap. At 256
   * functions positions alone would be 1 MiB of compiler stack, and
@@ -563,6 +589,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
    }
   }
   if(c->in_main)n44_store_main_stack_top(c);
+  n85_agent_function_entry(c,fn,c->in_main);
   for(int j=0;j<m->argc[fn];j++){
    const unsigned char param[]={0x48,0x8B,0x85};
    seq(c,param,sizeof(param));
@@ -676,7 +703,10 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
     break;
    }
    case I35_PRINT_TEXT:
+    n85_charge_print_text(c);
     emit8(c,0x58);n43_print_string(c);break;
+   case I85_TICK:
+    n85_patch_call(c,N85_PATCH_CALL_TICK);break;
    case I31_PRINT:
    case I38_PRINT:
     /* Value on stack; exact-format path drops it and pushes nil,
@@ -684,6 +714,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
      * statically-int statement form, but int/int division yields a
      * non-integral num at runtime (print(1/3)), so it must not use
      * the legacy signed-integer printer that rejects fractions. */
+    n85_charge_print_args(c,m,1,formatter_calls,&nformatter);
     n72_print_multi(c,m,1,formatter_calls,&nformatter);
     emit8(c,0x58);break;
    case I38_BUILTIN:
@@ -691,8 +722,12 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
      if(ngc>=N43_PATCH_CAP){bad(c,"native GC call patch overflow");break;}
      size_t at=0;n43_emit_call_with_patch(c,&at);
      gc_calls[ngc++]=at;emit8(c,0x50);
-    }else n43_emit_builtin(c,m,o,formatter_calls,&nformatter,
-      args_calls,&nargs);
+    }else{
+     n85_agent_before_builtin(c,o);
+     n43_emit_builtin(c,m,o,formatter_calls,&nformatter,
+       args_calls,&nargs);
+     n85_agent_after_builtin(c,o);
+    }
     break;
    case I38_INDEX:n46_dispatch_get(c);break;
    case I41_GRAPH:{
@@ -725,6 +760,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
      seq(c,limit,sizeof(limit));failure(c,0x87);
      exit_process(c,0);
     }else{
+     n85_agent_return(c);
      if(n3ir75_unwind_active){
       /* LEA RSP,[RBP] is a valid Win64 epilogue opener, MOV is not. */
       const unsigned char ep[]={
@@ -847,6 +883,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
  /* IR77 carries the original formatter's complete COFF unwind
   * metadata, including chained records and leaf subroutines.
   */
+ if(!c->err)n85_emit_thunks(c);
  const size_t fail_target=c->n;
  const unsigned char reset[]={
   0x48,0x89,0xEC,0x48,0x83,0xE4,0xF0,0x48,0x83,0xEC,0x30

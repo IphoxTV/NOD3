@@ -1,0 +1,2 @@
+capabilities file_read "data";
+fn main() -> int { let r:map=try_tcp_connect("example.com",80,100); print(r["ok"]); return 0; }

@@ -1,0 +1,9 @@
+intent agent, ops 1000;
+capabilities;
+fn main() -> int {
+    var total: int = 0;
+    var i: int = 0;
+    while (i < 100000) { total = total + 1; i = i + 1; }
+    print(total);
+    return 0;
+}

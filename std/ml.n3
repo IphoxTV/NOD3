@@ -1,0 +1,473 @@
+# std/ml.n3 - dense numeric arrays + small ML (M14 Blocco C).
+# Import: import "std/ml.n3";  Mini-spec: docs/ml.md.
+#
+# Arrays are handles (int) to dense row-major f64 buffers owned by
+# the array pack (include/nod3_pack_array.h). Every operation
+# returns a result map {ok, value, error}; value is a NEW handle and
+# inputs are never mutated. Close handles you no longer need with
+# ml_close: at most 64 live arrays, 4M elements each, 8M live total.
+# No capability declaration is needed (pure computation) and there
+# is no dependency: no BLAS, no numpy, nothing loaded at runtime.
+# General C11 only: PE64 IR79 rejects try_arr_* at compile time
+# (declared divergence, TARGETS.md).
+#
+#   ml_from(list of row lists) / ml_fill(r,c,v) / ml_zeros / ml_ones
+#   ml_pattern(r,c) / ml_rand(r,c,seed,scale) -> result handle
+#   ml_add ml_sub ml_mul ml_matmul ml_add_row(a,b)
+#   ml_transpose ml_scale(a,s) ml_shift(a,s) ml_relu ml_sigmoid
+#   ml_tanh ml_softmax_rows ml_zscore ml_normalize_rows
+#   ml_colsum ml_rowsum(a) -> result handle
+#   ml_dot(a,b) -> result num (a, b are n x 1 or 1 x n, same length)
+#   ml_sum ml_mean ml_std ml_min ml_max ml_norm(a) -> result num
+#   ml_shape(a) -> {rows,cols,elems}; ml_get(a) -> list of row lists
+#   ml_linreg(xs, ys) -> result {slope, intercept, r2}
+#   ml_kmeans(data, k, iters) -> result {centroids, labels, inertia}
+#   ml_mlp_train(x, y, hidden, epochs, lr, seed) -> result model
+#     {w1,b1,w2,b2,loss_first,loss_last}; y is n x out in [0,1]
+#   ml_mlp_predict(model, x) -> result handle of output activations
+
+fn ml_err(error: str) -> map {
+    var r: map = map();
+    set(r, "ok", false);
+    set(r, "value", nil);
+    set(r, "error", error);
+    return r;
+}
+
+fn ml_ok(value: any) -> map {
+    var r: map = map();
+    set(r, "ok", true);
+    set(r, "value", value);
+    set(r, "error", nil);
+    return r;
+}
+
+# Unwrap a result that must succeed inside this module: a failure
+# here is a dimension/programming error, reported with its name.
+fn ml_h(result: map) -> int {
+    if (not result["ok"]) {
+        assert(false, "ml: " + result["error"]);
+    }
+    let handle: int = result["value"];
+    return handle;
+}
+
+fn ml_from(rows: list) -> map {
+    if (len(rows) == 0) { return ml_err("invalid_shape"); }
+    if (type(rows[0]) != "list" or len(rows[0]) == 0) {
+        return ml_err("invalid_shape");
+    }
+    let cols: int = len(rows[0]);
+    let flat: list = list();
+    var r: int = 0;
+    while (r < len(rows)) {
+        if (type(rows[r]) != "list" or len(rows[r]) != cols) {
+            return ml_err("invalid_shape");
+        }
+        var c: int = 0;
+        while (c < cols) {
+            if (type(rows[r][c]) != "num") {
+                return ml_err("invalid_data");
+            }
+            push(flat, rows[r][c]);
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    return try_arr_create(len(rows), cols, flat);
+}
+
+fn ml_fill(rows: int, cols: int, value: num) -> map {
+    return try_arr_create(rows, cols, value);
+}
+
+fn ml_zeros(rows: int, cols: int) -> map {
+    return try_arr_create(rows, cols, 0);
+}
+
+fn ml_ones(rows: int, cols: int) -> map {
+    return try_arr_create(rows, cols, 1);
+}
+
+fn ml_pattern(rows: int, cols: int) -> map {
+    return try_arr_create(rows, cols, "pattern");
+}
+
+# Deterministic uniform in [-scale/2, scale/2): Park-Miller LCG,
+# exact in f64, same sequence on every platform.
+fn ml_rand(rows: int, cols: int, seed: int, scale: num) -> map {
+    if (rows < 1 or cols < 1 or rows * cols > 1000000) {
+        return ml_err("invalid_shape");
+    }
+    var state: num = seed % 2147483647;
+    if (state <= 0) { state = state + 2147483646; }
+    let flat: list = list();
+    var i: int = 0;
+    while (i < rows * cols) {
+        state = (state * 48271) % 2147483647;
+        push(flat, (state / 2147483647 - 0.5) * scale);
+        i = i + 1;
+    }
+    return try_arr_create(rows, cols, flat);
+}
+
+fn ml_add(a: int, b: int) -> map {
+    return try_arr_op("add", a, b, 0);
+}
+
+fn ml_sub(a: int, b: int) -> map {
+    return try_arr_op("sub", a, b, 0);
+}
+
+fn ml_mul(a: int, b: int) -> map {
+    return try_arr_op("mul", a, b, 0);
+}
+
+fn ml_matmul(a: int, b: int) -> map {
+    return try_arr_op("matmul", a, b, 0);
+}
+
+fn ml_add_row(a: int, b: int) -> map {
+    return try_arr_op("add_row", a, b, 0);
+}
+
+fn ml_transpose(a: int) -> map {
+    return try_arr_op("transpose", a, nil, 0);
+}
+
+fn ml_scale(a: int, s: num) -> map {
+    return try_arr_op("scale", a, nil, s);
+}
+
+fn ml_shift(a: int, s: num) -> map {
+    return try_arr_op("shift", a, nil, s);
+}
+
+fn ml_relu(a: int) -> map {
+    return try_arr_op("relu", a, nil, 0);
+}
+
+fn ml_sigmoid(a: int) -> map {
+    return try_arr_op("sigmoid", a, nil, 0);
+}
+
+fn ml_tanh(a: int) -> map {
+    return try_arr_op("tanh", a, nil, 0);
+}
+
+fn ml_softmax_rows(a: int) -> map {
+    return try_arr_op("softmax_rows", a, nil, 0);
+}
+
+fn ml_zscore(a: int) -> map {
+    return try_arr_op("zscore", a, nil, 0);
+}
+
+fn ml_normalize_rows(a: int) -> map {
+    return try_arr_op("normalize_rows", a, nil, 0);
+}
+
+fn ml_colsum(a: int) -> map {
+    return try_arr_op("colsum", a, nil, 0);
+}
+
+fn ml_rowsum(a: int) -> map {
+    return try_arr_op("rowsum", a, nil, 0);
+}
+
+fn ml_dot(a: int, b: int) -> map {
+    let prod: map = try_arr_op("dot", a, b, 0);
+    if (not prod["ok"]) { return prod; }
+    let handle: int = prod["value"];
+    let value: num = try_arr_get(handle)["value"][0][0];
+    try_arr_close(handle);
+    return ml_ok(value);
+}
+
+fn ml_sum(a: int) -> map { return try_arr_stats("sum", a); }
+fn ml_mean(a: int) -> map { return try_arr_stats("mean", a); }
+fn ml_std(a: int) -> map { return try_arr_stats("std", a); }
+fn ml_min(a: int) -> map { return try_arr_stats("min", a); }
+fn ml_max(a: int) -> map { return try_arr_stats("max", a); }
+fn ml_norm(a: int) -> map { return try_arr_stats("norm", a); }
+fn ml_shape(a: int) -> map { return try_arr_shape(a); }
+fn ml_get(a: int) -> map { return try_arr_get(a); }
+fn ml_close(a: int) -> map { return try_arr_close(a); }
+
+# Ordinary least squares y = slope*x + intercept, with r^2.
+# Lists in, scalars out: this is the small-data convenience path.
+fn ml_linreg(xs: list, ys: list) -> map {
+    let n: int = len(xs);
+    if (n < 2 or len(ys) != n) { return ml_err("invalid_data"); }
+    var sx: num = 0;
+    var sy: num = 0;
+    var i: int = 0;
+    while (i < n) {
+        if (type(xs[i]) != "num" or type(ys[i]) != "num") {
+            return ml_err("invalid_data");
+        }
+        sx = sx + xs[i];
+        sy = sy + ys[i];
+        i = i + 1;
+    }
+    let mx: num = sx / n;
+    let my: num = sy / n;
+    var sxx: num = 0;
+    var sxy: num = 0;
+    var syy: num = 0;
+    i = 0;
+    while (i < n) {
+        let dx: num = xs[i] - mx;
+        let dy: num = ys[i] - my;
+        sxx = sxx + dx * dx;
+        sxy = sxy + dx * dy;
+        syy = syy + dy * dy;
+        i = i + 1;
+    }
+    if (sxx == 0) { return ml_err("degenerate_input"); }
+    let slope: num = sxy / sxx;
+    let intercept: num = my - slope * mx;
+    var r2: num = 1;
+    if (syy > 0) { r2 = (sxy * sxy) / (sxx * syy); }
+    var value: map = map();
+    set(value, "slope", slope);
+    set(value, "intercept", intercept);
+    set(value, "r2", r2);
+    return ml_ok(value);
+}
+
+# Lloyd's k-means. Distances use the dense identity
+# ||x-c||^2 = ||x||^2 - 2 x C^T + ||c||^2 (one matmul per round);
+# assignment/centroid means run over the boxed copy, so this is for
+# small/medium data (the matmul is the expensive part at scale).
+# Initial centroids: rows floor(i*n/k), deterministic. An empty
+# cluster keeps its previous centroid.
+fn ml_kmeans(data: int, k: int, iters: int) -> map {
+    let shape: map = try_arr_shape(data);
+    if (not shape["ok"]) { return shape; }
+    let n: int = shape["value"]["rows"];
+    let d: int = shape["value"]["cols"];
+    if (k < 1 or k > n or iters < 1 or iters > 10000) {
+        return ml_err("invalid_shape");
+    }
+    let rows: list = try_arr_get(data)["value"];
+    var centroids: list = list();
+    var i: int = 0;
+    while (i < k) {
+        # Copy the row: centroid updates must not mutate the data.
+        let seed_row: list = list();
+        var sc: int = 0;
+        while (sc < d) {
+            push(seed_row, rows[floor(i * n / k)][sc]);
+            sc = sc + 1;
+        }
+        push(centroids, seed_row);
+        i = i + 1;
+    }
+    var labels: list = list();
+    var inertia: num = 0;
+    var round: int = 0;
+    while (round < iters) {
+        let c_handle: int = ml_h(ml_from(centroids));
+        let ct: int = ml_h(ml_transpose(c_handle));
+        let cross: int = ml_h(ml_matmul(data, ct));
+        let dist: list = try_arr_get(cross)["value"];
+        try_arr_close(c_handle);
+        try_arr_close(ct);
+        try_arr_close(cross);
+        labels = list();
+        inertia = 0;
+        var sums: list = list();
+        var counts: list = list();
+        i = 0;
+        while (i < k) {
+            let zero_row: list = list();
+            var c: int = 0;
+            while (c < d) { push(zero_row, 0); c = c + 1; }
+            push(sums, zero_row);
+            push(counts, 0);
+            i = i + 1;
+        }
+        var r: int = 0;
+        while (r < n) {
+            var xnorm: num = 0;
+            var c2: int = 0;
+            while (c2 < d) {
+                xnorm = xnorm + rows[r][c2] * rows[r][c2];
+                c2 = c2 + 1;
+            }
+            var best: int = 0;
+            var best_d: num = 0;
+            var j: int = 0;
+            while (j < k) {
+                var cnorm: num = 0;
+                var c3: int = 0;
+                while (c3 < d) {
+                    cnorm = cnorm +
+                        centroids[j][c3] * centroids[j][c3];
+                    c3 = c3 + 1;
+                }
+                let dd: num = xnorm - 2 * dist[r][j] + cnorm;
+                if (j == 0 or dd < best_d) {
+                    best = j;
+                    best_d = dd;
+                }
+                j = j + 1;
+            }
+            push(labels, best);
+            inertia = inertia + best_d;
+            set(counts, best, counts[best] + 1);
+            var c4: int = 0;
+            while (c4 < d) {
+                set(sums[best], c4, sums[best][c4] + rows[r][c4]);
+                c4 = c4 + 1;
+            }
+            r = r + 1;
+        }
+        i = 0;
+        while (i < k) {
+            if (counts[i] > 0) {
+                var c5: int = 0;
+                while (c5 < d) {
+                    set(centroids[i], c5, sums[i][c5] / counts[i]);
+                    c5 = c5 + 1;
+                }
+            }
+            i = i + 1;
+        }
+        round = round + 1;
+    }
+    var value: map = map();
+    set(value, "centroids", ml_h(ml_from(centroids)));
+    set(value, "labels", labels);
+    set(value, "inertia", inertia);
+    return ml_ok(value);
+}
+
+# One forward pass; returns {hidden, out} handles (caller closes).
+fn ml_mlp_forward(w1: int, b1: int, w2: int, b2: int,
+                  x: int) -> map {
+    let raw1: int = ml_h(ml_matmul(x, w1));
+    let z1: int = ml_h(ml_add_row(raw1, b1));
+    try_arr_close(raw1);
+    let h: int = ml_h(ml_sigmoid(z1));
+    try_arr_close(z1);
+    let raw2: int = ml_h(ml_matmul(h, w2));
+    let z2: int = ml_h(ml_add_row(raw2, b2));
+    try_arr_close(raw2);
+    let out: int = ml_h(ml_sigmoid(z2));
+    try_arr_close(z2);
+    var value: map = map();
+    set(value, "hidden", h);
+    set(value, "out", out);
+    return value;
+}
+
+fn ml_mlp_predict(model: map, x: int) -> map {
+    let fwd: map = ml_mlp_forward(model["w1"], model["b1"],
+                                  model["w2"], model["b2"], x);
+    try_arr_close(fwd["hidden"]);
+    return ml_ok(fwd["out"]);
+}
+
+# Two-layer sigmoid MLP, full-batch gradient descent on MSE.
+# x: n x in, y: n x out with values in [0,1]. Deterministic init
+# from seed. The returned model owns w1/b1/w2/b2 handles: close
+# them with ml_close when done. loss_first is the loss before any
+# update, loss_last after the final epoch.
+fn ml_mlp_train(x: int, y: int, hidden: int, epochs: int,
+                lr: num, seed: int) -> map {
+    let sx: map = try_arr_shape(x);
+    if (not sx["ok"]) { return sx; }
+    let sy: map = try_arr_shape(y);
+    if (not sy["ok"]) { return sy; }
+    let n: int = sx["value"]["rows"];
+    let n_in: int = sx["value"]["cols"];
+    let n_out: int = sy["value"]["cols"];
+    if (sy["value"]["rows"] != n or hidden < 1 or hidden > 4096 or
+        epochs < 1 or epochs > 100000 or lr <= 0) {
+        return ml_err("invalid_shape");
+    }
+    var w1: int = ml_h(ml_rand(n_in, hidden, seed, 2));
+    var b1: int = ml_h(ml_zeros(1, hidden));
+    var w2: int = ml_h(ml_rand(hidden, n_out, seed + 7919, 2));
+    var b2: int = ml_h(ml_zeros(1, n_out));
+    let ones_h: int = ml_h(ml_ones(n, hidden));
+    let ones_o: int = ml_h(ml_ones(n, n_out));
+    var loss_first: num = 0;
+    var loss_last: num = 0;
+    var epoch: int = 0;
+    while (epoch < epochs) {
+        let fwd: map = ml_mlp_forward(w1, b1, w2, b2, x);
+        let h: int = fwd["hidden"];
+        let out: int = fwd["out"];
+        let diff: int = ml_h(ml_sub(out, y));
+        let sq: int = ml_h(ml_mul(diff, diff));
+        let loss: num = ml_mean(sq)["value"];
+        if (epoch == 0) { loss_first = loss; }
+        loss_last = loss;
+        # d2 = (out-y) * out * (1-out) * (2/(n*n_out)) folded to /n
+        let omo: int = ml_h(ml_sub(ones_o, out));
+        let deriv_o: int = ml_h(ml_mul(out, omo));
+        let d2_raw: int = ml_h(ml_mul(diff, deriv_o));
+        let d2: int = ml_h(ml_scale(d2_raw, 2 / (n * n_out)));
+        let ht: int = ml_h(ml_transpose(h));
+        let gw2: int = ml_h(ml_matmul(ht, d2));
+        let gb2: int = ml_h(ml_colsum(d2));
+        let w2t: int = ml_h(ml_transpose(w2));
+        let dh_raw: int = ml_h(ml_matmul(d2, w2t));
+        let omh: int = ml_h(ml_sub(ones_h, h));
+        let deriv_h: int = ml_h(ml_mul(h, omh));
+        let dh: int = ml_h(ml_mul(dh_raw, deriv_h));
+        let xt: int = ml_h(ml_transpose(x));
+        let gw1: int = ml_h(ml_matmul(xt, dh));
+        let gb1: int = ml_h(ml_colsum(dh));
+        let step_w2: int = ml_h(ml_scale(gw2, lr));
+        let step_b2: int = ml_h(ml_scale(gb2, lr));
+        let step_w1: int = ml_h(ml_scale(gw1, lr));
+        let step_b1: int = ml_h(ml_scale(gb1, lr));
+        let new_w2: int = ml_h(ml_sub(w2, step_w2));
+        let new_b2: int = ml_h(ml_sub(b2, step_b2));
+        let new_w1: int = ml_h(ml_sub(w1, step_w1));
+        let new_b1: int = ml_h(ml_sub(b1, step_b1));
+        let trash: list = list(h, out, diff, sq, omo, deriv_o,
+                               d2_raw, d2, ht, gw2, gb2, w2t,
+                               dh_raw, omh, deriv_h, dh, xt, gw1,
+                               gb1, step_w2, step_b2, step_w1,
+                               step_b1);
+        push(trash, w1);
+        push(trash, b1);
+        push(trash, w2);
+        push(trash, b2);
+        var i: int = 0;
+        while (i < len(trash)) {
+            try_arr_close(trash[i]);
+            i = i + 1;
+        }
+        w1 = new_w1;
+        b1 = new_b1;
+        w2 = new_w2;
+        b2 = new_b2;
+        epoch = epoch + 1;
+    }
+    # Final loss with the trained weights (loss_last above is the
+    # loss at the start of the last epoch).
+    let fwd2: map = ml_mlp_forward(w1, b1, w2, b2, x);
+    let diff2: int = ml_h(ml_sub(fwd2["out"], y));
+    let sq2: int = ml_h(ml_mul(diff2, diff2));
+    loss_last = ml_mean(sq2)["value"];
+    try_arr_close(fwd2["hidden"]);
+    try_arr_close(fwd2["out"]);
+    try_arr_close(diff2);
+    try_arr_close(sq2);
+    try_arr_close(ones_h);
+    try_arr_close(ones_o);
+    var value: map = map();
+    set(value, "w1", w1);
+    set(value, "b1", b1);
+    set(value, "w2", w2);
+    set(value, "b2", b2);
+    set(value, "loss_first", loss_first);
+    set(value, "loss_last", loss_last);
+    return ml_ok(value);
+}

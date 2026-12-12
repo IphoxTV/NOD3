@@ -44,6 +44,19 @@ def find_cc() -> list[str] | None:
     return None
 
 
+def needs_dl(source: Path) -> bool:
+    """M14 capability packs: generated C carries a link marker when
+    the program uses native declarations / HTTPS / SQLite packs.
+    -ldl is only needed on Linux with glibc < 2.34 (dlopen moved
+    into libc); adding it where the marker exists is harmless on
+    newer glibc and keeps one code path."""
+    try:
+        with source.open("rb") as fh:
+            return b"NOD3-LINK: dl" in fh.read(4096)
+    except OSError:
+        return False
+
+
 def cc_compile(cc: list[str], source: Path, output: Path) -> int:
     if Path(cc[0]).name.lower() in ("cl", "cl.exe"):
         cmd = cc + ["/nologo", "/O2", "/std:c11", f"/I{ROOT / 'include'}",
@@ -53,6 +66,8 @@ def cc_compile(cc: list[str], source: Path, output: Path) -> int:
                     f"-I{ROOT / 'include'}", str(source), "-o", str(output)]
         if os.name != "nt":
             cmd.append("-lm")
+            if sys.platform.startswith("linux") and needs_dl(source):
+                cmd.append("-ldl")
         else:
             cmd.append("-lws2_32")  # M10 sockets (MSVC: runtime pragma)
     return subprocess.run(cmd).returncode

@@ -8,7 +8,10 @@ current-facing docs/help do not claim a wrong builtin count
 (recounted M6: 36 names; M9 system builtins bring it to 50;
 M10 network builtins bring it to 54; M13 binary-I/O and
 TCP-server builtins bring it to 58; M13 blocco 3 numeric builtins
-bring it to 72), and that
+bring it to 72; M14 capability-pack builtins bring it to 79;
+M14 Blocco B graphics builtins bring it to 84;
+M14 Blocco C array builtins bring it to 90, SUPERARE blocco 5
+binary-TCP builtins bring it to 92), and that
 source files cited in README/ROADMAP/TARGETS/BUILDING exist.
 
 Historical reports (MACRO_A_*, PROJECT_CURRENT_STATUS, release gates)
@@ -100,8 +103,8 @@ def check_builtins() -> None:
         ("LLM_SPEC builtins", spec, f"LLM_SPEC.md:{s_line}"),
         ("General arity rules", arity, "src/nod3_general_frontend.h (arity table)"),
     ):
-        if len(names) != 72:
-            errors.append(f"{where}: {label} has {len(names)} names, expected 72")
+        if len(names) != 92:
+            errors.append(f"{where}: {label} has {len(names)} names, expected 84")
     for label, names, where in (
         ("IR37", ir37, f"src/nod3_ir37_control_core.h:{i_line}"),
         ("LLM_SPEC", spec, f"LLM_SPEC.md:{s_line}"),
@@ -121,7 +124,7 @@ def check_builtins() -> None:
             f"missing={sorted(general - grammar)} extra={sorted(grammar - general)}")
     print(f"builtins: General={len(general)} IR37={len(ir37)} "
           f"LLM_SPEC={len(spec)} arity={len(arity)} grammar={len(grammar)} "
-          f"(expected 72 each, identical sets)")
+          f"(expected 92 each, identical sets)")
 
 
 # ------------------------------------------------------------------- limits
@@ -181,7 +184,7 @@ def check_limits() -> None:
     for row in (r"\| File read / text ops \| 4 MiB \| 4 MiB",
                 r"\| Recursion \| explicit cap 256",
                 r"\| Heap budget \| 64 MiB \| 64 MiB \|",
-                r"\| Builtins \| 72 \| same 72 names"):
+                r"\| Builtins \| 92 \| same 92 names"):
         if not re.search(row, targets):
             errors.append(f"TARGETS.md: limits row missing/changed (pattern {row!r})")
     print(f"limits: {len(checks)} #define checks + {len(evidence)} code-evidence "
@@ -199,14 +202,14 @@ def check_stale_counts() -> None:
     for rel in current:
         for n, line in enumerate(read(rel).splitlines(), 1):
             if stale.search(line):
-                errors.append(f"{rel}:{n}: stale builtin count (real: 72): {line.strip()}")
+                errors.append(f"{rel}:{n}: stale builtin count (real: 92): {line.strip()}")
     print(f"stale-count scan: {len(current)} current-facing files, "
           "historical reports exempt")
 
 
 # ------------------------------------------------------------- cited files
 SOURCE_PREFIXES = ("src/", "include/", "tests/", "examples/", "std/",
-                   "tools/", "bench/", "grammar/", ".github/")
+                   "tools/", "bench/", "grammar/", ".github/", "docs/")
 GENERATED_PREFIXES = ("build_general/", "build/")
 EXEMPT_CITATIONS = {
     "windows.h": "system header, not a repo file",
@@ -214,6 +217,9 @@ EXEMPT_CITATIONS = {
     "sqlite3.c": "SQLite amalgamation source, not vendored (M13 blocco 3 evidence)",
     "nod3-package.json": "package manifest name, not a repo file",
     "nod3.lock.json": "generated lockfile name, not a repo file",
+    "SPEC.md": "generated package mini-spec name, not a repo file",
+    "test.n3": "generated package test name, not a repo file",
+    "index.json": "generated registry index name, not a repo file",
     "main.n3": "package entry-module example name, not a repo file",
     "MACRO_A_NATIVE_GC_ROOT_DECISION.json": "historical gate receipt, generated",
     "RUN_NATIVE_WINDOWS.bat": "historical dated README section, script not in repo",
@@ -256,12 +262,14 @@ def check_cited_files() -> None:
 def check_coverage_and_bench() -> None:
     """M12: coverage matrix honesty anchors + bench task count."""
     coverage = read("COVERAGE.md")
-    for needle in ("| TLS / HTTPS / crypto | **not covered**",
-                   "| SQLite | **blocked**",
+    for needle in ("| TLS / HTTPS / crypto | partial",
+                   "| SQLite | partial",
                    "| WebAssembly | partial",
-                   "| ML / data science | **not covered**",
-                   "| GUI / desktop apps | **not covered**",
-                   "| Mobile (iOS/Android) | **not covered**"):
+                   "| ML / data science | partial |",
+                   "| GUI / desktop apps | partial |",  # M14 Blocco B: was not covered
+                   # SUPERARE2 blocco 5: was not covered; Android
+                   # exe+APK proven, device run/iOS still open.
+                   "| Mobile (iOS/Android) | partial"):
         if needle not in coverage:
             errors.append(f"COVERAGE.md: honesty anchor missing: {needle!r}")
     rows = [ln for ln in coverage.splitlines()

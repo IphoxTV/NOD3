@@ -1,0 +1,87 @@
+{
+  "mobile_hosted": {
+    "exe_bytes_stripped": 71928,
+    "wall_ms_200k_steps_median15": 17.969,
+    "startup_ms_median15": 1.095,
+    "output": [
+      "nod3sensor threshold 95 steps 200000 mean 53.7215049500005 peak 100 alarms 31964 alarm_pct 15.982 checksum 1672473056 gc 448",
+      "bar0 53.2407084 bar1 54.1460228000001 bar2 53.2544441600001 bar3 54.2387248399998 bar4 53.2945581199999 bar5 54.1943939199999 bar6 53.3258075199999 bar7 54.07737984"
+    ]
+  },
+  "mobile_glue_host_test": "glue host test PASS",
+  "mobile_android_exe": {
+    "exe_bytes_stripped": 498072,
+    "target": "aarch64-linux-android30 static bionic",
+    "qemu_wall_ms_200k_steps_median5": 664.54,
+    "qemu_startup_ms_median5": 33.404,
+    "output_identical_to_hosted": true
+  },
+  "mobile_apk": {
+    "apk_bytes": 29088,
+    "libmain_so_bytes": 43144,
+    "package_line": "package: name='tv.iphox.nod3sensor' versionCode='' versionName='' platformBuildVersionName='14' platformBuildVersionCode='34' compileSdkVersion='34' compileSdkVersionCodename='14'",
+    "native_code": [
+      "native-code: 'arm64-v8a'"
+    ],
+    "apksigner_verify_rc": 0,
+    "v2": true,
+    "v3": true
+  },
+  "embedded_sensor": {
+    "freestanding_exe_bytes": 27904,
+    "freestanding_exe_bytes_stripped": 25888,
+    "arena_hosted_exe_bytes_stripped": 71928,
+    "freestanding_wall_ms_1m_steps_median5": 2299.066,
+    "freestanding_startup_ms_median15": 0.7,
+    "freestanding_rss_kb": 11484,
+    "arena_hosted_rss_kb": 11448,
+    "deterministic_fields": {
+      "mean": "53.7424117310001",
+      "ring_mean": "61.696875",
+      "alarms": "159886",
+      "checksum": "770274396"
+    },
+    "deterministic_identical_arena": true,
+    "deterministic_identical_gc": true,
+    "freestanding_memory_used": "608",
+    "arena_memory_used": "955",
+    "gc_freestanding": "0",
+    "gc_arena": "0",
+    "gc_hosted_gc_build": "448",
+    "latency_buckets_freestanding": {
+      "over_10us": "1285",
+      "over_100us": "75",
+      "over_1ms": "21",
+      "worst_ms": "60.0587389999419"
+    }
+  },
+  "embedded_arm64": {
+    "exe_bytes": 68728,
+    "qemu_wall_ms_1m_steps_median3": 3193.043,
+    "deterministic_identical": true,
+    "gc": "0"
+  },
+  "embedded_baremetal_object": {
+    "clang_aarch64_unknown_none_rc": 0,
+    "stderr": "",
+    "object_bytes": 35056,
+    "undefined_symbols": [
+      "n3f_exit",
+      "n3f_now_ns",
+      "n3f_sleep_ms",
+      "n3f_write"
+    ]
+  },
+  "embedded_arena_exhaustion": {
+    "exit": 2,
+    "stderr_first_line": "[NOD3 runtime] memory budget exceeded"
+  },
+  "embedded_refuses_sin": {
+    "exit": 1,
+    "message": "embedded: /home/hatch/workspace/nod3/NOD3-main/build_general/blocco5_bad_sin.n3: forbidden in embedded freestanding profile: sin"
+  },
+  "embedded_refuses_read_text": {
+    "exit": 1,
+    "message": "embedded: /home/hatch/workspace/nod3/NOD3-main/build_general/blocco5_bad_read_text.n3: forbidden in embedded freestanding profile: read_text"
+  }
+}

@@ -16,13 +16,13 @@ Evidence shorthand: parity case ids are in `tests/parity/manifest.json`
 for both backends only after a green Windows parity run — see
 `RELEASE_GATE.md`). "Regression" = `tests/general_regression.py`
 (90 checks at M13 blocco 3). Nothing below claims a Windows/CI result that has
-not happened yet for M8–M12.
+not happened yet for M8–M14. M14 pack evidence is local Linux only.
 
 ## Matrix
 
 | Zone (Python analogue) | Status | NOD3 surface | Evidence | Limits / what is missing |
 |---|---|---|---|---|
-| Scripting / automation glue | covered | whole language, `tools/nod3.py run/check` | regression 90/90, parity 68 cases, `std_demo.n3` | No REPL, no `eval`, no dynamic import; compile-then-run only |
+| Scripting / automation glue | covered | whole language, `tools/nod3.py run/check` | regression 90/90, parity 69 cases, `std_demo.n3` | No REPL, no `eval`, no dynamic import; compile-then-run only |
 | Text processing | covered | builtins `split/join/lower/contains/slice`, `std/text.n3` | parity `strings_split_join`, `string_order`; regression | Byte strings: `len`/`slice` are bytes, `lower` ASCII-only, no Unicode case folding/normalization |
 | JSON | covered | `std/json.n3` `parse_json`/`to_json` | parity `std_json`; fuzz input (`tests/fuzz_extended.py`) | Depth ≤64; numbers `%.15g` on write (integers past 15 digits may lose precision); unrepresentable bytes = `unsupported_byte` |
 | CSV | covered | `std/csv.n3` `parse_csv`/`to_csv` | parity `std_csv`; fuzz input | RFC 4180 subset; no dialect sniffing, no typed cells (all `str`), ragged rows unchecked |
@@ -33,24 +33,24 @@ not happened yet for M8–M12.
 | Process / environment | partial | `try_run` (argv, no shell, timeout, captured stdout), `env`/`try_set_env`, `try_cwd`, `getpid`, `exit` | parity `system_run`, `system_env_time`, `system_exit`, `env_lookup` | stdout capture ≤32 KiB, stdin null, stderr inherited (not captured); no pipes, no signals, no background jobs, no shell |
 | CLI tools | covered | `args()`, `std/cli.n3` `cli_parse`/`cli_help`, `read_stdin` | parity `llm_cli_args`, `std_cli`, `stdin_echo` | No subcommand framework, no completion generation; option forms are `--name value`, `--name=value`, `--flag`, `--` |
 | Networking TCP | partial | `try_tcp_connect/send/recv/close` + `try_tcp_listen/accept` server (M13) | parity `network_errors`, `network_tcp`, `network_server`, `network_server_errors`; `tests/network_integration.py` | No UDP, no IPv6 literals, payload ≤32 KiB/call, ≤16 handles (client+listener), backlog 16, no SO_REUSEADDR, DNS bounded by OS resolver |
-| HTTP client | partial | `std/http.n3` `http_get`/`http_post` | parity `std_http`; hostile-response integration tests | **http:// only** (see TLS row); body ≤256 KiB, POST body ~32 KiB, redirects ≤5, no cookies/auth helpers, no streaming |
-| TLS / HTTPS / crypto | **not covered** | none; `https://` → defined error `https_unsupported` | parity `std_http` (error case); `TARGETS.md` | No TLS, no certificates, no AES/RSA/signatures, no secure random. Deliberate: no home-grown TLS. Blocked on a vetted TLS dependency decision; precise plan + OpenSSL feasibility probe in `RELEASE_GATE.md` section E |
+| HTTP client | partial | `std/http.n3` `http_get`/`http_post`, `std/https.n3` (M14) | parity `std_http`; hostile-response integration tests; `tests/m14_packs_integration.py` | http:// in http.n3, https:// in https.n3 (TLS row); body ≤256 KiB, POST body ~32 KiB, redirects ≤5, no cookies/auth helpers, no streaming |
+| TLS / HTTPS / crypto | partial | `std/https.n3` over system OpenSSL loaded at runtime (M14 pack, `docs/https.md`) | `tests/m14_packs_integration.py`: local TLS server, self-signed rejected without CA, success with declared CA, hostname mismatch, downgrade refusal | General only (PE64 rejects at compile time); absent libssl = `https_unavailable`; verification always on, no client certs, no HTTP/2; still no AES/RSA/signatures/secure-random surface. No home-grown TLS, nothing vendored/linked |
 | Database (embedded) | partial | `std/db.n3` tabular engine (own `NOD3DB1` format) | parity `std_db`; corruption/injection integration tests | Not SQL, not SQLite-format; ≤64 tables, ≤24 columns, ≤100k rows/table, scalar cells, single process, no indexes/joins; file ≤4 MiB both backends (M13) |
-| SQLite | **blocked** (decision pending) | `std/sqlite.n3` declared interface, `sqlite_available()` = false | parity `std_sqlite_stub`; amalgamation 3.55.0 obtained + SHA3-verified outside repo, standalone build proven (M13 blocco 3, `TARGETS.md`) | Not vendored (~10.5 MB repo, ~38 s amalgamation compile) and no PE64 import surface (`winsqlite3.dll` unprobed/undocumented). Every call returns `sqlite_unavailable` until Dario decides |
+| SQLite | partial | `std/sqlite.n3` over system libsqlite3 loaded at runtime (M14 pack, `docs/sqlite.md`) | parity `std_sqlite_pack` (declared divergence); `tests/m14_packs_integration.py`: injection, rollback, BLOB, real SQLite file | General only (PE64 rejects at compile time; `winsqlite3.dll` undocumented); absent library = `sqlite_unavailable`; amalgamation deliberately not vendored (~10.5 MB, ~38 s compile); ≤10000 rows/64 cols per query, params always bound |
 | Packages / dependencies | partial | `tools/nod3pkg.py`, `import "pkg:name"`, lockfile + SHA-256 | parity `package_import`; `tests/package_integration.py` 34/34 | Offline only: **no network registry**, no publishing, one version per name per project, no prerelease semver, compiler does not re-verify hashes at import |
-| Sandbox / capabilities | partial | `capabilities` declaration, compile-time enforcement, lexical file roots | regression hostile-sandbox checks; parity system/network cases | Opt-in: **no declaration = legacy full access**; roots are lexical (symlinks not resolved); no CPU/memory quotas per program beyond the 64 MiB heap budget; not an OS sandbox |
-| Concurrency / async | **not covered** | none | — | No threads, no async/await, no channels, no event loop. Single-threaded; `sleep_ms` blocks. Cooperative lock file only (`try_claim_file_lock`) |
-| GUI / desktop apps | **not covered** | none | — | No windowing, widgets, or drawing API on any target |
-| Web backend / server | partial | `std/http.n3` `http_serve_once` one-request server over `try_tcp_listen/accept` (M13) | parity `std_http_server`; `tests/network_integration.py` | One request per call, no routing/templates/sessions/TLS, no chunked requests, head ≤32 KiB, body ≤256 KiB; handler is a plain fn value |
-| ML / data science | **not covered** | `std/math.n3`, `std/list.n3` aggregates only | parity `std_list_map_filter` | No arrays/tensors, no statistics beyond sum/average/min/max, no plotting, no dataframe. (`std/sort.n3` is merge sort O(n log n) since M13 blocco 3) |
-| Mobile (iOS/Android) | **not covered** | none | — | No mobile target, no app packaging. General C11 could in principle be cross-compiled by hand; that is untested and unsupported |
-| Embedded / realtime | **not covered** | none | — | Needs a hosted C11 libc; 64 MiB heap budget, GC pauses, no interrupt/ISR model, no bare-metal target |
-| WebAssembly | partial (proven locally, not in CI) | `tools/nod3.py wasm`, `tools/wasm_target.py`, `tests/wasm_parity.py` | M13 blocco 3: wasi-sdk 25.0 downloaded outside repo, corpus **60 PASS, 0 FAIL, 8 SKIPPED** (declared exclusions) under Node WASI | Toolchain not vendored and no WASM CI job; without a toolchain the harness reports defined SKIP, not PASS. WASI has no sockets/processes by design |
+| Sandbox / capabilities | partial | `capabilities` declaration incl. `native` (M14), compile-time enforcement, lexical file roots, typed `native fn` declarations (`docs/native.md`) | regression hostile-sandbox checks; parity system/network cases; `tests/m14_packs_integration.py` compile-error cases | Opt-in: **no declaration = legacy full access** (except native declarations, which always require `capabilities native`); roots are lexical (symlinks not resolved); native code is trusted once declared, not sandboxed; agent mode (docs/agent.md) adds intent default-deny + ops/time/memory/output budgets + audit/replay on General and PE64 IR79 (emulator-verified byte-identical, real Windows unverified); not an OS sandbox |
+| Concurrency / async | partial | `std/event.n3` event loop (timers + TCP readiness) + `std/task.n3` cooperative tasks: step fns, channels, virtual-time timers, cancellation, defined deadlock/budgets (M14 Blocco B, `docs/task.md`) | `tests/m14_packs_integration.py`; `tests/m14_blocco_b_integration.py` (1000 timers, channel, cancel, deadlock); `bench/m14_blocco_b_bench.py` vs asyncio | No threads (GC not thread-safe, declared), no async/await syntax, no preemption (a step that loops blocks), no async I/O inside tasks; `try_poll` General only, task module both backends; slow callback/step delays everything |
+| GUI / desktop apps | partial | `std/graphics.n3` own C11 software framebuffer pack under `capabilities graphics`: batched draw commands, 3x5 text, frame hash, own PNG/PPM, X11 window at runtime on POSIX with declared headless fallback (M14 Blocco B, `docs/graphics.md`) | `tests/m14_blocco_b_integration.py` (deterministic hash, atomic validation, Xvfb window, snake example); `bench/m14_blocco_b_bench.py` 373 fps vs Python pure framebuffer 22 fps | General only (PE64 rejects `try_gfx_*`); no widgets/GPU/audio/image loading; Windows/macOS headless only (no native window backend yet); fixed bitmap font; PNG stored (uncompressed) |
+| Web backend / server | partial | `std/web.n3`: routing with `:params`, methods/405, query/form/JSON bodies with limits, signed session cookies (own SHA-256), escaping templates, static files under capability roots, cooperative multi-client server + background tasks, HTTP keep-alive/pipelining, chunked streaming responses, RFC 6455 WebSocket (fragmentation, ping/pong, close, 262144 cap, strict validation with defined closes 1002/1003/1009), absolute anti-slow-loris deadlines (`docs/web.md`) | `tests/m14_blocco_b_integration.py` 35/35; `tests/superare2_web_integration.py` 47/47 (keep-alive, pipelining, HEAD, streaming, hostile WS/HTTP, deadlines); `bench/superare/web_bench.py` HTTP 8.127 vs Node 6.245 req/s, WS ~pari a Node (dettagli/caveat `bench/superare/REPORT.md`) | No TLS server (HTTPS pack client-only, use a reverse proxy), no chunked requests/multipart/permessage-deflate, invalid UTF-8 text frames not 1007-validated, static text only (binary 415), slow handler blocks, serving General-only via `try_poll`, ~13 s C compile for the import chain |
+| ML / data science | partial | `std/ml.n3` dense f64 array pack (`include/nod3_pack_array.h`, own C11, no BLAS/numpy, no capability): elementwise/matmul/dot/zscore/softmax, stats, linreg, k-means, 2-layer MLP train+predict (M14 Blocco C, `docs/ml.md`) | parity `std_ml_pack` (declared divergence); `tests/m14_blocco_c_integration.py`; `bench/m14_blocco_c_bench.py` matmul 256 ~10-12 ms vs Python pure ~810 ms, ~numpy 1.26.4 here; dot 1M ~1.1 ms vs ~60 ms; MLP train 240 pts ~318 ms vs ~1062 ms, tiny XOR training 3.5x slower than Python (declared) | General only (PE64 rejects `try_arr_*`); f64 2-D only, no sparse/autograd/GPU/threads/plotting/dataframe; 64 live arrays, 4M elems each, 8M live total; Windows/macOS not yet evidenced |
+| Mobile (iOS/Android) | partial (Android proven, iOS not covered) | `examples/mobile/sensor_app.n3` one NOD3 program: Android ARM64 static bionic exe (NDK r27c outside repo) + NativeActivity debug APK (no dex, `tools/nod3_mobile.py`, glue draws UI-data bars, touch sets threshold input); ARM64 Linux qemu + WASM bridge from before | `bench/superare/blocco5_bench.py`: exe 498,072 B stripped, qemu output byte-identical to x86; APK 29,088 B, libmain.so 43,144 B, apksigner v2/v3 verify PASS, aapt2 badging arm64-v8a/minSdk24; integration 24 PASS; `docs/mobile.md` | On-device/emulator run unverified (no /dev/kvm here; unlock: adb install on device/KVM emulator), no iOS/Xcode, no store/release signing, no sensors/permissions, glue bars only (no text) |
+| Embedded / realtime | partial (freestanding + arena profiles) | Declared subset enforced by `tools/nod3_embedded.py` (incl. imports); hosted arena profile (blocco 8) and freestanding runtime `include/nod3_freestanding_runtime.h` (SUPERARE2 blocco 5): no hosted headers/malloc/GC, static arena, board hooks, exact %.15g, transcendental math rejected by name | `tests/superare2_mobile_embedded_integration.py` 24 PASS; `bench/superare/blocco5_bench.py`: sensor 1M steps freestanding exe 25,888 B stripped vs 71,928 arena hosted, deterministic output identical across profiles, gc 0, ARM64 qemu identical, aarch64-unknown-none object undefined = 4 board hooks only; `docs/embedded.md` | No specific MCU board port (startup/linker/UART/ISR/MMIO), no hard-realtime claim on hosted OS, f64 only (no fixed-point/FPU-less), pow integer-exponent only, arena exhaustion fatal-by-design |
+| WebAssembly | partial (proven locally, not in CI) | `tools/nod3.py wasm`, `tools/wasm_target.py`, `tests/wasm_parity.py`, local playground with own WASI shim (`tools/playground/`, headless Node proof) | wasi-sdk outside repo: corpus 60 PASS / 0 FAIL / 9 SKIPPED of 69 under Node WASI; playground demos fib/loop/wordcount output identical to native via repo shim (`tests/superare_tooling_integration.py`) | Toolchain not vendored, no WASM CI job; playground precompiled only; WASI has no sockets/processes/dlopen by design |
 | Numeric computing | partial | `num` (IEEE-754 double), `int` (whole double ≤2^53−1), `sqrt/abs/floor/ceil` + `sin/cos/tan/asin/acos/atan/atan2/sinh/cosh/tanh/log/log10/exp/pow` (M13 blocco 3, both backends), `std/math.n3`, `std/format.n3`, merge sort `std/sort.n3` | parity `math_builtins` (12-digit rounding), `math_domain_log/pow`, `math_overflow_exp`, `std_sort`; `bench/benchmark.py` | No bigint, no decimal, no complex; trig \|x\|≤1e7 declared bound; domain/overflow/division-by-zero are runtime errors (never inf/nan); last-ulp may differ libm vs x87 |
 | Data structures / OOP | partial | lists, maps, nominal records, closures/`fn` values | parity `collections_record`, closure cases, `growth_containers` | No classes/inheritance/interfaces/generics; no sets/tuples (use map/list); equality on collections is identity; recursion depth ≤256 |
 | Error handling | partial | result maps `{"ok","value","error"}` for fallible ops; runtime errors exit 2 with stack | parity `try_parse`, `assert_failure`, network/system error cases | No exceptions/try-catch in the language; expected failures are values, programming errors abort. No error type hierarchy |
-| Testing / dev tools | partial | `std/test.n3` unit-test framework (named assertions, counts, summary, exit 0/1), `nod3c --check`, parity corpus, fuzzers, consistency gate | parity `std_test_framework`; `tests/fuzz_parser.py`, `tests/fuzz_extended.py`, `tests/check_consistency.py` | No debugger, no profiler, no formatter/linter, no LSP/editor support beyond the GBNF grammar (`grammar/nod3_general.gbnf`); assertions cannot catch runtime errors |
-| LLM code generation | partial | `LLM_SPEC.md` (~28 KB at M13 blocco 3) + module mini-specs, `--check` repair loop | `bench/llm/` (see its README for numbers and independence caveat) | Spec is a fixed context cost Python does not pay; measurement so far is **not independent** (author had project context); fresh-context protocol declared, external run still owed |
+| Testing / dev tools | partial | `std/test.n3` framework, `nod3c --check` with repairs, formatter/docgen in Python and self-hosted in NOD3 (`tools/nod3fmt.n3`, byte-parity on 282-file corpus), minimal LSP (`tools/nod3_lsp.py`: diagnostics+repair quickfix, formatting, symbols), task step debugger + deterministic replay (`std/task_debug.n3`), local WASM playground (`tools/playground/`) | `tests/superare_tooling_integration.py` 35/35, `bench/superare/selfhost_bench.py`, parity `std_test_framework`, fuzzers, consistency gate | LSP has no hover/completion/rename; debugger steps are cooperative task steps, not source lines; no profiler; playground runs precompiled demos (no in-browser recompile); assertions cannot catch runtime errors |
+| LLM code generation | partial | `LLM_SPEC.md` (14.4 KB after diet+agent lines, was 33.7 KB), `intent agent` default-deny/budgets/audit/replay (docs/agent.md, bench/agent/) + module mini-specs, `--check` repair loop | `bench/llm/` (see its README for numbers and independence caveat) | Spec is a fixed context cost Python does not pay; measurement so far is **not independent** (author had project context); fresh-context protocol declared, external run still owed |
 | Cross-platform native binary | partial | PE64 IR79 (Windows, no C compiler needed), General C11 elsewhere | parity corpus; CI matrix (Linux GCC/Clang, macOS, Windows MSVC) | Native ceilings are lower than General (256 functions, 24 params, 2048 literal slots, 12 graph modules, 4 MiB file read since M13 — `TARGETS.md` table); IR80 Unicode filenames experimental, not promoted; clean-Windows acceptance not yet done |
 | Graph / seek DSL | partial | `graph "..." as g;` bridge, `g_seek` | parity `example_graph_bridge` | Legacy graph modules (≤12 modules both backends since M13; ≤16 nodes, ≤4 inputs/seek axes native); seek is sampled, last digits may differ between backends (declared divergence 4) |
 
@@ -61,16 +61,105 @@ not happened yet for M8–M12.
   embedded tabular store, offline packages, and capability sandboxing.
   That is the zone the M8–M11 milestones built, each module entering
   only with a parity case.
-- The not-covered rows are scope decisions, not oversights to discover
-  later: GUI, web server, ML/data science, mobile, embedded/realtime,
-  concurrency, and TLS/crypto have no surface at all. A program that
-  needs them needs another language or a future milestone with its own
+- The remaining not-covered rows are scope decisions with measured
+  boundaries, not oversights: mobile and embedded/realtime have no
+  supported surface, and `docs/mobile.md` / `docs/embedded.md`
+  record the exact evidence (missing sysroot; hosted libc + GC
+  pauses) and what would unlock each. A program that needs them
+  today needs another language or a future milestone with its own
   parity evidence.
-- The blocked row (SQLite) has an interface and named evidence for
-  why it stops; it becomes covered only by removing the blocker and
-  running the named test green — never by relabeling. WASM left
-  this category in M13 blocco 3 by actually running green locally;
-  it is partial until the toolchain is in CI.
+- M14 Blocco C moved ML/data science from not-covered to partial
+  with a dense array pack we own (no BLAS/numpy dependency, no
+  capability: pure computation) and measured advantage vs pure
+  Python (matmul/dot ~50-70x, demo-size MLP training ~3.3x; tiny
+  training loses on call overhead, declared in `docs/ml.md`).
+  Partial, not covered, until Windows/macOS evidence exists.
+- M14 Blocco B moved GUI/games, concurrency/tasks, and web backend
+  from not-covered/partial-primitive to partial with running local
+  evidence (`tests/m14_blocco_b_integration.py`,
+  `bench/m14_blocco_b_bench.py` vs Python): own software framebuffer
+  (no SDL), cooperative tasks (no threads), and a pure-NOD3 web
+  backend (no framework install). Partial, not covered, until
+  Windows/macOS evidence exists; the declared limits in each row
+  (no widgets, no preemption, no TLS server) are the price of not
+  changing the language's nature.
+- M14 Blocco A moved TLS/HTTPS, SQLite, and concurrency/event-loop
+  from not-covered/blocked to partial by actually running them green
+  locally (`tests/m14_packs_integration.py`), as capability packs:
+  isolated runtime headers included only when used, system libraries
+  loaded at runtime by declared base name, nothing vendored, nothing
+  linked at build time, defined unavailable errors, General-only
+  with PE64 compile-time rejection as declared divergence. They are
+  partial, not covered, until Windows/macOS evidence exists. WASM is
+  partial until its toolchain is in CI.
 - Partial rows name the exact limit that bites; `TARGETS.md` is the
   normative list of ceilings and declared divergences when this matrix
   and a limit disagree.
+
+Idee batch 2026-12-12: schema-as-data con repairs, exact decimals, UI dichiarativa, zone rules, kit (url/hmac/uuid/ini/template/stats/set/queue), formatter/docgen tool. Domande/risposte in docs/DESIGN_QUESTIONS.md; test tests/idee_integration.py.
+
+## Tesi comparative (2026-12-12)
+
+`docs/TESI.md`: famiglie Python/JS/Go/Rust/Java-C#/C-C++/Lua/PHP-Ruby/Swift-Kotlin/SQL/Shell/WASM/Excel, tesi NOD3-native e prove locali `bench/tesi/run_tesi.py` (`bench/tesi/results.json`). Spec invariata 14.026 byte, nessun builtin nuovo. Sconfitte dichiarate: ecosistemi, mobile, prestazioni C grezze, tooling, parallelismo multicore.
+
+SUPERARE chiusura 2026-12-12 (blocchi 1-10, locale, no push): verdetti
+e tabella finale in `bench/superare/REPORT.md` e `docs/TESI.md`.
+Self-hosting parziale (formatter NOD3, parita' corpus 282 file),
+tooling minimo (playground WASM locale, LSP con repair quickfix,
+debugger task con replay) in `docs/tooling.md`; gate finali:
+regressione 90/90, parita' General 69/69 (native SKIPPED),
+consistency PASS builtin 92, fuzz 0 crash, large/agent/package/
+web/idee/blocco68/tooling PASS. Spec 14.519 byte.
+
+SUPERARE2 blocco 1 prestazioni (2026-12-12, locale, no push):
+int64 locali provati (range analysis lo/hi, fallback double sopra
+2^53-1 con semantica identica), idiom-loop con guard, depth frame
+come parametro nativo, check fused in contesto int. Loop10M
+7,16 ms (C 6,75; prima 14,37; checked senza idiom 8,38), fib25
+1,77 ms mediana startup incluso (C 1,43; target 1,2 non raggiunto
+su VM condivisa), LCG 52,1 (C 50,4), array 46,5, sort 12,1.
+Gate: regressione 90/90, parita' General 69/69 (native SKIPPED),
+consistency PASS, fuzz 0 crash, large PASS, agent 12/12, confini
+int64 41/41 differenziale pre/post. Spec 14.519 byte invariata,
+builtin 92. Dettagli `bench/superare/REPORT.md`.
+
+SUPERARE2 blocco 2 token LLM (2026-12-12, locale, no push):
+zucchero condiviso (list/map literal, for-in, compound assign,
+import corto, script mode), std/idiom.n3 schema/report/data,
+spec core 4.965 B + full 13.356 B, builtin 92. Bench 20 task
+nuovi non indipendente byte/4: primo colpo 20/20 vs Python 19/20,
+output 3.380 vs 3.797 B (0,89x), totale 3.034 vs 2.040 tok stimati:
+totale <= Python non raggiunto su 20 task, break-even spec
+non-cached 238 task (causa e leve in bench/superare/REPORT.md).
+Gate regressione 90/90, parita' 69/69 native SKIPPED, consistency
+PASS, fuzz 0 crash, integration token 19/19, nucleo invariato.
+
+SUPERARE2 blocco 6 dati/GUI + sintesi finale (2026-12-12,
+locale, no push): dizionario stringhe->codici densi hash C
+(3,49 ms/200k vs 6,89 factorize pandas), groupby_agg
+count/sum/avg/min/max un passaggio (0,85 ms vs 29,91 pandas,
+152,56 sqlite3; 200k righe/100 categorie stringa, oracolo),
+join_lookup hash sparse (2,94 vs 26,12/125,77), UI
+disabled/hover/wrap/Home-End, audio stats/gain/concat PCM
+verificato (WAV oracolo), libasound sondata via FFI
+tipizzata 1.2.11, playback nativo non fatto (API a puntatori
+fuori firme scalari, dichiarato), breakout 2.741 vs 611 fps
+Python, dashboard esempio 54,7 ms exe 192.320 B. Bug
+preesistente floor/ceil su coppia i64 non-exact corretto.
+Gate: regressione 90/90, parita' 69/69 native SKIPPED,
+consistency PASS builtin 92, fuzz 0 crash, integration
+blocco6 43/43, blocco68 21/21, m14 packs 13/13, m14 C 31/31,
+spec 13.356/4.965 B invariate. Sintesi finale 6 blocchi con
+superato/non-superato e decisioni residue (GitHub, Windows,
+device) in bench/superare/REPORT.md.
+
+Cinque leve 2026-12-12 (locale, no push): pack array parallelo
+deterministico SIMD/thread Linux (riduzioni ordine fisso
+dichiarato, ulp vs naive; Windows/macOS/WASI sequenziali stessi
+blocchi), layout memoria fusi (memoria live -35/-52%, pausa GC
+mediana ~0,30x e somma pause ~0,27-0,30x rimisurate con
+protocollo riproducibile bench/leve/gc_pause_bench.py, picchi
+40-65ms residui in entrambe le varianti; collezioni vuote piu'
+care), std/canon N3C1,
+tools/nod3proof prova sottoinsieme, std/uncertain. Spec
+13.356 B, builtin 92. Dettagli docs/leve-*.md.

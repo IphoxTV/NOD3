@@ -419,6 +419,16 @@ static int n3ir37_unified_cli(int argc,char**argv){
     gp_import_module(p,&context,source,0,"");
     gp_release(p,p->ts);p->ts=context.all;p->size=context.count;
     gp_rewrite_namespaces(p);
+    /* SUPERARE2 blocco 4: the IR79 native runtime enforces the
+     * agent budgets/audit/seed (src/nod3_ir85_agent.h). Every other
+     * unified profile still refuses agent programs instead of
+     * silently dropping enforcement; --general-auto then falls back
+     * to the legacy General backend, which enforces them too. */
+    if(p->agent_declared&&!dump&&
+       strcmp(argv[1],"--ir79-native-auto-gc-aslr-unwind"))
+     gp_fail(p,"intent agent budgets/audit are enforced by the "
+               "General backend and PE64 IR79 only; this profile "
+               "refused (no silent downgrade)");
     if(p->size>=GP_MAXTOK)gp_fail(p,"NOD3 unified typed IR token limit");
     GPToken*eof=&p->ts[p->size++];
     eof->kind=GP_END;eof->line=1;eof->col=1;eof->file_id=0;

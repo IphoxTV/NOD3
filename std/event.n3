@@ -1,0 +1,160 @@
+# std/event.n3 - the single event loop: timers + I/O readiness +
+# callbacks (M14). Import: import "std/event.n3";
+# Mini-spec: docs/event.md.
+#
+#   event_loop(timers, watches, max_ms) -> map
+#     timers:  list of {delay_ms: int, fn: fn}   one-shot, from loop start
+#     watches: list of {handle: int, fn: fn}     try_tcp_* handles
+#     max_ms:  int 1..3600000 overall deadline
+#     value:   {fired: int, ready: int, elapsed_ms: int}
+#     errors:  invalid_event, invalid_timeout, plus try_poll errors
+#              (invalid_handle, network_unsupported, poll_failed)
+#
+# Callbacks receive one event map: {kind: "timer"} or
+# {kind: "io", handle: int}. I/O readiness is level-triggered: a
+# watch whose callback does not recv/accept will fire again on the
+# next cycle (same contract as select/poll). The loop ends when no
+# timers remain and no watches are registered, or at max_ms,
+# whichever comes first; watches alone therefore run until max_ms.
+# A runtime error inside a callback propagates like any call.
+# Requires the network capability when declared (try_poll).
+# Single-threaded by design: callbacks run on the loop, in timer
+# order then watch order per cycle; a slow callback delays the rest
+# (declared, no preemption, no threads).
+
+fn event_err(error: str) -> map {
+    var r: map = map();
+    set(r, "ok", false);
+    set(r, "value", nil);
+    set(r, "error", error);
+    return r;
+}
+
+fn event_ok(value: any) -> map {
+    var r: map = map();
+    set(r, "ok", true);
+    set(r, "value", value);
+    set(r, "error", nil);
+    return r;
+}
+
+fn event_valid_timers(timers: list) -> bool {
+    var i: int = 0;
+    while (i < len(timers)) {
+        let t: any = timers[i];
+        if (type(t) != "map") { return false; }
+        if (not has(t, "delay_ms") or not has(t, "fn")) { return false; }
+        if (type(t["delay_ms"]) != "num" or
+            t["delay_ms"] != floor(t["delay_ms"]) or
+            t["delay_ms"] < 0 or t["delay_ms"] > 3600000) {
+            return false;
+        }
+        if (type(t["fn"]) != "fn") { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn event_valid_watches(watches: list) -> bool {
+    if (len(watches) > 16) { return false; }
+    var i: int = 0;
+    while (i < len(watches)) {
+        let w: any = watches[i];
+        if (type(w) != "map") { return false; }
+        if (not has(w, "handle") or not has(w, "fn")) { return false; }
+        if (type(w["handle"]) != "num" or
+            w["handle"] != floor(w["handle"]) or w["handle"] < 1) {
+            return false;
+        }
+        if (type(w["fn"]) != "fn") { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn event_loop(timers: list, watches: list, max_ms: int) -> map {
+    if (max_ms < 1 or max_ms > 3600000) {
+        return event_err("invalid_timeout");
+    }
+    if (not event_valid_timers(timers) or
+        not event_valid_watches(watches)) {
+        return event_err("invalid_event");
+    }
+    let start: num = monotonic();
+    let deadline: num = start + max_ms / 1000;
+    # Absolute fire times, parallel to a mutable copy of the timers.
+    var pending: list = list();
+    var i: int = 0;
+    while (i < len(timers)) {
+        var entry: map = map();
+        set(entry, "at", start + timers[i]["delay_ms"] / 1000);
+        set(entry, "fn", timers[i]["fn"]);
+        push(pending, entry);
+        i = i + 1;
+    }
+    var handles: list = list();
+    i = 0;
+    while (i < len(watches)) {
+        push(handles, watches[i]["handle"]);
+        i = i + 1;
+    }
+    var fired: int = 0;
+    var ready_count: int = 0;
+    while (len(pending) > 0 or len(watches) > 0) {
+        let now: num = monotonic();
+        if (now >= deadline) { break; }
+        var wait_ms: int = floor((deadline - now) * 1000);
+        i = 0;
+        while (i < len(pending)) {
+            let until: int = floor((pending[i]["at"] - now) * 1000);
+            if (until < wait_ms) { wait_ms = until; }
+            i = i + 1;
+        }
+        if (wait_ms < 0) { wait_ms = 0; }
+        if (len(handles) > 0) {
+            let polled: map = try_poll(handles, wait_ms);
+            if (not polled["ok"]) { return polled; }
+            let ready: list = polled["value"];
+            var r: int = 0;
+            while (r < len(ready)) {
+                var w: int = 0;
+                while (w < len(watches)) {
+                    if (watches[w]["handle"] == ready[r]) {
+                        var event: map = map();
+                        set(event, "kind", "io");
+                        set(event, "handle", ready[r]);
+                        let handler: fn = watches[w]["fn"];
+                        handler(event);
+                        ready_count = ready_count + 1;
+                    }
+                    w = w + 1;
+                }
+                r = r + 1;
+            }
+        } else if (wait_ms > 0) {
+            sleep_ms(wait_ms);
+        }
+        # Fire due timers in registration order.
+        let after: num = monotonic();
+        var remaining: list = list();
+        i = 0;
+        while (i < len(pending)) {
+            if (pending[i]["at"] <= after) {
+                var event2: map = map();
+                set(event2, "kind", "timer");
+                let timer_fn: fn = pending[i]["fn"];
+                timer_fn(event2);
+                fired = fired + 1;
+            } else {
+                push(remaining, pending[i]);
+            }
+            i = i + 1;
+        }
+        pending = remaining;
+    }
+    var value: map = map();
+    set(value, "fired", fired);
+    set(value, "ready", ready_count);
+    set(value, "elapsed_ms", floor((monotonic() - start) * 1000));
+    return event_ok(value);
+}

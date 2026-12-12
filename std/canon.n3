@@ -1,0 +1,756 @@
+# std/canon.n3 - canonical binary form N3C1 (Leva 3).
+# Import: import "std/canon.n3";
+#
+# Deterministic, verifiable encoding of NOD3 data: the same value
+# always produces the same bytes, in NOD3 and in tools/nod3canon.py
+# (cross-validated by tests/leve_canon_nod3.py). Spec: docs/leve-canon.md.
+#
+#   header "N3C" 0x01
+#   nil 0x00 | false 0x01 | true 0x02
+#   int 0x03 sLEB128, |x| <= 2^53-1 (the exact-integer domain)
+#   float 0x04 big-endian IEEE-754 double, finite, non-integral or
+#              outside the int domain (integral values use int, so
+#              1 and 1.0 share one form)
+#   str 0x05 uvarint byte-length + UTF-8 bytes
+#   list 0x06 uvarint count + items
+#   map 0x07 uvarint count + entries sorted by key UTF-8 bytes
+#   record 0x08 name + field count + fields like map entries
+#
+# Canonical bytes are a list of byte values 0..255 (NOD3 strings
+# cannot hold every byte, see std/bytes.n3). All public functions
+# return result maps {"ok", "value", "error"} like the try_* builtins.
+#
+#   canon_encode(v)                    -> byte list
+#   canon_encode_budget(v, nodes, bytes)
+#   canon_encode_record(name, fields)  -> byte list; nominal record
+#       values have no field reflection in NOD3, so the caller passes
+#       the type name and a field map explicitly. Encoding a record
+#       or fn value directly is "unsupported_value".
+#   canon_decode(bytes)                -> value; a record decodes to
+#       the map {"record": name, "fields": {...}} (declared: that
+#       shape is not distinguishable from a plain map on this side;
+#       the Python side returns a distinct Record).
+#   canon_decode_budget(bytes, nodes, bytes)
+#   canon_hash(v) / canon_hash_bytes(bytes) -> SHA-256 hex of the
+#       canonical bytes (integrity, not a signature)
+#   canon_hex(bytes) / canon_from_hex(s)
+#
+# Strict decode: any accepted input re-encodes to itself. Defined
+# errors, never a crash: bad_magic, unsupported_version, truncated,
+# trailing_bytes, unknown_tag, non_canonical_varint, varint_too_long,
+# int_out_of_range, non_finite, non_canonical_float, invalid_utf8,
+# keys_not_sorted (duplicates included), invalid_record_name,
+# too_deep (nesting over 64, as std/json.n3), budget_exceeded
+# (default 1000000 nodes / 16 MiB), cycle, unsupported_value,
+# unsupported_byte (a string byte std/bytes.n3 cannot represent, on
+# encode or on decode), invalid_bytes, invalid_hex.
+# Declared asymmetry vs Python: a canonical string containing NUL or
+# another unsupported byte decodes in Python but is
+# "unsupported_byte" here, because the value cannot exist as a NOD3
+# string. The bytes and their hash are still verifiable here.
+
+import "hash.n3";
+import "sort.n3";
+
+# Error codes (state lists carry the number, 0 = none). One packed
+# literal, like std/json.n3, for the IR79 literal budget.
+fn canon_err(code: int) -> map {
+    let names: list = split("unsupported_value unsupported_byte non_finite int_out_of_range too_deep budget_exceeded invalid_record_name bad_magic unsupported_version truncated trailing_bytes unknown_tag non_canonical_varint varint_too_long invalid_utf8 keys_not_sorted non_canonical_float cycle invalid_bytes invalid_hex", byte_char(32));
+    return result_err(names[code - 1]);
+}
+
+fn canon_fail(st: list, code: int) -> nil {
+    var st: list = st;
+    if (st[1] == 0) { st = set(st, 1, code); }
+    return nil;
+}
+
+# Powers of two 2^1, 2^2, 2^4, ..., 2^512 by squaring: every value is
+# exact in a double, unlike a decimal literal for 2^512.
+fn canon_pow2_chunks() -> list {
+    var chunks: list = list();
+    var p: num = 2;
+    var i: int = 0;
+    while (i < 10) {
+        chunks = push(chunks, p);
+        if (i < 9) { p = p * p; }
+        i = i + 1;
+    }
+    return chunks;
+}
+
+fn canon_pow2_exps() -> list {
+    return list(1, 2, 4, 8, 16, 32, 64, 128, 256, 512);
+}
+
+# ------------------------------------------------------------- encode
+# State: [out bytes, err code, nodes, max nodes, max bytes, path].
+# path holds the containers being encoded; collection == is identity
+# in NOD3, which is exactly the cycle test needed.
+
+fn canon_emit(st: list, byte: int) -> nil {
+    var st: list = st;
+    if (st[1] != 0) { return nil; }
+    let out: list = st[0];
+    if (len(out) + 1 > st[4]) {
+        canon_fail(st, 6);
+        return nil;
+    }
+    push(out, byte);
+    return nil;
+}
+
+fn canon_emit_uvarint(st: list, value: num) -> nil {
+    var v: num = value;
+    var done: bool = false;
+    while (not done) {
+        let byte: int = v % 128;
+        v = floor(v / 128);
+        if (v == 0) {
+            canon_emit(st, byte);
+            done = true;
+        } else {
+            canon_emit(st, byte + 128);
+        }
+    }
+    return nil;
+}
+
+# Signed LEB128. Division by 128 is exact power-of-two scaling and
+# floor() is the arithmetic shift, so every step is exact for
+# |x| <= 2^53-1 (zigzag would overflow the exact domain at the edge).
+fn canon_emit_sleb128(st: list, value: num) -> nil {
+    var v: num = value;
+    var done: bool = false;
+    while (not done) {
+        var byte: int = v % 128;
+        if (byte < 0) { byte = byte + 128; }
+        v = floor(v / 128);
+        if ((v == 0 and byte < 64) or (v == -1 and byte >= 64)) {
+            canon_emit(st, byte);
+            done = true;
+        } else {
+            canon_emit(st, byte + 128);
+        }
+    }
+    return nil;
+}
+
+# IEEE-754 bits of a finite non-integral (or huge integral) double,
+# extracted with exact power-of-two scaling only.
+fn canon_emit_float(st: list, x: num) -> nil {
+    var sign: int = 0;
+    if (x < 0) { sign = 128; }
+    var a: num = abs(x);
+    var e: int = 0;
+    let chunks: list = canon_pow2_chunks();
+    let exps: list = canon_pow2_exps();
+    var i: int = 9;
+    while (i >= 0) {
+        if (a >= chunks[i]) {
+            a = a / chunks[i];
+            e = e + exps[i];
+        }
+        i = i - 1;
+    }
+    while (a < 1) {
+        i = 9;
+        while (i >= 0) {
+            if (a * chunks[i] < 2) {
+                a = a * chunks[i];
+                e = e - exps[i];
+            }
+            i = i - 1;
+        }
+    }
+    # a in [1, 2), value = a * 2^e, (a-1) * 2^52 is an exact integer.
+    var biased: int = e + 1023;
+    var frac: num = (a - 1) * 4503599627370496;
+    if (biased < 1) {
+        # Subnormal: fraction = significand shifted right by 1-biased,
+        # exact because the true value is representable that way.
+        var shift: int = 1 - biased;
+        var divisor: num = 1;
+        while (shift > 0) {
+            divisor = divisor * 2;
+            shift = shift - 1;
+        }
+        frac = floor(a * 4503599627370496 / divisor);
+        biased = 0;
+    }
+    canon_emit(st, sign + floor(biased / 16));
+    canon_emit(st, (biased % 16) * 16 + floor(frac / 281474976710656));
+    frac = frac % 281474976710656;
+    canon_emit(st, floor(frac / 1099511627776));
+    frac = frac % 1099511627776;
+    canon_emit(st, floor(frac / 4294967296));
+    frac = frac % 4294967296;
+    canon_emit(st, floor(frac / 16777216));
+    frac = frac % 16777216;
+    canon_emit(st, floor(frac / 65536));
+    frac = frac % 65536;
+    canon_emit(st, floor(frac / 256));
+    canon_emit(st, frac % 256);
+    return nil;
+}
+
+fn canon_emit_text(st: list, s: str) -> nil {
+    let bytes: any = bytes_of(s);
+    if (type_code(bytes) == 0) {
+        canon_fail(st, 2);
+        return nil;
+    }
+    canon_emit_uvarint(st, len(bytes));
+    var i: int = 0;
+    while (i < len(bytes)) {
+        canon_emit(st, bytes[i]);
+        i = i + 1;
+    }
+    return nil;
+}
+
+fn canon_enter(st: list, v: any, depth: int) -> bool {
+    var st: list = st;
+    if (depth > 64) {
+        canon_fail(st, 5);
+        return false;
+    }
+    let path: list = st[5];
+    var i: int = 0;
+    while (i < len(path)) {
+        if (path[i] == v) {
+            canon_fail(st, 18);
+            return false;
+        }
+        i = i + 1;
+    }
+    push(path, v);
+    return true;
+}
+
+fn canon_leave(st: list) -> nil {
+    var st: list = st;
+    let path: list = st[5];
+    var kept: list = list();
+    var i: int = 0;
+    while (i < len(path) - 1) {
+        kept = push(kept, path[i]);
+        i = i + 1;
+    }
+    st = set(st, 5, kept);
+    return nil;
+}
+
+fn canon_encode_entries(st: list, m: map, depth: int) -> nil {
+    let ks: list = sort_str(keys(m));
+    canon_emit_uvarint(st, len(ks));
+    var i: int = 0;
+    while (i < len(ks) and st[1] == 0) {
+        canon_emit_text(st, ks[i]);
+        canon_encode_value(st, m[ks[i]], depth + 1);
+        i = i + 1;
+    }
+    return nil;
+}
+
+fn canon_encode_value(st: list, v: any, depth: int) -> nil {
+    var st: list = st;
+    if (st[1] != 0) { return nil; }
+    st = set(st, 2, st[2] + 1);
+    if (st[2] > st[3]) {
+        canon_fail(st, 6);
+        return nil;
+    }
+    let tc: int = type_code(v);
+    if (tc == 0) {
+        canon_emit(st, 0);
+    } else if (tc == 2) {
+        if (v) { canon_emit(st, 2); } else { canon_emit(st, 1); }
+    } else if (tc == 1) {
+        if (v != v) {
+            canon_fail(st, 3);
+        } else if (v == floor(v) and abs(v) <= 9007199254740991) {
+            canon_emit(st, 3);
+            canon_emit_sleb128(st, v);
+        } else {
+            canon_emit(st, 4);
+            canon_emit_float(st, v);
+        }
+    } else if (tc == 3) {
+        canon_emit(st, 5);
+        canon_emit_text(st, v);
+    } else if (tc == 4) {
+        if (canon_enter(st, v, depth)) {
+            canon_emit(st, 6);
+            canon_emit_uvarint(st, len(v));
+            var i: int = 0;
+            while (i < len(v) and st[1] == 0) {
+                canon_encode_value(st, v[i], depth + 1);
+                i = i + 1;
+            }
+            canon_leave(st);
+        }
+    } else if (tc == 5) {
+        if (canon_enter(st, v, depth)) {
+            canon_emit(st, 7);
+            canon_encode_entries(st, v, depth);
+            canon_leave(st);
+        }
+    } else {
+        # fn and nominal record values: no canonical form here.
+        canon_fail(st, 1);
+    }
+    return nil;
+}
+
+fn canon_name_ok(name: str) -> bool {
+    if (len(name) < 1 or len(name) > 64) { return false; }
+    let letters: str =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
+    let rest: str = letters + "0123456789";
+    if (not contains(letters, slice(name, 0, 1))) { return false; }
+    var i: int = 1;
+    while (i < len(name)) {
+        if (not contains(rest, slice(name, i, i + 1))) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn canon_encode_budget(v: any, max_nodes: int, max_bytes: int) -> map {
+    var st: list = list(list(78, 51, 67, 1), 0, 0, max_nodes,
+                        max_bytes, list());
+    canon_encode_value(st, v, 0);
+    if (st[1] != 0) { return canon_err(st[1]); }
+    return result_ok(st[0]);
+}
+
+fn canon_encode(v: any) -> map {
+    return canon_encode_budget(v, 1000000, 16777216);
+}
+
+fn canon_encode_record(name: str, fields: map) -> map {
+    if (not canon_name_ok(name)) { return canon_err(7); }
+    var st: list = list(list(78, 51, 67, 1), 0, 1, 1000000,
+                        16777216, list());
+    if (canon_enter(st, fields, 0)) {
+        canon_emit(st, 8);
+        canon_emit_text(st, name);
+        canon_encode_entries(st, fields, 0);
+        canon_leave(st);
+    }
+    if (st[1] != 0) { return canon_err(st[1]); }
+    return result_ok(st[0]);
+}
+
+# ------------------------------------------------------------- decode
+# State: [bytes, pos, err code, nodes, max nodes].
+
+fn canon_dbyte(st: list) -> int {
+    var st: list = st;
+    let bytes: list = st[0];
+    if (st[1] >= len(bytes)) {
+        st = set(st, 2, 10);
+        return -1;
+    }
+    let byte: int = bytes[st[1]];
+    st = set(st, 1, st[1] + 1);
+    return byte;
+}
+
+fn canon_dvarint(st: list) -> num {
+    var st: list = st;
+    var result: num = 0;
+    var place: num = 1;
+    var count: int = 0;
+    var done: bool = false;
+    while (not done) {
+        let byte: int = canon_dbyte(st);
+        if (byte < 0) { return 0; }
+        count = count + 1;
+        if (count > 9 or (count == 9 and byte > 1)) {
+            st = set(st, 2, 14);
+            return 0;
+        }
+        result = result + (byte % 128) * place;
+        place = place * 128;
+        if (byte < 128) {
+            if (count > 1 and byte == 0) {
+                st = set(st, 2, 13);
+                return 0;
+            }
+            done = true;
+        }
+    }
+    return result;
+}
+
+fn canon_dsleb128(st: list) -> num {
+    var st: list = st;
+    var result: num = 0;
+    var place: num = 1;
+    var count: int = 0;
+    var prev: int = 0;
+    var done: bool = false;
+    while (not done) {
+        let byte: int = canon_dbyte(st);
+        if (byte < 0) { return 0; }
+        count = count + 1;
+        if (count > 8) {
+            st = set(st, 2, 14);
+            return 0;
+        }
+        if (byte < 128) {
+            if (count > 1 and ((byte == 0 and prev < 64) or
+                               (byte == 127 and prev >= 64))) {
+                st = set(st, 2, 13);
+                return 0;
+            }
+            # Signed final contribution: accumulating the unsigned
+            # form then subtracting 128^count would pass through
+            # magnitudes over 2^53 and round away low bits at the
+            # int-domain edge. This form stays exact in range and
+            # still lands outside it when the value is out of range.
+            var top: int = byte;
+            if (byte >= 64) { top = byte - 128; }
+            result = result + top * place;
+            if (abs(result) > 9007199254740991) {
+                st = set(st, 2, 4);
+                return 0;
+            }
+            done = true;
+        } else {
+            result = result + (byte % 128) * place;
+            place = place * 128;
+        }
+        prev = byte % 128;
+    }
+    return result;
+}
+
+# Strict UTF-8 over bytes[start..end): rejects overlong forms,
+# surrogates and codepoints above U+10FFFF, like Python strict mode.
+fn canon_utf8_ok(bytes: list, start: int, end: int) -> bool {
+    var i: int = start;
+    while (i < end) {
+        let b: int = bytes[i];
+        if (b < 128) {
+            i = i + 1;
+        } else if (b >= 194 and b <= 223) {
+            if (i + 1 >= end) { return false; }
+            let c1: int = bytes[i + 1];
+            if (c1 < 128 or c1 > 191) { return false; }
+            i = i + 2;
+        } else if (b >= 224 and b <= 239) {
+            if (i + 2 >= end) { return false; }
+            let c1: int = bytes[i + 1];
+            let c2: int = bytes[i + 2];
+            if (c1 < 128 or c1 > 191 or c2 < 128 or c2 > 191) {
+                return false;
+            }
+            if (b == 224 and c1 < 160) { return false; }
+            if (b == 237 and c1 > 159) { return false; }
+            i = i + 3;
+        } else if (b >= 240 and b <= 244) {
+            if (i + 3 >= end) { return false; }
+            let c1: int = bytes[i + 1];
+            let c2: int = bytes[i + 2];
+            let c3: int = bytes[i + 3];
+            if (c1 < 128 or c1 > 191 or c2 < 128 or c2 > 191 or
+                c3 < 128 or c3 > 191) { return false; }
+            if (b == 240 and c1 < 144) { return false; }
+            if (b == 244 and c1 > 143) { return false; }
+            i = i + 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+# Length-prefixed text: returns the string, or nil with st[2] set.
+# Also returns the raw byte slice through st[5] for key ordering.
+fn canon_dtext(st: list) -> any {
+    var st: list = st;
+    let length: num = canon_dvarint(st);
+    if (st[2] != 0) { return nil; }
+    let bytes: list = st[0];
+    if (length > len(bytes) - st[1]) {
+        st = set(st, 2, 10);
+        return nil;
+    }
+    let start: int = st[1];
+    let end: int = start + length;
+    if (not canon_utf8_ok(bytes, start, end)) {
+        st = set(st, 2, 15);
+        return nil;
+    }
+    var raw: list = list();
+    var i: int = start;
+    while (i < end) {
+        raw = push(raw, bytes[i]);
+        i = i + 1;
+    }
+    st = set(st, 1, end);
+    st = set(st, 5, raw);
+    let text: any = string_of_bytes(raw);
+    if (type_code(text) == 0) {
+        st = set(st, 2, 2);
+        return nil;
+    }
+    return text;
+}
+
+fn canon_bytes_cmp(a: list, b: list) -> int {
+    var i: int = 0;
+    while (i < len(a) and i < len(b)) {
+        if (a[i] < b[i]) { return -1; }
+        if (a[i] > b[i]) { return 1; }
+        i = i + 1;
+    }
+    if (len(a) < len(b)) { return -1; }
+    if (len(a) > len(b)) { return 1; }
+    return 0;
+}
+
+fn canon_dcount(st: list) -> num {
+    var st: list = st;
+    let count: num = canon_dvarint(st);
+    if (st[2] != 0) { return 0; }
+    # Each entry costs at least one byte: refuse a declaration the
+    # remaining input can never satisfy, before looping on it.
+    if (count > len(st[0]) - st[1]) {
+        st = set(st, 2, 6);
+        return 0;
+    }
+    return count;
+}
+
+fn canon_scale_pow2(v: num, e: int) -> num {
+    var out: num = v;
+    var rest: int = e;
+    let chunks: list = canon_pow2_chunks();
+    let exps: list = canon_pow2_exps();
+    # Chunk exponents sum to 1023; subnormal scaling needs -1074,
+    # so repeat passes until the exponent is consumed.
+    while (rest != 0) {
+        var i: int = 9;
+        while (i >= 0) {
+            if (rest >= exps[i]) {
+                out = out * chunks[i];
+                rest = rest - exps[i];
+            } else if (rest <= 0 - exps[i]) {
+                out = out / chunks[i];
+                rest = rest + exps[i];
+            }
+            i = i - 1;
+        }
+    }
+    return out;
+}
+
+fn canon_dfloat(st: list) -> num {
+    var st: list = st;
+    var raw: list = list();
+    var i: int = 0;
+    while (i < 8) {
+        let byte: int = canon_dbyte(st);
+        if (byte < 0) { return 0; }
+        raw = push(raw, byte);
+        i = i + 1;
+    }
+    let sign: int = floor(raw[0] / 128);
+    let biased: int = (raw[0] % 128) * 16 + floor(raw[1] / 16);
+    if (biased == 2047) {
+        st = set(st, 2, 3);
+        return 0;
+    }
+    var frac: num = raw[1] % 16;
+    i = 2;
+    while (i < 8) {
+        frac = frac * 256 + raw[i];
+        i = i + 1;
+    }
+    var v: num = 0;
+    if (biased == 0) {
+        v = canon_scale_pow2(frac, -1074);
+    } else {
+        v = canon_scale_pow2(1 + frac / 4503599627370496, biased - 1023);
+    }
+    if (sign == 1) { v = 0 - v; }
+    if (v == floor(v) and abs(v) <= 9007199254740991) {
+        st = set(st, 2, 17);
+        return 0;
+    }
+    return v;
+}
+
+fn canon_decode_entries(st: list, depth: int) -> any {
+    var st: list = st;
+    let count: num = canon_dcount(st);
+    if (st[2] != 0) { return nil; }
+    var out: map = map();
+    var prev: any = nil;
+    var i: int = 0;
+    while (i < count) {
+        let key: any = canon_dtext(st);
+        if (st[2] != 0) { return nil; }
+        let raw: list = st[5];
+        if (type_code(prev) != 0 and canon_bytes_cmp(raw, prev) <= 0) {
+            st = set(st, 2, 16);
+            return nil;
+        }
+        prev = raw;
+        let val: any = canon_decode_value(st, depth + 1);
+        if (st[2] != 0) { return nil; }
+        set(out, key, val);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn canon_decode_value(st: list, depth: int) -> any {
+    var st: list = st;
+    st = set(st, 3, st[3] + 1);
+    if (st[3] > st[4]) {
+        st = set(st, 2, 6);
+        return nil;
+    }
+    let tag: int = canon_dbyte(st);
+    if (tag < 0) { return nil; }
+    if (tag == 0) { return nil; }
+    if (tag == 1) { return false; }
+    if (tag == 2) { return true; }
+    if (tag == 3) { return canon_dsleb128(st); }
+    if (tag == 4) { return canon_dfloat(st); }
+    if (tag == 5) { return canon_dtext(st); }
+    if (tag == 6 or tag == 7 or tag == 8) {
+        if (depth > 64) {
+            st = set(st, 2, 5);
+            return nil;
+        }
+        if (tag == 6) {
+            let count: num = canon_dcount(st);
+            if (st[2] != 0) { return nil; }
+            var out: list = list();
+            var i: int = 0;
+            while (i < count) {
+                let item: any = canon_decode_value(st, depth + 1);
+                if (st[2] != 0) { return nil; }
+                out = push(out, item);
+                i = i + 1;
+            }
+            return out;
+        }
+        if (tag == 7) { return canon_decode_entries(st, depth); }
+        let name: any = canon_dtext(st);
+        if (st[2] != 0) { return nil; }
+        if (not canon_name_ok(name)) {
+            st = set(st, 2, 7);
+            return nil;
+        }
+        let fields: any = canon_decode_entries(st, depth);
+        if (st[2] != 0) { return nil; }
+        var rec: map = map();
+        set(rec, "record", name);
+        set(rec, "fields", fields);
+        return rec;
+    }
+    st = set(st, 2, 12);
+    return nil;
+}
+
+fn canon_decode_budget(bytes: list, max_nodes: int,
+                       max_bytes: int) -> map {
+    if (not is_byte_list(bytes)) { return canon_err(19); }
+    if (len(bytes) > max_bytes) { return canon_err(6); }
+    if (len(bytes) < 4) { return canon_err(10); }
+    if (bytes[0] != 78 or bytes[1] != 51 or bytes[2] != 67) {
+        return canon_err(8);
+    }
+    if (bytes[3] != 1) { return canon_err(9); }
+    var st: list = list(bytes, 4, 0, 0, max_nodes, list());
+    let value: any = canon_decode_value(st, 0);
+    if (st[2] != 0) { return canon_err(st[2]); }
+    if (st[1] != len(bytes)) { return canon_err(11); }
+    return result_ok(value);
+}
+
+fn canon_decode(bytes: list) -> map {
+    return canon_decode_budget(bytes, 1000000, 16777216);
+}
+
+# ---------------------------------------------------------- hash / hex
+
+# SHA-256 over a byte list, reusing the compression core of
+# std/hash.n3 (its public sha256 takes a string, which cannot hold
+# arbitrary canonical bytes).
+fn canon_hash_bytes(bytes: list) -> map {
+    if (not is_byte_list(bytes)) { return canon_err(19); }
+    var padded: list = list();
+    var i: int = 0;
+    while (i < len(bytes)) {
+        padded = push(padded, bytes[i]);
+        i = i + 1;
+    }
+    let bit_len: num = len(bytes) * 8;
+    padded = push(padded, 128);
+    while (len(padded) % 64 != 56) { padded = push(padded, 0); }
+    var shift: num = 72057594037927936;
+    var li: int = 0;
+    while (li < 8) {
+        padded = push(padded, floor(bit_len / shift) % 256);
+        shift = floor(shift / 256);
+        li = li + 1;
+    }
+    let h: list = list(1779033703, 3144134277, 1013904242, 2773480762,
+                       1359893119, 2600822924, 528734635, 1541459225);
+    let k: list = hash_k();
+    var block: int = 0;
+    while (block < len(padded)) {
+        hash_compress(h, padded, block, k);
+        block = block + 64;
+    }
+    var out: str = empty_str();
+    i = 0;
+    while (i < 8) {
+        out = out + hash_hex_word(h[i]);
+        i = i + 1;
+    }
+    return result_ok(out);
+}
+
+fn canon_hash(v: any) -> map {
+    let enc: map = canon_encode(v);
+    if (not enc["ok"]) { return enc; }
+    return canon_hash_bytes(enc["value"]);
+}
+
+fn canon_hex(bytes: list) -> map {
+    if (not is_byte_list(bytes)) { return canon_err(19); }
+    let digits: str = "0123456789abcdef";
+    var parts: list = list();
+    var i: int = 0;
+    while (i < len(bytes)) {
+        let b: int = bytes[i];
+        push(parts, slice(digits, floor(b / 16), floor(b / 16) + 1) +
+                    slice(digits, b % 16, b % 16 + 1));
+        i = i + 1;
+    }
+    return result_ok(join(parts, empty_str()));
+}
+
+fn canon_from_hex(s: str) -> map {
+    if (len(s) % 2 != 0) { return canon_err(20); }
+    let digits: str = "0123456789abcdef";
+    var out: list = list();
+    var i: int = 0;
+    while (i < len(s)) {
+        let hi: list = split(digits, lower(slice(s, i, i + 1)));
+        let lo: list = split(digits, lower(slice(s, i + 1, i + 2)));
+        if (len(hi) == 1 or len(lo) == 1) { return canon_err(20); }
+        out = push(out, len(hi[0]) * 16 + len(lo[0]));
+        i = i + 2;
+    }
+    return result_ok(out);
+}

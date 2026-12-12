@@ -267,6 +267,7 @@ static void n83_wsa_error_blocks(Compiler*c,const N3IR31Module*m,
 static void n83_emit_try_tcp_connect(Compiler*c,const N3IR31Module*m){
  size_t jumps[24];int nj=0;
  size_t bad_host[16];int nbad_host=0;
+ size_t denied_host[4];int ndenied_host=0;
  size_t bad_port[8];int nbad_port=0;
  size_t bad_timeout[8];int nbad_timeout=0;
  /* stack [host,port,timeout], timeout on top; save r13 */
@@ -275,6 +276,7 @@ static void n83_emit_try_tcp_connect(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0x48,0x8B,0x44,0x24,0x18);     /* mov rax,[rsp+24] */
  n43_untag_string(c);                       /* fatal if not str */
  n83_host_valid(c,bad_host,&nbad_host);
+ n85_host_allowlist(c,denied_host,&ndenied_host);
  N82_BYTES(c,0x48,0x89,0x44,0x24,0x18);     /* [rsp+24]=raw host */
  /* port: [rsp+16] */
  N82_BYTES(c,0x48,0x8B,0x44,0x24,0x10);
@@ -298,6 +300,9 @@ static void n83_emit_try_tcp_connect(Compiler*c,const N3IR31Module*m){
  rel(c,slot_free,c->n);
  size_t ok=0;n82_jump(c,&ok);
  n83_error_block(c,m,3,N65_INVALID_HOST,bad_host,nbad_host,jumps,&nj);
+ if(ndenied_host)
+  n83_error_block(c,m,3,N65_CAPABILITY_DENIED,denied_host,
+                  ndenied_host,jumps,&nj);
  n83_error_block(c,m,3,N65_INVALID_PORT,bad_port,nbad_port,jumps,&nj);
  n83_error_block(c,m,3,N65_INVALID_TIMEOUT,bad_timeout,nbad_timeout,
                  jumps,&nj);
@@ -748,11 +753,13 @@ static void n83_find_free_slot(Compiler*c,size_t*no_slot){
 static void n83_emit_try_tcp_listen(Compiler*c,const N3IR31Module*m){
  size_t jumps[24];int nj=0;
  size_t bad_host[16];int nbad_host=0;
+ size_t denied_host[4];int ndenied_host=0;
  size_t bad_port[8];int nbad_port=0;
  N82_BYTES(c,0x41,0x55);                    /* push r13 */
  N82_BYTES(c,0x48,0x8B,0x44,0x24,0x10);     /* host [rsp+16] */
  n43_untag_string(c);
  n83_host_valid(c,bad_host,&nbad_host);
+ n85_host_allowlist(c,denied_host,&ndenied_host);
  N82_BYTES(c,0x48,0x89,0x44,0x24,0x10);
  N82_BYTES(c,0x48,0x8B,0x44,0x24,0x08);     /* port [rsp+8] */
  n83_int_param(c,0,65535,bad_port,&nbad_port);
@@ -761,6 +768,9 @@ static void n83_emit_try_tcp_listen(Compiler*c,const N3IR31Module*m){
  n83_find_free_slot(c,&no_slot);            /* RBX=slot */
  size_t ok=0;n82_jump(c,&ok);
  n83_error_block(c,m,2,N65_INVALID_HOST,bad_host,nbad_host,jumps,&nj);
+ if(ndenied_host)
+  n83_error_block(c,m,2,N65_CAPABILITY_DENIED,denied_host,
+                  ndenied_host,jumps,&nj);
  n83_error_block(c,m,2,N65_INVALID_PORT,bad_port,nbad_port,jumps,&nj);
  {size_t s[1]={no_slot};
   n83_error_block(c,m,2,N65_TOO_MANY_CONNECTIONS,s,1,jumps,&nj);}

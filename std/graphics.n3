@@ -1,0 +1,102 @@
+# std/graphics.n3 - software framebuffer + optional real window
+# (M14 Blocco B). Import: import "std/graphics.n3";
+# Mini-spec: docs/graphics.md. Requires `capabilities graphics;`
+# (legacy full access does not cover graphics); saving frames also
+# needs file_write. General C11 only (PE64 rejects try_gfx_*).
+#
+#   gfx_open(w, h, title, mode) -> result; mode "headless"|"window"|
+#     "auto"; value {handle, width, height, window, backend}
+#   gfx_draw(handle, commands) -> result; commands is a list of
+#     ["clear",r,g,b] ["rect",x,y,w,h,r,g,b] ["box",x,y,w,h,t,r,g,b]
+#     ["line",x1,y1,x2,y2,t,r,g,b] ["circle",cx,cy,rad,filled,r,g,b]
+#     ["pixel",x,y,r,g,b] ["text",x,y,scale,r,g,b,"TEXT"]
+#     A batch is validated whole before any pixel changes.
+#   gfx_present(handle) -> result; value {frame, hash, width, height,
+#     window, events}; events are {kind:"key",key,down},
+#     {kind:"mouse",x,y,button,down}, {kind:"close"} (window only;
+#     headless events are always empty, input is scripted by the app).
+#   try_gfx_save(handle, path, "png"|"ppm") -> result value bytes
+#     (builtin directly, no wrapper: importing this module must not
+#     force file_write on window-only programs)
+#   gfx_close(handle) -> result
+#   gfx_run(handle, on_frame, fps, max_frames) -> result value
+#     {frames, last_hash, closed}; on_frame(frame, events) returns a
+#     command list, or nil to stop. Pacing is sleep_ms; for pacing
+#     and input through the std/event.n3 loop see
+#     std/graphics_event.n3 (that module also needs `network`,
+#     because event.n3 contains try_poll).
+
+fn gfx_open(w: int, h: int, title: str, mode: str) -> map {
+    return try_gfx_open(w, h, title, mode);
+}
+
+fn gfx_draw(handle: int, commands: list) -> map {
+    return try_gfx_draw(handle, commands);
+}
+
+fn gfx_present(handle: int) -> map {
+    return try_gfx_present(handle);
+}
+
+fn gfx_close(handle: int) -> map {
+    return try_gfx_close(handle);
+}
+
+fn gfx_err(error: str) -> map {
+    var r: map = map();
+    set(r, "ok", false);
+    set(r, "value", nil);
+    set(r, "error", error);
+    return r;
+}
+
+fn gfx_ok(value: any) -> map {
+    var r: map = map();
+    set(r, "ok", true);
+    set(r, "value", value);
+    set(r, "error", nil);
+    return r;
+}
+
+fn gfx_run(handle: int, on_frame: fn, fps: int,
+           max_frames: int) -> map {
+    if (fps < 1 or fps > 240 or max_frames < 1 or
+        max_frames > 1000000) {
+        return gfx_err("invalid_frame_rate");
+    }
+    let frame_ms: int = floor(1000 / fps);
+    var events: list = list();
+    var last_hash: str = "";
+    var closed: bool = false;
+    var frame: int = 0;
+    while (frame < max_frames) {
+        let started: num = monotonic();
+        let commands: any = on_frame(frame, events);
+        if (type(commands) == "nil") { break; }
+        if (type(commands) != "list") {
+            return gfx_err("invalid_commands");
+        }
+        let drawn: map = try_gfx_draw(handle, commands);
+        if (not drawn["ok"]) { return drawn; }
+        let presented: map = try_gfx_present(handle);
+        if (not presented["ok"]) { return presented; }
+        last_hash = presented["value"]["hash"];
+        events = presented["value"]["events"];
+        frame = frame + 1;
+        var e: int = 0;
+        while (e < len(events)) {
+            if (events[e]["kind"] == "close") { closed = true; }
+            e = e + 1;
+        }
+        if (closed) { break; }
+        let elapsed_ms: int = floor((monotonic() - started) * 1000);
+        if (elapsed_ms < frame_ms and frame < max_frames) {
+            sleep_ms(frame_ms - elapsed_ms);
+        }
+    }
+    var value: map = map();
+    set(value, "frames", frame);
+    set(value, "last_hash", last_hash);
+    set(value, "closed", closed);
+    return gfx_ok(value);
+}

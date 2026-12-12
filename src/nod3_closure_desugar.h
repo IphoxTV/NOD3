@@ -97,7 +97,10 @@ static int g_is(GDesugar* d, int pos, const char* s) {
 static void g_expect(GDesugar* d, int* pos, const char* s) {
     if (!g_is(d, *pos, s)) {
         d->p->pos = *pos < d->size ? *pos : d->size - 1;
-        char msg[128]; snprintf(msg, sizeof(msg), "expected '%s'", s);
+        char msg[256];
+        if (!strcmp(s, ";")) snprintf(msg, sizeof(msg),
+            "expected ';' repair:{\"action\":\"insert_before\",\"text\":\";\"}");
+        else snprintf(msg, sizeof(msg), "expected '%s'", s);
         gp_fail(d->p, msg);
     }
     (*pos)++;
@@ -204,6 +207,9 @@ static void ga_primary(GAnalyze* a, int* pos) {
         } else if (!g_find_top(d, name) || ga_bound(a, name)) {
             ga_use(a, name);
         }
+    } else if (!strcmp(t->s, "[")) {
+        d->p->pos = *pos;
+        gp_fail(d->p, "expected expression repair:{\"action\":\"hint\",\"text\":\"no list literals: use list(...)\"}");
     } else {
         d->p->pos = *pos; gp_fail(d->p, "expected expression");
     }
@@ -607,7 +613,7 @@ static void g_primary(GDesugar* d, GTokBuf* out, int* pos) {
         g_lambda(d, &cur, pos);
     } else if (t.kind == GP_IDENT) {
         if (gp_reserved(t.s) && !(gp_builtin(t.s) && g_is(d, *pos + 1, "("))) {
-            d->p->pos = *pos; gp_fail(d->p, "unknown variable");
+            d->p->pos = *pos; gp_fail_unknown_variable(d->p, t.s);
         }
         char name[64]; gp_copy_checked(d->p, name, sizeof(name), t.s);
         GBinding* b = g_lookup(d, name);
@@ -618,7 +624,7 @@ static void g_primary(GDesugar* d, GTokBuf* out, int* pos) {
             g_args(d, &cur, pos);
             g_emit_punct(d, &cur, &t, ")");
         } else if (g_is(d, *pos + 1, "(")) {
-            if (!b) { d->p->pos = *pos; gp_fail(d->p, "undefined function"); }
+            if (!b) { d->p->pos = *pos; gp_fail_undefined_function(d->p, name); }
             /* indirect call through a value */
             (*pos)++;
             GTokBuf callee = {0};
@@ -644,6 +650,9 @@ static void g_primary(GDesugar* d, GTokBuf* out, int* pos) {
             (*pos)++;
             g_emit_ident(d, &cur, &t, name);
         }
+    } else if (!strcmp(t.s, "[")) {
+        d->p->pos = *pos;
+        gp_fail(d->p, "expected expression repair:{\"action\":\"hint\",\"text\":\"no list literals: use list(...)\"}");
     } else {
         d->p->pos = *pos; gp_fail(d->p, "expected expression");
     }
@@ -692,7 +701,8 @@ static void g_statement(GDesugar* d, GTokBuf* out, int* pos) {
         int mutable = g_is(d, *pos, "var");
         (*pos)++;
         char name[64]; gp_copy_checked(d->p, name, sizeof(name), d->in[*pos].s);
-        if (!strncmp(name, "__", 2)) {
+        /* __forN_s/__forN_i are sugar-desugar synthetics (frontend). */
+        if (!strncmp(name, "__", 2) && strncmp(name, "__for", 5)) {
             d->p->pos = *pos; gp_fail(d->p, "reserved identifier");
         }
         (*pos)++;
@@ -1030,7 +1040,8 @@ static void gp_desugar_closures(GPParser* p) {
             memset(f, 0, sizeof(*f));
             f->sig_begin = pos;
             gp_copy_checked(p, f->name, 64, d->in[pos + 1].s);
-            if (!strncmp(f->name, "__", 2)) {
+            /* __maplit_N: sugar-desugar synthetic (frontend). */
+            if (!strncmp(f->name, "__", 2) && strncmp(f->name, "__maplit_", 9)) {
                 p->pos = pos + 1; gp_fail(p, "reserved identifier");
             }
             gp_copy_checked(p, f->ret, 64, "any");
@@ -1054,6 +1065,30 @@ static void gp_desugar_closures(GPParser* p) {
             p->pos = pos;
             gp_fail(p, "expected top-level fn, type or graph");
         }
+    }
+    /* M14: native declarations are top-level callables too (direct
+     * calls and fn-value references). They have no token body; they
+     * are appended after every token fn so the second pass fn_index
+     * still matches token order. */
+    for (int i = 0; i < p->n_native_decls; ++i) {
+        if (d->nfuncs >= d->capfuncs) {
+            int cap = d->capfuncs ? d->capfuncs * 2 : 64;
+            GTopFunc* next = (GTopFunc*)g_grow(d,
+                d->funcs, (size_t)cap * sizeof(GTopFunc));
+            d->funcs = next; d->capfuncs = cap;
+        }
+        GTopFunc* f = &d->funcs[d->nfuncs++];
+        memset(f, 0, sizeof(*f));
+        GPNativeDecl* decl = &p->native_decls[i];
+        gp_copy_checked(p, f->name, 64, decl->name);
+        gp_copy_checked(p, f->ret, 64, decl->ret);
+        f->nargs = decl->nargs;
+        for (int j = 0; j < decl->nargs; ++j) {
+            gp_copy_checked(p, f->params[j], 64, decl->params[j]);
+            gp_copy_checked(p, f->types[j], 64, decl->types[j]);
+        }
+        f->body_begin = f->body_end = -1;
+        f->sig_begin = -1;
     }
     /* second pass: transform */
     pos = 0;

@@ -1,0 +1,3 @@
+intent agent, ops 1000;
+capabilities file_read "data";
+fn main() -> int { let r: map = try_read_text("../" + "secret.txt"); print(r["ok"]); return 0; }

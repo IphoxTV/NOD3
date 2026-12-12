@@ -1,0 +1,45 @@
+# Idee batch demo: schema-as-data, exact decimals, declarative UI,
+# zone rules as data, kit utilities. No new core surface.
+import "std/kit.n3";
+import "std/schema.n3";
+import "std/exact.n3";
+import "std/ui.n3";
+import "std/zone.n3";
+
+fn main() -> int {
+    let schema: map = map();
+    set(schema, "name", "str");
+    let hp_rule: map = map();
+    set(hp_rule, "type", "int"); set(hp_rule, "min", 0); set(hp_rule, "max", 999);
+    set(schema, "hp", hp_rule);
+    let guild_rule: map = map();
+    set(guild_rule, "type", "str"); set(guild_rule, "required", false);
+    set(guild_rule, "default", "none");
+    set(schema, "guild", guild_rule);
+    let good: map = schema_from_json(schema, "{\"name\":\"Astra\",\"hp\":90}");
+    print("schema", good["ok"], get(good["value"], "guild"));
+    let bad: map = schema_from_json(schema, "{\"hp\":5000,\"extra\":1}");
+    print("repairs", len(bad["repairs"]));
+    let a: map = exact_parse("0.1");
+    let b: map = exact_parse("0.2");
+    print("exact", exact_format(exact_add(a["value"], b["value"])));
+    let price: map = exact_parse("19.99");
+    let qty: map = exact_parse("3");
+    print("total", exact_format(exact_mul(price["value"], qty["value"])));
+    let nodes: list = list(
+        ui_label(ui_color(ui_node("button", 10, 10, 120, 32), 240, 140, 40), "PLAY", "play"),
+        ui_label(ui_node("text", 10, 60, 200, 16), "HELLO", ""));
+    let rendered: map = ui_render(nodes, list(20, 20, 30));
+    print("ui", rendered["ok"], len(rendered["value"]), ui_hit(nodes, 20, 20));
+    let summer: map = zone_local(zone_eu(), 1752573600);
+    let winter: map = zone_local(zone_eu(), 1736942400);
+    print("zone", summer["offset_min"], winter["offset_min"]);
+    let enc: map = url_encode("a b&c=d");
+    let dec: map = url_decode(enc["value"]);
+    print("url", enc["value"], dec["value"]);
+    let mac: map = hmac_sha256("key", "The quick brown fox jumps over the lazy dog");
+    print("hmac", slice(mac["value"], 0, 16));
+    let stats: map = stats_summary(list(1, 2, 3, 4, 100));
+    print("stats", get(stats["value"], "median"), get(stats["value"], "max"));
+    return 0;
+}

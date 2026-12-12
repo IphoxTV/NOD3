@@ -1,0 +1,15 @@
+# Leva2 locality: small-string concat/slice/compare churn.
+fn main() -> int {
+    var total: int = 0;
+    var i: int = 0;
+    while (i < 300000) {
+        let s: str = "key-" + str(i % 1000) + "-v";
+        let t: str = slice(s, 0, 4);
+        if (t == "key-") { total = total + len(s); }
+        i = i + 1;
+    }
+    print("mem_churn", memory_used());
+    gc();
+    print("checksum", total, "mem_after_gc", memory_used());
+    return 0;
+}

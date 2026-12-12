@@ -544,3 +544,317 @@ provato su Windows vero (solo emulatore, CW reale Windows
 unified non provata in locale; WASM non in CI e toolchain non
 vendorizzata; SQLite/TLS decisioni Dario. Nessun push, nessuna
 CI in questo blocco.
+M13 caricata 1f3627c; CI21 sort timeout (compilazione MSVC C generato),
+fix 57b8351; CI22 cannot import std/sort.n3 Windows, fix 9903f39;
+CI23 Success 4/4 macOS vero, regressione Windows 90/90, parita'
+General 68/68 IR79 67 PASS + 1 divergenza dichiarata. Residui e
+tetti chiusi; restano decisioni Dario (SQLite/TLS/WASM scope/IR80/
+licenza/contratto/clean-Windows/visibilita') per discussione seria.
+
+## M14 Blocco A — pacchetti di capacita' (2026-12-12, locale Linux)
+
+Ordine Dario: chiudere i NON senza modificare la natura (nucleo
+piccolo, tipi dichiarati, permessi, spec compatta) e senza
+dipendenze tristi. Architettura: pacchetti di capacita' isolati
+(`include/nod3_pack_*.h` inclusi solo se usati, mini-spec in
+`docs/`, nucleo LLM_SPEC non gonfiato), librerie di sistema caricate
+a runtime per nome base dichiarato, niente vendoring, niente link a
+build time, errori definiti se la libreria manca.
+
+1. Interfaccia nativa tipizzata: `capabilities native;` +
+   `native fn nome(x: num) -> num from "m" symbol "hypot";`
+   (root file, tipi obbligatori num/int/bool/str + nil, max 8
+   parametri/64 dichiarazioni, libreria solo nome base, niente
+   dlopen libero: legacy full access NON copre native). Firme
+   verificate compile-time (arity/tipi noti), valori ricontrollati
+   al confine, ritorni validati, `native_library_unavailable` /
+   `native_symbol_unavailable` definiti. Ciclo eventi unico
+   `std/event.n3` (timer + readiness TCP `try_poll` + callback fn).
+2. HTTPS/TLS: `std/https.n3` su OpenSSL di sistema caricato a
+   runtime, verifica certificati+hostname sempre attiva, CA
+   dichiarata opzionale, downgrade https->http rifiutato, assenza
+   libssl = `https_unavailable`. Niente critto casalinga.
+3. SQLite: `std/sqlite.n3` reale su libsqlite3 di sistema a runtime;
+   amalgamation NON vendorizzata (10,5 MB + 38 s: dipendenza triste
+   evitata, decisione in `docs/sqlite.md`). Parametri sempre bound,
+   transazioni, statement cache per handle+SQL.
+Builtin 72 -> 79 (7 pack, General only; PE64 li rifiuta per nome a
+compile time, divergenza dichiarata 9 in TARGETS; parita' sqlite
+`std_sqlite_pack` declared_divergence). Evidenza locale:
+`tests/m14_packs_integration.py`, esempio
+`examples/general/native_packs.n3`, benchmark
+`bench/m14_packs_bench.py` vs Python (numeri in docs/https.md e
+docs/sqlite.md). Residui dichiarati: evidenza Windows/macOS dei pack
+assente (codice portabile scritto, non provato li'), winsqlite3.dll
+non documentata, OpenSSL su Windows richiede installazione utente.
+Nessun push, nessuna CI in questo blocco.
+
+## M14 Blocco B — GUI/giochi, concorrenza, web backend (2026-12-12, locale Linux)
+
+Stesso ordine e stesse regole del Blocco A: chiudere i NON senza
+modificare la natura (nucleo piccolo, tipi, permessi, spec compatta)
+e senza dipendenze tristi (niente installazioni, niente SDL/Flask/
+pygame; proprio C11 portabile o sistema universale isolato con
+fallback dichiarato).
+
+1. GUI/giochi: pack `include/nod3_pack_graphics.h` incluso solo se
+   usato, rendering software proprio (framebuffer RGB, comandi batch
+   validati in blocco, font 3x5 proprio, hash frame FNV-1a-64,
+   PNG/PPM propri), capability `graphics` obbligatoria (legacy non
+   la copre, come `native`), salvataggio con `file_write` e radici.
+   Finestra reale X11 caricata a runtime su POSIX (verificata sotto
+   Xvfb), fallback headless dichiarato in `backend`, Windows/macOS
+   headless finche' non esiste backend nativo. Input eventi da
+   `gfx_present` o ciclo eventi A (`std/graphics_event.n3`).
+   Esempio `examples/general/snake.n3` deterministico headless.
+   Misura: 373 fps scena 640x480 vs 22 fps Python framebuffer puro
+   (pygame assente, dichiarato), exe 98 KB.
+2. Concorrenza/async: `std/task.n3` puro NOD3, task cooperativi a
+   step fn sopra il modello a eventi (canali code, sleep virtuale o
+   realtime, timeout, cancellazione deadline/richiesta con hook,
+   deadlock definito con nomi, budget step/tempo watchdog). Niente
+   thread: il GC non e' thread-safe e non si finge. Misura: 1000
+   task x 10 yield 58 ms in-process vs asyncio 0,12 s processo;
+   1000 timer virtuali <=500 ms in 32 ms wall, ordine deterministico.
+3. Web backend: `std/web.n3` puro NOD3 sopra socket M13: routing
+   `:param`, metodi/405, query/form/JSON con limiti, sessioni cookie
+   firmate SHA-256 proprio, template con escaping, statici text con
+   radici capability e anti-traversal, server cooperativo
+   multi-client (14) con task background B2. Esempio
+   `examples/general/web_app.n3` testato con richieste reali.
+   Misura: ~1900-2900 req/s vs Python http.server ~1600-1700,
+   avvio ~4 ms, exe 384 KB; costo dichiarato ~10 s compile C per la
+   catena di import. Niente TLS server: pack HTTPS A e' client-only,
+   dichiarato (reverse proxy davanti).
+Builtin 79 -> 84 (5 graphics, General only; PE64 li rifiuta per nome,
+divergenza dichiarata 9 aggiornata). Evidenza locale:
+`tests/m14_blocco_b_integration.py` 35/35, `bench/m14_blocco_b_bench.py`.
+Residui dichiarati: evidenza Windows/macOS assente, niente widget/
+GPU/audio, niente preemption nei task, niente keep-alive/chunked/
+WebSocket/multipart/TLS server nel web. Nessun push, nessuna CI.
+
+## M14 Blocco C — ML, mobile, embedded; chiusura M14 (2026-12-12, locale Linux)
+
+Stesso ordine: chiudere i NON senza modificare la natura e senza
+dipendenze tristi, vantaggio misurato o confine onesto.
+
+1. ML/data science: pack array densi proprio
+   (`include/nod3_pack_array.h`, incluso solo se usato, C11 puro,
+   niente BLAS/numpy/dlopen), 6 builtin `try_arr_*` (84 -> 90,
+   General only, PE64 li rifiuta per nome — provato localmente con
+   unified+stub windows.h, 6 warning preesistenti), **nessuna
+   capability** (calcolo puro), handle immutabili
+   generation-tagged, errori definiti (dimension_mismatch,
+   invalid_handle/shape/data/op, non_finite_result, budget:
+   64 array vivi, 4M elementi/array, 8M totali). `std/ml.n3`:
+   add/sub/mul/matmul/dot/transpose/scale/shift/relu/sigmoid/
+   tanh/softmax/zscore/normalize/colsum/rowsum, stats
+   mean/std/min/max/norm, regressione lineare OLS, k-means
+   (distanze via matmul), MLP 2 strati training+inference.
+   Esempio `examples/general/ml_demo.n3` deterministico: XOR
+   240 punti loss 0,256 -> 0,045, accuracy 233/240, linreg
+   slope 2,495 (vero 2,5), k-means 3 blob. Misure
+   (`bench/m14_blocco_c_bench.py`, numpy 1.26.4 presente e
+   confrontato, non installato): matmul 256 ~10-12 ms vs Python
+   puro ~810 ms (~70x) e numpy ~13 ms; matmul 512 ~78-93 vs
+   numpy ~89-92; dot 1M ~1,1 ms vs Python ~60 (~54x) e numpy
+   ~1,1; training MLP 240 punti ~318 ms vs Python ~1062 (3,3x);
+   training XOR minuscolo 176-199 ms vs Python ~51 (3,5x piu'
+   lento: overhead per-op dichiarato). Checksum matmul identici
+   a numpy. Parita' `std_ml_pack` declared_divergence (69 casi).
+2. Mobile: **non coperto, confine misurato** (`docs/mobile.md`).
+   clang 23.1.8 con backend AArch64 presente: snippet
+   freestanding -> ELF relocatable ARM aarch64 (e_machine 183).
+   Assenti cross-gcc, NDK Android, SDK iOS, qemu, zig: niente
+   installato. Il C generato NOD3 e' hosted C11 e senza sysroot
+   target non cross-compila (header stdio / glibc target
+   assenti, errore esatto registrato): manca il sysroot, non
+   codice NOD3. Niente packaging apk/ipa, GUI nativa, touch,
+   lifecycle, API piattaforma. Ponte WASM riprovato col wasi-sdk
+   M13 fuori repo: corpus 60 PASS / 0 FAIL / 9 SKIPPED su 69
+   (nuovo skip sqlite: niente dlopen in WASI, esclusione
+   dichiarata corretta in `tests/wasm_parity.py`; caso ML PASS),
+   ml_demo output identico nativo/WASM (525.626 byte wasm).
+3. Embedded/realtime: **non coperto, confine misurato**
+   (`docs/embedded.md`). Hello 21.544 byte, avvio ~1 ms, gira
+   con budget heap 16 KiB (anche 1 KiB); ma runtime hosted
+   (stdio/socket/dirent), 20.000 liste piccole = memory_used
+   ~6,9 MB, pausa GC ~13 ms e ~36 ms dopo churn 200k. Nessun
+   profilo freestanding finto: sblocco = subset dichiarato +
+   runtime arena senza GC + evidenza bare-metal.
+
+Gate finali M14 (locale Linux, nessun push/CI): build GCC
+-Wall -Wextra -Werror pulita; regressione 90/90; parita' General
+69/69 (nativo SKIPPED fuori Windows, non PASS; reject PE64 dei
+pack provato con unified stub); consistency PASS (90 builtin
+General/IR37/LLM_SPEC/arity/grammatica); fuzz parser 600 +
+extended 3000/600/200 zero crash; large 801 funzioni; network
+16 check; package 34/34; integrazioni A 13/13, B 35/35, C 31/31;
+ASan/UBSan compilatore+ml_demo puliti; WASM 60/0/9; benchmark
+nucleo fib(25) 0,013 s, loop 10M 0,082 s, --check 0,002 s
+(invariati). COVERAGE/TARGETS/LLM_SPEC/RELEASE_GATE aggiornati,
+mini-spec `docs/ml.md`, `docs/mobile.md`, `docs/embedded.md`.
+Residui dichiarati: evidenza Windows/macOS di tutti i pack M14
+assente (codice portabile, non provato li'), mobile/embedded
+fuori scope con decisioni Dario in RELEASE_GATE E, WASM non in
+CI. M14 completa in locale; upload/CI decisione Dario.
+
+## Dieta spec (2026-12-12, ordine Dario, solo locale)
+LLM_SPEC.md 33.681 -> 13.862 byte (-59%; token stimati byte/4:
+~8.420 -> ~3.466). Tagliati prosa/esempi ridondanti/dettagli pacchetti
+(restan docs/*.md 42.761 byte, caricati solo se serve il pacchetto);
+mantenute trappole verificate e firme 90 builtin raggruppate.
+Audit builtin: 90 tutti usati nel corpus repo, nessuna rimozione
+sicura senza rompere compatibilita' (decisione Dario se deprecare:
+candidati fatal read/write/append vs try_*, gc/memory_used).
+Codice: nessun dead code da -Wunused-function; src 22.333 righe,
+include 4.798, std 7.168 invariati (dieta = superficie LLM, non
+riscrittura). Prova: bench LLM 10/10 check primo colpo; 5 programmi
+nuovi da sola spec dimagrita 5/5 check+run; esempio spec eseguito.
+Gate: regressione 90/90, parita' General 69/69, consistency PASS
+90 builtin, fuzz 0 crash, large PASS, integrazioni M14/network/
+package PASS, benchmark fib 0.012 loop 0.082 check 0.002 invariati.
+
+Idee batch (Dario: non copiare Lua, modi propri): 6 prototipi testati, spec +2 righe, nucleo invariato. Vedi docs/DESIGN_QUESTIONS.md.
+
+## Tesi comparative (2026-12-12, locale)
+
+Completate in `docs/TESI.md` con prove riproducibili `bench/tesi/`; spec 14.026 byte prima/dopo, nessun push/CI. Prossime decisioni Dario: dimostrazione seria, carico batch, eventuali pacchetti/toolchain per le sconfitte dichiarate.
+
+## Direzione agente senza supervisione (2026-12-12, locale)
+intent agent + default deny + budget duri + audit/replay + repair
+meccanica; demo agent_report vs Python misurata in bench/agent/;
+spec 14.026 -> 14.368 byte, nessun builtin nuovo. Dettagli
+docs/agent.md e docs/TESI.md. Carico GitHub batch accumulato
+(M14+dieta+idee+tesi+agente) decisione Dario.
+
+## Programma SUPERARE chiuso (2026-12-12, locale, no push)
+
+10 fronti contro le famiglie esistenti, verdetti misurati in
+`bench/superare/REPORT.md` (tabella finale) e `docs/TESI.md`:
+superati prestazioni-target (loop10M 14,4 ms), ecosistema offline
+firmato, sicurezza agente (fuzz 241, zero fuori recinto), dati
+colonnare (0,79 ms vs pandas 16,4), GUI/giochi vs Python (2532 vs
+642 fps), self-hosting parziale (formatter NOD3, parita' 282 file)
+e tooling minimo (playground WASM locale, LSP repair quickfix,
+debugger task replay); parziali generazione LLM (primo colpo si,
+token no), web vs Node (HTTP pari, CPU/WS no), mobile/embedded
+(ARM64 qemu + arena si, app mobile no). Gate finali: regressione
+90/90, parita' General 69/69 (native SKIPPED, serve Windows),
+consistency PASS, fuzz 0 crash, large/agent/package/web/idee/
+blocco68/tooling PASS, nucleo `src/`+`include/` invariato nel
+blocco 9-10, spec 14.519 byte, builtin 92. Prossimi passi per
+fronte nella tabella finale; carico GitHub resta decisione Dario.
+
+## SUPERARE2 blocco 1 prestazioni (2026-12-12, locale, no push)
+
+Int64 locali provati + range analysis + idiom-loop con guard +
+depth parametro nativo, semantica invariata (differenziale confini
+41/41), spec 14.519 byte e builtin 92 invariati. Loop10M 7,16 ms
+(target <=8 raggiunto, C 6,75), fib25 1,77 ms mediana con startup
+~1,0 (target 1,2 non raggiunto su VM condivisa; residuo trace/
+depth semantico), LCG 52,1 ms (C 50,4), array 46,5, sort 12,1.
+Gate: regressione 90/90, parita' 69/69 native SKIPPED, consistency
+PASS, fuzz 0 crash, large/agent PASS. Prossimo: decisione su costo
+trace/depth per chiamata nativa o PGO ricorsive; riverifica MSVC/
+PE64 su Windows. Dettagli `bench/superare/REPORT.md`.
+
+## SUPERARE2 blocco 2 token LLM (2026-12-12, locale, no push)
+
+Zucchero token-level condiviso General/PE64 (list/map literal,
+for-in, compound assign, import corto, script mode), std/idiom.n3,
+spec core 4.965 B / full 13.356 B, builtin 92. Bench llm2 20 task:
+primo colpo 20/20 vs 19/20, output 0,89x Python, totale token
+ancora sopra su 20 task (break-even spec 238 task non-cached;
+scarto e leve dichiarati in REPORT). Prossimo: prompt-cache/mini-
+spec per dominio, delta output su programmi lunghi, cache import
+nel --check; riverifica zucchero su PE64 Windows.
+
+## SUPERARE2 blocco 3 WEB/WS (2026-12-12, locale, no push)
+
+HTTP >= Node raggiunto nello stesso harness interleaved
+(8.127 vs 6.245 req/s run finale, sopra 3 run su 3; prima
+3.854); WS da 1.180 batch50/293 1KiB a 59,9k/4,9k, a pari con
+Node entro la varianza VM, sequenziale e 1KiB ~6-9% sotto nella
+run finale: non dichiarato vinto su tutti i bracci. Leve: GC
+soglia 512 KiB + mark hash O(n), TCP_NODELAY, poll POSIX, frame
+WS a offset con unmask fuso e invii coalescati, direct-emit
+builtin puri/operatori stringa, allocazioni singole/presized,
+route precompilate, deadline assolute anti slow-loris,
+validazione WS stretta con close definiti 1002/1003/1009.
+Gate: web integration nuova 47/47, regressione 90/90, parita'
+69/69 (IR79 SKIPPED), consistency PASS builtin 92, fuzz 0
+crash, m14 web 35/35, network 16/16, agent 12/12, loop10M
+7,08 ms, spec 13.356/4.965 B invariate. Prossimo: riverifica su
+macchina quieta con client non-Python; WS 1KiB per-byte;
+PE64/Windows. Dettagli in `bench/superare/REPORT.md`.
+
+## SUPERARE2 blocco 4 PE64 AGENTE (2026-12-12, locale, no push)
+
+IR79 applica a runtime budget ops/time/memory/output, audit JSON
+effetti su NOD3_AUDIT_FILE del supervisore (handle mai esposto),
+seed clock, allowlist host dinamica, errori budget_exceeded
+byte-identici a General con trace; altri profili unified rifiutano
+agent senza downgrade. Prove: emulatore Unicorn dirty-stack
+0xAA, confronto byte-identico General 108 PASS
+(tests/superare2_pe64_agent_integration.py); emit ASan/UBSan
+parita' 67+2 rifiuti definiti, 0 sanitizer. Gate: regressione
+90/90, parita' General 69/69 (IR79 SKIPPED), consistency PASS
+builtin 92, fuzz 0 crash, agent 12/12, loop10M 7,62 ms mediana
+VM rumorosa, spec 13.356/4.965 B invariate. Windows vero non
+verificato: prossimo passo run reale degli stessi casi.
+Dettagli in bench/superare/REPORT.md, docs/agent.md, TARGETS.md.
+
+## SUPERARE2 blocco 5 MOBILE/EMBEDDED (2026-12-12, locale, no push)
+
+NDK r27c + JDK 17 + SDK build-tools/platform scaricati fuori repo
+in ~/workspace/nod3/toolchain/ (sdkmanager non attraversa il proxy
+autenticato VM: zip SDK diretti da dl.google.com, layout standard).
+Programma reale examples/mobile/sensor_app.n3: eseguibile Android
+ARM64 statico bionic API30 498.072 B stripped, output byte-identico
+x86 sotto qemu-aarch64 (API<=26 statico abortisce per TLS
+sottoallineato, misurato con hello control); APK NativeActivity
+firmato debug 29.088 B (libmain.so 43.144 B, apksigner v2/v3 PASS,
+niente dex), glue che disegna barre UI-dati e mappa touch->soglia
+re-eseguendo il programma (parse/draw testati host, main ripetuto
+deterministico). Run device/emulatore NON verificato: niente
+/dev/kvm, sblocco adb install su device/emulatore KVM. Embedded:
+runtime freestanding include/nod3_freestanding_runtime.h
+(sottoinsieme dichiarato imposto da tools/nod3_embedded.py
+build-freestanding inclusi import e scan simboli generati, niente
+header hosted/malloc/GC, arena statica, hook board, %.15g esatto,
+trigonometria rifiutata per nome, pow solo intero): sensore 1M
+step exe 25.888 B stripped vs 71.928 arena hosted, output
+deterministico identico tra profili, gc 0, ARM64 qemu identico,
+oggetto aarch64-unknown-none con sole 4 hook undefined. Confini:
+iOS/store/API piattaforma no; port MCU specifico/ISR/hard-realtime
+no. Gate e numeri in bench/superare/REPORT.md.
+
+## SUPERARE2 blocco 6 DATI/GUI + SINTESI FINALE (2026-12-12, locale, no push)
+
+Dizionario stringhe->codici densi (hash C), groupby_agg
+count/sum/avg/min/max, join_lookup hash sparse in
+std/data.n3 + pack array (nessun builtin nuovo, spec
+13.356/4.965 B, builtin 92): agg 0,85 ms vs pandas 29,91 /
+sqlite3 152,56 su 200k righe 100 categorie stringa, encode
+3,49 vs 6,89, join 2,94 vs 26,12/125,77. UI
+disabled/hover/wrap/Home-End, audio PCM stats/gain/concat
+verificato, ALSA sondata via FFI tipizzata (playback fuori
+firme scalari: prossimo passo handle-opaco+bytes o pack
+audio). Breakout 2.741 vs 611 fps Python, dashboard
+54,7 ms/192.320 B. Fix bug preesistente floor/ceil identita'
+senza prova exact. Gate regressione 90/90, parita' 69/69
+native SKIPPED, consistency PASS, fuzz 0 crash, integration
+blocco6 43/43. Sintesi finale SUPERARE2 (tabella 6 blocchi
+target/risultato/superato/prossimo passo + decisioni residue
+carico GitHub, Windows vero, device Android) in
+bench/superare/REPORT.md. SUPERARE2 chiuso in locale: i
+prossimi passi sono decisioni di Dario, non codice pendente.
+
+## Cinque leve (2026-12-12, locale, no push)
+Parallelismo deterministico, localita' memoria, canonica N3C1,
+prova verificabile sottoinsieme, incertezza come dato: tutte
+TENERE con guadagno misurato, spec 13.356 B invariata, builtin
+92. Numeri in bench/superare/REPORT.md e docs/leve-*.md.
+Prossimi: matmul microkernel/decisione FMA, builtin canon
+nativo, FFI audio handle, carico GitHub decisione Dario.

@@ -1,0 +1,458 @@
+{
+ "spec_core_bytes": 4965,
+ "spec_full_bytes": 13356,
+ "token_method": "bytes/4 estimate, no tokenizer offline",
+ "tasks": [
+  {
+   "id": "t01_wordfreq",
+   "nod3": {
+    "bytes": 87,
+    "prompt_bytes": 191,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 213.7,
+    "error": ""
+   },
+   "python": {
+    "bytes": 128,
+    "prompt_bytes": 187,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 210.5,
+    "error": ""
+   }
+  },
+  {
+   "id": "t02_csv_group",
+   "nod3": {
+    "bytes": 226,
+    "prompt_bytes": 192,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 309.8,
+    "error": ""
+   },
+   "python": {
+    "bytes": 216,
+    "prompt_bytes": 188,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 121.8,
+    "error": ""
+   }
+  },
+  {
+   "id": "t03_json_schema",
+   "nod3": {
+    "bytes": 209,
+    "prompt_bytes": 284,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 509.1,
+    "error": ""
+   },
+   "python": {
+    "bytes": 448,
+    "prompt_bytes": 280,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 370.3,
+    "error": ""
+   }
+  },
+  {
+   "id": "t04_schema_report",
+   "nod3": {
+    "bytes": 190,
+    "prompt_bytes": 204,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 209.0,
+    "error": ""
+   },
+   "python": {
+    "bytes": 240,
+    "prompt_bytes": 200,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 301.9,
+    "error": ""
+   }
+  },
+  {
+   "id": "t05_stats",
+   "nod3": {
+    "bytes": 57,
+    "prompt_bytes": 145,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 199.6,
+    "error": ""
+   },
+   "python": {
+    "bytes": 121,
+    "prompt_bytes": 141,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 274.5,
+    "error": ""
+   }
+  },
+  {
+   "id": "t06_table",
+   "nod3": {
+    "bytes": 95,
+    "prompt_bytes": 213,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 155.4,
+    "error": ""
+   },
+   "python": {
+    "bytes": 244,
+    "prompt_bytes": 209,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 294.4,
+    "error": ""
+   }
+  },
+  {
+   "id": "t07_log_ints",
+   "nod3": {
+    "bytes": 91,
+    "prompt_bytes": 179,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 189.0,
+    "error": ""
+   },
+   "python": {
+    "bytes": 108,
+    "prompt_bytes": 175,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 376.4,
+    "error": ""
+   }
+  },
+  {
+   "id": "t08_top_items",
+   "nod3": {
+    "bytes": 163,
+    "prompt_bytes": 157,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 156.5,
+    "error": ""
+   },
+   "python": {
+    "bytes": 154,
+    "prompt_bytes": 153,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 85.6,
+    "error": ""
+   }
+  },
+  {
+   "id": "t09_dedup",
+   "nod3": {
+    "bytes": 62,
+    "prompt_bytes": 145,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 160.6,
+    "error": ""
+   },
+   "python": {
+    "bytes": 54,
+    "prompt_bytes": 141,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 293.7,
+    "error": ""
+   }
+  },
+  {
+   "id": "t10_parens",
+   "nod3": {
+    "bytes": 384,
+    "prompt_bytes": 193,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 179.3,
+    "error": ""
+   },
+   "python": {
+    "bytes": 291,
+    "prompt_bytes": 189,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 292.4,
+    "error": ""
+   }
+  },
+  {
+   "id": "t11_collatz",
+   "nod3": {
+    "bytes": 179,
+    "prompt_bytes": 121,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 71.4,
+    "error": ""
+   },
+   "python": {
+    "bytes": 136,
+    "prompt_bytes": 117,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 366.7,
+    "error": ""
+   }
+  },
+  {
+   "id": "t12_roman",
+   "nod3": {
+    "bytes": 249,
+    "prompt_bytes": 105,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 211.3,
+    "error": ""
+   },
+   "python": {
+    "bytes": 200,
+    "prompt_bytes": 101,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 327.8,
+    "error": ""
+   }
+  },
+  {
+   "id": "t13_file_report",
+   "nod3": {
+    "bytes": 202,
+    "prompt_bytes": 265,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 208.4,
+    "error": ""
+   },
+   "python": {
+    "bytes": 244,
+    "prompt_bytes": 261,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 221.0,
+    "error": ""
+   }
+  },
+  {
+   "id": "t14_args",
+   "nod3": {
+    "bytes": 148,
+    "prompt_bytes": 181,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 9.3,
+    "error": ""
+   },
+   "python": {
+    "bytes": 121,
+    "prompt_bytes": 177,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 176.8,
+    "error": ""
+   }
+  },
+  {
+   "id": "t15_sandbox",
+   "nod3": {
+    "bytes": 207,
+    "prompt_bytes": 332,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 192.3,
+    "error": ""
+   },
+   "python": {
+    "bytes": 378,
+    "prompt_bytes": 328,
+    "check_ok": true,
+    "pass_first": false,
+    "pass_final": true,
+    "check_ms": 320.4,
+    "error": "Traceback (most recent call last):\n  File \"/home/hatch/workspace/nod3/NOD3-main/bench/superare/llm2/candidates/python/t15_sandbox.py\", line 7, in <module>\n    print(text.strip())\n          ^^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'strip'\n"
+   }
+  },
+  {
+   "id": "t16_agent_budget",
+   "nod3": {
+    "bytes": 97,
+    "prompt_bytes": 246,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 70.7,
+    "error": ""
+   },
+   "python": {
+    "bytes": 107,
+    "prompt_bytes": 242,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 595.8,
+    "error": ""
+   }
+  },
+  {
+   "id": "t17_ini",
+   "nod3": {
+    "bytes": 172,
+    "prompt_bytes": 166,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 813.0,
+    "error": ""
+   },
+   "python": {
+    "bytes": 204,
+    "prompt_bytes": 162,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 400.7,
+    "error": ""
+   }
+  },
+  {
+   "id": "t18_hash_report",
+   "nod3": {
+    "bytes": 189,
+    "prompt_bytes": 156,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 428.5,
+    "error": ""
+   },
+   "python": {
+    "bytes": 137,
+    "prompt_bytes": 152,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 204.5,
+    "error": ""
+   }
+  },
+  {
+   "id": "t19_group_sorted",
+   "nod3": {
+    "bytes": 182,
+    "prompt_bytes": 154,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 206.9,
+    "error": ""
+   },
+   "python": {
+    "bytes": 163,
+    "prompt_bytes": 150,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 104.3,
+    "error": ""
+   }
+  },
+  {
+   "id": "t20_matrix",
+   "nod3": {
+    "bytes": 191,
+    "prompt_bytes": 162,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 84.8,
+    "error": ""
+   },
+   "python": {
+    "bytes": 103,
+    "prompt_bytes": 158,
+    "check_ok": true,
+    "pass_first": true,
+    "pass_final": true,
+    "check_ms": 116.2,
+    "error": ""
+   }
+  }
+ ],
+ "nod3": {
+  "prompt": 3791,
+  "output": 3380,
+  "repair": 0,
+  "check_pass": 20,
+  "pass_first": 20,
+  "pass_final": 20,
+  "repairs": 0,
+  "context_bytes": 4965,
+  "total_bytes": 12136,
+  "total_tokens_est": 3034,
+  "output_tokens_est": 845,
+  "check_ms_median": 195.9
+ },
+ "python": {
+  "prompt": 3711,
+  "output": 3797,
+  "repair": 654,
+  "check_pass": 20,
+  "pass_first": 19,
+  "pass_final": 20,
+  "repairs": 1,
+  "context_bytes": 0,
+  "total_bytes": 8162,
+  "total_tokens_est": 2040,
+  "output_tokens_est": 949,
+  "check_ms_median": 293.0
+ },
+ "output_ratio_nod3_python": 0.89,
+ "saving_bytes_per_task": 20.9,
+ "breakeven_tasks_uncached": 238
+}

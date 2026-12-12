@@ -1,0 +1,292 @@
+# std/idiom.n3 - short composable idioms for LLM-written programs
+# (SUPERARE2 blocco2). One import, no capability, no heavy modules:
+#   import "std/idiom.n3";
+# Lists are never mutated except inc_key's map (documented). Fallible
+# inputs give defined values (nil/empty/default), not exceptions.
+import "text.n3";
+import "list.n3";
+
+# --- text -------------------------------------------------------------
+# 1-byte strings of s (bytes, like len/slice). for c in chars(s) { }
+fn chars(s: str) -> list {
+    let out: list = list();
+    var i: int = 0;
+    while (i < len(s)) { push(out, slice(s, i, i + 1)); i = i + 1; }
+    return out;
+}
+# Lines of s; a trailing newline does not add an empty last line.
+fn lines(s: str) -> list {
+    if (len(s) == 0) { return list(); }
+    let parts: list = split(s, "\n");
+    if (parts[len(parts) - 1] == "") { return pop_list(parts); }
+    return parts;
+}
+# Whitespace-separated words (space/tab/LF/CR), empties dropped.
+fn words(s: str) -> list {
+    let out: list = list();
+    var cur: str = "";
+    for c in chars(s) {
+        if (is_space(c)) {
+            if (len(cur) > 0) { push(out, cur); cur = ""; }
+        } else { cur = cur + c; }
+    }
+    if (len(cur) > 0) { push(out, cur); }
+    return out;
+}
+# Integers appearing in text, in order ("a12 b-3" -> [12, -3] only
+# when '-' directly precedes digits and is not part of a number).
+fn ints_in(s: str) -> list {
+    let out: list = list();
+    var i: int = 0;
+    while (i < len(s)) {
+        let c: str = slice(s, i, i + 1);
+        let neg: bool = c == "-" and i + 1 < len(s) and
+            contains("0123456789", slice(s, i + 1, i + 2));
+        if (contains("0123456789", c) or neg) {
+            var j: int = i;
+            if (neg) { j = j + 1; }
+            while (j < len(s) and contains("0123456789", slice(s, j, j + 1))) {
+                j = j + 1;
+            }
+            let r: map = try_parse_int(slice(s, i, j));
+            if (r["ok"]) { push(out, r["value"]); }
+            i = j;
+        } else { i = i + 1; }
+    }
+    return out;
+}
+# join() with str() conversion (join itself requires str elements).
+fn join_str(xs: list, sep: str) -> str {
+    let parts: list = list();
+    for x in xs { push(parts, str(x)); }
+    return join(parts, sep);
+}
+fn parse_int_or(s: str, fallback: int) -> int {
+    let r: map = try_parse_int(trim(s));
+    if (r["ok"]) { return r["value"]; }
+    return fallback;
+}
+
+# --- list -------------------------------------------------------------
+fn last(xs: list) -> any {
+    if (len(xs) == 0) { return nil; }
+    return xs[len(xs) - 1];
+}
+# New list without the last element (stack pop: x=last(s); s=pop_list(s)).
+fn pop_list(xs: list) -> list {
+    let out: list = list();
+    var i: int = 0;
+    while (i + 1 < len(xs)) { push(out, xs[i]); i = i + 1; }
+    return out;
+}
+fn take(xs: list, n: int) -> list {
+    let out: list = list();
+    var i: int = 0;
+    while (i < len(xs) and i < n) { push(out, xs[i]); i = i + 1; }
+    return out;
+}
+fn drop(xs: list, n: int) -> list {
+    let out: list = list();
+    var i: int = n;
+    if (i < 0) { i = 0; }
+    while (i < len(xs)) { push(out, xs[i]); i = i + 1; }
+    return out;
+}
+fn index_of(xs: list, value: any) -> int {
+    var i: int = 0;
+    while (i < len(xs)) {
+        if (xs[i] == value) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+# First occurrences, order kept (scalar equality).
+fn unique(xs: list) -> list {
+    let out: list = list();
+    for x in xs { if (index_of(out, x) < 0) { push(out, x); } }
+    return out;
+}
+fn zip_lists(a: list, b: list) -> list {
+    let out: list = list();
+    var i: int = 0;
+    while (i < len(a) and i < len(b)) {
+        push(out, list(a[i], b[i]));
+        i = i + 1;
+    }
+    return out;
+}
+# [[0,x0],[1,x1],...]
+fn enumerate_list(xs: list) -> list {
+    let out: list = list();
+    var i: int = 0;
+    while (i < len(xs)) { push(out, list(i, xs[i])); i = i + 1; }
+    return out;
+}
+# Stable sort by numeric key f(x); input untouched.
+fn sort_by(xs: list, f: fn) -> list {
+    let out: list = list();
+    for x in xs { push(out, x); }
+    var i: int = 1;
+    while (i < len(out)) {
+        let x: any = out[i];
+        let k: num = f(x);
+        var j: int = i - 1;
+        while (j >= 0 and f(out[j]) > k) {
+            set(out, j + 1, out[j]);
+            j = j - 1;
+        }
+        set(out, j + 1, x);
+        i = i + 1;
+    }
+    return out;
+}
+
+# --- map / counting ---------------------------------------------------
+# map_of(["a", 1, "b", 2]) -> map; odd trailing element ignored.
+fn map_of(pairs: list) -> map {
+    let out: map = map();
+    var i: int = 0;
+    while (i + 1 < len(pairs)) {
+        set(out, str(pairs[i]), pairs[i + 1]);
+        i = i + 2;
+    }
+    return out;
+}
+fn get_or(m: map, key: str, fallback: any) -> any {
+    if (has(m, key)) { return get(m, key); }
+    return fallback;
+}
+# m[key] += 1 (starting at 0); MUTATES m, returns the new count.
+fn inc_key(m: map, key: str) -> int {
+    let n: int = get_or(m, key, 0) + 1;
+    set(m, key, n);
+    return n;
+}
+# Frequencies as map str(value) -> count, insertion order.
+fn count_by(xs: list) -> map {
+    let out: map = map();
+    for x in xs { inc_key(out, str(x)); }
+    return out;
+}
+# Result-map unwrap with fallback: ok_or(sha256(s), "").
+fn ok_or(r: map, fallback: any) -> any {
+    if (r["ok"]) { return r["value"]; }
+    return fallback;
+}
+
+# --- data: rows are lists, columns by index ---------------------------
+fn col(rows: list, idx: int) -> list {
+    let out: list = list();
+    for row in rows { push(out, row[idx]); }
+    return out;
+}
+fn sum_by(rows: list, idx: int) -> num { return sum_num(col(rows, idx)); }
+# map str(row[key]) -> sum of row[val], insertion order.
+fn group_sum(rows: list, key_idx: int, val_idx: int) -> map {
+    let out: map = map();
+    for row in rows {
+        let k: str = str(row[key_idx]);
+        set(out, k, get_or(out, k, 0) + row[val_idx]);
+    }
+    return out;
+}
+fn group_count(rows: list, key_idx: int) -> map {
+    return count_by(col(rows, key_idx));
+}
+# [headers, rows] -> list of maps header -> cell.
+fn rows_to_maps(headers: list, rows: list) -> list {
+    let out: list = list();
+    for row in rows {
+        let m: map = map();
+        var i: int = 0;
+        while (i < len(headers) and i < len(row)) {
+            set(m, str(headers[i]), row[i]);
+            i = i + 1;
+        }
+        push(out, m);
+    }
+    return out;
+}
+
+# --- schema-lite (full repairs/JSON: std/schema.n3) -------------------
+# schema_of(["name","str","age","int"]) -> schema map for schema_check.
+fn schema_of(pairs: list) -> map { return map_of(pairs); }
+# Returns {ok, errors: [str], value: cleaned map}. Unknown fields are
+# errors; missing/wrong-typed fields are errors naming the field.
+fn schema_check(schema: map, data: map) -> map {
+    let errors: list = list();
+    let cleaned: map = map();
+    for field in keys(schema) {
+        let want: str = get(schema, field);
+        if (not has(data, field)) {
+            push(errors, "missing:" + field);
+        } else {
+            let v: any = get(data, field);
+            let ok: bool = want == "any" or type(v) == want or
+                (want == "int" and type(v) == "num" and v == floor(v));
+            if (ok) { set(cleaned, field, v); }
+            else { push(errors, "type:" + field + ":" + type(v)); }
+        }
+    }
+    for field in keys(data) {
+        if (not has(schema, field)) { push(errors, "unknown:" + field); }
+    }
+    let out: map = map();
+    set(out, "ok", len(errors) == 0);
+    set(out, "errors", errors);
+    set(out, "value", cleaned);
+    return out;
+}
+
+# --- report -----------------------------------------------------------
+# "k=v" lines in insertion order, no trailing newline.
+fn report_kv(m: map) -> str {
+    let parts: list = list();
+    for k in keys(m) { push(parts, k + "=" + str(get(m, k))); }
+    return join(parts, "\n");
+}
+# Rows (list of lists) as space-joined lines, no trailing newline.
+fn report_rows(rows: list) -> str {
+    let parts: list = list();
+    for row in rows {
+        let cells: list = list();
+        for cell in row { push(cells, str(cell)); }
+        push(parts, join(cells, " "));
+    }
+    return join(parts, "\n");
+}
+# Aligned table: header line, then rows padded to column widths.
+fn report_table(headers: list, rows: list) -> str {
+    let widths: list = list();
+    for h in headers { push(widths, len(str(h))); }
+    for row in rows {
+        var i: int = 0;
+        while (i < len(row) and i < len(widths)) {
+            if (len(str(row[i])) > widths[i]) {
+                set(widths, i, len(str(row[i])));
+            }
+            i = i + 1;
+        }
+    }
+    let all: list = list();
+    push(all, headers);
+    for row in rows { push(all, row); }
+    let parts: list = list();
+    for row in all {
+        let cells: list = list();
+        var j: int = 0;
+        while (j < len(row)) {
+            push(cells, pad_right(str(row[j]), widths[j], " "));
+            j = j + 1;
+        }
+        push(parts, trim(join(cells, " ")));
+    }
+    return join(parts, "\n");
+}
+# One-line numeric summary; empty list is a defined string.
+fn stats_line(xs: list) -> str {
+    if (len(xs) == 0) { return "count=0"; }
+    return "count=" + str(len(xs)) + " sum=" + str(sum_num(xs)) +
+        " mean=" + str(average_num(xs)) + " min=" + str(min_num(xs)) +
+        " max=" + str(max_num(xs));
+}

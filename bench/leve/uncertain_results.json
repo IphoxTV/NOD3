@@ -1,0 +1,285 @@
+{
+  "scenarios": [
+    {
+      "scenario": "primary=up,mirror=up,archive=up",
+      "plain": {
+        "exit": 0,
+        "ok": true,
+        "source": "primary"
+      },
+      "uncertain": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "primary"
+      },
+      "handrolled": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "primary"
+      }
+    },
+    {
+      "scenario": "primary=up,mirror=up,archive=missing",
+      "plain": {
+        "exit": 0,
+        "ok": true,
+        "source": "primary"
+      },
+      "uncertain": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "primary"
+      },
+      "handrolled": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "primary"
+      }
+    },
+    {
+      "scenario": "primary=up,mirror=missing,archive=up",
+      "plain": {
+        "exit": 0,
+        "ok": true,
+        "source": "primary"
+      },
+      "uncertain": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "primary"
+      },
+      "handrolled": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "primary"
+      }
+    },
+    {
+      "scenario": "primary=up,mirror=missing,archive=missing",
+      "plain": {
+        "exit": 0,
+        "ok": true,
+        "source": "primary"
+      },
+      "uncertain": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "primary"
+      },
+      "handrolled": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "primary"
+      }
+    },
+    {
+      "scenario": "primary=missing,mirror=up,archive=up",
+      "plain": {
+        "exit": 1,
+        "ok": false,
+        "source": null
+      },
+      "uncertain": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "mirror"
+      },
+      "handrolled": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "mirror"
+      }
+    },
+    {
+      "scenario": "primary=missing,mirror=up,archive=missing",
+      "plain": {
+        "exit": 1,
+        "ok": false,
+        "source": null
+      },
+      "uncertain": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "mirror"
+      },
+      "handrolled": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "mirror"
+      }
+    },
+    {
+      "scenario": "primary=missing,mirror=missing,archive=up",
+      "plain": {
+        "exit": 1,
+        "ok": false,
+        "source": null
+      },
+      "uncertain": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "archive"
+      },
+      "handrolled": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "archive"
+      }
+    },
+    {
+      "scenario": "primary=missing,mirror=missing,archive=missing",
+      "plain": {
+        "exit": 1,
+        "ok": false,
+        "source": null
+      },
+      "uncertain": {
+        "exit": 0,
+        "ok": true,
+        "degraded": true,
+        "source": "fallback"
+      },
+      "handrolled": {
+        "exit": 0,
+        "ok": true,
+        "degraded": true,
+        "source": "fallback"
+      }
+    },
+    {
+      "scenario": "primary=corrupt,mirror=up,archive=up",
+      "plain": {
+        "exit": 1,
+        "ok": false,
+        "source": null
+      },
+      "uncertain": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "mirror"
+      },
+      "handrolled": {
+        "exit": 0,
+        "ok": true,
+        "degraded": false,
+        "source": "mirror"
+      }
+    },
+    {
+      "scenario": "primary=corrupt,mirror=corrupt,archive=corrupt",
+      "plain": {
+        "exit": 1,
+        "ok": false,
+        "source": null
+      },
+      "uncertain": {
+        "exit": 0,
+        "ok": true,
+        "degraded": true,
+        "source": "fallback"
+      },
+      "handrolled": {
+        "exit": 0,
+        "ok": true,
+        "degraded": true,
+        "source": "fallback"
+      }
+    }
+  ],
+  "plain": {
+    "success": 4,
+    "of": 10,
+    "degraded": 0,
+    "real_source": 4
+  },
+  "uncertain": {
+    "success": 10,
+    "of": 10,
+    "degraded": 2,
+    "real_source": 8
+  },
+  "handrolled": {
+    "success": 10,
+    "of": 10,
+    "degraded": 2,
+    "real_source": 8
+  },
+  "replay_identical_5_runs": true,
+  "replay_decision_line": "uncertain label=rate_source source=alternative chosen=mirror confidence=0.6 cost=2 seed=42 draw=-1 eligible=3 attempts=2",
+  "timing": {
+    "plain_all_up_median_ms": 5.967,
+    "plain_primary_down_median_ms": 5.532,
+    "uncertain_all_up_median_ms": 5.783,
+    "uncertain_primary_down_median_ms": 5.169,
+    "handrolled_all_up_median_ms": 6.017,
+    "handrolled_primary_down_median_ms": 5.669
+  },
+  "build_ms": {
+    "plain": 6623.4,
+    "uncertain": 18200.6,
+    "handrolled": 5202.5
+  },
+  "distribution": {
+    "n": 20000,
+    "seed": 12345,
+    "weights": [
+      0.7,
+      0.2,
+      0.1
+    ],
+    "counts": [
+      14030,
+      4012,
+      1958
+    ],
+    "observed": [
+      0.7015,
+      0.2006,
+      0.0979
+    ],
+    "z": [
+      0.46,
+      0.21,
+      -0.99
+    ],
+    "chi2_df2": 0.982,
+    "sanity": true
+  },
+  "size": {
+    "plain_agent": {
+      "lines": 19,
+      "tokens": 262,
+      "bytes": 887
+    },
+    "uncertain_agent": {
+      "lines": 52,
+      "tokens": 595,
+      "bytes": 1974
+    },
+    "handrolled_agent": {
+      "lines": 44,
+      "tokens": 476,
+      "bytes": 1518
+    },
+    "std_uncertain": {
+      "lines": 535,
+      "tokens": 5951,
+      "bytes": 20629
+    }
+  }
+}

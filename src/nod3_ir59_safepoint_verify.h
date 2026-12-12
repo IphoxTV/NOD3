@@ -19,7 +19,7 @@ static int n59_stack_delta(const N3IR31Op*o){
  case I31_SUBC:case I31_MULC:case I31_CMPC:
  case I31_IADD:case I31_ISUB:case I31_IMUL:case I31_IMOD:
  case I35_STRLEN:case I38_UNARY:case I39_RECORD_GET:
- case I39_CLEAR:return 0;
+ case I39_CLEAR:case I85_TICK:return 0;
  case I31_CONST:case I31_LOCAL:case I35_LITERAL:
  case I38_NUM_CONST:case I38_NIL_CONST:
  case I38_BOOL_CONST:return 1;

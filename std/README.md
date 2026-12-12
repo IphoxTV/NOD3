@@ -21,7 +21,7 @@ to the NOD3 root makes resolution deterministic from any directory
 (the test harnesses and `tools/nod3.py` do this themselves):
 
 ```nod3
-import "std/sort.n3";              // plain: names merged
+import sort;                       // short form = std/sort.n3
 import "std/text.n3" as Text;      // qualified: Text.trim(...)
 ```
 
@@ -36,6 +36,15 @@ foundation (12 functions). `std_demo.n3` imports everything and is
 therefore a General-only program.
 
 ## Modules
+
+### `idiom.n3` — short LLM idioms (imports text+list only)
+
+chars/lines/words/ints_in/parse_int_or/join_str, last/pop_list/
+take/drop/index_of/unique/zip_lists/enumerate_list/sort_by,
+map_of/get_or/inc_key/count_by/ok_or, col/sum_by/group_sum/
+group_count/rows_to_maps, schema_of/schema_check (lite),
+report_kv/report_rows/report_table/stats_line. Lists unmutated
+except inc_key's map.
 
 ### `sort.n3` — sorting (merge sort, O(n log n), stable, returns a copy)
 
@@ -309,8 +318,9 @@ Success value is `{"status": int, "headers": map, "body": str}` with
 header names lowercased (last value wins); any status, including 404,
 is a success result. Follows at most 5 redirects (301/302/303 turn
 POST into GET; 307/308 preserve), supports `Content-Length` and
-chunked bodies and close-delimited bodies. **http:// only**:
-`https://` returns the defined error `https_unsupported` (no
+chunked bodies and close-delimited bodies. **http:// only** here:
+`https://` returns the defined error `https_unsupported` (use
+`https.n3` below; no
 home-grown TLS). Limits: body 262,144 bytes (`response_too_large`),
 header block 32,768 bytes, POST body ~32 KiB (`request_too_large`),
 timeout per socket operation (not an overall deadline). Errors:
@@ -356,12 +366,88 @@ process at a time; IR79 database files are bounded by the 32 KiB
 `try_read_text` cap. Needs `file_read` (`db_open`) and `file_write`
 (`db_save`/`db_commit`) capabilities when declared.
 
-### `sqlite.n3` — declared blocked interface
+### `sqlite.n3` — real SQLite pack (M14, General only)
 
-`sqlite_available() -> bool` is `false`; `sqlite_open(str)`,
-`sqlite_exec(map, str, list)` and `sqlite_query(map, str, list)` all
-return error `sqlite_unavailable`. Evidence and rationale are in the
-module header and TARGETS.md; use `db.n3` meanwhile.
+System libsqlite3 loaded at runtime; absent library =
+`sqlite_unavailable`, `sqlite_available() -> bool` tells which.
+`sqlite_open(str) -> map` (value int handle), `sqlite_exec(int, str,
+list)`, `sqlite_query(int, str, list)` (rows as maps),
+`sqlite_close(int)`, `sqlite_begin/commit/rollback(int)`,
+`sqlite_version()`. Parameters always bound; needs `file_read` +
+`file_write` when capabilities are declared. Mini-spec:
+`docs/sqlite.md`. PE64 rejects the builtins at compile time
+(declared divergence); `db.n3` stays the both-backends engine.
+
+### `https.n3` — HTTPS pack (M14, General only)
+
+System OpenSSL loaded at runtime, verification always on.
+`https_get(str, int)`, `https_post(str, str, int)`,
+`https_get_ca(str, int, str)`, `https_post_ca(str, str, int, str)`
+(`*_ca` trusts one PEM CA file), `https_request(str, str, str, int,
+str)`. Same result/limits as `http.n3`; https→http redirect is
+`redirect_downgrade`; absent libssl is `https_unavailable`; needs
+`network`. Mini-spec: `docs/https.md`.
+
+### `event.n3` — single event loop (M14)
+
+`event_loop(list, list, int) -> map`: timers `[{delay_ms, fn}]`,
+watches `[{handle, fn}]` (TCP handles), `max_ms` deadline; value
+`{fired, ready, elapsed_ms}`. Level-triggered readiness over the
+`try_poll` builtin (General only); needs `network`. Mini-spec:
+`docs/event.md`. Typed native declarations (`capabilities native;`
++ `native fn ... from "m" symbol "hypot";`) are in `docs/native.md`.
+
+### `graphics.n3` / `graphics_event.n3` — software framebuffer (M14 Blocco B)
+
+`gfx_open(int, int, str, str)`, `gfx_draw(int, list)` (batched
+commands, validated whole), `gfx_present(int)` (frame hash + input
+events), `gfx_close(int)`, `gfx_run(int, fn, int, int)`; frame
+saving is the `try_gfx_save` builtin directly (own PNG/PPM).
+Needs `capabilities graphics;` (legacy does not cover it), saving
+also `file_write`. General only; X11 window at runtime on POSIX,
+declared headless fallback. `graphics_event.n3` paces frames
+through `event.n3` (also needs `network`). Mini-spec:
+`docs/graphics.md`. Example: `examples/general/snake.n3`.
+
+### `task.n3` — cooperative tasks (M14 Blocco B)
+
+`run_tasks(list, map)`, `task_yield/sleep/wait/done`,
+`channel_send/recv_now`, `task_cancel`, incremental
+`task_new`/`task_run_slice`. Step-function tasks, channels,
+virtual-time timers, defined deadlock/cancellation/budgets; no
+threads, no capability needed, both backends. Mini-spec:
+`docs/task.md`.
+
+### `task_debug.n3` — task step debugger (SUPERARE blocco 10)
+
+`task_debug_new/step/run_until/trace/serialize/replay`: one
+budget-1 slice per step, breakpoint on completion, deterministic
+virtual-time trace, replay from fresh specs compared byte-wise.
+Mini-spec: `docs/task.md`, `docs/tooling.md`.
+
+### `web.n3` — web backend (M14 Blocco B)
+
+`web_app()`, `web_route`, `web_static`, `web_secret`,
+`web_text/html/json/redirect`, `web_template` (escaping),
+`web_serve` / `web_serve_tasks`. Routing, form/JSON limits, signed
+session cookies, static files under capability roots, cooperative
+multi-client server. Needs `network` (+ rooted `file_read`/
+`file_write` for the import chain/static). No TLS server.
+Mini-spec: `docs/web.md`. Example: `examples/general/web_app.n3`.
+
+### `ml.n3` — dense arrays + small ML (M14 Blocco C)
+
+`ml_from/ml_fill/ml_zeros/ml_ones/ml_pattern/ml_rand` create dense
+f64 array handles; `ml_add/ml_sub/ml_mul/ml_matmul/ml_add_row/
+ml_dot`, `ml_transpose/ml_scale/ml_shift/ml_relu/ml_sigmoid/
+ml_tanh/ml_softmax_rows/ml_zscore/ml_normalize_rows/ml_colsum/
+ml_rowsum`, `ml_sum/ml_mean/ml_std/ml_min/ml_max/ml_norm`,
+`ml_shape/ml_get/ml_close`. Models: `ml_linreg`, `ml_kmeans`,
+`ml_mlp_train`/`ml_mlp_predict`. Immutable arrays, defined
+dimension/handle errors, 64 live arrays / 4M elements each / 8M
+live total. No capability needed (pure computation), no
+dependency, General only. Mini-spec: `docs/ml.md`. Example:
+`examples/general/ml_demo.n3`.
 
 ## Tests
 
@@ -391,7 +477,8 @@ module header and TARGETS.md; use `db.n3` meanwhile.
 - M10 parity cases: `tests/parity/cases/network_errors.n3` and
   `tests/parity/cases/network_tcp.n3`, `std/parity_http_case.n3`, `parity_db_case.n3`,
   `parity_sqlite_case.n3` (ids `network_errors`, `network_tcp`,
-  `std_http`, `std_db`, `std_sqlite_stub`). The network cases use the
+  `std_http`, `std_db`, `std_sqlite_pack`, the last a declared
+  divergence: General runs real SQLite, PE64 rejects the pack). The network cases use the
   harness fixture server (`tests/parity/fixture_server.py`, ephemeral
   localhost port passed via `NOD3_TEST_PORT`/`NOD3_CLOSED_PORT`).
   `tests/network_integration.py` adds hostile-response, corruption

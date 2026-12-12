@@ -58,7 +58,7 @@ be declared here, not discovered.
 | List / map size | up to ~1M entries | segments of 128 / 32 with checked growth |
 | Recursion | explicit cap 256, clean runtime error | no declared cap (Windows stack) |
 | Heap budget | 64 MiB | 64 MiB |
-| Builtins | 72 | same 72 names known to the IR (36 through M8, +14 system builtins in M9, +4 network builtins in M10, +4 binary-I/O/TCP-server and +14 numeric builtins in M13) |
+| Builtins | 92 | same 92 names known to the IR (36 through M8, +14 system builtins in M9, +4 network builtins in M10, +4 binary-I/O/TCP-server and +14 numeric builtins in M13, +7 M14 Blocco A capability-pack, +5 M14 Blocco B graphics, +6 M14 Blocco C dense-array and +2 SUPERARE blocco 5 binary-TCP builtins implemented on General only and rejected by name on PE64) |
 | Function values / closures | lambda arity <=23, captures <=256 | lambda arity <=23 (env + params <= 24, M13), captures <=256; each lambda/reference + one dispatch counts toward the 256-function ceiling |
 
 ## Capabilities and sandbox (M9)
@@ -66,8 +66,13 @@ be declared here, not discovered.
 A program may declare, once, at top level in the root file (after
 imports): `capabilities file_read "data", file_write "out", env,
 process, stdin, network;` Categories are `file_read`, `file_write`,
-`env`, `process`, `stdin`, and `network` (real since M10: the six
-`try_tcp_*` builtins require it). Enforcement is in the shared front-end, so both backends
+`env`, `process`, `stdin`, `network` (the six `try_tcp_*` builtins,
+plus M14 `try_poll`/`try_https_request`), `native` (M14 typed
+`native fn` declarations; legacy full access does not cover it), and
+`graphics` (M14 Blocco B `try_gfx_*`; legacy full access does not
+cover it either, and `try_gfx_save` also needs `file_write` with its
+path under the write roots). `try_sqlite_open` requires both
+`file_read` and `file_write`. Enforcement is in the shared front-end, so both backends
 reject identically at compile time (`file:line:col`) when a builtin
 needs an undeclared category — including uses inside imported
 modules. `capabilities;` declares none.
@@ -159,8 +164,14 @@ follow at most 5 redirects, support `Content-Length` and chunked
 bodies, cap the body at 262,144 bytes (`response_too_large`) and the
 header block at 32,768 bytes, and reject malformed/truncated
 responses as `malformed_response` without hanging (per-operation
-timeouts). **HTTPS is not supported** — `https://` is the defined
-error `https_unsupported`; there is no home-grown TLS. POST bodies
+timeouts). `https://` in `std/http.n3` is the defined error
+`https_unsupported`; real HTTPS is the M14 pack `std/https.n3` over
+the system OpenSSL loaded at runtime (verification always on,
+hostname checked, SNI, `*_ca` variants trust one PEM CA file,
+https→http redirect is `redirect_downgrade`, absent libssl is
+`https_unavailable`; General only, `docs/https.md`). There is no
+home-grown TLS and nothing is vendored or linked at build time.
+POST bodies
 cap at ~32 KiB (the send cap, `request_too_large`). M13 adds
 `http_serve_once(listener, handler, timeout_ms)`: one request on a
 `try_tcp_listen` handle, handler receives `{method, path, headers,
@@ -178,35 +189,60 @@ injection is impossible by construction: `where_value` is always
 bound data compared literally. Limits: 64 tables, 24 columns, 100,000
 rows/table, scalar cells only (nil/bool/num/str), one process at a
 time (no inter-process locking); on IR79 the database file is bounded
-by the 4 MiB `try_read_text` cap on both backends (M13). `std/sqlite.n3`
-is the declared-blocked SQLite interface: `sqlite_available()` is
-false and every call returns `sqlite_unavailable`. Evidence
-updated M13 blocco 3 (2026-12-12): the network is available and the
-official amalgamation was obtained and verified outside the repo —
-`sqlite-amalgamation-3550000.zip` (SQLite 3.55.0, public domain,
-3,076,745 bytes, SHA3-256
-`d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214`,
-matching sqlite.org) containing `sqlite3.c` (9,796,105 bytes) and
-`sqlite3.h` (699,967 bytes). A standalone feasibility build
-(`gcc -O2 proto.c sqlite3.c -lm -lpthread -ldl`) works
-(`sqlite 3.55.0 sum=42`) but takes ~38 s and produces a ~1.2 MB
-binary, so `#include`-ing the amalgamation into every generated
-program is not viable; General integration needs a separately
-compiled/cached object and a build-flow change. Vendoring adds
-~10.5 MB to the repo. The native PE64 side has no SQLite import
-surface: the hand emitter cannot embed 9.8 MB of C, and the only
-candidate, the `winsqlite3.dll` shipped with Windows, is an
-undocumented, version-varying dependency that has not been probed
-on Windows here. Integrating General-only would break the parity
-contract, so nothing was integrated: vendoring + native surface is
-Dario's decision (`RELEASE_GATE.md` section E, with exact
-commands). `tests/network_integration.py` still re-checks that no
-`sqlite3.h`/amalgamation is in the repo/build environment.
+by the 4 MiB `try_read_text` cap on both backends (M13). `std/sqlite.n3` is real SQLite since M14, as a capability pack over
+the system libsqlite3 loaded at runtime by declared base name
+(`libsqlite3.so.0` / `libsqlite3.dylib` / `sqlite3.dll` /
+`winsqlite3.dll`); absent library is the defined error
+`sqlite_unavailable`. Parameters are always bound, transactions are
+plain SQL through `sqlite_exec`, one prepared statement is cached per
+handle+SQL, query caps are 10000 rows / 64 columns (`docs/sqlite.md`).
+The amalgamation obtained in M13 (SQLite 3.55.0, `sqlite3.c`
+9,796,105 bytes, ~38 s compile, ~1.2 MB binary) is deliberately
+**not vendored**: ~10.5 MB of repo and ~38 s per database program to
+replace a library every target OS ships is the sad dependency this
+project refuses. General only: PE64 rejects the `try_sqlite_*`
+builtins at compile time (divergence 9 below), because the hand
+emitter cannot embed the amalgamation and `winsqlite3.dll` is
+undocumented. `tests/network_integration.py` re-checks that no
+vendored `sqlite3.c` is in the repo.
+
+M14 also adds the enabling architecture (`docs/native.md`): typed
+`native fn` declarations under the `native` capability (base-name
+library only, required types, compile-time arity/type checks,
+defined load errors, no runtime `dlopen` surface) and the single
+event loop `std/event.n3` over `try_poll` (timers + TCP readiness +
+`fn` callbacks, `docs/event.md`). Packs are isolated runtime headers
+included only when used; a program using none of them compiles the
+pre-M14 runtime and links nothing extra. Evidence is local Linux
+only (`tests/m14_packs_integration.py`, `bench/m14_packs_bench.py`);
+Windows/macOS pack behaviour is declared, not yet evidenced.
+
+M14 Blocco B adds three surfaces on the same rules. Graphics
+(`docs/graphics.md`): own portable C11 software framebuffer pack
+(`include/nod3_pack_graphics.h`, included only when used) under the
+`graphics` capability, deterministic frame hash, own PNG/PPM
+encoders, input events through `gfx_present` or the event loop
+(`std/graphics_event.n3`); a real window is best-effort X11 loaded
+at runtime on POSIX (declared `window_unavailable` / headless
+fallback otherwise, no SDL, nothing linked). Windows/macOS get
+headless only until a native window backend exists. Cooperative
+tasks (`docs/task.md`, `std/task.n3`, pure NOD3, both backends):
+step-function tasks, channels, virtual-time timers, defined
+deadlock/cancellation/budgets, no threads. Web backend
+(`docs/web.md`, `std/web.n3`): routing, form/JSON bodies with
+limits, signed session cookies, escaping templates, static files
+under capability roots, cooperative multi-client serving with
+background tasks; no TLS server (HTTPS pack is client-only).
+Evidence is local Linux only
+(`tests/m14_blocco_b_integration.py`, `bench/m14_blocco_b_bench.py`).
 
 ## Numeric builtins (M13 blocco 3)
 
 `sin cos tan asin acos atan atan2 sinh cosh tanh log log10 exp pow`
-join `sqrt abs floor ceil` on both backends (72 builtins total).
+join `sqrt abs floor ceil` on both backends (72 builtins at M13;
+79 since the M14 Blocco A pack builtins, 84 since the Blocco B
+graphics builtins and 90 since the Blocco C array builtins,
+General only).
 General uses the C library; IR79 uses x87 instructions
 (`src/nod3_ir60_native_math.h`, same no-CRT-import pattern as
 `sqrt`/`floor`: no msvcrt/ucrt surface is added). The native emit
@@ -307,7 +343,9 @@ the usual host/port/timeout validation), `try_run` returns
 1. Corpus exclusions follow: `network_errors`, `network_tcp`,
 `std_http`, `network_server`, `network_server_errors`,
 `std_http_server`, `system_run`, plus `unicode_filename` (host
-filename encoding). HTTPS remains unsupported everywhere (M10).
+filename encoding). M14 packs on WASI: `try_poll` is
+`network_unsupported`, HTTPS/SQLite/native declarations report
+their defined unavailable errors (no dynamic loading in preview 1).
 
 ## IR80 promotion: residual decision (M11)
 
@@ -317,6 +355,28 @@ IR79 remains the official native profile, IR80 stays experimental
 (and rejects the M9/M10 system/network builtins), and native
 non-ASCII filenames remain declared divergence 1 below. Nothing in
 M11 changes that state; this paragraph is the declared residual.
+
+M14 Blocco C closes the remaining NON rows on the same rules.
+ML/data science (`docs/ml.md`, `std/ml.n3`): own dense f64 array
+pack (`include/nod3_pack_array.h`, included only when used, pure
+C11, no BLAS/numpy, nothing loaded), six `try_arr_*` builtins,
+**no capability** (pure computation), immutable handles with
+defined dimension/handle/budget errors (64 live arrays, 4M
+elements each, 8M live total), linreg/k-means/2-layer MLP in
+pure NOD3 over the pack. Measured vs pure Python: matmul 256
+~70x, dot 1M ~54x, demo-size MLP training ~3.3x; tiny-model
+training loses on call overhead (declared). Mobile
+(`docs/mobile.md`) stays not covered: clang's AArch64 backend
+emits real ELF objects locally, but generated hosted C11 needs a
+target sysroot (Android NDK/iOS SDK/cross sysroot) that is absent
+here and was not installed; no packaging/GUI/platform surface.
+The WASM bridge was re-proven on the 69-case corpus (60 PASS /
+0 FAIL / 9 declared SKIPPED, ML pack PASS, sqlite pack skipped:
+no dlopen in WASI). Embedded/realtime (`docs/embedded.md`) stays
+not covered with measurements: hello 21,544 B / ~1 ms startup /
+runs at a 16 KiB heap budget, but hosted libc is required and
+tracing-GC pauses measured ~13-36 ms under churn; no
+freestanding subset was faked.
 
 ## Declared semantic divergences (today)
 
@@ -359,6 +419,21 @@ M11 changes that state; this paragraph is the declared residual.
    programs that print transcendental results should round (the
    corpus rounds to 12 decimal digits, case `math_builtins`).
 
+9. **M14 capability packs (General only).** Typed `native fn`
+   declarations, `try_poll`, `try_https_request`, the
+   `try_sqlite_*` builtins, the Blocco B `try_gfx_*` graphics
+   builtins, and the Blocco C `try_arr_*` dense-array builtins
+   are implemented on General C11 (system libraries loaded
+   at runtime by declared base name where needed; the array pack
+   loads nothing) and rejected at
+   compile time by name on PE64 IR79. Corpus cases
+   `std_sqlite_pack` and `std_ml_pack` are `declared_divergence`.
+   This is a scope
+   divergence, not a semantic one: no program silently changes
+   meaning between backends. `std/task.n3` is pure NOD3 and runs on
+   both; `std/web.n3` serving uses `try_poll`, so it is General-only
+   in practice.
+
 ## What parity is NOT
 
 Passing this corpus does not qualify: GC root completeness, ABI/SEH
@@ -375,7 +450,7 @@ covered / blocked, with evidence and limits) is declared in
 `COVERAGE.md`. The 1.0 evidence checklist, the complete residual
 limit/divergence list, and the decisions reserved to Dario (IR80
 promotion, license, frozen contract, clean-Windows acceptance,
-HTTPS/SQLite/WASM residuals, repo visibility) are in
+WASM residuals, repo visibility) are in
 `RELEASE_GATE.md`. No decision there is taken; the release remains
 NO-GO / preview. M12 also extended the LLM benchmark to 15 tasks with
 a Python arm (`bench/llm/README.md`, measured but not independent)
@@ -384,12 +459,48 @@ and the fuzzers to runtime-input and HTTP-response surfaces
 
 ## Known doc debt
 
-- Builtin count: 72 names in General, IR37, LLM_SPEC, arity table
+- Builtin count: 92 names in General, IR37, LLM_SPEC, arity table
   and GBNF grammar alike (`tests/check_consistency.py`), recounted
-  M6 at 36, extended by the 14 M9 system, 4 M10 network and
-  18 M13 builtins. Historical reports keep their dated counts;
-  history is not renumbered.
+  M6 at 36, extended by the 14 M9 system, 4 M10 network,
+  18 M13, 7 M14 Blocco A pack, 5 M14 Blocco B graphics and
+  6 M14 Blocco C array builtins. Historical reports keep their
+  dated counts; history is not renumbered.
 - README still describes IR79 as "opt-in experimental" (its historical
   sections predate M4); this document is normative for target status.
   Rewriting README's current-facing head is doc debt, not a semantic
   question.
+
+
+## Agent intent on PE64 IR79 (SUPERARE2 blocco 4, 2026-12-12)
+
+`intent agent` is parsed and capability-enforced by the shared
+frontend on both backends (default deny, literal path/host checks).
+Since SUPERARE2 blocco 4 the native IR79 profile also enforces the
+runtime surface: ops budget (ticks at the same statement boundaries
+as General), time deadline (QPC; checked every 1024 ops, before
+every effect builtin and in `sleep_ms`), memory budget (charged
+managed bytes in the allocator), output budget (whole print charged
+before writing), audit JSON of effect builtins appended to the
+supervisor-declared `NOD3_AUDIT_FILE` (opened once at init; the
+program never receives the handle and cannot name or disable it),
+seed virtual clock, dynamic host allowlist in connect/listen, and
+`budget_exceeded` errors byte-identical to General (message, repair,
+trace, exit 2). Every other unified profile (IR43/59/74/75/76/80,
+IR36 native/C11) still refuses agent programs with a defined error
+instead of silently dropping enforcement; `--general-auto` falls
+back to General, which enforces everything.
+
+Evidence is emulator-only so far (Unicorn, dirty 0xAA stack,
+byte-identical stdout/stderr/exit/audit/files vs General, 108 PASS
+in tests/superare2_pe64_agent_integration.py); execution on real
+Windows is NOT verified and SKIPPED is not PASS. Residual declared
+divergences: symlink resolution in the root check is POSIX-only
+(PE/Windows lexical); charged memory bytes are backend accounting,
+so the exact crossing point can differ from General (like
+`memory_used()`), and General charges `args()` before agent init
+while PE parses lazily; an audit path longer than 4095 bytes means
+no audit file on PE; QPC failure disables the time budget;
+General-only packs (https/poll/gfx/sqlite/tcp_bytes) are rejected
+by name on PE including in agent mode; non-budget PE runtime errors
+remain a silent exit 2 where General prints a message and trace.
+Details: docs/agent.md, bench/superare/REPORT.md.

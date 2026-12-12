@@ -59,23 +59,20 @@ fn byte_char(b: int) -> str {
 }
 
 # Result maps, same shape as the try_* builtins:
-# {"ok": bool, "value": any, "error": str|nil}. Keys are built from one
-# packed literal to stay inside the IR79 string-literal budget.
+# {"ok": bool, "value": any, "error": str|nil}.
 fn result_ok(value: any) -> map {
-    let k: list = split("ok value error", byte_char(32));
     var r: map = map();
-    r = set(r, k[0], true);
-    r = set(r, k[1], value);
-    r = set(r, k[2], nil);
+    r = set(r, "ok", true);
+    r = set(r, "value", value);
+    r = set(r, "error", nil);
     return r;
 }
 
 fn result_err(error: str) -> map {
-    let k: list = split("ok value error", byte_char(32));
     var r: map = map();
-    r = set(r, k[0], false);
-    r = set(r, k[1], nil);
-    r = set(r, k[2], error);
+    r = set(r, "ok", false);
+    r = set(r, "value", nil);
+    r = set(r, "error", error);
     return r;
 }
 
@@ -83,13 +80,16 @@ fn result_err(error: str) -> map {
 # 6 fn, 7 anything else (records). Lets data modules branch on kind
 # without spending a string literal per type name.
 fn type_code(v: any) -> int {
-    let names: list = split("nil num bool str list map fn", byte_char(32));
+    # Direct compares: this runs per JSON node / data value, and
+    # the old form split a name table on every call.
     let t: str = type(v);
-    var i: int = 0;
-    while (i < len(names)) {
-        if (names[i] == t) { return i; }
-        i = i + 1;
-    }
+    if (t == "nil") { return 0; }
+    if (t == "num") { return 1; }
+    if (t == "bool") { return 2; }
+    if (t == "str") { return 3; }
+    if (t == "list") { return 4; }
+    if (t == "map") { return 5; }
+    if (t == "fn") { return 6; }
     return 7;
 }
 
@@ -108,12 +108,24 @@ fn bytes_of(s: str) -> any {
 
 # String from a list of byte values, or nil if any is unsupported.
 fn string_of_bytes(bytes: list) -> any {
-    var out: str = empty_str();
     var i: int = 0;
+    if (len(bytes) >= 32) {
+        # Join once instead of concatenating a growing string
+        # (which copies O(n^2) bytes on long inputs).
+        var parts: list = list();
+        while (i < len(bytes)) {
+            let c: str = byte_char(bytes[i]);
+            if (len(c) == 0) { return nil; }
+            push(parts, c);
+            i = i + 1;
+        }
+        return join(parts, empty_str());
+    }
+    var out: str = empty_str();
     while (i < len(bytes)) {
-        let c: str = byte_char(bytes[i]);
-        if (len(c) == 0) { return nil; }
-        out = out + c;
+        let c2: str = byte_char(bytes[i]);
+        if (len(c2) == 0) { return nil; }
+        out = out + c2;
         i = i + 1;
     }
     return out;

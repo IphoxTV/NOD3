@@ -76,12 +76,55 @@ enum {F43_FREE=770,F43_HEAD=771,F43_STACK_TOP=772,
  F83_GETSOCKOPT,F83_IOCTLSOCKET,F83_SELECT,F83_WSA_LAST_ERROR,
  /* M13 TCP server imports. */
  F83_BIND,F83_LISTEN,F83_ACCEPT,F83_GETSOCKNAME,
- F83_SCRATCH,F83_LAST};
+ F83_SCRATCH,F83_LAST,F85_STATE=850};
 enum {N82_IMPORT_MKDIR=1,N82_IMPORT_RMDIR=2,N82_IMPORT_FIND=4,
  N82_IMPORT_ATTRS=8,N82_IMPORT_SET_ENV=16,N82_IMPORT_CWD=32,
  N82_IMPORT_TIME=64,N82_IMPORT_QPC=128,N82_IMPORT_PROCESS=256};
 enum {N83_IMPORT_NETWORK=1};
 #endif
+#ifdef N3IR43_FEATURE
+/* SUPERARE2 blocco 4: agent runtime state block in .data (IR79 only,
+ * allocated only for `intent agent` programs). The supervisor audit
+ * path comes from the NOD3_AUDIT_FILE environment variable at init;
+ * the program gets no handle, name or switch for the audit file.
+ * Layout: counters, call-frame indices for the error trace, budget
+ * messages, JSON fragments, function names, effect op names, the
+ * declared host allowlist and the audit path buffer. */
+#define N85_STATE_BYTES 28672u
+enum {N85_OFF_OPS=0,N85_OFF_OUTPUT=8,N85_OFF_SEQ=16,
+ N85_OFF_AUDIT_HANDLE=24,N85_OFF_DEADLINE=32,N85_OFF_FREQ=40,
+ N85_OFF_DEPTH=48,N85_OFF_TARGET=56,N85_OFF_OP_INDEX=64,
+ N85_OFF_SCRATCH=72,N85_OFF_FRAMES=128,N85_OFF_MSG=2176,
+ N85_MSG_SLOT=192,N85_OFF_FRAG=3136,N85_FRAG_SLOT=64,
+ N85_OFF_FN_NAMES=4160,N85_FN_NAME_SLOT=64,
+ N85_OFF_OP_NAMES=20544,N85_OP_NAME_SLOT=32,
+ N85_OFF_HOSTS=22080,N85_HOST_SLOT=128,
+ N85_OFF_AUDIT_PATH=23104,N85_AUDIT_PATH_BYTES=4096};
+enum {N85_PATCH_BUDGET_OPS=0,N85_PATCH_BUDGET_TIME,
+ N85_PATCH_BUDGET_MEMORY,N85_PATCH_BUDGET_OUTPUT,
+ N85_PATCH_RECURSION,N85_PATCH_CALL_TICK,N85_PATCH_CALL_INIT,
+ N85_PATCH_CALL_AUDIT,N85_PATCH_CALL_DEADLINE,N85_PATCH_KINDS};
+static const char*const n85_budget_names[4]={
+ "ops","time_ms","memory_kb","output_bytes"};
+static const char*const n85_fragments[16]={
+ "{\"seq\":0,\"op\":\"agent_init\",\"time_ms\":",",\"ops\":",
+ ",\"memory_kb\":",",\"output_bytes\":",",\"seed\":","}\n",
+ "{\"seq\":",",\"op\":",",\"target\":",",\"ok\":true",",\"ok\":false",
+ ",\"error\":","}\n","  at ","()\n","NOD3_AUDIT_FILE"};
+/* Same effect list as the General audit wrapper, same order. */
+static const char*const n85_effect_names[]={
+ "read_text","write_text","append_text","try_read_text",
+ "try_write_text","try_write_text_atomic","try_read_bytes",
+ "try_write_bytes","file_exists","try_list_dir","try_mkdir",
+ "try_remove_dir","try_remove_file","try_rename","try_stat",
+ "try_claim_file_lock","env","try_set_env","try_cwd","read_stdin",
+ "try_run","getpid","try_tcp_connect","try_tcp_send",
+ "try_tcp_recv","try_tcp_close","try_tcp_listen","try_tcp_accept",
+ "try_tcp_send_bytes","try_tcp_recv_bytes","try_https_request",
+ "try_poll","try_gfx_open","try_gfx_draw","try_gfx_present",
+ "try_gfx_save","try_gfx_close","try_sqlite_open","try_sqlite_exec",
+ "try_sqlite_query","try_sqlite_close","exit",NULL};
+#endif /* N3IR43_FEATURE agent state */
 /* Compile-time rejection of overlapping relocation symbol namespaces.
  * N3TIR71 found that extending literals beyond 50 IDs could alias the
  * historical F35_NEWLINE=290 pseudo-symbol. Keep these ranges disjoint.
@@ -152,6 +195,16 @@ typedef struct {
  uint32_t n75_frame[N75_MAX_FRAMES];int n75_count; /* per-function x64 unwind */
  size_t n77_formatter_begin;
  int n77_formatter_active; /* COFF metadata, not synthetic frame info */
+ /* SUPERARE2 blocco 4 agent runtime (IR79): config copied from the
+  * shared frontend intent declaration; patch sites for the agent
+  * thunks and budget-error entries emitted after the functions. */
+ int agent_enabled,agent_seed_set,agent_nhosts,agent_fn_count;
+ long long agent_time_ms,agent_ops_limit,agent_memory_bytes;
+ long long agent_output_limit,agent_seed;
+ char agent_hosts[8][128];
+ char agent_fn_names[256][64];
+ size_t n85_patches[N85_PATCH_KINDS][N43_PATCH_CAP];
+ int n85_npatch[N85_PATCH_KINDS];
 #endif
  N3TirModule typed_ir; /* GP29: shared signature IR, used for call checks */
  size_t entry;
@@ -230,6 +283,139 @@ static void failure(Compiler*c,unsigned branch){
  if(c->nfail>=N_FIX){bad(c,"too many runtime checks");return;}
  c->fail[c->nfail++]=jcc(c,branch);
 }
+#ifdef N3IR43_FEATURE
+static void call_import(Compiler*c,int symbol);
+/* SUPERARE2 blocco 4 agent emit helpers. Register numbers are x86
+ * encodings (rax0 rcx1 rdx2 rbx3 rsp4 rbp5 rsi6 rdi7 r8..r15).
+ * State access is RIP-relative through the F85_STATE fixup, whose
+ * index carries the state offset (same convention as F82_SCRATCH). */
+static void n85_patch_record(Compiler*c,int kind,size_t at){
+ if(c->n85_npatch[kind]>=N43_PATCH_CAP){
+  bad(c,"agent thunk patch capacity exceeded");return;}
+ c->n85_patches[kind][c->n85_npatch[kind]++]=at;
+}
+static void n85_patch_jump(Compiler*c,int kind,unsigned branch){
+ n85_patch_record(c,kind,jcc(c,branch));
+}
+static void n85_patch_call(Compiler*c,int kind){
+ emit8(c,0xE8);n85_patch_record(c,kind,c->n);u32(c,0);
+}
+static void n85_rex_reg(Compiler*c,int reg){
+ emit8(c,reg>=8?0x4C:0x48);
+}
+static void n85_state_op(Compiler*c,unsigned opcode,int reg,int off){
+ /* opcode reg,[rip+state+off] (0x8D lea, 0x8B mov load) or
+  * opcode [rip+state+off],reg (0x89 mov store, 0x01 add). */
+ n85_rex_reg(c,reg);emit8(c,opcode);
+ emit8(c,0x05|((reg&7)<<3));fix(c,F85_STATE,off);
+}
+static void n85_lea_state(Compiler*c,int reg,int off){
+ n85_state_op(c,0x8D,reg,off);
+}
+static void n85_load_state(Compiler*c,int reg,int off){
+ n85_state_op(c,0x8B,reg,off);
+}
+static void n85_store_state(Compiler*c,int off,int reg){
+ n85_state_op(c,0x89,reg,off);
+}
+static void n85_inc_state(Compiler*c,int off){
+ const unsigned char op[]={0x48,0xFF,0x05};seq(c,op,sizeof(op));
+ fix(c,F85_STATE,off);
+}
+static void n85_dec_state(Compiler*c,int off){
+ const unsigned char op[]={0x48,0xFF,0x0D};seq(c,op,sizeof(op));
+ fix(c,F85_STATE,off);
+}
+/* Charge RAX output bytes; exceeding the declared limit is the
+ * identical budget_exceeded:output_bytes error, before any of the
+ * print's bytes are written (the caller charges the whole print). */
+static void n85_charge_output_rax(Compiler*c){
+ n85_state_op(c,0x01,0,N85_OFF_OUTPUT); /* add [output],rax */
+ n85_load_state(c,0,N85_OFF_OUTPUT);
+ const unsigned char cmp[]={0x48,0x3D};seq(c,cmp,sizeof(cmp));
+ u32(c,(uint32_t)c->agent_output_limit); /* cmp rax,limit */
+ n85_patch_jump(c,N85_PATCH_BUDGET_OUTPUT,0x87); /* ja */
+}
+/* Dynamic host allowlist: RAX=raw host Text*, preserved. A host not
+ * declared in the intent jumps to the caller's capability_denied
+ * block (recorded in bad[]), exactly like General's runtime check
+ * after host-syntax validation. Clobbers rcx,rdx,r8,r9,r10. */
+static void n85_host_allowlist(Compiler*c,size_t*bad,int*nbad){
+ if(!c->agent_enabled||!c->agent_nhosts)return;
+ size_t pass[8];int npass=0;
+ for(int i=0;i<c->agent_nhosts;i++){
+  n85_lea_state(c,10,N85_OFF_HOSTS+i*N85_HOST_SLOT); /* r10=declared */
+  const unsigned char zero[]={0x48,0x31,0xC9}; /* xor rcx,rcx */
+  seq(c,zero,sizeof(zero));
+  const size_t loop=c->n;
+  const unsigned char bound[]={0x48,0x3B,0x08}; /* cmp rcx,[rax] */
+  seq(c,bound,sizeof(bound));
+  size_t host_end=jcc(c,0x83); /* jae */
+  const unsigned char bytes[]={
+   0x44,0x8A,0x44,0x08,0x08, /* mov r8b,[rax+rcx+8] */
+   0x45,0x8A,0x0C,0x0A,      /* mov r9b,[r10+rcx] */
+   0x45,0x38,0xC8            /* cmp r8b,r9b */
+  };seq(c,bytes,sizeof(bytes));
+  size_t mismatch=jcc(c,0x85); /* jne next declared host */
+  const unsigned char inc[]={0x48,0xFF,0xC1}; /* inc rcx */
+  seq(c,inc,sizeof(inc));jmp(c,loop);
+  rel(c,host_end,c->n);
+  const unsigned char term[]={0x41,0x80,0x3C,0x0A,0x00};
+  seq(c,term,sizeof(term)); /* cmp byte [r10+rcx],0 */
+  pass[npass++]=jcc(c,0x84); /* je: exact match */
+  rel(c,mismatch,c->n);
+ }
+ emit8(c,0xE9);bad[(*nbad)++]=c->n;u32(c,0); /* denied */
+ for(int i=0;i<npass;i++)rel(c,pass[i],c->n);
+}
+/* sleep_ms deadline pre-check: RAX=validated ms. General refuses
+ * before sleeping when now+ms passes the deadline; same here with
+ * QPC ticks. Clobbers volatile registers; rdi preserved. */
+static void n85_sleep_deadline_check(Compiler*c){
+ if(!c->agent_enabled)return;
+ const unsigned char frame[]={
+  0x57,                   /* push rdi */
+  0x48,0x89,0xE7,         /* mov rdi,rsp */
+  0x48,0x83,0xE4,0xF0,    /* and rsp,-16 */
+  0x48,0x83,0xEC,0x40,    /* sub rsp,64 */
+  0x48,0x89,0x44,0x24,0x30 /* mov [rsp+48],rax = ms */
+ };seq(c,frame,sizeof(frame));
+ const unsigned char lea[]={0x48,0x8D,0x4C,0x24,0x28};
+ seq(c,lea,sizeof(lea)); /* lea rcx,[rsp+40] */
+ call_import(c,F82_QPC);
+ const unsigned char load[]={
+  0x48,0x8B,0x44,0x24,0x28 /* mov rax,[rsp+40] = now */
+ };seq(c,load,sizeof(load));
+ n85_load_state(c,1,N85_OFF_DEADLINE); /* rcx=deadline */
+ const unsigned char remain[]={0x48,0x29,0xC1}; /* sub rcx,rax */
+ seq(c,remain,sizeof(remain)); /* rcx=remaining ticks (signed) */
+ n85_load_state(c,0,N85_OFF_FREQ); /* rax=freq */
+ const unsigned char div1[]={
+  0x48,0x31,0xD2,         /* xor rdx,rdx */
+  0x49,0xBA};seq(c,div1,sizeof(div1));u64(c,1000);
+ const unsigned char div2[]={
+  0x49,0xF7,0xF2,         /* div r10: rax=freq/1000, rdx=freq%1000 */
+  0x48,0x0F,0xAF,0x44,0x24,0x30, /* imul rax,[rsp+48] */
+  0x49,0x89,0xC3,         /* mov r11,rax (r10 is the divisor) */
+  0x48,0x89,0xD0,         /* mov rax,rdx */
+  0x48,0x0F,0xAF,0x44,0x24,0x30, /* imul rax,[rsp+48] */
+  0x48,0x31,0xD2,         /* xor rdx,rdx */
+  0x49,0xBA};seq(c,div2,sizeof(div2));u64(c,1000);
+ const unsigned char div3[]={
+  0x49,0xF7,0xF2,         /* div r10 */
+  0x4C,0x01,0xD8,         /* add rax,r11 = sleep ticks */
+  0x48,0x39,0xC8          /* cmp rax,rcx */
+ };seq(c,div3,sizeof(div3));
+ n85_patch_jump(c,N85_PATCH_BUDGET_TIME,0x8F); /* jg: past deadline */
+ const unsigned char restore_ms[]={
+  0x48,0x8B,0x44,0x24,0x30 /* mov rax,[rsp+48] = ms */
+ };seq(c,restore_ms,sizeof(restore_ms));
+ const unsigned char leave[]={
+  0x48,0x89,0xFC,         /* mov rsp,rdi */
+  0x5F                    /* pop rdi */
+ };seq(c,leave,sizeof(leave));
+}
+#endif /* N3IR43_FEATURE agent helpers */
 static void movimm(Compiler*c,int64_t n){
  /* GP26 compact exact integer materialization:
     xor eax,eax for 0, mov eax,imm32 for positive uint32,
@@ -812,7 +998,7 @@ static int image_pe(Compiler*c,const char*destination){
   "WSAStartup","getaddrinfo","freeaddrinfo","socket","connect","send",
   "recv","closesocket","setsockopt","getsockopt","ioctlsocket",
   "select","WSAGetLastError","bind","listen","accept","getsockname"};
- const char*names[40]={"GetStdHandle","WriteFile","ExitProcess",
+ const char*names[48]={"GetStdHandle","WriteFile","ExitProcess",
   "CreateFileA","ReadFile","CloseHandle","MoveFileExA","DeleteFileA",
   "GetFileSize","GetProcessHeap","HeapAlloc","HeapFree"};
  int last_error_index=-1,envvar_index=-1,cmdline_index=-1;
@@ -871,7 +1057,7 @@ static int image_pe(Compiler*c,const char*destination){
   if(idx!=imports){bad(c,"native optional IAT mismatch");return 0;}
  }
 #endif
- size_t hints[40];
+ size_t hints[48];
  for(int i=0;i<imports;i++)hints[i]=data_name(data,&used,names[i],1);
  size_t ws_hints[17];
  for(int i=0;i<ws_imports;i++)
@@ -904,6 +1090,7 @@ static int image_pe(Compiler*c,const char*destination){
 #endif
 #ifdef N3IR43_FEATURE
  size_t n43_head_at=0,n43_stack_top_at=0,n59_auto_threshold_at=0;
+ size_t n85_state_at=0;
  size_t n70_lock_handle_at=0,n82_scratch_at=0,n83_scratch_at=0;
 #endif
  if(c->text_enabled){
@@ -963,6 +1150,39 @@ static int image_pe(Compiler*c,const char*destination){
     /* N3TIR59 opt-in only: next safe-label collection trigger. */
     n59_auto_threshold_at=used;
     put64(data,used,1024u*1024u);used+=8;
+   }
+   if(c->agent_enabled){
+    /* SUPERARE2 blocco 4: agent state block, zeroed counters plus
+     * the static tables the runtime thunks read. The audit handle
+     * and deadline stay zero until the init thunk runs at main. */
+    used=align_to((uint32_t)used,8);
+    if(used+N85_STATE_BYTES>N_DATA){
+     bad(c,"agent state exceeds image data");return 0;}
+    n85_state_at=used;
+    unsigned char*st=data+used;
+    for(int i=0;i<4;i++){
+     char*msg=(char*)st+N85_OFF_MSG+i*N85_MSG_SLOT;
+     snprintf(msg,N85_MSG_SLOT,
+      "[NOD3 runtime] budget_exceeded:%s repair:{\"action\":"
+      "\"raise_budget\",\"budget\":\"%s\"}\n",
+      n85_budget_names[i],n85_budget_names[i]);
+    }
+    snprintf((char*)st+N85_OFF_MSG+4*N85_MSG_SLOT,N85_MSG_SLOT,
+     "[NOD3 runtime] recursion depth exceeded\n");
+    for(int i=0;i<16;i++){
+     const char*frag=n85_fragments[i];
+     memcpy(st+N85_OFF_FRAG+i*N85_FRAG_SLOT,frag,strlen(frag)+1);
+    }
+    for(int i=0;i<c->agent_fn_count&&i<256;i++)
+     memcpy(st+N85_OFF_FN_NAMES+i*N85_FN_NAME_SLOT,
+            c->agent_fn_names[i],strlen(c->agent_fn_names[i])+1);
+    for(int i=0;n85_effect_names[i];i++)
+     memcpy(st+N85_OFF_OP_NAMES+i*N85_OP_NAME_SLOT,
+            n85_effect_names[i],strlen(n85_effect_names[i])+1);
+    for(int i=0;i<c->agent_nhosts;i++)
+     memcpy(st+N85_OFF_HOSTS+i*N85_HOST_SLOT,
+            c->agent_hosts[i],strlen(c->agent_hosts[i])+1);
+    used+=N85_STATE_BYTES;
    }
   }
 #endif
@@ -1118,6 +1338,8 @@ static int image_pe(Compiler*c,const char*destination){
   else if(n3ir43_active&&c->text_enabled&&f.kind==F43_STACK_TOP)off=n43_stack_top_at;
   else if(n3ir59_auto_gc_active&&c->text_enabled&&f.kind==F59_AUTO_THRESHOLD)
    off=n59_auto_threshold_at;
+  else if(c->agent_enabled&&f.kind==F85_STATE)
+   off=n85_state_at;
 #endif
   else if(f.kind==F_END)off=endbuf;
   else if(f.kind==F_COUNT)off=written;

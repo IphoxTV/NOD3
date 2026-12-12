@@ -37,8 +37,8 @@
 
 enum { GP_END, GP_IDENT, GP_NUMBER, GP_STRING, GP_PUNCT };
 typedef struct { char s[1024]; int kind,line,col,file_id; } GPToken;
-typedef struct {char name[64],ret[64],params[GP_MAXARGS][64],types[GP_MAXARGS][64];int nargs,body,local_slots,native_sig;} GPFunc;
-typedef struct {char name[64],cname[48],type[64];int depth,mutable,native;} GPVar; /* native: 0 boxed slot, 1 double, 2 bool int */
+typedef struct {char name[64],ret[64],params[GP_MAXARGS][64],types[GP_MAXARGS][64];int nargs,body,local_slots,native_sig;int is_native_decl;char native_lib[64],native_symbol[64];} GPFunc;
+typedef struct {char name[64],cname[48],type[64];int depth,mutable,native,nonneg;} GPVar; /* native: 0 boxed slot, 1 double (num), 2 bool int, 3 int64 (int) */
 typedef struct {char name[64];int fields;char names[GP_MAXFIELDS][64], types[GP_MAXFIELDS][64];} GPType;
 typedef struct {char alias[64];char path[GP_MAXPATH];N3Module* mod;int inputs;} GPGraph;
 typedef struct {char* data;size_t len,cap;} GPBuffer;
@@ -48,11 +48,28 @@ typedef struct {int owner_file;char alias[64],target_ns[64];} GPImportAlias;
  * No declaration = legacy full access. A declaration denies every
  * category it does not name, at compile time, on both backends. */
 enum { GP_CAP_FILE_READ=1, GP_CAP_FILE_WRITE=2, GP_CAP_ENV=4,
-       GP_CAP_PROCESS=8, GP_CAP_NETWORK=16, GP_CAP_STDIN=32 };
+       GP_CAP_PROCESS=8, GP_CAP_NETWORK=16, GP_CAP_STDIN=32,
+       GP_CAP_NATIVE=64, GP_CAP_GRAPHICS=128 }; /* M14 native + Blocco B graphics */
+/* M14 native declarations collected by the token pass in
+ * nod3_capabilities.h (root file only, max 64). */
+#define GP_MAXNATIVE 64
+typedef struct {char name[64],ret[64],params[8][64],types[8][64];
+                char lib[64],symbol[64];int nargs,line,file_id;} GPNativeDecl;
 #define GP_CAP_MAXROOTS 8
 typedef struct {GPToken* ts;int size,pos,tok_cap;GPFunc funcs[GP_MAXFUNC];int nf;GPGraph graphs[GP_MAXGRAPH];int ng;GPType types[GP_MAXTYPE];int nt;GPVar vars[GP_MAXVAR];int nv,depth,loops,serial,slot_used,loop_slot_floor[GP_MAXDEPTH],current_function,temp_count,current_file,files; unsigned char slot_native[GP_MAXVAR]; char filenames[GP_MAXMOD][GP_MAXPATH]; GPBuffer out; jmp_buf abort; char error[512];void** temps;int ntemps,maxtemps;char file_ns[GP_MAXMOD][64];GPImportAlias aliases[GP_MAXMOD*4];int alias_count;char import_stack[12][GP_MAXPATH];int import_stack_size;void* pending_allocation;
  int cap_declared,cap_mask,cap_rootless_mask;
- char cap_roots[2][GP_CAP_MAXROOTS][256];int cap_nroots[2];} GPParser;
+ /* Agent intent (unsupervised LLM programs): budgets + host allowlist.
+  * Defaults applied by the intent pass when `intent agent` is declared. */
+ int agent_declared,agent_seed_set;
+ long long agent_time_ms,agent_ops,agent_memory_kb,agent_output_bytes,agent_seed;
+ char agent_hosts[8][128];int agent_nhosts;
+ GPNativeDecl native_decls[GP_MAXNATIVE];int n_native_decls;
+ char cap_roots[2][GP_CAP_MAXROOTS][256];int cap_nroots[2];
+ /* SUPERARE blocco1 codegen state, reset per function. */
+ int scalar_count,fn_uses_boxed,fn_max_temp,fn_max_scalar;
+ int dt_count,bt_count,it_count,fn_max_dt,fn_max_bt,fn_max_it;
+ char proven_list[GP_MAXDEPTH][64],proven_index[GP_MAXDEPTH][64];
+ int n_proven;} GPParser;
 
 static void gp_fail(GPParser* p,const char* detail) {
     int k=p->pos<p->size?p->pos:p->size-1;
@@ -102,13 +119,13 @@ static void* gp_temp(GPParser* p,size_t n){
     return gp_track(p,malloc(n?n:1));
 }
 static char* gp_fmt(GPParser* p,const char* fmt,...) {
-    va_list ap;va_start(ap,fmt);int n=vsnprintf(NULL,0,fmt,ap);va_end(ap);
+    char probe[2];va_list ap;va_start(ap,fmt);int n=vsnprintf(probe,sizeof(probe),fmt,ap);va_end(ap);
     if(n<0||n>300000)gp_fail(p,"expression too long");
     char* out=(char*)gp_temp(p,(size_t)n+1);
     va_start(ap,fmt);vsnprintf(out,(size_t)n+1,fmt,ap);va_end(ap);return out;
 }
 static void gp_emit(GPParser* p,const char* fmt,...) {
-    va_list ap;va_start(ap,fmt);int n=vsnprintf(NULL,0,fmt,ap);va_end(ap);
+    char probe[2];va_list ap;va_start(ap,fmt);int n=vsnprintf(probe,sizeof(probe),fmt,ap);va_end(ap);
     if(n<0||(size_t)n>33554432u-p->out.len)gp_fail(p,"generated file too large");
     size_t required=p->out.len+(size_t)n+1;
     if(required>p->out.cap) {size_t cap=p->out.cap?p->out.cap:4096;while(cap<required)cap*=2;
@@ -153,7 +170,7 @@ static void gp_tokens(GPParser* p,const char* input) {
             if(*s!='"')gp_fail(p,"unterminated string");
             t->s[n++]=*s++;
         }else{
-            t->kind=GP_PUNCT;const char* two[]={"==","!=","<=",">=","&&","||","->",NULL};int found=0;
+            t->kind=GP_PUNCT;const char* two[]={"==","!=","<=",">=","&&","||","->","+=","-=","*=","/=","%=",NULL};int found=0;
             for(int i=0;two[i];++i)if(s[0]==two[i][0]&&s[1]==two[i][1]){t->s[0]=*s++;t->s[1]=*s++;n=2;found=1;break;}
             if(!found){if(!strchr("+-*/%(){}[],:;=!<>.",*s))gp_fail(p,"unexpected character");t->s[n++]=*s++;}
         }
@@ -165,9 +182,47 @@ static void gp_tokens(GPParser* p,const char* input) {
 }
 static int gp_is(GPParser* p,const char* s){return strcmp(p->ts[p->pos].s,s)==0;}
 static int gp_take(GPParser* p,const char* s){if(gp_is(p,s)){p->pos++;return 1;}return 0;}
-static void gp_expect(GPParser* p,const char* s){if(!gp_take(p,s)){char msg[128];snprintf(msg,sizeof(msg),"expected '%s'",s);gp_fail(p,msg);}}
+static void gp_expect(GPParser* p,const char* s){if(!gp_take(p,s)){char msg[256];
+    /* SUPERARE blocco2: machine-readable repairs for common LLM
+     * errors, applied mechanically by tools/nod3_agent.py repair. */
+    if(!strcmp(s,";"))snprintf(msg,sizeof(msg),
+        "expected ';' repair:{\"action\":\"insert_before\",\"text\":\";\"}");
+    else snprintf(msg,sizeof(msg),"expected '%s'",s);
+    gp_fail(p,msg);}}
+/* Shared by the frontend and the closure desugar pass, whichever
+ * validates first: common LLM alias errors carry a mechanical
+ * repair:{...} suffix for tools/nod3_agent.py repair. */
+static void gp_fail_undefined_function(GPParser* p,const char* name){
+    const char* alias=NULL;const char* imp=NULL;
+    if(!strcmp(name,"sort")){alias="sort_num";imp="std/sort.n3";}
+    else if(!strcmp(name,"append")||!strcmp(name,"push_back"))alias="push";
+    else if(!strcmp(name,"length")||!strcmp(name,"size"))alias="len";
+    else if(!strcmp(name,"println"))alias="print";
+    if(alias){char msg[320];
+        if(imp)snprintf(msg,sizeof(msg),
+            "undefined function repair:{\"action\":\"replace_call\",\"find\":\"%s(\",\"text\":\"%s(\",\"import\":\"%s\"}",
+            name,alias,imp);
+        else snprintf(msg,sizeof(msg),
+            "undefined function repair:{\"action\":\"replace_call\",\"find\":\"%s(\",\"text\":\"%s(\"}",
+            name,alias);
+        gp_fail(p,msg);
+    }
+    gp_fail(p,"undefined function");
+}
+static void gp_fail_unknown_variable(GPParser* p,const char* name){
+    if(!strcmp(name,"null")||!strcmp(name,"None")||
+       !strcmp(name,"undefined")){
+        char msg[256];snprintf(msg,sizeof(msg),
+            "unknown variable repair:{\"action\":\"replace_token\",\"find\":\"%s\",\"text\":\"nil\"}",name);
+        gp_fail(p,msg);
+    }
+    if(!strcmp(name,"for"))
+        gp_fail(p,"unknown variable repair:{\"action\":\"hint\",\"text\":\"for is a statement: for x in xs { ... }\"}");
+    gp_fail(p,"unknown variable");
+}
+
 static int gp_reserved(const char* s) {
-    const char* keys[]={"fn","let","var","if","else","while","return","true","false","nil","and","or","not","break","continue","for","type","port","prove","seek","clock","in","app","void","capabilities",NULL};
+    const char* keys[]={"fn","let","var","if","else","while","return","true","false","nil","and","or","not","break","continue","for","type","port","prove","seek","clock","in","app","void","capabilities","native","intent",NULL};
     for(int i=0;keys[i];++i)if(!strcmp(s,keys[i]))return 1;
     return 0;
 }
@@ -179,7 +234,20 @@ static const char* gp_builtins[]={"print","str","type","list","map","push","get"
  /* M13 binary file I/O (2) + TCP server (2). */
  "try_read_bytes","try_write_bytes","try_tcp_listen","try_tcp_accept",
  /* M13 numeric (14): trig/hyperbolic/log/exp/pow, both backends. */
- "sin","cos","tan","asin","acos","atan","atan2","sinh","cosh","tanh","log","log10","exp","pow",NULL};
+ "sin","cos","tan","asin","acos","atan","atan2","sinh","cosh","tanh","log","log10","exp","pow",
+ /* M14 capability packs + event readiness (7, General only). */
+ "try_poll","try_https_request","try_sqlite_available",
+ "try_sqlite_open","try_sqlite_exec","try_sqlite_query",
+ "try_sqlite_close",
+ /* M14 Blocco B graphics pack (5, General only). */
+ "try_gfx_open","try_gfx_draw","try_gfx_present","try_gfx_save",
+ "try_gfx_close",
+ /* M14 Blocco C dense numeric arrays (6, General only). */
+ "try_arr_create","try_arr_op","try_arr_stats","try_arr_shape",
+ "try_arr_get","try_arr_close",
+ /* SUPERARE blocco 5: binary TCP (WebSocket frames carry NUL/mask
+  * bytes a str cannot). General-only, like the M14 packs. */
+ "try_tcp_send_bytes","try_tcp_recv_bytes",NULL};
 static int gp_builtin(const char* s){for(int i=0;gp_builtins[i];++i)if(!strcmp(s,gp_builtins[i]))return 1;return 0;}
 /* GP04: reject builtin argument-count errors before emitting any C.
  * Keep runtime checks as a separate defense for generated code. */
@@ -207,7 +275,18 @@ static void gp_check_builtin_arity(GPParser* p,const char* name,int argc) {
         {"try_tcp_listen",2,2},{"try_tcp_accept",2,2},
         {"sin",1,1},{"cos",1,1},{"tan",1,1},{"asin",1,1},{"acos",1,1},
         {"atan",1,1},{"atan2",2,2},{"sinh",1,1},{"cosh",1,1},{"tanh",1,1},
-        {"log",1,1},{"log10",1,1},{"exp",1,1},{"pow",2,2}
+        {"log",1,1},{"log10",1,1},{"exp",1,1},{"pow",2,2},
+        {"try_poll",2,2},{"try_https_request",7,7},
+        {"try_sqlite_available",0,0},{"try_sqlite_open",1,1},
+        {"try_sqlite_exec",3,3},{"try_sqlite_query",3,3},
+        {"try_sqlite_close",1,1},
+        {"try_gfx_open",4,4},{"try_gfx_draw",2,2},
+        {"try_gfx_present",1,1},{"try_gfx_save",3,3},
+        {"try_gfx_close",1,1},
+        {"try_arr_create",3,3},{"try_arr_op",4,4},
+        {"try_arr_stats",2,2},{"try_arr_shape",1,1},
+        {"try_arr_get",1,1},{"try_arr_close",1,1},
+        {"try_tcp_send_bytes",3,3},{"try_tcp_recv_bytes",3,3}
     };
     for(size_t i=0;i<sizeof(rules)/sizeof(rules[0]);++i) {
         if(!strcmp(name,rules[i].name)) {
@@ -245,15 +324,23 @@ static GPGraph* gp_findgraph(GPParser* p,const char* name,int* seeking) {
 }
 static GPFunc* gp_findfunc(GPParser* p,const char* name){for(int i=0;i<p->nf;++i)if(!strcmp(name,p->funcs[i].name))return &p->funcs[i];return NULL;}
 static GPVar* gp_findvar(GPParser* p,const char* name){for(int i=p->nv-1;i>=0;--i)if(!strcmp(name,p->vars[i].name))return &p->vars[i];return NULL;}
+static void gp_addvar_nonneg(GPParser* p,const char* name,const char* cname,const char* type,int mutable,int native,int nonneg);
 static int gp_native_kind(const char* type){
-    if(!strcmp(type,"int")||!strcmp(type,"num"))return 1;
+    if(!strcmp(type,"int"))return 3;
+    if(!strcmp(type,"num"))return 1;
     if(!strcmp(type,"bool"))return 2;
     return 0;
 }
+static const char* gp_native_ctype_of(int native){
+    return native==3?"long long":native==1?"double":"int";
+}
 static void gp_addvar(GPParser* p,const char* name,const char* cname,const char* type,int mutable,int native){
+    gp_addvar_nonneg(p,name,cname,type,mutable,native,0);
+}
+static void gp_addvar_nonneg(GPParser* p,const char* name,const char* cname,const char* type,int mutable,int native,int nonneg){
     if(p->nv>=GP_MAXVAR)gp_fail(p,"too many variables");
-    for(int i=p->nv-1;i>=0&&p->vars[i].depth==p->depth;--i)if(!strcmp(p->vars[i].name,name))gp_fail(p,"duplicate local variable");
-    GPVar* v=&p->vars[p->nv++];gp_copy_checked(p,v->name,sizeof(v->name),name);gp_copy_checked(p,v->cname,sizeof(v->cname),cname);gp_copy_checked(p,v->type,sizeof(v->type),type);v->mutable=mutable;v->depth=p->depth;v->native=native;
+    for(int i=p->nv-1;i>=0&&p->vars[i].depth==p->depth;--i)if(!strcmp(p->vars[i].name,name))gp_fail(p,"duplicate local variable repair:{\"action\":\"hint\",\"text\":\"rename it or shadow in a nested block\"}");
+    GPVar* v=&p->vars[p->nv++];gp_copy_checked(p,v->name,sizeof(v->name),name);gp_copy_checked(p,v->cname,sizeof(v->cname),cname);gp_copy_checked(p,v->type,sizeof(v->type),type);v->mutable=mutable;v->depth=p->depth;v->native=native;v->nonneg=nonneg;
 }
 static void gp_collect_types(GPParser* p){
     p->pos=0;
@@ -349,8 +436,34 @@ static void gp_signatures(GPParser* p){
             (!strcmp(p->ts[t].s,"let") || !strcmp(p->ts[t].s,"var")))f->local_slots++;
         if(f->local_slots>GP_MAXVAR)gp_fail(p,"function local slot limit exceeded");
     }
+    /* M14: native declarations become typed functions with no body;
+     * the General emitter writes a checked FFI wrapper, PE64 lowering
+     * rejects them by name. Duplicate names fail here like any fn. */
+    for(int i=0;i<p->n_native_decls;++i){
+        GPNativeDecl* d=&p->native_decls[i];
+        p->pos=0;
+        if(gp_findfunc(p,d->name)||gp_findgraph(p,d->name,NULL)||
+           gp_findtype(p,d->name))
+            gp_fail(p,"duplicate function, graph or record type");
+        if(p->nf>=GP_MAXFUNC)gp_fail(p,"too many functions");
+        GPFunc* f=&p->funcs[p->nf++];memset(f,0,sizeof(*f));
+        gp_copy_checked(p,f->name,sizeof(f->name),d->name);
+        gp_copy_checked(p,f->ret,sizeof(f->ret),d->ret);
+        f->nargs=d->nargs;f->body=-1;f->local_slots=d->nargs;
+        f->is_native_decl=1;
+        gp_copy_checked(p,f->native_lib,sizeof(f->native_lib),d->lib);
+        gp_copy_checked(p,f->native_symbol,sizeof(f->native_symbol),
+                        d->symbol);
+        for(int j=0;j<d->nargs;++j){
+            gp_copy_checked(p,f->params[j],sizeof(f->params[0]),
+                            d->params[j]);
+            gp_copy_checked(p,f->types[j],sizeof(f->types[0]),
+                            d->types[j]);
+        }
+    }
     for(int i=0;i<p->nf;++i){GPFunc* fn=&p->funcs[i];
-        fn->native_sig=gp_native_kind(fn->ret)!=0 && strcmp(fn->name,"main")!=0;
+        fn->native_sig=!fn->is_native_decl &&
+            gp_native_kind(fn->ret)!=0 && strcmp(fn->name,"main")!=0;
         for(int j=0;j<fn->nargs;++j)if(!gp_native_kind(fn->types[j]))fn->native_sig=0;}
     GPFunc* m=gp_findfunc(p,"main");if(!m||m->nargs!=0)gp_fail(p,"required: fn main() with zero parameters");
     if(strcmp(m->ret,"any") && strcmp(m->ret,"num") && strcmp(m->ret,"int") && strcmp(m->ret,"nil"))gp_fail(p,"main return type must be num/int/nil/any");
@@ -447,7 +560,18 @@ static const char* gp_known_type(GPParser* p,int begin,int end){
                !strcmp(name,"try_tcp_connect")||!strcmp(name,"try_tcp_send")||
                !strcmp(name,"try_tcp_recv")||!strcmp(name,"try_tcp_close")||
                !strcmp(name,"try_read_bytes")||!strcmp(name,"try_write_bytes")||
-               !strcmp(name,"try_tcp_listen")||!strcmp(name,"try_tcp_accept"))return "map";
+               !strcmp(name,"try_tcp_listen")||!strcmp(name,"try_tcp_accept")||
+               !strcmp(name,"try_poll")||!strcmp(name,"try_https_request")||
+               !strcmp(name,"try_sqlite_open")||!strcmp(name,"try_sqlite_exec")||
+               !strcmp(name,"try_sqlite_query")||!strcmp(name,"try_sqlite_close")||
+               !strcmp(name,"try_gfx_open")||!strcmp(name,"try_gfx_draw")||
+               !strcmp(name,"try_gfx_present")||!strcmp(name,"try_gfx_save")||
+               !strcmp(name,"try_gfx_close")||
+               !strcmp(name,"try_arr_create")||!strcmp(name,"try_arr_op")||
+               !strcmp(name,"try_arr_stats")||!strcmp(name,"try_arr_shape")||
+               !strcmp(name,"try_arr_get")||
+               !strcmp(name,"try_arr_close"))return "map";
+            if(!strcmp(name,"try_sqlite_available"))return "bool";
             if(!strcmp(name,"print")||!strcmp(name,"assert")||
                !strcmp(name,"sleep_ms")||!strcmp(name,"exit"))return "nil";
             if(!strcmp(name,"__fn_new"))return "fn";
@@ -515,33 +639,197 @@ static void gp_check_binary_operands(GPParser* p,const char* op,
     if((!strcmp(op,"-")||!strcmp(op,"*")||!strcmp(op,"/")||!strcmp(op,"%"))&&numeric)return;
     gp_fail(p,"static type mismatch: incompatible binary operands");
 }
-static int gp_slot(GPParser* p){if(p->temp_count>=GP_MAXTEMP)gp_fail(p,"expression needs too many temporaries");return p->temp_count++;}
-static void gp_expr_start(GPParser* p){p->temp_count=0;}
-static char* gp_expr(GPParser* p,int prec,int level);
-static char* gp_typed_expr(GPParser* p,const char* type,char* expr,const char* known);
-static char* gp_primary(GPParser* p,int level){
+static int gp_slot(GPParser* p){
+    if(p->temp_count>=GP_MAXTEMP)gp_fail(p,"expression needs too many temporaries");
+    p->fn_uses_boxed=1;
+    int slot=p->temp_count++;
+    if(slot+1>p->fn_max_temp)p->fn_max_temp=slot+1;
+    return slot;
+}
+static int gp_dslot(GPParser* p,int kind){
+    if(p->scalar_count>=GP_MAXTEMP)gp_fail(p,"expression needs too many temporaries");
+    p->scalar_count++;
+    int* count=kind==1?&p->dt_count:kind==2?&p->bt_count:&p->it_count;
+    int* max=kind==1?&p->fn_max_dt:kind==2?&p->fn_max_bt:&p->fn_max_it;
+    int slot=(*count)++;
+    if(slot+1>*max)*max=slot+1;
+    if(p->scalar_count>p->fn_max_scalar)p->fn_max_scalar=p->scalar_count;
+    return slot;
+}
+static void gp_expr_start(GPParser* p){
+    p->temp_count=0;p->scalar_count=0;
+    p->dt_count=0;p->bt_count=0;p->it_count=0;
+}
+/* SUPERARE blocco1: typed expression emission. kind 0 = boxed N3GValue,
+ * 1 = scalar double, 2 = scalar bool (C int). is_int (kind 1 only):
+ * 1 = proved safe int (|x|<=2^53-1, integer-valued), 2 = proved
+ * integer-valued but possibly past the safe bound, 0 = general num.
+ * Scalar operands are sequenced into n3g_dt/n3g_bt slots (address never
+ * taken, so the C compiler scalarizes them into registers) instead of
+ * 16-byte N3GValue temporaries in a GC-rooted array. Evaluation order
+ * stays strictly left-to-right through comma sequencing.
+ * SUPERARE2 blocco1: kind 3 = N3GI64 integer expression. exact=1
+ * proves the runtime exact flag (value in .i, |i|<=2^53-1: int
+ * locals/params/returns, safe literals, len, checked conversions);
+ * exact=0 means an intermediate may have crossed the bound and the
+ * pair carries the old double value for exact fallback semantics.
+ * bound>=0 is a proved |value|<=bound (range analysis lite: literals,
+ * abs/neg, +,-,* and % of bounded operands); when an operation's
+ * bound stays within 2^53-1 the check is elided entirely. is_int for
+ * kind 3 mirrors exact (1) / integer-valued past bound (2). */
+typedef struct {char* code;int kind;int is_int;int exact;long long bound;long long lo,hi;int simple;int fused_op;int fused_exact;int fused_boxed;char* fused_prefix;char* fused_a;char* fused_b;} GPExpr; /* simple: 1 const, 2 var read; fused_op: kind3 +,-,* with operand codes for int-demand fusion */
+static GPExpr gp_ex(char* code,int kind,int is_int){
+    GPExpr e;e.code=code;e.kind=kind;e.is_int=is_int;e.exact=0;e.bound=-1;
+    e.lo=-4000000000000000000LL;e.hi=4000000000000000000LL;
+    e.simple=0;e.fused_op=0;e.fused_exact=0;e.fused_boxed=0;e.fused_prefix=NULL;
+    e.fused_a=NULL;e.fused_b=NULL;return e;
+}
+static GPExpr gp_ex_i64(char* code,int exact,long long bound){
+    GPExpr e=gp_ex(code,3,exact?1:2);e.exact=exact;e.bound=bound;return e;
+}
+#define GP_SAFE_INT 9007199254740991LL
+static long long gp_bound_add(long long a,long long b){
+    if(a<0||b<0)return -1;
+    if(a>4000000000000000000LL-b)return -1;
+    return a+b;
+}
+static long long gp_bound_mul(long long a,long long b){
+    if(a<0||b<0)return -1;
+    if(a!=0&&b>4000000000000000000LL/a)return -1;
+    return a*b;
+}
+/* Range analysis: proved lo<=value<=hi, saturated at +-4e18.
+ * Drives check elision (range inside the safe bound) and one-sided
+ * fused checks (only one side can leave it). */
+#define GP_RANGE_CAP 4000000000000000000LL
+static long long gp_sat_add(long long a,long long b){
+    if(b>0&&a>GP_RANGE_CAP-b)return GP_RANGE_CAP;
+    if(b<0&&a<-GP_RANGE_CAP-b)return -GP_RANGE_CAP;
+    return a+b;
+}
+static long long gp_sat_mul(long long a,long long b){
+    if(a==0||b==0)return 0;
+    long long x=a<0?-a:a,y=b<0?-b:b;
+    if(x>GP_RANGE_CAP/y)return (a<0)!=(b<0)?-GP_RANGE_CAP:GP_RANGE_CAP;
+    return a*b;
+}
+static void gp_range_binary(GPExpr* out,const char* op,GPExpr a,GPExpr b){
+    if(!strcmp(op,"+")){
+        out->lo=gp_sat_add(a.lo,b.lo);out->hi=gp_sat_add(a.hi,b.hi);
+    }else if(!strcmp(op,"-")){
+        out->lo=gp_sat_add(a.lo,-b.hi);out->hi=gp_sat_add(a.hi,-b.lo);
+    }else if(!strcmp(op,"*")){
+        long long c1=gp_sat_mul(a.lo,b.lo),c2=gp_sat_mul(a.lo,b.hi);
+        long long c3=gp_sat_mul(a.hi,b.lo),c4=gp_sat_mul(a.hi,b.hi);
+        out->lo=c1;
+        if(c2<out->lo)out->lo=c2;
+        if(c3<out->lo)out->lo=c3;
+        if(c4<out->lo)out->lo=c4;
+        out->hi=c1;
+        if(c2>out->hi)out->hi=c2;
+        if(c3>out->hi)out->hi=c3;
+        if(c4>out->hi)out->hi=c4;
+    }
+}
+static GPExpr gp_expr(GPParser* p,int prec,int level);
+static GPExpr gp_typed_expr(GPParser* p,const char* type,GPExpr expr,const char* known);
+static char* gp_as_double(GPParser* p,GPExpr e){
+    if(e.kind==3)return e.exact?gp_fmt(p,"((double)(%s).i)",e.code)
+                                :gp_fmt(p,"n3g_i64_double(%s)",e.code);
+    return e.code;
+}
+static char* gp_box(GPParser* p,GPExpr e){
+    if(e.kind==1)return gp_fmt(p,"n3g_num(%s)",e.code);
+    if(e.kind==3)return gp_fmt(p,"n3g_num(%s)",gp_as_double(p,e));
+    if(e.kind==2)return gp_fmt(p,"n3g_bool(%s)",e.code);
+    return e.code;
+}
+/* Sequence one operand into a temp slot; returns a reference to the
+ * sequenced value and appends "slot=code," to *prefix. */
+static char* gp_sequence(GPParser* p,char** prefix,GPExpr e){
+    if(e.kind==1){int a=gp_dslot(p,e.kind);
+        *prefix=gp_fmt(p,"%sn3g_dt[%d]=%s,",*prefix,a,e.code);
+        return gp_fmt(p,"n3g_dt[%d]",a);}
+    if(e.kind==2){int a=gp_dslot(p,e.kind);
+        *prefix=gp_fmt(p,"%sn3g_bt[%d]=%s,",*prefix,a,e.code);
+        return gp_fmt(p,"n3g_bt[%d]",a);}
+    if(e.kind==3){int a=gp_dslot(p,e.kind);
+        *prefix=gp_fmt(p,"%sn3g_it[%d]=%s,",*prefix,a,e.code);
+        return gp_fmt(p,"n3g_it[%d]",a);}
+    int a=gp_slot(p);
+    *prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,",*prefix,a,e.code);
+    return gp_fmt(p,"n3g_tmp[%d]",a);
+}
+/* Sequence the left operand of a binary operation only when its
+ * value must be captured before the right operand runs: complex
+ * left operands always, variable reads when the right side is
+ * complex (it may modify the variable), constants never. The right
+ * operand is embedded directly: by then the left value is either a
+ * slot copy, a constant, or a variable the right side cannot affect
+ * (simple right side), and C argument order cannot hurt. */
+static char* gp_sequence_left(GPParser* p,char** prefix,GPExpr left,
+                              GPExpr right){
+    if(left.simple==1)return left.code;
+    if(left.simple==2&&right.simple!=0)return left.code;
+    return gp_sequence(p,prefix,left);
+}
+static int gp_proven_bound(GPParser* p,const char* list,const char* index){
+    for(int i=p->n_proven-1;i>=0;--i)
+        if(!strcmp(p->proven_list[i],list)&&!strcmp(p->proven_index[i],index))
+            return 1;
+    return 0;
+}
+static GPExpr gp_primary(GPParser* p,int level);
+static GPExpr gp_primary(GPParser* p,int level){
     if(level>GP_MAXDEPTH)gp_fail(p,"expression nesting limit");
     int primary_start=p->pos;
-    GPToken* t=&p->ts[p->pos++];char* out=NULL;
-    if(t->kind==GP_NUMBER)out=gp_fmt(p,"n3g_num(%s)",t->s);
-    else if(t->kind==GP_STRING)out=gp_fmt(p,"n3g_str(%s)",t->s);
-    else if(!strcmp(t->s,"true"))out=gp_fmt(p,"n3g_bool(1)");
-    else if(!strcmp(t->s,"false"))out=gp_fmt(p,"n3g_bool(0)");
-    else if(!strcmp(t->s,"nil"))out=gp_fmt(p,"n3g_nil()");
-    else if(!strcmp(t->s,"(") ){out=gp_expr(p,1,level+1);gp_expect(p,")");}
+    GPToken* t=&p->ts[p->pos++];GPExpr out=gp_ex(NULL,0,0);
+    char base_name[64]="";char base_type[64]="";
+    if(t->kind==GP_NUMBER){
+        double value=strtod(t->s,NULL);
+        if(floor(value)==value&&fabs(value)<=9007199254740991.0){
+            /* Safe integer literal: exact int64 with a proved bound.
+             * value>=0 here (sign is a unary operator), and the
+             * double is exact, so the long long spelling is exact
+             * for plain, exponent and hex spellings alike. */
+            long long iv=(long long)value;
+            out=gp_ex_i64(gp_fmt(p,"(N3GI64){%lldLL,0,1}",iv),1,iv);
+            out.simple=1;out.lo=iv;out.hi=iv;
+        }else{
+            int is_int=floor(value)==value?2:0;
+            /* Emit as a C double literal: a bare integer literal
+             * would overflow C int types for large values and trip
+             * -Werror absolute-value in fabs(). */
+            int plain_int=1;
+            for(const char* q=t->s;*q;++q)if(*q<'0'||*q>'9')plain_int=0;
+            out=gp_ex(gp_fmt(p,plain_int?"%s.0":"%s",t->s),1,is_int);
+            out.simple=1;
+        }
+    }
+    else if(t->kind==GP_STRING){p->fn_uses_boxed=1;out=gp_ex(gp_fmt(p,"n3g_str(%s)",t->s),0,0);}
+    else if(!strcmp(t->s,"true")){out=gp_ex(gp_fmt(p,"1"),2,0);out.simple=1;out.lo=1;out.hi=1;}
+    else if(!strcmp(t->s,"false")){out=gp_ex(gp_fmt(p,"0"),2,0);out.simple=1;out.lo=0;out.hi=0;}
+    else if(!strcmp(t->s,"nil")){p->fn_uses_boxed=1;out=gp_ex(gp_fmt(p,"n3g_nil()"),0,0);}
+    else if(!strcmp(t->s,"(")){out=gp_expr(p,1,level+1);gp_expect(p,")");}
     else if(!strcmp(t->s,"-")||!strcmp(t->s,"!")||!strcmp(t->s,"not")){
-        int operand_begin=p->pos;char* a=gp_expr(p,7,level+1);
+        int operand_begin=p->pos;GPExpr a=gp_expr(p,7,level+1);
         const char* operand_type=gp_known_type(p,operand_begin,p->pos);
         gp_check_unary_operand(p,t->s,operand_type);
-        if(!strcmp(t->s,"-")&&gp_known_numeric(operand_type))
-            out=gp_fmt(p,"n3g_num(-(%s).as.number)",a);
-        else if(strcmp(t->s,"-")&&!strcmp(operand_type,"bool"))
-            out=gp_fmt(p,"n3g_bool(!(%s).as.boolean)",a);
-        else
-            out=gp_fmt(p,"n3g_unary(\"%s\",%s)",!strcmp(t->s,"not")?"!":t->s,a);
+        if(!strcmp(t->s,"-")){
+            if(a.kind==3){out=a.exact
+                ?gp_ex_i64(gp_fmt(p,"(N3GI64){-(%s).i,0,1}",a.code),1,a.bound)
+                :gp_ex_i64(gp_fmt(p,"n3g_ineg(%s)",a.code),0,a.bound);
+                out.lo=-a.hi;out.hi=-a.lo;}
+            else if(a.kind==1){out=gp_ex(gp_fmt(p,"(-(%s))",a.code),1,a.is_int);
+                out.bound=a.bound;out.lo=-a.hi;out.hi=-a.lo;}
+            else out=gp_ex(gp_fmt(p,"(-n3g_number(%s))",gp_box(p,a)),1,0);
+        }else{
+            if(a.kind==2)out=gp_ex(gp_fmt(p,"(!(%s))",a.code),2,0);
+            else out=gp_ex(gp_fmt(p,"(!n3g_truth(%s))",gp_box(p,a)),2,0);
+        }
     } else if(t->kind==GP_IDENT) {
         if(gp_take(p,"(")){
-            char* args[GP_MAXARGS];int n=0;int arg_start[GP_MAXARGS],arg_end[GP_MAXARGS];
+            GPExpr args[GP_MAXARGS];int n=0;int arg_start[GP_MAXARGS],arg_end[GP_MAXARGS];
             if(!gp_is(p,")"))do{
                 if(n>=GP_MAXARGS)gp_fail(p,"too many arguments");
                 arg_start[n]=p->pos;args[n]=gp_expr(p,1,level+1);arg_end[n]=p->pos;n++;
@@ -554,68 +842,186 @@ static char* gp_primary(GPParser* p,int level){
                     !strcmp(t->s,"__fn_env")?1:2;
                 if(n!=want)gp_fail(p,"internal primitive arity");
                 char* prefix=gp_fmt(p,"(");int slots[GP_MAXARGS];
-                for(int i=0;i<n;++i){slots[i]=gp_slot(p);prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,",prefix,slots[i],args[i]);}
+                for(int i=0;i<n;++i){slots[i]=gp_slot(p);prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,",prefix,slots[i],gp_box(p,args[i]));}
                 if(!strcmp(t->s,"__check")){
-                    /* second arg is a type-name string literal from desugar */
                     if(arg_end[1]!=arg_start[1]+1||
                        p->ts[arg_start[1]].kind!=GP_STRING)
                         gp_fail(p,"internal check expects type literal");
-                    out=gp_fmt(p,"%sn3g_check_value(n3g_tmp[%d],%s))",
-                        prefix,slots[0],p->ts[arg_start[1]].s);
+                    out=gp_ex(gp_fmt(p,"%sn3g_check_value(n3g_tmp[%d],%s))",
+                        prefix,slots[0],p->ts[arg_start[1]].s),0,0);
                 }else if(!strcmp(t->s,"__cap_check")){
-                    /* second arg is 0 (file_read roots) or 1 (file_write
-                     * roots) from the capability pass; returns the path
-                     * or nil when outside every declared root. */
                     if(arg_end[1]!=arg_start[1]+1||
                        p->ts[arg_start[1]].kind!=GP_NUMBER)
                         gp_fail(p,"internal cap check expects kind literal");
                     int kind=atoi(p->ts[arg_start[1]].s);
                     if(kind<0||kind>1)gp_fail(p,"internal cap check kind");
-                    out=gp_fmt(p,"%sn3g_cap_check(n3g_tmp[%d],n3g_cap_roots_%d,%d))",
-                        prefix,slots[0],kind,p->cap_nroots[kind]);
+                    out=gp_ex(gp_fmt(p,"%sn3g_cap_check(n3g_tmp[%d],n3g_cap_roots_%d,%d))",
+                        prefix,slots[0],kind,p->cap_nroots[kind]),0,0);
                 }else{
                     const char* fn=!strcmp(t->s,"__fn_new")?"n3g_fn_new":
                         !strcmp(t->s,"__fn_id")?"n3g_fn_id":"n3g_fn_env";
-                    out=gp_fmt(p,"%s%s(",prefix,fn);
-                    for(int i=0;i<n;++i)out=gp_fmt(p,"%s%sn3g_tmp[%d]",out,i?",":"",slots[i]);
-                    out=gp_fmt(p,"%s))",out);
+                    char* code=gp_fmt(p,"%s%s(",prefix,fn);
+                    for(int i=0;i<n;++i)code=gp_fmt(p,"%s%sn3g_tmp[%d]",code,i?",":"",slots[i]);
+                    out=gp_ex(gp_fmt(p,"%s))",code),0,0);
                 }
             }else if(gp_builtin(t->s)){
                 gp_check_builtin_arity(p,t->s,n);
-                char* prefix=gp_fmt(p,"(");int slots[GP_MAXARGS];
-                for(int i=0;i<n;++i){slots[i]=gp_slot(p);prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,",prefix,slots[i],args[i]);}
-                /* CI #21: hot collection builtins emit direct runtime
-                 * calls, not the varargs strcmp dispatch. Same arity
-                 * (checked above), semantics and error messages; loops
-                 * in std/sort.n3 no longer pay dispatch per element and
-                 * MSVC /O2 no longer inlines the dispatch body at every
-                 * call site when compiling the generated C. */
-                const char* direct=
-                    !strcmp(t->s,"push")?"n3g_b_push":
-                    !strcmp(t->s,"set")?"n3g_b_set":
-                    !strcmp(t->s,"get")?"n3g_get":
-                    !strcmp(t->s,"len")?"n3g_b_len":
-                    !strcmp(t->s,"map")?"n3g_map":
-                    !strcmp(t->s,"list")?"n3g_b_list":
-                    !strcmp(t->s,"print")?"n3g_b_print":NULL;
-                if(direct){
-                    int variadic=!strcmp(direct,"n3g_b_list")||
-                        !strcmp(direct,"n3g_b_print");
-                    out=variadic?gp_fmt(p,"%s%s(%d",prefix,direct,n)
-                                :gp_fmt(p,"%s%s(",prefix,direct);
-                    for(int i=0;i<n;++i)out=gp_fmt(p,"%s%sn3g_tmp[%d]",out,
-                        variadic||i?",":"",slots[i]);
-                    out=gp_fmt(p,"%s))",out);
+                /* SUPERARE blocco1: scalar builtin forms. Pure math,
+                 * len, has, contains and list get with a proved-int
+                 * index emit direct scalar runtime helpers with the
+                 * same domain errors; no varargs dispatch, no boxing.
+                 * Effect builtins keep the dispatch (audit wrapper). */
+                const char* math1=
+                    !strcmp(t->s,"sqrt")?"n3g_sqrt_d":
+                    !strcmp(t->s,"abs")?"fabs":
+                    !strcmp(t->s,"floor")?"floor":
+                    !strcmp(t->s,"ceil")?"ceil":
+                    !strcmp(t->s,"sin")?"n3g_sin_d":
+                    !strcmp(t->s,"cos")?"n3g_cos_d":
+                    !strcmp(t->s,"tan")?"n3g_tan_d":
+                    !strcmp(t->s,"asin")?"n3g_asin_d":
+                    !strcmp(t->s,"acos")?"n3g_acos_d":
+                    !strcmp(t->s,"atan")?"atan":
+                    !strcmp(t->s,"sinh")?"n3g_sinh_d":
+                    !strcmp(t->s,"cosh")?"n3g_cosh_d":
+                    !strcmp(t->s,"tanh")?"tanh":
+                    !strcmp(t->s,"log")?"n3g_log_d":
+                    !strcmp(t->s,"log10")?"n3g_log10_d":
+                    !strcmp(t->s,"exp")?"n3g_exp_d":NULL;
+                if(math1&&n==1&&args[0].kind==3&&
+                   (!strcmp(t->s,"abs")||
+                    (( !strcmp(t->s,"floor")||!strcmp(t->s,"ceil"))&&
+                     args[0].exact))){
+                    /* Integer-valued input: abs stays int64, floor and
+                     * ceil are the identity ONLY when exact is proved
+                     * (a kind-3 pair from a boxed operand may carry a
+                     * fractional double: floor(any*1000000) must floor).
+                     * abs is safe unproved: n3g_iabs handles both. */
+                    out=!strcmp(t->s,"abs")
+                        ?gp_ex_i64(gp_fmt(p,"n3g_iabs(%s)",args[0].code),
+                                   args[0].exact,args[0].bound)
+                        :args[0];
+                    if(!strcmp(t->s,"abs")){
+                        long long m=args[0].lo<0?-args[0].lo:args[0].lo;
+                        if(args[0].hi>m)m=args[0].hi;
+                        out.lo=0;out.hi=m;
+                    }
+                }else if(math1&&n==1){
+                    char* operand=(args[0].kind==1||args[0].kind==3)
+                        ?gp_as_double(p,args[0])
+                        :gp_fmt(p,"n3g_number(%s)",gp_box(p,args[0]));
+                    int is_int=0;
+                    if(!strcmp(t->s,"abs"))is_int=args[0].is_int;
+                    else if(!strcmp(t->s,"floor")||!strcmp(t->s,"ceil"))
+                        is_int=args[0].is_int==1?1:2;
+                    out=gp_ex(gp_fmt(p,"%s(%s)",math1,operand),1,is_int);
+                    if(is_int)out.bound=args[0].bound;
+                }else if((!strcmp(t->s,"pow")||!strcmp(t->s,"atan2"))&&n==2){
+                    char* prefix=gp_fmt(p,"(");char* refs[2];
+                    for(int i=0;i<2;++i){
+                        GPExpr a=(args[i].kind==1||args[i].kind==3)
+                            ?gp_ex(gp_as_double(p,args[i]),1,0)
+                            :gp_ex(gp_fmt(p,"n3g_number(%s)",
+                                gp_box(p,args[i])),1,0);
+                        a.simple=args[i].simple;
+                        refs[i]=i==0?gp_sequence_left(p,&prefix,a,args[1])
+                                     :a.code;
+                    }
+                    out=gp_ex(gp_fmt(p,"%s%s(%s,%s))",prefix,
+                        !strcmp(t->s,"pow")?"n3g_pow_d":"atan2",
+                        refs[0],refs[1]),1,0);
+                }else if(!strcmp(t->s,"len")&&n==1){
+                    out=gp_ex_i64(gp_fmt(p,"(N3GI64){n3g_len_i(%s),0,1}",
+                        gp_box(p,args[0])),1,-1);
+                    out.lo=0;out.hi=GP_SAFE_INT;
+                }else if((!strcmp(t->s,"has")||!strcmp(t->s,"contains"))&&n==2){
+                    char* prefix=gp_fmt(p,"(");char* refs[2];
+                    refs[0]=gp_sequence_left(p,&prefix,
+                        gp_ex(gp_box(p,args[0]),0,0),args[1]);
+                    refs[1]=gp_box(p,args[1]);
+                    out=gp_ex(gp_fmt(p,"%s%s(%s,%s))",prefix,
+                        !strcmp(t->s,"has")?"n3g_has_b":"n3g_contains_b",
+                        refs[0],refs[1]),2,0);
+                }else if(!strcmp(t->s,"get")&&n==2&&
+                         (args[1].kind==3||
+                          (args[1].kind==1&&args[1].is_int>=1))&&
+                         !strcmp(gp_known_type(p,arg_start[0],arg_end[0]),"list")){
+                    /* Proved-bounds form: get(a,i) under a proved
+                     * while(i<len(a)) guard skips the bounds check. */
+                    int proved=arg_end[0]==arg_start[0]+1&&
+                        arg_end[1]==arg_start[1]+1&&
+                        p->ts[arg_start[0]].kind==GP_IDENT&&
+                        p->ts[arg_start[1]].kind==GP_IDENT&&
+                        gp_proven_bound(p,p->ts[arg_start[0]].s,
+                                        p->ts[arg_start[1]].s);
+                    if(proved){
+                        out=gp_ex(gp_fmt(p,"(%s).as.list->data[(size_t)(%s)]",
+                            gp_box(p,args[0]),
+                            args[1].kind==3
+                                ?gp_fmt(p,"(%s).i",args[1].code)
+                                :args[1].code),0,0);
+                    }else{
+                        char* prefix=gp_fmt(p,"(");
+                        char* coll=gp_sequence_left(p,&prefix,
+                            gp_ex(gp_box(p,args[0]),0,0),args[1]);
+                        char* idx=args[1].code;
+                        out=gp_ex(gp_fmt(p,"%s%s(%s,%s))",prefix,
+                            args[1].kind==3?"n3g_list_get_i"
+                                            :"n3g_list_get_d",
+                            coll,idx),0,0);
+                    }
+                }else if(!strcmp(t->s,"assert")&&n==1&&args[0].kind==2){
+                    out=gp_ex(gp_fmt(p,"((%s)?n3g_nil():(n3g_error(\"assertion failed\"),n3g_nil()))",
+                        args[0].code),0,0);
+                    p->fn_uses_boxed=1;
                 }else{
-                    out=gp_fmt(p,"%sn3g_builtin(\"%s\",%d",prefix,t->s,n);
-                    for(int i=0;i<n;++i)out=gp_fmt(p,"%s,n3g_tmp[%d]",out,slots[i]);
-                    out=gp_fmt(p,"%s))",out);
+                    char* prefix=gp_fmt(p,"(");int slots[GP_MAXARGS];
+                    for(int i=0;i<n;++i){slots[i]=gp_slot(p);prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,",prefix,slots[i],gp_box(p,args[i]));}
+                    /* Direct-emit pure hot builtins (SUPERARE2
+                       blocco 3 adds split/join/lower/slice/keys/
+                       range/str/type/monotonic/now_epoch): no
+                       varargs strcmp dispatch per call. Arity is
+                       compile-checked above; none are agent
+                       effects, so audit behaviour is unchanged. */
+                    const char* direct=
+                        !strcmp(t->s,"push")?"n3g_b_push":
+                        !strcmp(t->s,"set")?"n3g_b_set":
+                        !strcmp(t->s,"get")?"n3g_get":
+                        !strcmp(t->s,"map")?"n3g_map":
+                        !strcmp(t->s,"list")?"n3g_b_list":
+                        !strcmp(t->s,"print")?"n3g_b_print":
+                        !strcmp(t->s,"split")?"n3g_b_split":
+                        !strcmp(t->s,"join")?"n3g_b_join":
+                        !strcmp(t->s,"lower")?"n3g_b_lower":
+                        !strcmp(t->s,"slice")?"n3g_b_slice":
+                        !strcmp(t->s,"keys")?"n3g_b_keys":
+                        !strcmp(t->s,"range")?"n3g_b_range":
+                        !strcmp(t->s,"str")?"n3g_b_str":
+                        !strcmp(t->s,"type")?"n3g_b_type":
+                        !strcmp(t->s,"monotonic")?"n3g_b_monotonic":
+                        !strcmp(t->s,"now_epoch")?"n3g_b_now_epoch":
+                        NULL;
+                    char* code;
+                    if(direct){
+                        int variadic=!strcmp(direct,"n3g_b_list")||
+                            !strcmp(direct,"n3g_b_print");
+                        code=variadic?gp_fmt(p,"%s%s(%d",prefix,direct,n)
+                                      :gp_fmt(p,"%s%s(",prefix,direct);
+                        for(int i=0;i<n;++i)code=gp_fmt(p,"%s%sn3g_tmp[%d]",code,
+                            variadic||i?",":"",slots[i]);
+                        code=gp_fmt(p,"%s))",code);
+                    }else{
+                        code=gp_fmt(p,"%sn3g_builtin(\"%s\",%d",prefix,t->s,n);
+                        for(int i=0;i<n;++i)code=gp_fmt(p,"%s,n3g_tmp[%d]",code,slots[i]);
+                        code=gp_fmt(p,"%s))",code);
+                    }
+                    out=gp_ex(code,0,0);
                 }
             }else {
                 int seeking=0;GPGraph* graph=gp_findgraph(p,t->s,&seeking);
                 GPType* record=gp_findtype(p,t->s);
                 GPFunc* f=gp_findfunc(p,t->s);
-                if(!f&&!graph&&!record)gp_fail(p,"undefined function");
+                if(!f&&!graph&&!record)gp_fail_undefined_function(p,t->s);
                 if(record && record->fields!=n)gp_fail(p,"wrong record constructor arity");
                 if(graph && graph->inputs!=n)gp_fail(p,"wrong graph arity");
                 if(f && f->nargs!=n)gp_fail(p,"wrong function arity");
@@ -625,42 +1031,100 @@ static char* gp_primary(GPParser* p,int level){
                     else if(f)gp_static_check(p,f->types[i],arg_start[i],arg_end[i]);
                 }
                 if(graph && seeking && !graph->mod->has_seek)gp_fail(p,"graph has no seek declaration");
-                char* prefix=gp_fmt(p,"(");int slots[GP_MAXARGS];
-                for(int i=0;i<n;++i){slots[i]=gp_slot(p);prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,",prefix,slots[i],args[i]);}
-                if(record){
-                    int ti=(int)(record-p->types);
-                    for(int i=0;i<n;++i)prefix=gp_fmt(p,"%sn3g_tmp[%d]=n3g_tmp[%d],",prefix,GP_MAXTEMP+i,slots[i]);
-                    out=gp_fmt(p,"%sn3g_record_create(\"%s\",%d,n3g_record_%d_names,n3g_record_%d_types,&n3g_tmp[%d])",
-                               prefix,record->name,n,ti,ti,GP_MAXTEMP);
-                }
-                else if(graph){int gi=(int)(graph-p->graphs);
-                    for(int i=0;i<n;++i)prefix=gp_fmt(p,"%sn3g_tmp[%d]=n3g_tmp[%d],",prefix,GP_MAXTEMP+i,slots[i]);
-                    char* input=n?gp_fmt(p,"&n3g_tmp[%d]",GP_MAXTEMP):"NULL";
-                    out=gp_fmt(p,"%sn3g_graph_%d(%d,%d,%s)",prefix,gi,seeking,n,input);
-                }
-                else if(f->native_sig){
-                    out=gp_fmt(p,"%s%s(n3g_nfn_%s(",prefix,
-                        gp_native_kind(f->ret)==1?"n3g_num":"n3g_bool",t->s);
+                if(f&&f->native_sig){
+                    /* Scalar call: arguments sequenced left-to-right
+                     * into scalar slots, unboxed result. */
+                    char* prefix=gp_fmt(p,"(");char* refs[GP_MAXARGS];
                     for(int i=0;i<n;++i){
-                        char* arg=gp_fmt(p,"n3g_tmp[%d]",slots[i]);
-                        char* typed=gp_typed_expr(p,f->types[i],arg,
+                        GPExpr typed=gp_typed_expr(p,f->types[i],args[i],
                             gp_known_type(p,arg_start[i],arg_end[i]));
-                        out=gp_fmt(p,"%s%s(%s).as.%s",out,i?",":"",typed,
-                            gp_native_kind(f->types[i])==1?"number":"boolean");}
-                    out=gp_fmt(p,"%s))",out);}
-                else {out=gp_fmt(p,"%sn3g_fn_%s(",prefix,t->s);
-                    for(int i=0;i<n;++i)out=gp_fmt(p,"%s%sn3g_tmp[%d]",out,i?",":"",slots[i]);
-                    out=gp_fmt(p,"%s)",out);}
-                out=gp_fmt(p,"%s)",out);
+                        /* All but the last argument are sequenced
+                         * into slots (C argument order is
+                         * unspecified); the last is embedded, it
+                         * runs after the comma prefix either way. */
+                        refs[i]=i+1<n?gp_sequence(p,&prefix,typed)
+                                      :typed.code;
+                        if(!strcmp(f->types[i],"int"))
+                            refs[i]=gp_fmt(p,"(%s).i",refs[i]);
+                    }
+                    char* code=gp_fmt(p,"%sn3g_nfn_%s(%s",prefix,t->s,
+                        p->funcs[p->current_function].native_sig
+                            ?"n3g_depth+1":"n3g_call_depth");
+                    for(int i=0;i<n;++i)
+                        code=gp_fmt(p,"%s,%s",code,refs[i]);
+                    code=gp_fmt(p,"%s))",code);
+                    if(!strcmp(f->ret,"int")){
+                        out=gp_ex_i64(gp_fmt(p,"(N3GI64){%s,0,1}",code),
+                                      1,GP_SAFE_INT);
+                        out.lo=-GP_SAFE_INT;out.hi=GP_SAFE_INT;
+                    }
+                    else
+                        out=gp_ex(code,gp_native_kind(f->ret),0);
+                }else{
+                    char* prefix=gp_fmt(p,"(");int slots[GP_MAXARGS];
+                    for(int i=0;i<n;++i){slots[i]=gp_slot(p);prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,",prefix,slots[i],gp_box(p,args[i]));}
+                    char* code;
+                    if(record){
+                        int ti=(int)(record-p->types);
+                        for(int i=0;i<n;++i)prefix=gp_fmt(p,"%sn3g_tmp[%d]=n3g_tmp[%d],",prefix,GP_MAXTEMP+i,slots[i]);
+                        p->fn_max_temp=GP_MAXTEMP+GP_MAXARGS;
+                        code=gp_fmt(p,"%sn3g_record_create(\"%s\",%d,n3g_record_%d_names,n3g_record_%d_types,&n3g_tmp[%d])",
+                                   prefix,record->name,n,ti,ti,GP_MAXTEMP);
+                    }
+                    else if(graph){int gi=(int)(graph-p->graphs);
+                        for(int i=0;i<n;++i)prefix=gp_fmt(p,"%sn3g_tmp[%d]=n3g_tmp[%d],",prefix,GP_MAXTEMP+i,slots[i]);
+                        p->fn_max_temp=GP_MAXTEMP+GP_MAXARGS;
+                        char* input=n?gp_fmt(p,"&n3g_tmp[%d]",GP_MAXTEMP):"NULL";
+                        code=gp_fmt(p,"%sn3g_graph_%d(%d,%d,%s)",prefix,gi,seeking,n,input);
+                    }
+                    else {code=gp_fmt(p,"%sn3g_fn_%s(",prefix,t->s);
+                        for(int i=0;i<n;++i)code=gp_fmt(p,"%s%sn3g_tmp[%d]",code,i?",":"",slots[i]);
+                        code=gp_fmt(p,"%s)",code);}
+                    out=gp_ex(gp_fmt(p,"%s)",code),0,0);
+                }
             }
-        }else {GPVar* v=gp_findvar(p,t->s);if(!v)gp_fail(p,"unknown variable");
-            if(v->native==1)out=gp_fmt(p,"n3g_num(%s)",v->cname);
-            else if(v->native==2)out=gp_fmt(p,"n3g_bool(%s)",v->cname);
-            else out=gp_fmt(p,"%s",v->cname);}
-    }else gp_fail(p,"expected expression");
+        }else {GPVar* v=gp_findvar(p,t->s);if(!v)gp_fail_unknown_variable(p,t->s);
+            gp_copy_checked(p,base_name,sizeof(base_name),t->s);
+            gp_copy_checked(p,base_type,sizeof(base_type),v->type);
+            if(v->native==3){out=gp_ex_i64(
+                gp_fmt(p,"(N3GI64){%s,0,1}",v->cname),1,GP_SAFE_INT);
+                out.lo=-GP_SAFE_INT;out.hi=GP_SAFE_INT;}
+            else if(v->native==1)out=gp_ex(gp_fmt(p,"%s",v->cname),1,0);
+            else if(v->native==2)out=gp_ex(gp_fmt(p,"%s",v->cname),2,0);
+            else out=gp_ex(gp_fmt(p,"%s",v->cname),0,0);
+            out.simple=2;}
+    }else if(!strcmp(t->s,"["))
+        gp_fail(p,"expected expression repair:{\"action\":\"hint\",\"text\":\"no list literals: use list(...)\"}");
+    else gp_fail(p,"expected expression");
     for(;;){
-        if(gp_take(p,"[")){char* idx=gp_expr(p,1,level+1);gp_expect(p,"]");int a=gp_slot(p),b=gp_slot(p);
-            out=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_get(n3g_tmp[%d],n3g_tmp[%d]))",a,out,b,idx,a,b);continue;}
+        if(gp_is(p,"[")){
+            int idx_begin=p->pos+1;
+            p->pos++;GPExpr idx=gp_expr(p,1,level+1);int idx_end=p->pos;
+            gp_expect(p,"]");
+            int proved=base_name[0]&&!strcmp(base_type,"list")&&
+                idx_end==idx_begin+1&&p->ts[idx_begin].kind==GP_IDENT&&
+                gp_proven_bound(p,base_name,p->ts[idx_begin].s);
+            if(proved){
+                out=gp_ex(gp_fmt(p,"(%s).as.list->data[(size_t)(%s)]",
+                    gp_box(p,out),
+                    idx.kind==3?gp_fmt(p,"(%s).i",idx.code):idx.code),0,0);
+            }else if((idx.kind==3||
+                      (idx.kind==1&&idx.is_int>=1))&&
+                     !strcmp(base_type,"list")){
+                char* prefix=gp_fmt(p,"(");
+                char* coll=gp_sequence_left(p,&prefix,
+                    gp_ex(gp_box(p,out),0,0),idx);
+                char* at=idx.code;
+                out=gp_ex(gp_fmt(p,"%s%s(%s,%s))",prefix,
+                    idx.kind==3?"n3g_list_get_i":"n3g_list_get_d",
+                    coll,at),0,0);
+            }else{
+                char* prefix=gp_fmt(p,"(");
+                char* coll=gp_sequence(p,&prefix,gp_ex(gp_box(p,out),0,0));
+                char* at=gp_sequence(p,&prefix,gp_ex(gp_box(p,idx),0,0));
+                out=gp_ex(gp_fmt(p,"%sn3g_get(%s,%s))",prefix,coll,at),0,0);
+            }
+            base_name[0]=0;base_type[0]=0;continue;}
         if(gp_take(p,".")){const char* field=gp_name(p,0);
             const char* source_type=gp_known_type(p,primary_start,p->pos-2);
             GPType* record=gp_findtype(p,source_type);
@@ -670,41 +1134,241 @@ static char* gp_primary(GPParser* p,int level){
                     if(!strcmp(record->names[i],field)){found=1;break;}
                 if(!found)gp_fail(p,"unknown record field");
             }
-            out=gp_fmt(p,"n3g_record_get(%s,\"%s\")",out,field);continue;}
+            out=gp_ex(gp_fmt(p,"n3g_record_get(%s,\"%s\")",gp_box(p,out),field),0,0);
+            base_name[0]=0;base_type[0]=0;continue;}
         break;
     }
     return out;
 }
-static char* gp_expr(GPParser* p,int minprec,int level){
+static GPExpr gp_expr(GPParser* p,int minprec,int level){
     int left_begin=p->pos;
-    char* left=gp_primary(p,level+1);
+    GPExpr left=gp_primary(p,level+1);
     for(;;){int op=gp_prec(p->ts[p->pos].s);if(op<minprec||!op)break;
         int left_end=p->pos;
         char* s=p->ts[p->pos++].s;int right_begin=p->pos;
-        char* right=gp_expr(p,op+1,level+1);
+        GPExpr right=gp_expr(p,op+1,level+1);
         const char* left_type=gp_known_type(p,left_begin,left_end);
         const char* right_type=gp_known_type(p,right_begin,p->pos);
         gp_check_binary_operands(p,s,left_type,right_type);
-        if(!strcmp(s,"and")||!strcmp(s,"&&"))left=gp_fmt(p,"(n3g_truth(%s)?n3g_bool(n3g_truth(%s)):n3g_bool(0))",left,right);
-        else if(!strcmp(s,"or")||!strcmp(s,"||"))left=gp_fmt(p,"(n3g_truth(%s)?n3g_bool(1):n3g_bool(n3g_truth(%s)))",left,right);
-        else {int a=gp_slot(p),b=gp_slot(p);
-            /* Fast path: both operands statically numeric -> unboxed C
-               arithmetic, no strcmp dispatch, no kind checks. Operand
-               evaluation order is preserved through the temp slots. */
-            if(gp_known_numeric(left_type)&&gp_known_numeric(right_type)){
-                if(!strcmp(s,"+")||!strcmp(s,"-")||!strcmp(s,"*"))
-                    left=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_num(n3g_tmp[%d].as.number%s n3g_tmp[%d].as.number))",a,left,b,right,a,s,b);
-                else if(!strcmp(s,"/"))
-                    left=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_num(n3g_div_fast(n3g_tmp[%d].as.number,n3g_tmp[%d].as.number)))",a,left,b,right,a,b);
-                else if(!strcmp(s,"%"))
-                    left=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_num(n3g_mod_fast(n3g_tmp[%d].as.number,n3g_tmp[%d].as.number)))",a,left,b,right,a,b);
-                else
-                    left=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_bool(n3g_tmp[%d].as.number%s n3g_tmp[%d].as.number))",a,left,b,right,a,s,b);
-            }else if(!strcmp(left_type,"bool")&&!strcmp(right_type,"bool")&&
-                     (!strcmp(s,"==")||!strcmp(s,"!=")))
-                left=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_bool(n3g_tmp[%d].as.boolean%s n3g_tmp[%d].as.boolean))",a,left,b,right,a,s,b);
+        if(!strcmp(s,"and")||!strcmp(s,"&&")){
+            char* l=left.kind==2?left.code:gp_fmt(p,"n3g_truth(%s)",gp_box(p,left));
+            char* r=right.kind==2?right.code:gp_fmt(p,"n3g_truth(%s)",gp_box(p,right));
+            left=gp_ex(gp_fmt(p,"((%s)?(%s):0)",l,r),2,0);
+            continue;
+        }
+        if(!strcmp(s,"or")||!strcmp(s,"||")){
+            char* l=left.kind==2?left.code:gp_fmt(p,"n3g_truth(%s)",gp_box(p,left));
+            char* r=right.kind==2?right.code:gp_fmt(p,"n3g_truth(%s)",gp_box(p,right));
+            left=gp_ex(gp_fmt(p,"((%s)?1:(%s))",l,r),2,0);
+            continue;
+        }
+        int equality=!strcmp(s,"==")||!strcmp(s,"!=");
+        if(!equality&&(left.kind==2||right.kind==2)){
+            char* prefix=gp_fmt(p,"(");
+            char* a=gp_sequence_left(p,&prefix,gp_ex(gp_box(p,left),0,0),right);
+            char* b=gp_box(p,right);
+            left=gp_ex(gp_fmt(p,"%sn3g_binary(\"%s\",%s,%s))",prefix,s,a,b),0,0);
+            continue;
+        }
+        int strings=!strcmp(left_type,"str")&&!strcmp(right_type,"str");
+        int str_mixed=(!strcmp(left_type,"str")||!strcmp(right_type,"str"))&&
+            (!strcmp(left_type,"any")||!strcmp(right_type,"any"));
+        if(equality&&left.kind!=0&&right.kind!=0&&left.kind!=right.kind&&
+           !((left.kind==1||left.kind==3)&&(right.kind==1||right.kind==3))){
+            /* Cross-kind equality is false, but both operands still
+             * evaluate left-to-right for their side effects. */
+            char* prefix=gp_fmt(p,"(");
+            (void)gp_sequence(p,&prefix,left);
+            (void)gp_sequence(p,&prefix,right);
+            left=gp_ex(gp_fmt(p,"%s%d)",prefix,!strcmp(s,"!=")),2,0);
+            continue;
+        }
+        /* any+any may be string concatenation and any<any may be a
+         * string comparison: scalar path only when an operand is
+         * proved numeric (then a string other side is the same
+         * "expected a number" error the boxed operator raises). */
+        int needs_boxed=!equality&&
+            (!strcmp(s,"+")||!strcmp(s,"<")||!strcmp(s,"<=")||
+             !strcmp(s,">")||!strcmp(s,">="))&&
+            left.kind!=1&&left.kind!=3&&right.kind!=1&&right.kind!=3&&
+            !gp_known_numeric(left_type)&&!gp_known_numeric(right_type);
+        if(!equality&&(strings||str_mixed||needs_boxed)){
+            char* prefix=gp_fmt(p,"(");
+            char* a=gp_sequence_left(p,&prefix,gp_ex(gp_box(p,left),0,0),right);
+            char* b=gp_box(p,right);
+            if(strings&&!strcmp(s,"+")){
+                left=gp_ex(gp_fmt(p,"%sn3g_str_concat(%s,%s))",
+                    prefix,a,b),0,0);
+            }else if(strings){
+                left=gp_ex(gp_fmt(p,"%s(n3g_str_cmp(%s,%s)%s0))",
+                    prefix,a,b,s),2,0);
+            }else{
+                left=gp_ex(gp_fmt(p,"%sn3g_binary(\"%s\",%s,%s))",prefix,s,a,b),0,0);
+            }
+            continue;
+        }
+        if(equality&&strings){
+            char* prefix=gp_fmt(p,"(");
+            char* a=gp_sequence_left(p,&prefix,gp_ex(gp_box(p,left),0,0),right);
+            char* b=gp_box(p,right);
+            left=gp_ex(gp_fmt(p,"%s%sn3g_str_equal(%s,%s))",prefix,
+                !strcmp(s,"!=")?"!":"",a,b),2,0);
+            continue;
+        }
+        if(left.kind==0&&right.kind==0&&
+           !gp_known_numeric(left_type)&&!gp_known_numeric(right_type)&&
+           strcmp(left_type,"any")&&strcmp(right_type,"any")){
+            /* Both statically non-numeric (records, lists, bools with
+             * ==, nil...): boxed semantics decide. */
+            char* prefix=gp_fmt(p,"(");
+            char* a=gp_sequence_left(p,&prefix,left,right);
+            char* b=right.code;
+            left=gp_ex(gp_fmt(p,"%sn3g_binary(\"%s\",%s,%s))",prefix,s,a,b),0,0);
+            continue;
+        }
+        if(equality&&left.kind==0&&right.kind==0&&
+           !gp_known_numeric(left_type)&&!gp_known_numeric(right_type)){
+            char* prefix=gp_fmt(p,"(");
+            char* a=gp_sequence_left(p,&prefix,left,right);
+            char* b=right.code;
+            left=gp_ex(gp_fmt(p,"%sn3g_binary(\"%s\",%s,%s))",prefix,s,a,b),0,0);
+            continue;
+        }
+        /* Scalar numeric/bool path. Boxed operands are sequenced raw
+         * first (evaluation order and side effects unchanged), then
+         * extracted with the same runtime check the boxed binary
+         * operator would have applied. */
+        char* prefix=gp_fmt(p,"(");
+        char* a=gp_sequence_left(p,&prefix,left,right);
+        /* Right operand embedded directly, except a complex boxed
+         * right side of an equality, whose code would be read twice
+         * (kind check + value). */
+        char* b=(equality&&right.kind==0&&right.simple==0&&
+                 (left.kind==1||left.kind==3))
+            ?gp_sequence(p,&prefix,right):right.code;
+        /* Double view of a sequenced operand (refs are plain slots,
+         * so reading .i/.exact here never re-evaluates anything). */
+        char* ad=left.kind==1?a:left.kind==3
+            ?(left.exact?gp_fmt(p,"((double)%s.i)",a)
+                         :gp_fmt(p,"n3g_i64_double(%s)",a))
+            :gp_fmt(p,"n3g_number(%s)",a);
+        char* bd=right.kind==1?b:right.kind==3
+            ?(right.exact?gp_fmt(p,"((double)%s.i)",b)
+                          :gp_fmt(p,"n3g_i64_double(%s)",b))
+            :gp_fmt(p,"n3g_number(%s)",b);
+        if(equality){
+            char* cmp;
+            if(left.kind==3&&right.kind==3&&left.exact&&right.exact)
+                cmp=gp_fmt(p,"(%s.i%s%s.i)",a,s,b);
+            else if((left.kind==1||left.kind==3)&&
+                    (right.kind==1||right.kind==3))
+                cmp=gp_fmt(p,"(%s%s%s)",ad,s,bd);
+            else if(left.kind==2&&right.kind==2)
+                cmp=gp_fmt(p,"(%s%s%s)",a,s,b);
+            else if(left.kind==1||left.kind==3)
+                cmp=gp_fmt(p,"(%s.kind==N3G_NUMBER&&%s.as.number%s%s)",
+                    b,b,s,ad);
+            else if(right.kind==1||right.kind==3)
+                cmp=gp_fmt(p,"(%s.kind==N3G_NUMBER&&%s.as.number%s%s)",
+                    a,a,s,bd);
+            else if(left.kind==2)
+                cmp=gp_fmt(p,"(%s.kind==N3G_BOOLEAN&&%s.as.boolean%s%s)",
+                    b,b,s,a);
+            else if(right.kind==2)
+                cmp=gp_fmt(p,"(%s.kind==N3G_BOOLEAN&&%s.as.boolean%s%s)",
+                    a,a,s,b);
             else
-                left=gp_fmt(p,"(n3g_tmp[%d]=%s,n3g_tmp[%d]=%s,n3g_binary(\"%s\",n3g_tmp[%d],n3g_tmp[%d]))",a,left,b,right,s,a,b);}
+                cmp=gp_fmt(p,"n3g_binary(\"%s\",%s,%s).as.boolean",s,a,b);
+            left=gp_ex(gp_fmt(p,"%s%s)",prefix,cmp),2,0);
+            continue;
+        }
+        if((!strcmp(s,"+")||!strcmp(s,"-")||!strcmp(s,"*"))&&
+           left.kind==3&&right.kind==3){
+            long long bound=!strcmp(s,"*")
+                ?gp_bound_mul(left.bound,right.bound)
+                :gp_bound_add(left.bound,right.bound);
+            long long rlo,rhi;
+            {GPExpr tmp=gp_ex(NULL,3,0);gp_range_binary(&tmp,s,left,right);
+             rlo=tmp.lo;rhi=tmp.hi;}
+            if(left.exact&&right.exact&&rlo>=-GP_SAFE_INT&&rhi<=GP_SAFE_INT){
+                /* Range-proved: result inside the safe bound, plain
+                 * int64 arithmetic, no check at all. */
+                left=gp_ex_i64(gp_fmt(p,"%s(N3GI64){%s.i%s%s.i,0,1})",
+                    prefix,a,s,b),1,bound);
+                left.lo=rlo;left.hi=rhi;
+            }else{
+                int both_exact=left.exact&&right.exact;
+                left=gp_ex_i64(gp_fmt(p,"%s%s(%s,%s))",prefix,
+                    !strcmp(s,"+")?"n3g_iadd":
+                    !strcmp(s,"-")?"n3g_isub":"n3g_imul",a,b),0,bound);
+                /* Remember operands+prefix so an int-demand context
+                 * can fuse op+bound-check into one branch. The
+                 * prefix (left sequencing) must run first either
+                 * way; fused_a/b are the sequenced refs. */
+                left.fused_op=s[0];
+                left.fused_exact=both_exact;
+                left.fused_prefix=prefix;
+                left.fused_a=a;
+                left.fused_b=b;
+                left.lo=rlo;left.hi=rhi;
+            }
+        }else if(!strcmp(s,"%")&&left.kind==3&&right.kind==3){
+            long long bound=right.bound>0?right.bound-1:-1;
+            long long dividend_lo=left.lo;
+            left=gp_ex_i64(gp_fmt(p,"%sn3g_imod(%s,%s))",prefix,a,b),
+                           left.exact&&right.exact,bound);
+            if(bound>=0){left.lo=dividend_lo>=0?0:-bound;left.hi=bound;}
+        }else if((!strcmp(s,"+")||!strcmp(s,"-")||!strcmp(s,"*"))&&
+                 ((left.kind==3&&right.kind==0)||
+                  (left.kind==0&&right.kind==3))){
+            /* Int expression op boxed value (totale + a[i]): pair
+             * extraction keeps old errors/semantics, and an
+             * int-demand context fuses to a checked int64 op. */
+            int right_boxed=right.kind==0;
+            const char* fn=!strcmp(s,"+")
+                    ?(right_boxed?"n3g_iadd_boxed":"n3g_iadd_boxed_r"):
+                !strcmp(s,"*")
+                    ?(right_boxed?"n3g_imul_boxed":"n3g_imul_boxed_r"):
+                right_boxed?"n3g_isub_boxed":"n3g_isub_boxed_r";
+            left=gp_ex_i64(gp_fmt(p,"%s%s(%s,%s))",prefix,fn,a,b),0,-1);
+            left.fused_op=s[0];
+            left.fused_boxed=right_boxed?1:2;
+            left.fused_prefix=prefix;
+            left.fused_a=a;
+            left.fused_b=b;
+        }else if(!strcmp(s,"+")||!strcmp(s,"-")||!strcmp(s,"*")){
+            int is_int=(left.is_int>=1&&right.is_int>=1)?2:0;
+            long long bound=!strcmp(s,"*")
+                ?gp_bound_mul(left.bound,right.bound)
+                :gp_bound_add(left.bound,right.bound);
+            GPExpr range_tmp=gp_ex(NULL,1,0);
+            gp_range_binary(&range_tmp,s,left,right);
+            if(is_int==2&&range_tmp.lo>=-GP_SAFE_INT&&
+               range_tmp.hi<=GP_SAFE_INT)is_int=1;
+            /* Both operands bounded safe ints: +,-,* cannot overflow
+             * to inf (max |result| ~8.1e31), finite check is dead. */
+            if(left.is_int==1&&right.is_int==1)
+                left=gp_ex(gp_fmt(p,"%s(%s%s%s))",prefix,ad,s,bd),1,is_int);
+            else
+                left=gp_ex(gp_fmt(p,"%sn3g_finite_d(%s%s%s))",prefix,ad,s,bd),1,is_int);
+            left.bound=bound;
+            left.lo=range_tmp.lo;left.hi=range_tmp.hi;
+        }else if(!strcmp(s,"/")){
+            if(left.is_int==1&&right.is_int==1)
+                left=gp_ex(gp_fmt(p,"%sn3g_div_fast(%s,%s))",prefix,ad,bd),1,0);
+            else
+                left=gp_ex(gp_fmt(p,"%sn3g_finite_d(n3g_div_fast(%s,%s)))",
+                    prefix,ad,bd),1,0);
+        }else if(!strcmp(s,"%")){
+            int is_int=(left.is_int==1||right.is_int==1)?1:
+                (left.is_int>=1&&right.is_int>=1)?2:0;
+            left=gp_ex(gp_fmt(p,"%sn3g_mod_fast(%s,%s))",prefix,ad,bd),1,is_int);
+            if(right.bound>0)left.bound=right.bound-1;
+        }else if(left.kind==3&&right.kind==3&&left.exact&&right.exact){
+            left=gp_ex(gp_fmt(p,"%s(%s.i%s%s.i))",prefix,a,s,b),2,0);
+        }else{
+            left=gp_ex(gp_fmt(p,"%s(%s%s%s))",prefix,ad,s,bd),2,0);
+        }
     }
     return left;
 }
@@ -729,94 +1393,358 @@ static int gp_block(GPParser* p,int level);
 /* Wrap expr with the cheapest correct type enforcement: nothing when the
  * static type already proves the annotation, a direct check when only the
  * numeric/bool shape needs validating, full n3g_typed otherwise. */
-static char* gp_typed_expr(GPParser* p,const char* type,char* expr,const char* known){
-    if(!strcmp(type,"any"))return expr;
+static GPExpr gp_typed_expr(GPParser* p,const char* type,GPExpr expr,const char* known){
+    if(!strcmp(type,"any"))return gp_ex(gp_box(p,expr),0,0);
     if(!strcmp(type,"int")){
-        if(!strcmp(known,"int"))return expr;
-        return gp_fmt(p,"n3g_check_int(%s)",expr);
+        /* Result is always a proved-exact kind 3: storage extraction
+         * is then a plain .i read with no second check. */
+        GPExpr out;
+        if(expr.kind==3&&expr.exact){
+            out=expr;
+        }else if(expr.kind==3&&expr.fused_op&&expr.fused_boxed){
+            const char* fn=expr.fused_op=='+'
+                    ?(expr.fused_boxed==1?"n3g_iadd_checked_boxed"
+                                          :"n3g_iadd_checked_boxed_r"):
+                expr.fused_op=='*'
+                    ?(expr.fused_boxed==1?"n3g_imul_checked_boxed"
+                                          :"n3g_imul_checked_boxed_r"):
+                expr.fused_boxed==1?"n3g_isub_checked_boxed"
+                                    :"n3g_isub_checked_boxed_r";
+            out=gp_ex_i64(gp_fmt(p,"(N3GI64){%s%s(%s,%s)),0,1}",
+                expr.fused_prefix,fn,expr.fused_a,expr.fused_b),
+                1,GP_SAFE_INT);
+        }else if(expr.kind==3&&expr.fused_op&&expr.fused_exact){
+            /* One-sided check when range analysis proves the other
+             * side cannot leave the bound. */
+            const char* fn=
+                expr.fused_op=='+'
+                    ?(expr.lo>=-GP_SAFE_INT?"n3g_iadd_checked_ll_hi":
+                      expr.hi<=GP_SAFE_INT?"n3g_iadd_checked_ll_lo"
+                                           :"n3g_iadd_checked_ll")
+                :expr.fused_op=='-'
+                    ?(expr.lo>=-GP_SAFE_INT?"n3g_isub_checked_ll_hi":
+                      expr.hi<=GP_SAFE_INT?"n3g_isub_checked_ll_lo"
+                                           :"n3g_isub_checked_ll")
+                    :(expr.lo>=-GP_SAFE_INT?"n3g_imul_checked_ll_hi":
+                      expr.hi<=GP_SAFE_INT?"n3g_imul_checked_ll_lo"
+                                           :"n3g_imul_checked_ll");
+            out=gp_ex_i64(gp_fmt(p,"(N3GI64){%s%s((%s).i,(%s).i)),0,1}",
+                expr.fused_prefix,fn,expr.fused_a,expr.fused_b),
+                1,GP_SAFE_INT);
+        }else if(expr.kind==3&&expr.fused_op){
+            out=gp_ex_i64(gp_fmt(p,"(N3GI64){%s%s(%s,%s)),0,1}",
+                expr.fused_prefix,
+                expr.fused_op=='+'?"n3g_iadd_checked":
+                expr.fused_op=='-'?"n3g_isub_checked"
+                                   :"n3g_imul_checked",
+                expr.fused_a,expr.fused_b),1,GP_SAFE_INT);
+        }else if(expr.kind==3){
+            out=gp_ex_i64(gp_fmt(p,"n3g_i64_checked(%s)",expr.code),
+                          1,GP_SAFE_INT);
+        }else if(expr.kind==1&&expr.is_int==1){
+            out=gp_ex_i64(gp_fmt(p,"(N3GI64){(long long)(%s),0,1}",
+                expr.code),1,expr.bound);
+        }else if(expr.kind==1&&expr.is_int==2){
+            out=gp_ex_i64(gp_fmt(p,
+                "(N3GI64){(long long)n3g_int_bound_d(%s),0,1}",
+                expr.code),1,GP_SAFE_INT);
+        }else if(expr.kind==1){
+            out=gp_ex_i64(gp_fmt(p,
+                "(N3GI64){(long long)n3g_check_int_d(%s),0,1}",
+                expr.code),1,GP_SAFE_INT);
+        }else{
+            out=gp_ex_i64(gp_fmt(p,"(N3GI64){n3g_check_int_i64(%s),0,1}",
+                gp_box(p,expr)),1,GP_SAFE_INT);
+        }
+        out.lo=expr.lo<-GP_SAFE_INT?-GP_SAFE_INT:expr.lo;
+        out.hi=expr.hi>GP_SAFE_INT?GP_SAFE_INT:expr.hi;
+        out.simple=expr.simple;
+        return out;
     }
-    if(!strcmp(type,"num")&&gp_known_numeric(known))return expr;
+    if(!strcmp(type,"num")){
+        if(expr.kind==1)return expr;
+        if(expr.kind==3){
+            GPExpr out=gp_ex(gp_as_double(p,expr),1,expr.exact?1:2);
+            out.bound=expr.bound;out.simple=expr.simple;return out;
+        }
+        return gp_ex(gp_fmt(p,"(n3g_check_num(%s)).as.number",
+            gp_box(p,expr)),1,0);
+    }
     if(!strcmp(type,"bool")){
-        if(!strcmp(known,"bool"))return expr;
-        return gp_fmt(p,"n3g_check_bool(%s)",expr);
+        if(expr.kind==2)return expr;
+        return gp_ex(gp_fmt(p,"(n3g_check_bool(%s)).as.boolean",
+            gp_box(p,expr)),2,0);
     }
-    if(!strcmp(type,known))return expr;
-    if(!strcmp(type,"num"))return gp_fmt(p,"n3g_check_num(%s)",expr);
-    return gp_fmt(p,"n3g_typed(%s,\"%s\")",expr,type);
+    if(!strcmp(type,known))return gp_ex(gp_box(p,expr),0,0);
+    return gp_ex(gp_fmt(p,"n3g_typed(%s,\"%s\")",gp_box(p,expr),type),0,0);
 }
-static void gp_statement(GPParser* p,int level){
+/* Conservative non-negativity proof for the bounds-elision guard:
+ * literal >= 0, len(...), abs(...), a nonneg variable, parentheses. */
+static int gp_expr_nonneg(GPParser* p,int begin,int end){
+    if(begin>=end)return 0;
+    if(end==begin+1){
+        if(p->ts[begin].kind==GP_NUMBER)
+            return strtod(p->ts[begin].s,NULL)>=0;
+        if(p->ts[begin].kind==GP_IDENT){
+            GPVar* v=gp_findvar(p,p->ts[begin].s);
+            return v&&v->nonneg;
+        }
+        return 0;
+    }
+    if(!strcmp(p->ts[begin].s,"(")&&!strcmp(p->ts[end-1].s,")"))
+        return gp_expr_nonneg(p,begin+1,end-1);
+    if(p->ts[begin].kind==GP_IDENT&&!strcmp(p->ts[begin+1].s,"(")&&
+       (!strcmp(p->ts[begin].s,"len")||!strcmp(p->ts[begin].s,"abs")))
+        return 1;
+    return 0;
+}
+/* Returns 1 when the statement itself needs no statement-boundary
+ * tick outside agent mode: it allocates nothing and any allocation
+ * inside a called function ticks at that function's own boxed
+ * statements. In agent mode the tick is always emitted, so the ops
+ * budget counts exactly the same boundaries as before. */
+/* C code for storing a typed expression into a native slot:
+ * int slots are long long (typed int is proved-exact kind 3),
+ * num slots double, bool slots int. */
+static char* gp_storage_code(GPParser* p,int native,GPExpr typed){
+    if(native==3)return gp_fmt(p,"(%s).i",typed.code);
+    return typed.code;
+}
+
+/* SUPERARE2 idiom-loop: the counting accumulation loop
+ *   while (i <= n) { acc = acc + i; i = i + step; }
+ * (also i < n, n >= i, n > i, acc = i + acc, acc = acc - i, any
+ * positive literal step; acc/i/n distinct int locals, acc and i
+ * mutable). The runtime guard n3g_count_loop_ok proves once, before
+ * the loop, that no intermediate acc value and no i increment can
+ * leave +/-(2^53-1); then the body is a plain unchecked int64
+ * for-loop the C compiler can unroll/vectorize like the equivalent
+ * C loop. When the guard cannot prove it, the checked loop runs
+ * instead and reproduces the exact bound error at the exact
+ * assignment. Disabled in agent mode, where statement ticks count
+ * the ops budget. Returns 1 when the idiom matched and was emitted. */
+static int gp_try_count_loop(GPParser* p){
+    if(p->agent_declared)return 0;
+    int b=p->pos;
+    if(b+20>p->size)return 0;
+    GPToken* t=&p->ts[b];
+    if(strcmp(t[0].s,"while")||strcmp(t[1].s,"(")||
+       t[2].kind!=GP_IDENT||t[4].kind!=GP_IDENT||
+       strcmp(t[5].s,")")||strcmp(t[6].s,"{")||
+       t[7].kind!=GP_IDENT||strcmp(t[8].s,"=")||
+       t[9].kind!=GP_IDENT||t[11].kind!=GP_IDENT||
+       strcmp(t[12].s,";")||t[13].kind!=GP_IDENT||
+       strcmp(t[14].s,"=")||t[15].kind!=GP_IDENT||
+       strcmp(t[16].s,"+")||t[17].kind!=GP_NUMBER||
+       strcmp(t[18].s,";")||strcmp(t[19].s,"}"))return 0;
+    const char* iname;const char* nname;int lt;
+    if(!strcmp(t[3].s,"<=")||!strcmp(t[3].s,"<")){
+        iname=t[2].s;nname=t[4].s;lt=!strcmp(t[3].s,"<");
+    }else if(!strcmp(t[3].s,">=")||!strcmp(t[3].s,">")){
+        iname=t[4].s;nname=t[2].s;lt=!strcmp(t[3].s,">");
+    }else return 0;
+    const char* accname=t[7].s;
+    int subtract;
+    if(!strcmp(t[9].s,accname)&&!strcmp(t[11].s,iname)&&
+       (!strcmp(t[10].s,"+")||!strcmp(t[10].s,"-")))
+        subtract=!strcmp(t[10].s,"-");
+    else if(!strcmp(t[9].s,iname)&&!strcmp(t[11].s,accname)&&
+            !strcmp(t[10].s,"+"))
+        subtract=0;
+    else return 0;
+    if(strcmp(t[13].s,iname)||strcmp(t[15].s,iname))return 0;
+    if(!strcmp(accname,iname)||!strcmp(accname,nname)||
+       !strcmp(iname,nname))return 0;
+    double step_value=strtod(t[17].s,NULL);
+    if(floor(step_value)!=step_value||step_value<1||
+       step_value>9007199254740991.0)return 0;
+    long long step=(long long)step_value;
+    GPVar* acc=gp_findvar(p,accname);
+    GPVar* iv=gp_findvar(p,iname);
+    GPVar* nv=gp_findvar(p,nname);
+    if(!acc||!iv||!nv)return 0;
+    if(strcmp(acc->type,"int")||strcmp(iv->type,"int")||
+       strcmp(nv->type,"int"))return 0;
+    if(!acc->mutable||!iv->mutable)return 0;
+    char acc_c[48],i_c[48],n_c[48];
+    gp_copy_checked(p,acc_c,sizeof(acc_c),acc->cname);
+    gp_copy_checked(p,i_c,sizeof(i_c),iv->cname);
+    gp_copy_checked(p,n_c,sizeof(n_c),nv->cname);
+    const char* cond=lt?"<":"<=";
+    gp_emit(p,"if(n3g_count_loop_ok(%s,%s,%s,%lldLL,%d)){"
+              "for(;%s%s%s;%s+=%lldLL)%s%s=%s;"
+              "}else{while(%s%s%s){"
+              "%s=n3g_i64_value(%s(n3g_i64_exact(%s),n3g_i64_exact(%s)));"
+              "%s=n3g_i64_value(n3g_iadd(n3g_i64_exact(%s),"
+              "n3g_i64_exact(%lldLL)));}}\n",
+            acc_c,i_c,n_c,step,lt,
+            i_c,cond,n_c,i_c,step,acc_c,subtract?"-":"+",i_c,
+            i_c,cond,n_c,
+            acc_c,subtract?"n3g_isub":"n3g_iadd",acc_c,i_c,
+            i_c,i_c,step);
+    p->pos=b+20;
+    return 1;
+}
+static int gp_statement(GPParser* p,int level){
     gp_emit_source_line(p);
     gp_expr_start(p);
     if(level>GP_MAXDEPTH)gp_fail(p,"statement nesting limit");
-    if(gp_is(p,"{")){gp_block(p,level+1);return;}
+    if(gp_is(p,"{")){gp_block(p,level+1);return 1;}
     if(gp_take(p,"let")||gp_take(p,"var")){
         int mutable=!strcmp(p->ts[p->pos-1].s,"var");char name[64];gp_copy_checked(p,name,sizeof(name),gp_name(p,1));
         char type[64]="any";if(gp_take(p,":"))gp_type(p,type);gp_expect(p,"=");
-        int expr_begin=p->pos;char* expr=gp_expr(p,1,0);int expr_end=p->pos;
+        int expr_begin=p->pos;GPExpr expr=gp_expr(p,1,0);int expr_end=p->pos;
         gp_static_check(p,type,expr_begin,expr_end);gp_expect(p,";");
         int native=gp_native_kind(type);int slot=p->slot_used++;
         if(slot<GP_MAXVAR)p->slot_native[slot]=(unsigned char)native;
         char cname[48];
-        char* typed=gp_typed_expr(p,type,expr,gp_known_type(p,expr_begin,expr_end));
+        GPExpr typed=gp_typed_expr(p,type,expr,gp_known_type(p,expr_begin,expr_end));
         if(native){
             snprintf(cname,sizeof(cname),"n3g_v_%d",slot);
-            gp_emit(p,"%s %s=(%s).as.%s;\n",native==1?"double":"int",cname,typed,
-                    native==1?"number":"boolean");
+            gp_emit(p,"%s %s=%s;\n",gp_native_ctype_of(native),cname,
+                    gp_storage_code(p,native,typed));
         }else{
             snprintf(cname,sizeof(cname),"n3g_slots[%d]",slot);
-            gp_emit(p,"%s=%s;\n",cname,typed);
+            gp_emit(p,"%s=%s;\n",cname,gp_box(p,typed));
         }
-        gp_addvar(p,name,cname,type,mutable,native);return;
+        gp_addvar_nonneg(p,name,cname,type,mutable,native,
+            native!=0&&native!=2&&gp_expr_nonneg(p,expr_begin,expr_end));
+        return native&&expr.kind!=0;
     }
     if(gp_take(p,"if")){
-        gp_expect(p,"(");int cb=p->pos;char* cond=gp_expr(p,1,0);
+        gp_expect(p,"(");int cb=p->pos;GPExpr cond=gp_expr(p,1,0);
         gp_static_check(p,"bool",cb,p->pos);
         gp_expect(p,")");
-        if(!strcmp(gp_known_type(p,cb,p->pos-1),"bool"))gp_emit(p,"if((%s).as.boolean)",cond);
-        else gp_emit(p,"if(n3g_truth(%s))",cond);
+        if(cond.kind==2)gp_emit(p,"if(%s)",cond.code);
+        else gp_emit(p,"if(n3g_truth(%s))",gp_box(p,cond));
         gp_block(p,level+1);
-        if(gp_take(p,"else")){gp_emit(p,"else ");if(gp_is(p,"if"))gp_statement(p,level+1);else gp_block(p,level+1);}return;
+        if(gp_take(p,"else")){gp_emit(p,"else ");if(gp_is(p,"if"))gp_statement(p,level+1);else gp_block(p,level+1);}
+        return cond.kind==2;
     }
+    if(gp_is(p,"while")&&gp_try_count_loop(p))return 1;
     if(gp_take(p,"while")){
-        gp_expect(p,"(");int cb=p->pos;char* cond=gp_expr(p,1,0);
+        /* Bounds-elision proof scan (before parsing): cond is exactly
+         * i < len(a) (or len(a) > i), i proved nonneg int, a list,
+         * and the body cannot shrink a, alias it, capture i/a in a
+         * closure, nest a loop, or read a[i] after incrementing i.
+         * Then a[i]/get(a,i) in the body needs no bounds check:
+         * the guard re-evaluates len(a) every iteration. */
+        char proof_list[64]="",proof_index[64]="";
+        {
+            int cb=p->pos+1,depth=0,ce=cb;
+            for(int i=cb;i<p->size;++i){
+                if(!strcmp(p->ts[i].s,"("))depth++;
+                else if(!strcmp(p->ts[i].s,")")){if(depth==0){ce=i;break;}depth--;}
+            }
+            const char* li=NULL;const char* ii=NULL;
+            if(ce-cb==6&&p->ts[cb].kind==GP_IDENT&&
+               !strcmp(p->ts[cb+1].s,"<")&&!strcmp(p->ts[cb+2].s,"len")&&
+               !strcmp(p->ts[cb+3].s,"(")&&p->ts[cb+4].kind==GP_IDENT&&
+               !strcmp(p->ts[cb+5].s,")")){ii=p->ts[cb].s;li=p->ts[cb+4].s;}
+            else if(ce-cb==6&&!strcmp(p->ts[cb].s,"len")&&
+               !strcmp(p->ts[cb+1].s,"(")&&p->ts[cb+2].kind==GP_IDENT&&
+               !strcmp(p->ts[cb+3].s,")")&&!strcmp(p->ts[cb+4].s,">")&&
+               p->ts[cb+5].kind==GP_IDENT){li=p->ts[cb+2].s;ii=p->ts[cb+5].s;}
+            if(li&&ii&&strcmp(li,ii)){
+                GPVar* lv=gp_findvar(p,li);GPVar* iv=gp_findvar(p,ii);
+                int body=ce+1,body_end=body;
+                if(body<p->size&&!strcmp(p->ts[body].s,"{")){
+                    int d=0;
+                    for(int i=body;i<p->size;++i){
+                        if(!strcmp(p->ts[i].s,"{"))d++;
+                        else if(!strcmp(p->ts[i].s,"}")){d--;if(d==0){body_end=i;break;}}
+                    }
+                }
+                if(lv&&iv&&!strcmp(lv->type,"list")&&
+                   !strcmp(iv->type,"int")&&iv->nonneg&&body_end>body){
+                    int ok=1,first_increment=-1;
+                    for(int i=body;i<body_end&&ok;++i){
+                        const char* tok=p->ts[i].s;
+                        if(!strcmp(tok,"while")||!strcmp(tok,"fn")||
+                           !strncmp(tok,"__fn_",5))ok=0;
+                        else if(p->ts[i].kind==GP_IDENT&&!strcmp(tok,ii)&&
+                                i+1<body_end&&!strcmp(p->ts[i+1].s,"=")){
+                            if(i+4<body_end&&!strcmp(p->ts[i+2].s,ii)&&
+                               !strcmp(p->ts[i+3].s,"+")&&
+                               p->ts[i+4].kind==GP_NUMBER&&
+                               strtod(p->ts[i+4].s,NULL)>0&&
+                               (i+5>=body_end||!strcmp(p->ts[i+5].s,";"))){
+                                if(first_increment<0)first_increment=i;
+                                i+=4;
+                            }else ok=0;
+                        }
+                        else if(p->ts[i].kind==GP_IDENT&&!strcmp(tok,li)){
+                            int allowed=
+                                (i+3<body_end&&!strcmp(p->ts[i+1].s,"[")&&
+                                 !strcmp(p->ts[i+2].s,ii)&&
+                                 !strcmp(p->ts[i+3].s,"]"))||
+                                (i>=2&&!strcmp(p->ts[i-1].s,"(")&&
+                                 (!strcmp(p->ts[i-2].s,"len")||
+                                  !strcmp(p->ts[i-2].s,"get")||
+                                  !strcmp(p->ts[i-2].s,"set")));
+                            if(!allowed)ok=0;
+                            else if(first_increment>=0&&
+                                    i+1<body_end&&
+                                    !strcmp(p->ts[i+1].s,"["))
+                                ok=0; /* read after increment */
+                            else if(first_increment>=0&&i>=2&&
+                                    !strcmp(p->ts[i-2].s,"get"))
+                                ok=0;
+                        }
+                    }
+                    if(ok){
+                        gp_copy_checked(p,proof_list,sizeof(proof_list),li);
+                        gp_copy_checked(p,proof_index,sizeof(proof_index),ii);
+                    }
+                }
+            }
+        }
+        gp_expect(p,"(");int cb=p->pos;GPExpr cond=gp_expr(p,1,0);
         gp_static_check(p,"bool",cb,p->pos);gp_expect(p,")");
-        if(!strcmp(gp_known_type(p,cb,p->pos-1),"bool"))
-            gp_emit(p,"while((n3g_tmps_reset(n3g_tmp,%d),(%s).as.boolean))",GP_MAXTEMP+GP_MAXARGS,cond);
+        int tick=p->agent_declared||cond.kind!=2;
+        if(cond.kind==2)
+            gp_emit(p,tick?"while((n3g_stmt_tick(),%s))":"while(%s)",cond.code);
         else
-            gp_emit(p,"while((n3g_tmps_reset(n3g_tmp,%d),n3g_truth(%s)))",GP_MAXTEMP+GP_MAXARGS,cond);
+            gp_emit(p,"while((n3g_stmt_tick(),n3g_truth(%s)))",gp_box(p,cond));
         if(p->loops>=GP_MAXDEPTH)gp_fail(p,"loop nesting limit exceeded");
-        p->loop_slot_floor[p->loops]=p->slot_used;p->loops++;gp_block(p,level+1);p->loops--;return;
+        p->loop_slot_floor[p->loops]=p->slot_used;p->loops++;
+        int pushed=0;
+        if(proof_list[0]&&p->n_proven<GP_MAXDEPTH){
+            gp_copy_checked(p,p->proven_list[p->n_proven],64,proof_list);
+            gp_copy_checked(p,p->proven_index[p->n_proven],64,proof_index);
+            p->n_proven++;pushed=1;
+        }
+        gp_block(p,level+1);
+        if(pushed)p->n_proven--;
+        p->loops--;return cond.kind==2;
     }
     if(gp_take(p,"return")){
         int expr_begin=p->pos;
-        char* out=gp_is(p,";")?gp_fmt(p,"n3g_nil()"):gp_expr(p,1,0);
+        int bare_return=gp_is(p,";");
+        GPExpr out=bare_return?gp_ex(gp_fmt(p,"n3g_nil()"),0,0):gp_expr(p,1,0);
+        if(bare_return)p->fn_uses_boxed=1;
         gp_static_check(p,p->funcs[p->current_function].ret,expr_begin,p->pos);
         const char* ret_type=p->funcs[p->current_function].ret;
         const char* known=gp_known_type(p,expr_begin,p->pos);
         gp_expect(p,";");
+        GPExpr typed=gp_typed_expr(p,ret_type,out,known);
         if(p->funcs[p->current_function].native_sig){
-            char* typed=gp_typed_expr(p,ret_type,out,known);
-            gp_emit(p,"return %s((%s).as.%s);\n",
-                gp_native_kind(ret_type)==1?"n3g_leave_double":"n3g_leave_bool",
-                typed,gp_native_kind(ret_type)==1?"number":"boolean");
+            int rk=gp_native_kind(ret_type);
+            gp_emit(p,"return %s(%s);\n",
+                rk==3?"n3g_leave_i64":
+                rk==1?"n3g_leave_double":"n3g_leave_bool",
+                gp_storage_code(p,rk,typed));
+        }else{
+            gp_emit(p,"return n3g_return_fast(%s);\n",gp_box(p,typed));
         }
-        else if(!strcmp(ret_type,"any")||
-           (!strcmp(ret_type,"int")&&!strcmp(known,"int"))||
-           (!strcmp(ret_type,"num")&&gp_known_numeric(known))||
-           (!strcmp(ret_type,known)))
-            gp_emit(p,"return n3g_return_fast(%s);\n",out);
-        else if(!strcmp(ret_type,"int"))
-            gp_emit(p,"return n3g_return_int(%s);\n",out);
-        else
-            gp_emit(p,"return n3g_return(%s,\"%s\");\n",out,ret_type);
-        return;
+        return out.kind!=0;
     }
     if(gp_take(p,"break")||gp_take(p,"continue")){
         int is_continue=!strcmp(p->ts[p->pos-1].s,"continue");
         if(!p->loops)gp_fail(p,is_continue?"continue outside loop":"break outside loop");
         gp_expect(p,";");
         for(int i=p->loop_slot_floor[p->loops-1];i<p->slot_used;++i)if(!p->slot_native[i])gp_emit(p,"n3g_slots[%d]=n3g_nil();\n",i);
-        gp_emit(p,is_continue?"continue;\n":"break;\n");return;
+        gp_emit(p,is_continue?"continue;\n":"break;\n");return 1;
     }
     if(p->ts[p->pos].kind==GP_IDENT && !strcmp(p->ts[p->pos+1].s,".") &&
        p->ts[p->pos+2].kind==GP_IDENT && !strcmp(p->ts[p->pos+3].s,"=")){
@@ -827,45 +1755,144 @@ static void gp_statement(GPParser* p,int level){
         if(record){int found=0;for(int i=0;i<record->fields;++i)if(!strcmp(record->names[i],field))found=1;
             if(!found)gp_fail(p,"unknown record field");}
         char cname[48];gp_copy_checked(p,cname,sizeof(cname),var->cname);p->pos+=4;
-        int rhs_begin=p->pos;char* rhs=gp_expr(p,1,0);
+        int rhs_begin=p->pos;GPExpr rhs=gp_expr(p,1,0);
         if(record){for(int i=0;i<record->fields;++i)
             if(!strcmp(record->names[i],field))gp_static_check(p,record->types[i],rhs_begin,p->pos);}
         gp_expect(p,";");
-        gp_emit(p,"n3g_record_set(%s,\"%s\",%s);\n",cname,field,rhs);return;
+        gp_emit(p,"n3g_record_set(%s,\"%s\",%s);\n",cname,field,gp_box(p,rhs));return 0;
     }
     if(p->ts[p->pos].kind==GP_IDENT && !strcmp(p->ts[p->pos+1].s,"=")){
         char name[64];gp_copy_checked(p,name,sizeof(name),p->ts[p->pos].s);p->pos+=2;GPVar* v=gp_findvar(p,name);
         if(!v)gp_fail(p,"assignment to unknown variable");
-        if(!v->mutable)gp_fail(p,"assignment to immutable let");
+        if(!v->mutable){char msg[256];snprintf(msg,sizeof(msg),
+            "assignment to immutable let repair:{\"action\":\"make_mutable\",\"name\":\"%s\"}",name);
+            gp_fail(p,msg);}
         char c[48],type[64];int native=v->native;
         gp_copy_checked(p,c,sizeof(c),v->cname);gp_copy_checked(p,type,sizeof(type),v->type);
-        int rhs_begin=p->pos;char* rhs=gp_expr(p,1,0);
-        gp_static_check(p,type,rhs_begin,p->pos);gp_expect(p,";");
-        char* typed=gp_typed_expr(p,type,rhs,gp_known_type(p,rhs_begin,p->pos));
-        if(native)gp_emit(p,"%s=(%s).as.%s;\n",c,typed,native==1?"number":"boolean");
-        else gp_emit(p,"%s=%s;\n",c,typed);
-        return;
+        int rhs_begin=p->pos;GPExpr rhs=gp_expr(p,1,0);int rhs_end=p->pos;
+        gp_static_check(p,type,rhs_begin,rhs_end);gp_expect(p,";");
+        GPExpr typed=gp_typed_expr(p,type,rhs,gp_known_type(p,rhs_begin,rhs_end));
+        if(native)gp_emit(p,"%s=%s;\n",c,gp_storage_code(p,native,typed));
+        else gp_emit(p,"%s=%s;\n",c,gp_box(p,typed));
+        /* nonneg maintenance: nonneg RHS sets it, i=i+positive keeps
+         * it, anything else clears it (conservative, source order). */
+        if(gp_expr_nonneg(p,rhs_begin,rhs_end))v->nonneg=1;
+        else if(!(rhs_end-rhs_begin==3&&
+                  !strcmp(p->ts[rhs_begin].s,name)&&
+                  !strcmp(p->ts[rhs_begin+1].s,"+")&&
+                  p->ts[rhs_begin+2].kind==GP_NUMBER&&
+                  strtod(p->ts[rhs_begin+2].s,NULL)>0))
+            v->nonneg=0;
+        return native&&rhs.kind!=0;
     }
-    char* expr=gp_expr(p,1,0);gp_expect(p,";");gp_emit(p,"(void)(%s);\n",expr);
+    GPExpr expr=gp_expr(p,1,0);gp_expect(p,";");
+    gp_emit(p,"(void)(%s);\n",expr.kind?expr.code:gp_box(p,expr));
+    return expr.kind!=0;
 }
 static int gp_block(GPParser* p,int level){
     gp_expect(p,"{");gp_emit(p,"{\n");int save=p->nv,start_slot=p->slot_used;p->depth++;int last_terminal=0;
     while(!gp_is(p,"}")){
         if(p->ts[p->pos].kind==GP_END)gp_fail(p,"unterminated block");
         const int terminal=gp_is(p,"return")?2:((gp_is(p,"break")||gp_is(p,"continue"))?1:0);
-        gp_emit(p,"n3g_tmps_reset(n3g_tmp,%d);\n",GP_MAXTEMP+GP_MAXARGS);
-        gp_statement(p,level+1);last_terminal=terminal;
+        /* Buffer the statement so the boundary tick can be elided
+         * for native statements outside agent mode. */
+        GPBuffer saved=p->out;p->out.data=NULL;p->out.len=0;p->out.cap=0;
+        int native_stmt=gp_statement(p,level+1);
+        char* code=p->out.data;p->out=saved;
+        if(p->agent_declared||!native_stmt)
+            gp_emit(p,"n3g_stmt_tick();\n");
+        if(code){gp_emit(p,"%s",code);free(code);}
+        last_terminal=terminal;
     }
     gp_expect(p,"}");
-    /* Clear out-of-scope locals at normal lexical exit. Early loop exits clear
-       their active slot range before break/continue; return releases the frame. */
-    /* On a direct return, the runtime releases the frame itself.
-       On break/continue, loop slots were cleared at the jump site. */
     if(!last_terminal)for(int i=start_slot;i<p->slot_used;++i)if(!p->slot_native[i])gp_emit(p,"n3g_slots[%d]=n3g_nil();\n",i);
     p->nv=save;p->depth--;gp_emit(p,"}\n");return last_terminal==2;
 }
+static const char* gp_native_ctype(const char* type){
+    if(!strcmp(type,"num"))return "double";
+    if(!strcmp(type,"int"))return "long long";
+    if(!strcmp(type,"bool"))return "int";
+    if(!strcmp(type,"str"))return "const char*";
+    return "void"; /* nil */
+}
+/* M14: emit the checked FFI wrapper for one native declaration.
+ * Arguments are type-checked at the boundary (compile time already
+ * checked arity and known types); the symbol is resolved once, by
+ * the declared library/symbol names only; returns are validated
+ * (finite num, int within the safe range, non-null bounded str). */
+static void gp_emit_native_wrapper(GPParser* p,int f){
+    GPFunc* fn=&p->funcs[f];
+    gp_emit(p,"static N3GValue n3g_fn_%s(",fn->name);
+    if(!fn->nargs)gp_emit(p,"void");
+    for(int j=0;j<fn->nargs;++j)
+        gp_emit(p,"%sN3GValue n3g_p_%d_%d",j?",":"",f,j);
+    gp_emit(p,"){\nn3g_enter_native(\"%s\");\n",fn->name);
+    gp_emit(p,"typedef %s (*n3g_native_t)(",gp_native_ctype(fn->ret));
+    if(!fn->nargs)gp_emit(p,"void");
+    for(int j=0;j<fn->nargs;++j)
+        gp_emit(p,"%s%s",j?",":"",gp_native_ctype(fn->types[j]));
+    gp_emit(p,");\nstatic n3g_native_t n3g_native_fn=NULL;\n"
+              "if(!n3g_native_fn){void* sym=n3g_native_resolve(\"%s\",\"%s\");"
+              "memcpy(&n3g_native_fn,&sym,sizeof(sym));}\n",
+            fn->native_lib,fn->native_symbol);
+    if(strcmp(fn->ret,"nil"))
+        gp_emit(p,"%s n3g_native_result=n3g_native_fn(",
+                gp_native_ctype(fn->ret));
+    else
+        gp_emit(p,"n3g_native_fn(");
+    for(int j=0;j<fn->nargs;++j){
+        const char* type=fn->types[j];
+        if(j)gp_emit(p,",");
+        if(!strcmp(type,"num"))
+            gp_emit(p,"n3g_check_value(n3g_p_%d_%d,\"num\").as.number",f,j);
+        else if(!strcmp(type,"int"))
+            gp_emit(p,"(long long)n3g_check_value(n3g_p_%d_%d,\"int\").as.number",f,j);
+        else if(!strcmp(type,"bool"))
+            gp_emit(p,"n3g_check_value(n3g_p_%d_%d,\"bool\").as.boolean",f,j);
+        else
+            gp_emit(p,"n3g_check_value(n3g_p_%d_%d,\"str\").as.str",f,j);
+    }
+    gp_emit(p,");\n");
+    if(!strcmp(fn->ret,"num"))
+        gp_emit(p,"return n3g_return(n3g_num(n3g_native_result),\"num\");\n}\n\n");
+    else if(!strcmp(fn->ret,"int"))
+        gp_emit(p,"if(n3g_native_result>9007199254740991LL||"
+                  "n3g_native_result<-9007199254740991LL)"
+                  "n3g_error(\"native int return out of range\");\n"
+                  "return n3g_return(n3g_num((double)n3g_native_result),\"int\");\n}\n\n");
+    else if(!strcmp(fn->ret,"bool"))
+        gp_emit(p,"return n3g_return(n3g_bool(n3g_native_result),\"bool\");\n}\n\n");
+    else if(!strcmp(fn->ret,"str"))
+        gp_emit(p,"if(!n3g_native_result)"
+                  "n3g_error(\"native_null_return: %s\");\n"
+                  "if(strlen(n3g_native_result)>1048576)"
+                  "n3g_error(\"native str return too large\");\n"
+                  "return n3g_return(n3g_str(n3g_copy(n3g_native_result)),\"str\");\n}\n\n",
+                fn->name);
+    else
+        gp_emit(p,"return n3g_return(n3g_nil(),\"nil\");\n}\n\n");
+}
 static void gp_generate(GPParser* p){
-    gp_emit(p,"/* GENERATED BY NOD3 --general. C11 backend. */\n#include \"nod3_general_runtime.h\"\n\n");
+    /* M14 capability packs: define only the packs this program uses,
+     * so unused packs cost nothing and link nothing. The link marker
+     * tells tools/nod3.py to add -ldl on Linux (glibc < 2.34). */
+    int pack_native=p->n_native_decls>0,pack_tls=0,pack_sqlite=0,pack_graphics=0,pack_array=0;
+    for(int i=0;i<p->size;++i){
+        if(p->ts[i].kind!=GP_IDENT)continue;
+        if(!strcmp(p->ts[i].s,"try_https_request"))pack_tls=1;
+        else if(!strncmp(p->ts[i].s,"try_sqlite_",11))pack_sqlite=1;
+        else if(!strncmp(p->ts[i].s,"try_gfx_",8))pack_graphics=1;
+        else if(!strncmp(p->ts[i].s,"try_arr_",8))pack_array=1;
+    }
+    gp_emit(p,"/* GENERATED BY NOD3 --general. C11 backend. */\n");
+    if(pack_native||pack_tls||pack_sqlite||pack_graphics)
+        gp_emit(p,"/* NOD3-LINK: dl */\n");
+    if(pack_native)gp_emit(p,"#define NOD3_PACK_NATIVE 1\n");
+    if(pack_tls)gp_emit(p,"#define NOD3_PACK_TLS 1\n");
+    if(pack_sqlite)gp_emit(p,"#define NOD3_PACK_SQLITE 1\n");
+    if(pack_graphics)gp_emit(p,"#define NOD3_PACK_GRAPHICS 1\n");
+    if(pack_array)gp_emit(p,"#define NOD3_PACK_ARRAY 1\n");
+    gp_emit(p,"#include \"nod3_general_runtime.h\"\n\n");
     /* M9 declared capability roots (lexical, relative). Always emitted
      * so __cap_check sites link even when a category has no roots. */
     for(int kind=0;kind<2;++kind){
@@ -915,10 +1942,10 @@ static void gp_generate(GPParser* p){
     }
     for(int f=0;f<p->nf;++f){GPFunc* fn=&p->funcs[f];
         if(fn->native_sig){
-            gp_emit(p,"static %s n3g_nfn_%s(",gp_native_kind(fn->ret)==1?"double":"int",fn->name);
-            if(!fn->nargs)gp_emit(p,"void");
+            gp_emit(p,"static inline %s n3g_nfn_%s(int n3g_depth",
+                    gp_native_ctype_of(gp_native_kind(fn->ret)),fn->name);
             for(int j=0;j<fn->nargs;++j)
-                gp_emit(p,"%s%s n3g_v_%d",j?",":"",gp_native_kind(fn->types[j])==1?"double":"int",j);
+                gp_emit(p,",%s n3g_v_%d",gp_native_ctype_of(gp_native_kind(fn->types[j])),j);
             gp_emit(p,");\n");
         }
         gp_emit(p,"static N3GValue n3g_fn_%s(",fn->name);
@@ -926,23 +1953,18 @@ static void gp_generate(GPParser* p){
         for(int j=0;j<fn->nargs;++j)gp_emit(p,"%sN3GValue n3g_p_%d_%d",j?",":"",f,j);
         gp_emit(p,");\n");}
     gp_emit(p,"\n");
-    for(int f=0;f<p->nf;++f){GPFunc* fn=&p->funcs[f];p->current_function=f;p->pos=fn->body;p->nv=0;p->depth=0;p->loops=0;
+    for(int f=0;f<p->nf;++f){GPFunc* fn=&p->funcs[f];
+        if(fn->is_native_decl){gp_emit_native_wrapper(p,f);continue;}
+        p->current_function=f;p->pos=fn->body;p->nv=0;p->depth=0;p->loops=0;
         p->slot_used=0;memset(p->slot_native,0,sizeof(p->slot_native));
-        if(fn->native_sig){
-            gp_emit(p,"static %s n3g_nfn_%s(",gp_native_kind(fn->ret)==1?"double":"int",fn->name);
-            if(!fn->nargs)gp_emit(p,"void");
-            for(int j=0;j<fn->nargs;++j)
-                gp_emit(p,"%s%s n3g_v_%d",j?",":"",gp_native_kind(fn->types[j])==1?"double":"int",j);
-            gp_emit(p,"){\n");
-        }else{
-            gp_emit(p,"static N3GValue n3g_fn_%s(",fn->name);
-            if(!fn->nargs)gp_emit(p,"void");
-            for(int j=0;j<fn->nargs;++j)gp_emit(p,"%sN3GValue n3g_p_%d_%d",j?",":"",f,j);
-            gp_emit(p,"){\n");
-        }
-        gp_emit(p,"N3GValue n3g_tmp[%d]={0};\nN3GValue n3g_slots[%d]={0};\n"
-                "n3g_enter(\"%s\");n3g_roots_register(n3g_slots,%d,n3g_tmp,%d);\n",
-                GP_MAXTEMP+GP_MAXARGS,fn->local_slots?fn->local_slots:1,fn->name,fn->local_slots?fn->local_slots:1,GP_MAXTEMP+GP_MAXARGS);
+        p->scalar_count=0;p->temp_count=0;p->fn_uses_boxed=0;
+        p->fn_max_temp=0;p->fn_max_scalar=0;p->n_proven=0;
+        p->fn_max_dt=0;p->fn_max_bt=0;p->fn_max_it=0;
+        /* Params+body go to a side buffer first: the frame header
+         * then declares exactly the temporaries/slots used, zeroing
+         * only boxed storage. Native-only functions register no GC
+         * roots and return through the fast leave. */
+        GPBuffer saved_out=p->out;p->out.data=NULL;p->out.len=0;p->out.cap=0;
         for(int j=0;j<fn->nargs;++j){
             int native=gp_native_kind(fn->types[j]);int slot=p->slot_used++;
             if(slot<GP_MAXVAR)p->slot_native[slot]=(unsigned char)native;
@@ -952,17 +1974,82 @@ static void gp_generate(GPParser* p){
                 snprintf(cname,sizeof(cname),"n3g_v_%d",slot);
                 gp_addvar(p,fn->params[j],cname,fn->types[j],1,native);continue;
             }
-            char* typed=gp_typed_expr(p,fn->types[j],gp_fmt(p,"%s",param),"any");
+            GPExpr typed=gp_typed_expr(p,fn->types[j],
+                gp_ex(gp_fmt(p,"%s",param),0,0),"any");
             if(native){
                 snprintf(cname,sizeof(cname),"n3g_v_%d",slot);
-                gp_emit(p,"%s %s=(%s).as.%s;\n",native==1?"double":"int",cname,typed,
-                        native==1?"number":"boolean");
+                gp_emit(p,"%s %s=%s;\n",gp_native_ctype_of(native),cname,
+                        gp_storage_code(p,native,typed));
             }else{
                 snprintf(cname,sizeof(cname),"n3g_slots[%d]",slot);
-                gp_emit(p,"%s=%s;\n",cname,typed);
+                gp_emit(p,"%s=%s;\n",cname,gp_box(p,typed));
             }
             gp_addvar(p,fn->params[j],cname,fn->types[j],1,native);}
         const int already_returned=gp_block(p,0);
+        char* body_code=p->out.data;p->out=saved_out;
+        int boxed_slots=0;
+        for(int i=0;i<p->slot_used&&i<GP_MAXVAR;++i)
+            if(!p->slot_native[i])boxed_slots=1;
+        int native_only=!p->fn_uses_boxed&&!boxed_slots;
+        if(fn->native_sig){
+            gp_emit(p,"static inline %s n3g_nfn_%s(int n3g_depth",
+                    gp_native_ctype_of(gp_native_kind(fn->ret)),fn->name);
+            for(int j=0;j<fn->nargs;++j)
+                gp_emit(p,",%s n3g_v_%d",gp_native_ctype_of(gp_native_kind(fn->types[j])),j);
+            gp_emit(p,"){\n");
+        }else{
+            gp_emit(p,"static N3GValue n3g_fn_%s(",fn->name);
+            if(!fn->nargs)gp_emit(p,"void");
+            for(int j=0;j<fn->nargs;++j)gp_emit(p,"%sN3GValue n3g_p_%d_%d",j?",":"",f,j);
+            gp_emit(p,"){\n");
+        }
+        if(p->fn_uses_boxed)
+            gp_emit(p,"N3GValue n3g_tmp[%d]={0};\n",p->fn_max_temp?p->fn_max_temp:1);
+        if(boxed_slots)
+            gp_emit(p,"N3GValue n3g_slots[%d]={0};\n",fn->local_slots?fn->local_slots:1);
+        if(p->fn_max_dt)
+            gp_emit(p,"double n3g_dt[%d];(void)n3g_dt;\n",p->fn_max_dt);
+        if(p->fn_max_bt)
+            gp_emit(p,"int n3g_bt[%d];(void)n3g_bt;\n",p->fn_max_bt);
+        if(p->fn_max_it)
+            gp_emit(p,"N3GI64 n3g_it[%d];(void)n3g_it;\n",p->fn_max_it);
+        if(fn->native_sig)
+            gp_emit(p,"n3g_enter_depth(n3g_depth,\"%s\");",fn->name);
+        else
+            gp_emit(p,native_only?"n3g_enter_native(\"%s\");"
+                                  :"n3g_enter(\"%s\");",fn->name);
+        if(!native_only)
+            gp_emit(p,"n3g_roots_register(%s,%d,%s,%d);",
+                    boxed_slots?"n3g_slots":"NULL",
+                    boxed_slots?fn->local_slots:0,
+                    p->fn_uses_boxed?"n3g_tmp":"NULL",
+                    p->fn_uses_boxed?p->fn_max_temp:0);
+        gp_emit(p,"\n");
+        if(body_code){
+            if(native_only&&fn->native_sig){
+                /* No string literals can occur in a native-only body
+                 * (a string primary sets fn_uses_boxed), so this
+                 * textual upgrade cannot touch user text. */
+                int rk=gp_native_kind(fn->ret);
+                const char* from=rk==3?"n3g_leave_i64(":
+                    rk==1?"n3g_leave_double(":"n3g_leave_bool(";
+                const char* to=rk==3?"n3g_leave_i64_depth(n3g_depth,":
+                    rk==1?"n3g_leave_double_depth(n3g_depth,"
+                          :"n3g_leave_bool_depth(n3g_depth,";
+                char* hit;
+                while((hit=strstr(body_code,from))!=NULL){
+                    size_t fl=strlen(from),tl=strlen(to);
+                    size_t rest=strlen(hit+fl);
+                    char* next=(char*)malloc(strlen(body_code)+tl-fl+1);
+                    if(!next)gp_fail(p,"out of memory");
+                    memcpy(next,body_code,(size_t)(hit-body_code));
+                    memcpy(next+(hit-body_code),to,tl);
+                    memcpy(next+(hit-body_code)+tl,hit+fl,rest+1);
+                    free(body_code);body_code=next;
+                }
+            }
+            gp_emit(p,"%s",body_code);free(body_code);
+        }
         if(fn->native_sig){
             if(!already_returned)
                 gp_emit(p,"n3g_error(\"missing return in %s\");return %s;\n}\n",fn->name,
@@ -971,17 +2058,36 @@ static void gp_generate(GPParser* p){
             gp_emit(p,"static N3GValue n3g_fn_%s(",fn->name);
             if(!fn->nargs)gp_emit(p,"void");
             for(int j=0;j<fn->nargs;++j)gp_emit(p,"%sN3GValue n3g_p_%d_%d",j?",":"",f,j);
-            gp_emit(p,"){return %s(n3g_nfn_%s(",gp_native_kind(fn->ret)==1?"n3g_num":"n3g_bool",fn->name);
+            if(gp_native_kind(fn->ret)==3)
+                gp_emit(p,"){return n3g_num((double)n3g_nfn_%s("
+                          "n3g_call_depth",fn->name);
+            else
+                gp_emit(p,"){return %s(n3g_nfn_%s(n3g_call_depth",
+                        gp_native_kind(fn->ret)==1?"n3g_num":"n3g_bool",
+                        fn->name);
             for(int j=0;j<fn->nargs;++j){
-                char* typed=gp_typed_expr(p,fn->types[j],gp_fmt(p,"n3g_p_%d_%d",f,j),"any");
-                gp_emit(p,"%s(%s).as.%s",j?",":"",typed,
-                    gp_native_kind(fn->types[j])==1?"number":"boolean");}
+                GPExpr typed=gp_typed_expr(p,fn->types[j],
+                    gp_ex(gp_fmt(p,"n3g_p_%d_%d",f,j),0,0),"any");
+                gp_emit(p,",%s",
+                        gp_storage_code(p,gp_native_kind(fn->types[j]),
+                                        typed));}
             gp_emit(p,"));}\n\n");
         }
         else if(!already_returned)gp_emit(p,"return n3g_return(n3g_nil(),\"%s\");\n}\n\n",fn->ret);
         else gp_emit(p,"}\n\n");
     }
     gp_emit(p,"int main(int argc,char**argv){\nn3g_set_program_args(argc,argv);\n");
+    if(p->agent_declared){
+        gp_emit(p,"static const char*const n3g_agent_host_list[]={");
+        for(int hi=0;hi<p->agent_nhosts;++hi)
+            gp_emit(p,"%s\"%s\"",hi?",":"",p->agent_hosts[hi]);
+        gp_emit(p,"%s};\n",p->agent_nhosts?"":"\"\"");
+        gp_emit(p,"n3g_agent_init(%lldLL,%lldLL,%lldLL,%lldLL,%lldLL,%d,"
+                  "n3g_agent_host_list,%d);\n",
+            p->agent_time_ms,p->agent_ops,p->agent_memory_kb,
+            p->agent_output_bytes,p->agent_seed,p->agent_seed_set,
+            p->agent_nhosts);
+    }
     for(int f=0;f<p->nf;++f)gp_emit(p,"(void)n3g_fn_%s;\n",p->funcs[f].name);
     for(int ti=0;ti<p->nt;++ti)gp_emit(p,"(void)n3g_record_%d_names;(void)n3g_record_%d_types;\n",ti,ti);
     gp_emit(p,"N3GValue result=n3g_fn_main();int code=0;\n"
@@ -996,8 +2102,14 @@ typedef struct {GPToken* all; int count,cap;size_t total_bytes;} GPModules;
  * (tools/nod3pkg.py installs there, hash-verified, offline). Lookup
  * walks ancestors of the importing file, then the working directory,
  * then $NOD3_PACKAGES/<name>. Shared frontend: General and native
- * resolve identically. The compiler does not re-verify hashes; that
- * is the installer's job (declared in PACKAGES.md). */
+ * resolve identically. SUPERARE blocco 3: the compiler re-verifies
+ * the imported module's SHA-256 at compile time against the packed
+ * manifest, and against <project>/nod3.lock.json when the package
+ * sits in a vendor/ or .nod3/packages/ tree (the lockfile is the
+ * anchor outside the package: re-hashing a tampered manifest does
+ * not help). A source vendor tree whose manifest lists files
+ * without hashes and has no lockfile stays importable (legacy,
+ * untrusted local code, like a plain path import). */
 static int gp_pkg_name_valid(const char* name){
     size_t n=strlen(name);
     if(n<1||n>64)return 0;
@@ -1054,6 +2166,218 @@ static int gp_path_is_file(const char* path){
     if(!f)return 0;
     fclose(f);return 1;
 }
+
+/* ---- Compile-time package integrity (SUPERARE blocco 3) ---- */
+static const uint32_t gp_sha_k[64]={
+ 0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,
+ 0x923f82a4u,0xab1c5ed5u,0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,
+ 0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,0xe49b69c1u,0xefbe4786u,
+ 0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+ 0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,
+ 0x06ca6351u,0x14292967u,0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,
+ 0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,0xa2bfe8a1u,0xa81a664bu,
+ 0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+ 0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,
+ 0x5b9cca4fu,0x682e6ff3u,0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,
+ 0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u};
+#define GP_ROTR(x,n) (((x)>>(n))|((x)<<(32-(n))))
+static void gp_sha256_block(uint32_t h[8],const unsigned char* m){
+    uint32_t w[64];
+    for(int i=0;i<16;++i)
+        w[i]=((uint32_t)m[i*4]<<24)|((uint32_t)m[i*4+1]<<16)|
+             ((uint32_t)m[i*4+2]<<8)|(uint32_t)m[i*4+3];
+    for(int i=16;i<64;++i){
+        uint32_t s0=GP_ROTR(w[i-15],7)^GP_ROTR(w[i-15],18)^(w[i-15]>>3);
+        uint32_t s1=GP_ROTR(w[i-2],17)^GP_ROTR(w[i-2],19)^(w[i-2]>>10);
+        w[i]=w[i-16]+s0+w[i-7]+s1;
+    }
+    uint32_t a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7];
+    for(int i=0;i<64;++i){
+        uint32_t s1=GP_ROTR(e,6)^GP_ROTR(e,11)^GP_ROTR(e,25);
+        uint32_t ch=(e&f)^(~e&g);
+        uint32_t t1=hh+s1+ch+gp_sha_k[i]+w[i];
+        uint32_t s0=GP_ROTR(a,2)^GP_ROTR(a,13)^GP_ROTR(a,22);
+        uint32_t mj=(a&b)^(a&c)^(b&c);
+        uint32_t t2=s0+mj;
+        hh=g;g=f;f=e;e=d+t1;d=c;c=b;b=a;a=t1+t2;
+    }
+    h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=hh;
+}
+/* SHA-256 hex of a file, streamed. 1 ok, 0 unreadable/too large. */
+static int gp_sha256_file(const char* path,char out[65]){
+    FILE* f=fopen(path,"rb");
+    if(!f)return 0;
+    uint32_t h[8]={0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,
+                   0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u};
+    unsigned char buf[8192],tail[128];
+    size_t tail_len=0;
+    uint64_t total=0;
+    size_t got;
+    while((got=fread(buf,1,sizeof(buf),f))>0){
+        total+=got;
+        if(total>64u*1024u*1024u){fclose(f);return 0;}
+        size_t at=0;
+        if(tail_len){
+            size_t need=64-tail_len;
+            size_t take=got<need?got:need;
+            memcpy(tail+tail_len,buf,take);tail_len+=take;at+=take;
+            if(tail_len==64){gp_sha256_block(h,tail);tail_len=0;}
+        }
+        while(got-at>=64){gp_sha256_block(h,buf+at);at+=64;}
+        if(at<got){memcpy(tail,buf+at,got-at);tail_len=got-at;}
+    }
+    int bad=ferror(f)!=0;
+    fclose(f);
+    if(bad)return 0;
+    uint64_t bits=total*8u;
+    tail[tail_len++]=0x80;
+    if(tail_len>56){
+        while(tail_len<64)tail[tail_len++]=0;
+        gp_sha256_block(h,tail);tail_len=0;
+    }
+    while(tail_len<56)tail[tail_len++]=0;
+    for(int i=7;i>=0;--i)tail[tail_len++]=(unsigned char)(bits>>(i*8));
+    gp_sha256_block(h,tail);
+    static const char hex[]="0123456789abcdef";
+    for(int i=0;i<8;++i)
+        for(int j=0;j<8;++j)
+            out[i*8+j]=hex[(h[i]>>(28-4*j))&15u];
+    out[64]=0;
+    return 1;
+}
+static char* gp_read_small(const char* path,size_t cap){
+    FILE* f=fopen(path,"rb");
+    if(!f)return NULL;
+    char* text=(char*)malloc(cap+1);
+    if(!text){fclose(f);return NULL;}
+    size_t got=fread(text,1,cap,f);
+    int more=fgetc(f)!=EOF;
+    fclose(f);
+    if(more){free(text);return NULL;}
+    text[got]=0;
+    return text;
+}
+/* Find "key" : "value" at/after `from`; value copied when it fits.
+ * Returns pointer past the value, or NULL. Minimal JSON scan for the
+ * two files this compiler itself anchors on (manifest, lockfile);
+ * the installer validates both fully. */
+static const char* gp_json_string_after(const char* from,const char* key,
+                                        char* out,size_t cap){
+    char needle[256];
+    if(snprintf(needle,sizeof(needle),"\"%s\"",key)>=(int)sizeof(needle))
+        return NULL;
+    /* Try every occurrence: "entry": "main.n3" must not shadow the
+     * "main.n3": "<hash>" entry in the files map. */
+    const char* search=from;
+    for(;;){
+        const char* at=strstr(search,needle);
+        if(!at)return NULL;
+        const char* p=at+strlen(needle);
+        while(*p==' '||*p=='\t'||*p=='\n'||*p=='\r')++p;
+        if(*p==':'){
+            ++p;
+            while(*p==' '||*p=='\t'||*p=='\n'||*p=='\r')++p;
+            if(*p=='"'){
+                ++p;
+                const char* end=strchr(p,'"');
+                if(!end||(size_t)(end-p)>=cap)return NULL;
+                memcpy(out,p,(size_t)(end-p));out[end-p]=0;
+                return end+1;
+            }
+        }
+        search=at+1;
+    }
+}
+static int gp_is_sha256_hex(const char* s){
+    if(strlen(s)!=64)return 0;
+    for(int i=0;i<64;++i){
+        char c=s[i];
+        if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return 0;
+    }
+    return 1;
+}
+/* Verify one resolved package module. 1 ok (or legacy unhashed with
+ * no lockfile), -2 integrity failure. */
+static int gp_pkg_verify(const char* pkgdir,const char* name,
+                         const char* module,const char* full){
+    char actual[65];
+    int have_hash=0;
+    char manifest_path[GP_MAXPATH];
+    if(snprintf(manifest_path,sizeof(manifest_path),
+                "%s/nod3-package.json",pkgdir)<(int)sizeof(manifest_path)){
+        char* manifest=gp_read_small(manifest_path,65536);
+        if(manifest){
+            char recorded[80];
+            /* Packed manifest: "files": {"main.n3": "<sha256>", ...}.
+             * Only a 64-hex value counts as a recorded hash; a source
+             * manifest lists bare names and records nothing. */
+            const char* files_at=strstr(manifest,"\"files\"");
+            if(files_at&&gp_json_string_after(files_at,module,
+                                              recorded,sizeof(recorded))&&
+               gp_is_sha256_hex(recorded)){
+                if(!gp_sha256_file(full,actual))have_hash=0;
+                else{
+                    have_hash=1;
+                    if(strcmp(actual,recorded)){free(manifest);return -2;}
+                }
+            }else if(files_at&&strchr(files_at,'{')&&
+                     !strchr(files_at,'[')){
+                /* Hashed manifest that does not list this module. */
+                const char* brace=strchr(files_at,'{');
+                const char* bracket=strchr(files_at,'[');
+                if(brace&&(!bracket||brace<bracket)){
+                    free(manifest);return -2;
+                }
+            }
+            free(manifest);
+        }
+    }
+    /* Lockfile anchor: only for the two install layouts, so an
+     * unrelated lockfile higher up never governs this package. */
+    char lock_path[GP_MAXPATH];
+    const char* layout=NULL;
+    size_t plen=strlen(pkgdir);
+    static const char vendor_tail[]="/vendor/";
+    static const char nod3_tail[]="/.nod3/packages/";
+    /* pkgdir ends with /<name>; check the component before it. */
+    char parent[GP_MAXPATH];
+    if(plen>=sizeof(parent))return 1;
+    memcpy(parent,pkgdir,plen+1);
+    char* cut=strrchr(parent,'/');
+    if(!cut)return 1;
+    *cut=0; /* .../vendor or .../.nod3/packages */
+    size_t parent_len=strlen(parent);
+    if(parent_len>=7&&!strcmp(parent+parent_len-7,"/vendor")){
+        parent[parent_len-7]=0;layout="vendor";
+    }else if(parent_len>=15&&
+             !strcmp(parent+parent_len-15,"/.nod3/packages")){
+        parent[parent_len-15]=0;layout=".nod3/packages";
+    }
+    (void)vendor_tail;(void)nod3_tail;
+    if(!layout)return 1;
+    if(snprintf(lock_path,sizeof(lock_path),"%s/nod3.lock.json",
+                parent[0]?parent:".")>=(int)sizeof(lock_path))return 1;
+    char* lock=gp_read_small(lock_path,1024*1024);
+    if(!lock)return 1; /* no lockfile: manifest hash (if any) governed */
+    /* Package section: "name": { ... } in the lockfile. Search for
+     * the key, then require a files map inside its section; bound
+     * the scan at the next package-ish key is unnecessary because
+     * module names end in .n3 and dependency names cannot. */
+    char needle[80];
+    /* Package keys sit at 4-space indent in the lockfile; a
+     * dependency mention of the same name sits deeper and must not
+     * be mistaken for the package section. */
+    snprintf(needle,sizeof(needle),"\n    \"%s\":",name);
+    const char* section=strstr(lock,needle);
+    if(!section){free(lock);return -2;} /* installed tree, not in lock */
+    char recorded[80];
+    if(!gp_json_string_after(section,module,recorded,sizeof(recorded))||
+       !gp_is_sha256_hex(recorded)){free(lock);return -2;}
+    if(!have_hash&&!gp_sha256_file(full,actual)){free(lock);return -2;}
+    int ok=!strcmp(actual,recorded);
+    free(lock);
+    return ok?1:-2;
+}
 /* Entry module from <pkgdir>/nod3-package.json: minimal scan for the
  * "entry" string (the installer validates the whole manifest).
  * Returns 1 with entry set, 0 when no manifest/entry (caller uses
@@ -1085,8 +2409,8 @@ static int gp_pkg_entry(const char* pkgdir,char* entry,size_t cap){
     free(text);
     return gp_pkg_module_valid(entry)?1:-1;
 }
-static int gp_pkg_try_dir(const char* pkgdir,const char* module,
-                          char* full,size_t cap){
+static int gp_pkg_try_dir(const char* pkgdir,const char* name,
+                          const char* module,char* full,size_t cap){
     char candidate[GP_MAXPATH],entry[200];
     const char* use=module;
     if(!use){
@@ -1097,10 +2421,12 @@ static int gp_pkg_try_dir(const char* pkgdir,const char* module,
     if(snprintf(candidate,sizeof(candidate),"%s/%s",pkgdir,use)
        >=(int)sizeof(candidate))return 0;
     if(!gp_normalize_lexical(full,cap,candidate))return 0;
-    return gp_path_is_file(full)?1:0;
+    if(!gp_path_is_file(full))return 0;
+    return gp_pkg_verify(pkgdir,name,use,full);
 }
 /* Resolve "pkg:name[/module.n3]" against the importing file's
- * ancestors. Returns 1 on success; 0 not found; -1 unsafe. */
+ * ancestors. Returns 1 on success; 0 not found; -1 unsafe;
+ * -2 compile-time hash integrity failure. */
 static int gp_resolve_package(const char* importing,const char* rel,
                               char* full,size_t cap){
     char name[65];const char* rest=rel+4; /* skip "pkg:" */
@@ -1126,7 +2452,7 @@ static int gp_resolve_package(const char* importing,const char* rel,
             char pkgdir[GP_MAXPATH];
             if(snprintf(pkgdir,sizeof(pkgdir),"%s/%s/%s",dir,roots[r],name)
                >=(int)sizeof(pkgdir))continue;
-            int rc=gp_pkg_try_dir(pkgdir,module,full,cap);
+            int rc=gp_pkg_try_dir(pkgdir,name,module,full,cap);
             if(rc)return rc;
         }
         if(!strcmp(dir,".")||!strcmp(dir,"/"))break;
@@ -1141,7 +2467,7 @@ static int gp_resolve_package(const char* importing,const char* rel,
         char pkgdir[GP_MAXPATH];
         if(snprintf(pkgdir,sizeof(pkgdir),"%s/%s",roots[r],name)
            >=(int)sizeof(pkgdir))continue;
-        int rc=gp_pkg_try_dir(pkgdir,module,full,cap);
+        int rc=gp_pkg_try_dir(pkgdir,name,module,full,cap);
         if(rc)return rc;
     }
     const char* env=getenv("NOD3_PACKAGES");
@@ -1149,7 +2475,7 @@ static int gp_resolve_package(const char* importing,const char* rel,
         char pkgdir[GP_MAXPATH];
         if(snprintf(pkgdir,sizeof(pkgdir),"%s/%s",env,name)
            <(int)sizeof(pkgdir)){
-            int rc=gp_pkg_try_dir(pkgdir,module,full,cap);
+            int rc=gp_pkg_try_dir(pkgdir,name,module,full,cap);
             if(rc)return rc;
         }
     }
@@ -1260,13 +2586,27 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
         int plain=(off+2<size && ts[off+1].kind==GP_STRING && !strcmp(ts[off+2].s,";"));
         int named=(off+4<size && ts[off+1].kind==GP_STRING && !strcmp(ts[off+2].s,"as") &&
                     ts[off+3].kind==GP_IDENT && !strcmp(ts[off+4].s,";"));
+        /* SUPERARE2 sugar: import idiom; == import "std/idiom.n3";
+         * (short form always resolves in std/, never a local file). */
+        int short_plain=(off+2<size && ts[off+1].kind==GP_IDENT &&
+                         !strcmp(ts[off+2].s,";"));
+        int short_named=(off+4<size && ts[off+1].kind==GP_IDENT &&
+                         !strcmp(ts[off+2].s,"as") &&
+                         ts[off+3].kind==GP_IDENT && !strcmp(ts[off+4].s,";"));
+        if(short_plain||short_named){plain=short_plain;named=short_named;}
         if(!plain&&!named){
             p->ts=ts;p->size=size;p->pos=off;
-            gp_fail(p,"expected import \"file.n3\" [as Alias];");
+            gp_fail(p,"expected import \"file.n3\" [as Alias]; or import stdname;");
         }
-        const char* literal=ts[off+1].s;size_t n=strlen(literal);
-        if(n<6 || n>=256 || literal[0]!='"' || literal[n-1]!='"')gp_fail(p,"invalid import file name");
-        char rel[256];memcpy(rel,literal+1,n-2);rel[n-2]=0;
+        char rel[256];
+        if(short_plain||short_named){
+            if(gp_reserved(ts[off+1].s))gp_fail(p,"invalid std import name");
+            snprintf(rel,sizeof(rel),"std/%.63s.n3",ts[off+1].s);
+        }else{
+            const char* literal=ts[off+1].s;size_t n=strlen(literal);
+            if(n<6 || n>=256 || literal[0]!='"' || literal[n-1]!='"')gp_fail(p,"invalid import file name");
+            memcpy(rel,literal+1,n-2);rel[n-2]=0;
+        }
         char full[GP_MAXPATH];
         if(!strncmp(rel,"pkg:",4)){
             /* M11 package import, resolved by gp_resolve_package. */
@@ -1274,7 +2614,11 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
             if(rc<=0){
                 p->ts=ts;p->size=size;p->pos=off+1;
                 char msg[200];
-                snprintf(msg,sizeof(msg),rc<0
+                snprintf(msg,sizeof(msg),rc==-2
+                    ?"package hash mismatch: %.100s (installed tree "
+                     "differs from manifest/lockfile; reinstall with "
+                     "tools/nod3pkg.py, see PACKAGES.md)"
+                    :rc<0
                     ?"unsafe package import: %.140s"
                     :"package not installed: %.140s (see PACKAGES.md)",rel);
                 gp_fail(p,msg);
@@ -1322,6 +2666,427 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
 /* Namespaced imports are represented by compiler-local names rather than
  * a second runtime. The original unqualified-import behavior remains intact. */
 typedef struct {char ns[64],name[64],mangled[64];} GPNamespaceSymbol;
+/* SUPERARE2 blocco2 sugar: shared token desugaring, same point as
+ * closures (gp_rewrite_namespaces), so General C11 and PE64 IR79
+ * consume identical core tokens. No new builtin, no new runtime:
+ *   [a, b]        -> list(a, b)          ([] -> list())
+ *   for x in xs { body }
+ *                 -> { let __forN_s=(xs); var __forN_i=-1;
+ *                      while (__forN_i+1 < len(__forN_s)) {
+ *                        __forN_i=__forN_i+1; var x=__forN_s[__forN_i];
+ *                        body } }
+ *                    (increment before body: continue advances,
+ *                     break/return unchanged, len re-read each
+ *                     iteration like the while idiom; xs must be a
+ *                     list, use chars(s) for string bytes)
+ *   {"k": v}      -> __maplit_N(v) + synthetic fn (string keys)
+ *   x += e;       -> x = x + (e);   (also -= *= /= %=, r.f op= e,
+ *                    a[i] op= e with i a single ident/number/string
+ *                    token -> set(a,i,get(a,i) op (e)))
+ * Sugar statements tick the agent ops budget as their desugaring. */
+typedef struct { GPToken* ts; int n, cap; } GPSugarBuf;
+typedef struct { GPParser* p; GPSugarBuf out, synth; int serial, map_serial; } GPSugar;
+static void gp_sugar_push(GPSugar* g, GPToken tok){
+    if(g->out.n>=GP_MAXTOK)gp_fail(g->p,"too many tokens after sugar desugaring");
+    if(g->out.n>=g->out.cap){
+        int cap=g->out.cap?g->out.cap*2:4096;
+        GPToken* next=(GPToken*)gp_tracked_realloc(g->p,g->out.ts,
+            (size_t)cap*sizeof(GPToken));
+        if(!next)gp_fail(g->p,"out of memory in sugar desugaring");
+        g->out.ts=next;g->out.cap=cap;
+    }
+    g->out.ts[g->out.n++]=tok;
+}
+static void gp_sugar_emit(GPSugar* g,const GPToken* tmpl,const char* s,int kind){
+    GPToken tok=*tmpl;gp_copy_checked(g->p,tok.s,sizeof(tok.s),s);tok.kind=kind;
+    gp_sugar_push(g,tok);
+}
+static void gp_sugar_synth_push(GPSugar* g, GPToken tok){
+    if(g->synth.n>=g->synth.cap){
+        int cap=g->synth.cap?g->synth.cap*2:1024;
+        GPToken* next=(GPToken*)gp_tracked_realloc(g->p,g->synth.ts,
+            (size_t)cap*sizeof(GPToken));
+        if(!next)gp_fail(g->p,"out of memory in sugar desugaring");
+        g->synth.ts=next;g->synth.cap=cap;
+    }
+    g->synth.ts[g->synth.n++]=tok;
+}
+static void gp_sugar_synth(GPSugar* g,const GPToken* tmpl,const char* s,int kind){
+    GPToken tok=*tmpl;gp_copy_checked(g->p,tok.s,sizeof(tok.s),s);tok.kind=kind;
+    gp_sugar_synth_push(g,tok);
+}
+static int gp_sugar_is(GPSugar* g,int pos,int end,const char* s){
+    return pos<end&&!strcmp(g->p->ts[pos].s,s);
+}
+/* Index of the closer matching the opener at pos, or -1. */
+static int gp_sugar_match(GPSugar* g,int pos,int end){
+    const char* open=g->p->ts[pos].s;
+    const char* close=!strcmp(open,"[")?"]":!strcmp(open,"{")?"}":")";
+    int depth=0;
+    for(int i=pos;i<end;++i){
+        const char* s=g->p->ts[i].s;
+        if(!strcmp(s,open))depth++;
+        else if(!strcmp(s,close)){depth--;if(!depth)return i;}
+    }
+    return -1;
+}
+static void gp_sugar_range(GPSugar* g,int begin,int end,int depth);
+static int gp_sugar_stmt_start(GPSugar* g){
+    if(!g->out.n)return 1;
+    const char* s=g->out.ts[g->out.n-1].s;
+    return !strcmp(s,";")||!strcmp(s,"{")||!strcmp(s,"}");
+}
+static const char* gp_sugar_compound_op(const char* s){
+    if(!strcmp(s,"+="))return "+";
+    if(!strcmp(s,"-="))return "-";
+    if(!strcmp(s,"*="))return "*";
+    if(!strcmp(s,"/="))return "/";
+    if(!strcmp(s,"%="))return "%";
+    return NULL;
+}
+/* End (index of ';') of a compound-assign RHS starting at pos. */
+static int gp_sugar_rhs_end(GPSugar* g,int pos,int end){
+    int depth=0;
+    for(int i=pos;i<end;++i){
+        const char* s=g->p->ts[i].s;
+        if(!strcmp(s,"(")||!strcmp(s,"[")||!strcmp(s,"{"))depth++;
+        else if(!strcmp(s,")")||!strcmp(s,"]")||!strcmp(s,"}")){
+            if(!depth)return -1;
+            depth--;
+        }
+        else if(!strcmp(s,";")&&!depth)return i;
+    }
+    return -1;
+}
+static void gp_sugar_range(GPSugar* g,int begin,int end,int depth){
+    GPParser* p=g->p;
+    if(depth>GP_MAXDEPTH){p->pos=begin<end?begin:0;
+        gp_fail(p,"sugar nesting limit");}
+    int i=begin;
+    while(i<end){
+        GPToken* t=&p->ts[i];
+        /* for x in xs { body } */
+        if(!strcmp(t->s,"for")&&gp_sugar_stmt_start(g)){
+            if(i+3>=end||p->ts[i+1].kind!=GP_IDENT||
+               gp_reserved(p->ts[i+1].s)||gp_builtin(p->ts[i+1].s)||
+               strcmp(p->ts[i+2].s,"in")){
+                p->pos=i;
+                gp_fail(p,"expected 'for x in xs { ... }' repair:"
+                    "{\"action\":\"hint\",\"text\":\"for x in xs { ... }\"}");
+            }
+            char varname[64];gp_copy_checked(p,varname,sizeof(varname),p->ts[i+1].s);
+            int d=0,body=-1;
+            for(int j=i+3;j<end;++j){
+                const char* s=p->ts[j].s;
+                if(!strcmp(s,"(")||!strcmp(s,"["))d++;
+                else if(!strcmp(s,")")||!strcmp(s,"]")){if(!d)break;d--;}
+                else if(!strcmp(s,"{")&&!d){body=j;break;}
+                else if(!strcmp(s,";")&&!d)break;
+            }
+            if(body<0||body==i+3){p->pos=i;
+                gp_fail(p,"for expects an iterable and a { } body");}
+            int close=gp_sugar_match(g,body,end);
+            if(close<0){p->pos=body;gp_fail(p,"unterminated for body");}
+            char seq[64],idx[64];
+            snprintf(seq,sizeof(seq),"__for%d_s",g->serial);
+            snprintf(idx,sizeof(idx),"__for%d_i",g->serial);
+            g->serial++;
+            gp_sugar_emit(g,t,"{",GP_PUNCT);
+            gp_sugar_emit(g,t,"let",GP_IDENT);
+            gp_sugar_emit(g,t,seq,GP_IDENT);
+            gp_sugar_emit(g,t,"=",GP_PUNCT);
+            gp_sugar_emit(g,t,"(",GP_PUNCT);
+            gp_sugar_range(g,i+3,body,depth+1);
+            gp_sugar_emit(g,t,")",GP_PUNCT);
+            gp_sugar_emit(g,t,";",GP_PUNCT);
+            gp_sugar_emit(g,t,"var",GP_IDENT);
+            gp_sugar_emit(g,t,idx,GP_IDENT);
+            gp_sugar_emit(g,t,"=",GP_PUNCT);
+            gp_sugar_emit(g,t,"-",GP_PUNCT);
+            gp_sugar_emit(g,t,"1",GP_NUMBER);
+            gp_sugar_emit(g,t,";",GP_PUNCT);
+            gp_sugar_emit(g,t,"while",GP_IDENT);
+            gp_sugar_emit(g,t,"(",GP_PUNCT);
+            gp_sugar_emit(g,t,idx,GP_IDENT);
+            gp_sugar_emit(g,t,"+",GP_PUNCT);
+            gp_sugar_emit(g,t,"1",GP_NUMBER);
+            gp_sugar_emit(g,t,"<",GP_PUNCT);
+            gp_sugar_emit(g,t,"len",GP_IDENT);
+            gp_sugar_emit(g,t,"(",GP_PUNCT);
+            gp_sugar_emit(g,t,seq,GP_IDENT);
+            gp_sugar_emit(g,t,")",GP_PUNCT);
+            gp_sugar_emit(g,t,")",GP_PUNCT);
+            gp_sugar_emit(g,t,"{",GP_PUNCT);
+            gp_sugar_emit(g,t,idx,GP_IDENT);
+            gp_sugar_emit(g,t,"=",GP_PUNCT);
+            gp_sugar_emit(g,t,idx,GP_IDENT);
+            gp_sugar_emit(g,t,"+",GP_PUNCT);
+            gp_sugar_emit(g,t,"1",GP_NUMBER);
+            gp_sugar_emit(g,t,";",GP_PUNCT);
+            gp_sugar_emit(g,t,"var",GP_IDENT);
+            gp_sugar_emit(g,t,varname,GP_IDENT);
+            gp_sugar_emit(g,t,"=",GP_PUNCT);
+            gp_sugar_emit(g,t,seq,GP_IDENT);
+            gp_sugar_emit(g,t,"[",GP_PUNCT);
+            gp_sugar_emit(g,t,idx,GP_IDENT);
+            gp_sugar_emit(g,t,"]",GP_PUNCT);
+            gp_sugar_emit(g,t,";",GP_PUNCT);
+            gp_sugar_range(g,body+1,close,depth+1);
+            gp_sugar_emit(g,t,"}",GP_PUNCT);
+            gp_sugar_emit(g,t,"}",GP_PUNCT);
+            i=close+1;continue;
+        }
+        /* list literal [a, b] (prev token decides vs indexing) */
+        if(!strcmp(t->s,"[")){
+            int literal=1;
+            if(g->out.n){
+                GPToken* prev=&g->out.ts[g->out.n-1];
+                if((prev->kind==GP_IDENT&&strcmp(prev->s,"return")&&
+                    strcmp(prev->s,"and")&&strcmp(prev->s,"or")&&
+                    strcmp(prev->s,"not"))||prev->kind==GP_NUMBER||
+                   prev->kind==GP_STRING||!strcmp(prev->s,")")||
+                   !strcmp(prev->s,"]"))literal=0;
+            }
+            if(literal){
+                int close=gp_sugar_match(g,i,end);
+                if(close<0){p->pos=i;gp_fail(p,"unterminated list literal");}
+                int inner_end=close;
+                if(inner_end>i+1&&!strcmp(p->ts[inner_end-1].s,","))
+                    inner_end--; /* trailing comma */
+                gp_sugar_emit(g,t,"list",GP_IDENT);
+                gp_sugar_emit(g,t,"(",GP_PUNCT);
+                gp_sugar_range(g,i+1,inner_end,depth+1);
+                gp_sugar_emit(g,t,")",GP_PUNCT);
+                i=close+1;continue;
+            }
+        }
+        /* map literal {"k": v, ...} in expression position ->
+         * __maplit_N(v, ...) plus a synthetic top-level fn appended
+         * after the module (values evaluated at the call site, in
+         * order; keys are string literals, duplicates last-wins). */
+        if(!strcmp(t->s,"{")&&g->out.n){
+            const char* prev=g->out.ts[g->out.n-1].s;
+            int expr_pos=!strcmp(prev,"=")||!strcmp(prev,"(")||
+                !strcmp(prev,",")||!strcmp(prev,"[")||!strcmp(prev,":")||
+                !strcmp(prev,"return")||!strcmp(prev,"+")||!strcmp(prev,"-")||
+                !strcmp(prev,"*")||!strcmp(prev,"/")||!strcmp(prev,"%")||
+                !strcmp(prev,"==")||!strcmp(prev,"!=")||!strcmp(prev,"<")||
+                !strcmp(prev,">")||!strcmp(prev,"<=")||!strcmp(prev,">=")||
+                !strcmp(prev,"and")||!strcmp(prev,"or")||!strcmp(prev,"not")||
+                !strcmp(prev,"!");
+            if(expr_pos){
+                int close=gp_sugar_match(g,i,end);
+                if(close<0){p->pos=i;gp_fail(p,"unterminated map literal");}
+                /* split entries at top-level commas */
+                int starts[GP_MAXARGS],ends[GP_MAXARGS],nentries=0;
+                if(close>i+1){
+                    int d=0,start=i+1;
+                    for(int j=i+1;j<=close;++j){
+                        if(j==close||(!d&&!strcmp(p->ts[j].s,","))){
+                            if(j>start){
+                                if(nentries>=GP_MAXARGS){p->pos=i;
+                                    gp_fail(p,"map literal over 24 entries: use map_of");}
+                                starts[nentries]=start;ends[nentries]=j;nentries++;
+                            }
+                            start=j+1;
+                        }else{
+                            const char* tok=p->ts[j].s;
+                            if(!strcmp(tok,"(")||!strcmp(tok,"[")||!strcmp(tok,"{"))d++;
+                            else if(!strcmp(tok,")")||!strcmp(tok,"]")||!strcmp(tok,"}"))d--;
+                        }
+                    }
+                }
+                char fname[64];
+                snprintf(fname,sizeof(fname),"__maplit_%d",g->map_serial++);
+                gp_sugar_emit(g,t,fname,GP_IDENT);
+                gp_sugar_emit(g,t,"(",GP_PUNCT);
+                for(int e=0;e<nentries;++e){
+                    if(ends[e]-starts[e]<3||p->ts[starts[e]].kind!=GP_STRING||
+                       strcmp(p->ts[starts[e]+1].s,":")){
+                        p->pos=starts[e];
+                        gp_fail(p,"map literal entry expects \"key\": value");
+                    }
+                    if(e)gp_sugar_emit(g,t,",",GP_PUNCT);
+                    gp_sugar_range(g,starts[e]+2,ends[e],depth+1);
+                }
+                gp_sugar_emit(g,t,")",GP_PUNCT);
+                gp_sugar_synth(g,t,"fn",GP_IDENT);
+                gp_sugar_synth(g,t,fname,GP_IDENT);
+                gp_sugar_synth(g,t,"(",GP_PUNCT);
+                for(int e=0;e<nentries;++e){
+                    char arg[16];snprintf(arg,sizeof(arg),"a%d",e);
+                    if(e)gp_sugar_synth(g,t,",",GP_PUNCT);
+                    gp_sugar_synth(g,t,arg,GP_IDENT);
+                }
+                gp_sugar_synth(g,t,")",GP_PUNCT);
+                gp_sugar_synth(g,t,"{",GP_PUNCT);
+                gp_sugar_synth(g,t,"let",GP_IDENT);
+                gp_sugar_synth(g,t,"m",GP_IDENT);
+                gp_sugar_synth(g,t,"=",GP_PUNCT);
+                gp_sugar_synth(g,t,"map",GP_IDENT);
+                gp_sugar_synth(g,t,"(",GP_PUNCT);
+                gp_sugar_synth(g,t,")",GP_PUNCT);
+                gp_sugar_synth(g,t,";",GP_PUNCT);
+                for(int e=0;e<nentries;++e){
+                    char arg[16];snprintf(arg,sizeof(arg),"a%d",e);
+                    gp_sugar_synth(g,t,"set",GP_IDENT);
+                    gp_sugar_synth(g,t,"(",GP_PUNCT);
+                    gp_sugar_synth(g,t,"m",GP_IDENT);
+                    gp_sugar_synth(g,t,",",GP_PUNCT);
+                    gp_sugar_synth_push(g,p->ts[starts[e]]);
+                    gp_sugar_synth(g,t,",",GP_PUNCT);
+                    gp_sugar_synth(g,t,arg,GP_IDENT);
+                    gp_sugar_synth(g,t,")",GP_PUNCT);
+                    gp_sugar_synth(g,t,";",GP_PUNCT);
+                }
+                gp_sugar_synth(g,t,"return",GP_IDENT);
+                gp_sugar_synth(g,t,"m",GP_IDENT);
+                gp_sugar_synth(g,t,";",GP_PUNCT);
+                gp_sugar_synth(g,t,"}",GP_PUNCT);
+                i=close+1;continue;
+            }
+        }
+        /* compound assignment, statement position only */
+        if(t->kind==GP_IDENT&&gp_sugar_stmt_start(g)){
+            int op_at=-1;const char* op=NULL;
+            if(i+1<end&&(op=gp_sugar_compound_op(p->ts[i+1].s)))op_at=i+1;
+            else if(i+3<end&&gp_sugar_is(g,i+1,end,".")&&
+                    p->ts[i+2].kind==GP_IDENT&&
+                    (op=gp_sugar_compound_op(p->ts[i+3].s)))op_at=i+3;
+            else if(i+4<end&&gp_sugar_is(g,i+1,end,"[")&&
+                    (p->ts[i+2].kind==GP_IDENT||
+                     p->ts[i+2].kind==GP_NUMBER||
+                     p->ts[i+2].kind==GP_STRING)&&
+                    gp_sugar_is(g,i+3,end,"]")&&
+                    (op=gp_sugar_compound_op(p->ts[i+4].s)))op_at=i+4;
+            if(op_at>0){
+                int semi=gp_sugar_rhs_end(g,op_at+1,end);
+                if(semi<0||semi==op_at+1){p->pos=i;
+                    gp_fail(p,"compound assignment expects an expression "
+                        "and ';'");}
+                if(op_at==i+4){ /* a[k] op= e -> set(a,k,get(a,k) op (e)) */
+                    gp_sugar_emit(g,t,"set",GP_IDENT);
+                    gp_sugar_emit(g,t,"(",GP_PUNCT);
+                    gp_sugar_push(g,p->ts[i]);
+                    gp_sugar_emit(g,t,",",GP_PUNCT);
+                    gp_sugar_push(g,p->ts[i+2]);
+                    gp_sugar_emit(g,t,",",GP_PUNCT);
+                    gp_sugar_emit(g,t,"get",GP_IDENT);
+                    gp_sugar_emit(g,t,"(",GP_PUNCT);
+                    gp_sugar_push(g,p->ts[i]);
+                    gp_sugar_emit(g,t,",",GP_PUNCT);
+                    gp_sugar_push(g,p->ts[i+2]);
+                    gp_sugar_emit(g,t,")",GP_PUNCT);
+                    gp_sugar_emit(g,t,op,GP_PUNCT);
+                    gp_sugar_emit(g,t,"(",GP_PUNCT);
+                    gp_sugar_range(g,op_at+1,semi,depth+1);
+                    gp_sugar_emit(g,t,")",GP_PUNCT);
+                    gp_sugar_emit(g,t,")",GP_PUNCT);
+                    gp_sugar_emit(g,t,";",GP_PUNCT);
+                }else{
+                    for(int j=i;j<op_at;++j)gp_sugar_push(g,p->ts[j]);
+                    gp_sugar_emit(g,t,"=",GP_PUNCT);
+                    for(int j=i;j<op_at;++j)gp_sugar_push(g,p->ts[j]);
+                    gp_sugar_emit(g,t,op,GP_PUNCT);
+                    gp_sugar_emit(g,t,"(",GP_PUNCT);
+                    gp_sugar_range(g,op_at+1,semi,depth+1);
+                    gp_sugar_emit(g,t,")",GP_PUNCT);
+                    gp_sugar_emit(g,t,";",GP_PUNCT);
+                }
+                i=semi+1;continue;
+            }
+        }
+        gp_sugar_push(g,*t);
+        i++;
+    }
+}
+/* Script mode: top-level statements in the ROOT file wrap into a
+ * synthetic fn main(){...} (decls stay top-level, in order). Script
+ * variables are main locals: top-level fns do not capture them.
+ * Statements plus an explicit fn main is an error, as are script
+ * statements in imported modules (no import side effects). */
+static void gp_sugar_script_wrap(GPParser* p){
+    GPToken* decls=(GPToken*)gp_temp(p,(size_t)(p->size+8)*sizeof(GPToken));
+    GPToken* stmts=(GPToken*)gp_temp(p,(size_t)(p->size+8)*sizeof(GPToken));
+    int nd=0,ns=0,depth=0,boundary=1,has_main=0,first_stmt=-1;
+    for(int i=0;i<p->size;){
+        GPToken* t=&p->ts[i];
+        if(depth==0&&boundary&&t->kind==GP_IDENT&&
+           (!strcmp(t->s,"fn")||!strcmp(t->s,"type")||!strcmp(t->s,"graph"))){
+            int end=-1;
+            if(!strcmp(t->s,"graph")){
+                if(i+4<p->size&&p->ts[i+1].kind==GP_STRING&&
+                   !strcmp(p->ts[i+2].s,"as")&&p->ts[i+3].kind==GP_IDENT&&
+                   !strcmp(p->ts[i+4].s,";"))end=i+5;
+            }else if(i+2<p->size&&p->ts[i+1].kind==GP_IDENT){
+                /* has_main set below only for a well-formed decl */
+                int j=i+2;
+                if(!strcmp(t->s,"fn")){
+                    if(j<p->size&&!strcmp(p->ts[j].s,"(")){
+                        int d=0;
+                        for(;j<p->size;++j){
+                            if(!strcmp(p->ts[j].s,"("))d++;
+                            else if(!strcmp(p->ts[j].s,")")){d--;if(!d){j++;break;}}
+                        }
+                        if(j+1<p->size&&!strcmp(p->ts[j].s,"->"))j+=2;
+                    }
+                }
+                if(j<p->size&&!strcmp(p->ts[j].s,"{")){
+                    int d=0;
+                    for(;j<p->size;++j){
+                        if(!strcmp(p->ts[j].s,"{"))d++;
+                        else if(!strcmp(p->ts[j].s,"}")){d--;if(!d){j++;break;}}
+                    }
+                    if(!d)end=j;
+                }
+            }
+            if(end>0){
+                if(!strcmp(t->s,"fn")&&!strcmp(p->ts[i+1].s,"main"))has_main=1;
+                for(int j=i;j<end;++j)decls[nd++]=p->ts[j];
+                i=end;boundary=1;continue;
+            }
+            /* Malformed decl (e.g. missing brace): leave the stream
+             * untouched so the parser reports its own diagnostic. */
+            if(!strcmp(t->s,"graph")||(i+1<p->size&&p->ts[i+1].kind==GP_IDENT))
+                return;
+        }
+        if(first_stmt<0)first_stmt=i;
+        if(t->file_id!=0){p->pos=i;
+            gp_fail(p,"top-level statements only in the main file "
+                "(script mode); imported modules declare fn/type/graph");}
+        stmts[ns++]=*t;
+        if(!strcmp(t->s,"{")){depth++;boundary=0;}
+        else if(!strcmp(t->s,"}")){depth--;boundary=depth==0;}
+        else boundary=depth==0&&!strcmp(t->s,";");
+        i++;
+    }
+    if(!ns)return;
+    if(has_main){p->pos=first_stmt;
+        gp_fail(p,"top-level statements with fn main repair:"
+            "{\"action\":\"hint\",\"text\":\"drop the fn main wrapper or the statements\"}");}
+    GPToken* out=(GPToken*)gp_temp(p,(size_t)(p->size+8)*sizeof(GPToken));
+    int n=0;
+    for(int i=0;i<nd;++i)out[n++]=decls[i];
+    GPToken tmpl=stmts[0];
+    const char* head[]={"fn","main","(",")","{",NULL};
+    for(int i=0;head[i];++i){GPToken tok=tmpl;
+        gp_copy_checked(p,tok.s,sizeof(tok.s),head[i]);
+        tok.kind=i<2?GP_IDENT:GP_PUNCT;out[n++]=tok;}
+    for(int i=0;i<ns;++i)out[n++]=stmts[i];
+    {GPToken tok=tmpl;gp_copy_checked(p,tok.s,sizeof(tok.s),"}");
+     tok.kind=GP_PUNCT;out[n++]=tok;}
+    p->ts=out;p->size=n;
+}
+static void gp_desugar_sugar(GPParser* p){
+    GPSugar g;g.p=p;g.out.ts=(GPToken*)gp_temp(p,4096*sizeof(GPToken));
+    g.out.n=0;g.out.cap=4096;g.serial=0;g.map_serial=0;
+    g.synth.ts=(GPToken*)gp_temp(p,1024*sizeof(GPToken));
+    g.synth.n=0;g.synth.cap=1024;
+    gp_sugar_script_wrap(p);
+    gp_sugar_range(&g,0,p->size,0);
+    for(int i=0;i<g.synth.n;++i)gp_sugar_push(&g,g.synth.ts[i]);
+    p->ts=g.out.ts;p->size=g.out.n;
+}
 static void gp_desugar_closures(GPParser* p);
 #include "nod3_capabilities.h"
 static void gp_rewrite_namespaces(GPParser* p){
@@ -1391,6 +3156,7 @@ static void gp_rewrite_namespaces(GPParser* p){
         p->ts[write++]=tok;
     }
     p->size=write;
+    gp_desugar_sugar(p);
     gp_desugar_closures(p);
 }
 #include "nod3_closure_desugar.h"

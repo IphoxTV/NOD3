@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NOD3 mobile sensor (SUPERARE2 blocco 5): NativeActivity, no dex.
+     Built/signed by tools/nod3_mobile.py build-apk. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="tv.iphox.nod3sensor">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
+    <application android:label="NOD3 Sensor" android:hasCode="false">
+        <activity android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <meta-data android:name="android.app.lib_name"
+                android:value="main" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

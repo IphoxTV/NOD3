@@ -1,0 +1,145 @@
+{
+  "corpus_files": 282,
+  "format": {
+    "identical": 278,
+    "both_fail": 4,
+    "differ": 0,
+    "diffs": []
+  },
+  "docs": {
+    "identical": 282,
+    "both_fail": 0,
+    "differ": 0,
+    "diffs": []
+  },
+  "edge": {
+    "empty": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "empty docs": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "only_comment": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "only_comment docs": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "numbers": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "numbers docs": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "strings": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "strings docs": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "ops": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "ops docs": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "arrow": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "arrow docs": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "crlf": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "crlf docs": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "nested": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "nested docs": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "unformattable": {
+      "parity": true,
+      "rc_nod3": 2,
+      "rc_py": 1
+    },
+    "unformattable docs": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "unterminated": {
+      "parity": true,
+      "rc_nod3": 2,
+      "rc_py": 1
+    },
+    "unterminated docs": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "docs_mix": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    },
+    "docs_mix docs": {
+      "parity": true,
+      "rc_nod3": 0,
+      "rc_py": 0
+    }
+  },
+  "write_parity": true,
+  "idempotent_self": true,
+  "corpus_time_s": {
+    "nod3_exe": 0.939,
+    "python": 14.273
+  },
+  "concat_bytes": 502491,
+  "concat": {
+    "nod3_s": 1.536,
+    "python_s": 0.2968,
+    "identical": true,
+    "out_bytes": 509409
+  },
+  "sizes": {
+    "nod3_source_bytes": 13220,
+    "python_source_bytes": 2968,
+    "exe_bytes": 123936
+  }
+}

@@ -1,0 +1,133 @@
+# Dashboard (SUPERARE2 blocco 6): the data + UI + audio stack in
+# one serious program. 200k sales rows with string category labels
+# are dictionary-encoded, aggregated in one columnar C pass
+# (count/sum/avg/min/max over value*rate, filter value>=500),
+# drawn as UI-as-data bars (wrap layout, disabled/hover/focus
+# input state) to a headless frame, and a synthesized tone is
+# measured with audio_stats and saved as WAV.
+#   nod3 run examples/general/dashboard.n3 [rows]
+# Deterministic: same rows, same aggregates, same frame hash.
+import "std/data.n3";
+import "std/graphics.n3";
+import "std/ui.n3";
+import "std/audio.n3";
+capabilities graphics, file_read ".", file_write ".";
+
+fn main() -> int {
+    var rows_n: int = 200000;
+    let argv: list = args();
+    if (len(argv) >= 1) {
+        let parsed: map = try_parse_int(argv[0]);
+        if (parsed["ok"] and parsed["value"] > 0) {
+            rows_n = parsed["value"];
+        }
+    }
+    let names: list = list("books", "games", "music", "film",
+                           "sport", "tech", "home", "food",
+                           "travel", "garden", "pets", "toys");
+    var labels: list = list();
+    var values: list = list();
+    var i: int = 0;
+    while (i < rows_n) {
+        push(labels, names[(i * 37) % 12]);
+        push(values, (i * 91 + 13) % 1000);
+        i = i + 1;
+    }
+    let enc: map = data_dict_encode(labels);
+    if (not enc["ok"]) { print("encode failed", enc["error"]); return 1; }
+    let dict: list = enc["value"]["dict"];
+    let values_col: int = data_col_from_list(values)["value"];
+    let frame: int = data_col_frame(enc["value"]["codes"],
+                                    values_col)["value"];
+    var rates: list = list();
+    i = 0;
+    while (i < len(dict)) {
+        push(rates, 1 + (i % 7) * 0.5);
+        i = i + 1;
+    }
+    let dim: int = data_col_from_list(rates)["value"];
+    let agg: int = data_groupby_agg(frame, dim, 500)["value"];
+    let agg_rows: list = data_agg_rows(agg, dict)["value"];
+
+    # UI as data: one bar button per category, width ~ sum.
+    var max_sum: num = 1;
+    i = 0;
+    while (i < len(agg_rows)) {
+        if (agg_rows[i]["sum"] > max_sum) {
+            max_sum = agg_rows[i]["sum"];
+        }
+        i = i + 1;
+    }
+    var nodes: list = list();
+    i = 0;
+    while (i < len(agg_rows)) {
+        let row: map = agg_rows[i];
+        let w: int = 60 + floor(420 * row["sum"] / max_sum);
+        var node: map = ui_label(
+            ui_color(ui_node("button", 0, 0, w, 26),
+                     40 + i * 16, 120, 220 - i * 12),
+            row["label"], row["label"]);
+        if (row["count"] == 0) { ui_set_disabled(node, true); }
+        push(nodes, node);
+        i = i + 1;
+    }
+    let extent: map = ui_layout_wrap(nodes, 16, 16, 608, 8, 10);
+
+    # Scripted input: Tab focuses first enabled, hover + click.
+    var input: map = ui_input_new();
+    var tab: map = map();
+    set(tab, "kind", "key"); set(tab, "key", "Tab");
+    set(tab, "down", true);
+    ui_input_event(input, nodes, tab);
+    var mouse: map = map();
+    set(mouse, "kind", "mouse");
+    set(mouse, "x", nodes[1]["x"] + 2);
+    set(mouse, "y", nodes[1]["y"] + 2);
+    set(mouse, "button", 1); set(mouse, "down", true);
+    ui_input_event(input, nodes, mouse);
+
+    let rendered: map = ui_render_state(nodes, list(12, 14, 28),
+                                        input["focus"],
+                                        input["hover"]);
+    if (not rendered["ok"]) {
+        print("render failed", rendered["error"]);
+        return 1;
+    }
+    let opened: map = gfx_open(640, 480, "NOD3 Dashboard",
+                               "headless");
+    if (not opened["ok"]) {
+        print("open failed", opened["error"]);
+        return 1;
+    }
+    let handle: int = opened["value"]["handle"];
+    let drawn: map = gfx_draw(handle, rendered["value"]);
+    let presented: map = gfx_present(handle);
+    let saved: map = try_gfx_save(handle, "dashboard.png", "png");
+    gfx_close(handle);
+    if (not drawn["ok"] or not presented["ok"]) {
+        print("draw failed");
+        return 1;
+    }
+
+    let tone: map = audio_tone(660, 120, 22050, "sine", 3);
+    let stats: map = audio_stats(tone["value"]);
+    let wav: map = audio_save_wav("dashboard.wav", tone["value"],
+                                  22050);
+    print("rows", rows_n, "categories", len(dict),
+          "lines", extent["lines"],
+          "focus", input["focus"], "hover", input["hover"],
+          "clicked", input["clicked"],
+          "hash", presented["value"]["hash"],
+          "png", saved["value"], "wav", wav["value"],
+          "tone_frames", stats["value"]["frames"],
+          "tone_peak", stats["value"]["peak"]);
+    i = 0;
+    while (i < len(agg_rows)) {
+        let row: map = agg_rows[i];
+        print(row["label"], "count", row["count"],
+              "sum", row["sum"], "avg", row["avg"],
+              "min", row["min"], "max", row["max"]);
+        i = i + 1;
+    }
+    return 0;
+}

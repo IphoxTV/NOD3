@@ -1,0 +1,235 @@
+{
+ "language": "NOD3 General vs Python 3 (SUPERARE blocco2, 20 new tasks)",
+ "notes": "Tasks written for this run, not in repo before. NOD3 context: LLM_SPEC.md only (14368 bytes), no mini-specs. Python: no spec. Same session/model wrote tasks and both arms: NOT independent.",
+ "tasks": [
+  {
+   "id": "s01_collatz",
+   "difficulty": 1,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Compute the Collatz sequence starting at 27: count the steps to reach 1 and track the peak value. Print steps and peak separated by a space. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Compute the Collatz sequence starting at 27: count the steps to reach 1 and track the peak value. Print steps and peak separated by a space. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "111 9232\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s02_roman",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Convert the integer 2026 to a Roman numeral and print it. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Convert the integer 2026 to a Roman numeral and print it. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "MMXXVI\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s03_rle",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Run-length encode the string \"aaabbbbcdd\" as letter+count pairs (a3b4c1d2) and print the result. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Run-length encode the string \"aaabbbbcdd\" as letter+count pairs (a3b4c1d2) and print the result. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "a3b4c1d2\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s04_two_sum",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. In the list [2, 7, 11, 15, 3, 6] find two distinct indices i<j whose values sum to 9. Print i and j separated by a space. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. In the list [2, 7, 11, 15, 3, 6] find two distinct indices i<j whose values sum to 9. Print i and j separated by a space. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "0 1\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s05_parens",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Check whether the string \"({[a+b]})\" has balanced brackets (), [] and {} ignoring other characters, and whether \"([)]\" does. Print the two booleans separated by a space (true/false). Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Check whether the string \"({[a+b]})\" has balanced brackets (), [] and {} ignoring other characters, and whether \"([)]\" does. Print the two booleans separated by a space (true/false). Exit code 0 unless stated otherwise.",
+   "expected_stdout": "true false\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s06_matrix",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. For the matrix [[1,2,3],[4,5,6],[7,8,10]] print the three row sums and the diagonal sum, all separated by spaces on one line. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. For the matrix [[1,2,3],[4,5,6],[7,8,10]] print the three row sums and the diagonal sum, all separated by spaces on one line. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "6 15 25 16\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s07_primes_gcd",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Count the primes below 100, and compute gcd(1071, 462) and lcm(21, 6). Print count, gcd and lcm separated by spaces. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Count the primes below 100, and compute gcd(1071, 462) and lcm(21, 6). Print count, gcd and lcm separated by spaces. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "25 21 42\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s08_sha256",
+   "difficulty": 1,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Print the first 16 characters of the SHA-256 hex digest of \"nod3\". Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Print the first 16 characters of the SHA-256 hex digest of \"nod3\". Exit code 0 unless stated otherwise.",
+   "expected_stdout": "093ba442fd960087\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s09_base64",
+   "difficulty": 1,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Base64-encode \"hello nod3\", print the encoding, then decode it back and print the decoded text on the next line. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Base64-encode \"hello nod3\", print the encoding, then decode it back and print the decoded text on the next line. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "aGVsbG8gbm9kMw==\nhello nod3\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s10_csv_std",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Parse the CSV text \"name,score\\nAstra,10\\nBorin,7\" with a CSV parser, sum the scores, and print the row count (excluding header) and the total separated by a space. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Parse the CSV text \"name,score\\nAstra,10\\nBorin,7\" with a CSV parser, sum the scores, and print the row count (excluding header) and the total separated by a space. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "2 17\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s11_json_std",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Parse the JSON text {\"user\":{\"name\":\"astra\",\"tags\":[\"x\",\"y\"]},\"n\":42} with a JSON parser. Print the user name, the second tag and n separated by spaces. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Parse the JSON text {\"user\":{\"name\":\"astra\",\"tags\":[\"x\",\"y\"]},\"n\":42} with a JSON parser. Print the user name, the second tag and n separated by spaces. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "astra y 42\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s12_regex_numbers",
+   "difficulty": 3,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Extract all integers from the text \"a12 b3 c456 d\" using a regular expression, sum them, and print the count and the sum separated by a space. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Extract all integers from the text \"a12 b3 c456 d\" using a regular expression, sum them, and print the count and the sum separated by a space. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "3 471\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s13_file_roundtrip",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Write the three lines alpha, beta, gamma (each ending with a newline) to the file notes.txt, read it back, and print the number of lines and the total number of characters including newlines, separated by a space. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Write the three lines alpha, beta, gamma (each ending with a newline) to the file notes.txt, read it back, and print the number of lines and the total number of characters including newlines, separated by a space. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "3 17\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s14_args_sum",
+   "difficulty": 2,
+   "args": [
+    "10",
+    "x",
+    "32",
+    "-5",
+    "1.5"
+   ],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Sum the command-line arguments that parse as integers; count the ones that do not. Print sum and invalid count separated by a space. The arguments given are: 10 x 32 -5 1.5 Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Sum the command-line arguments that parse as integers; count the ones that do not. Print sum and invalid count separated by a space. The arguments given are: 10 x 32 -5 1.5 Exit code 0 unless stated otherwise.",
+   "expected_stdout": "37 2\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s15_closures",
+   "difficulty": 3,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Create a counter closure starting at 100 that adds its argument to a captured mutable total and returns the new total. Call it with 1, 2 and 3. Also map the list [1,2,3,4] to squares and filter the even squares. Print the final counter value, the sum of squares and the count of even squares separated by spaces. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Create a counter closure starting at 100 that adds its argument to a captured mutable total and returns the new total. Call it with 1, 2 and 3. Also map the list [1,2,3,4] to squares and filter the even squares. Print the final counter value, the sum of squares and the count of even squares separated by spaces. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "106 30 2\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s16_inventory",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Define a record Item with fields name (str), price (num) and stock (int). Build items pen 2.5 stock 10, book 12 stock 3, lamp 30 stock 0. Print the total inventory value (price*stock summed) and the name of the most expensive item separated by a space. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Define a record Item with fields name (str), price (num) and stock (int). Build items pen 2.5 stock 10, book 12 stock 3, lamp 30 stock 0. Print the total inventory value (price*stock summed) and the name of the most expensive item separated by a space. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "61 lamp\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s17_palindrome",
+   "difficulty": 1,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Check whether \"racecar\" and \"nod3\" are palindromes and count the vowels (a e i o u) in \"programming\". Print the two booleans and the vowel count separated by spaces. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Check whether \"racecar\" and \"nod3\" are palindromes and count the vowels (a e i o u) in \"programming\". Print the two booleans and the vowel count separated by spaces. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "true false 3\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s18_binary_search",
+   "difficulty": 2,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. In the sorted list [1,3,5,7,9,11] binary-search for 7 and for 8. Print the index of 7 (or -1) and the index of 8 (or -1) separated by a space. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. In the sorted list [1,3,5,7,9,11] binary-search for 7 and for 8. Print the index of 7 (or -1) and the index of 8 (or -1) separated by a space. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "3 -1\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s19_capabilities",
+   "difficulty": 3,
+   "args": [],
+   "fixtures": {
+    "data/in.txt": "hello sandbox\n",
+    "secret.txt": "top secret\n"
+   },
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. With a declared sandbox that allows reading only under data/ and writing only under out/: read data/in.txt and print its contents without trailing newline; then attempt to read ../secret.txt and print the error code of the failed attempt on the next line; then write \"done\" to out/result.txt. In Python, emulate the same root restrictions manually with the same error code string capability_denied. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. With a declared sandbox that allows reading only under data/ and writing only under out/: read data/in.txt and print its contents without trailing newline; then attempt to read ../secret.txt and print the error code of the failed attempt on the next line; then write \"done\" to out/result.txt. In Python, emulate the same root restrictions manually with the same error code string capability_denied. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "hello sandbox\ncapability_denied\n",
+   "expected_exit": 0
+  },
+  {
+   "id": "s20_agent_budget",
+   "difficulty": 3,
+   "args": [],
+   "fixtures": {},
+   "stdin": "",
+   "prompt_nod3": "Write a complete NOD3 General program. Run a loop that adds 1 to a total 100000 times under an agent-style operations budget of 1000 operations (NOD3: intent agent with ops 1000 and capabilities; Python: emulate an operation counter that aborts the same way). The program must abort with exit code 2 before printing the total. Print nothing. Exit code 0 unless stated otherwise.",
+   "prompt_python": "Write a complete Python 3 program. Run a loop that adds 1 to a total 100000 times under an agent-style operations budget of 1000 operations (NOD3: intent agent with ops 1000 and capabilities; Python: emulate an operation counter that aborts the same way). The program must abort with exit code 2 before printing the total. Print nothing. Exit code 0 unless stated otherwise.",
+   "expected_stdout": "",
+   "expected_exit": 2
+  }
+ ]
+}

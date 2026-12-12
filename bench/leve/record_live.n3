@@ -1,0 +1,24 @@
+# Leva2 locality: live record graph traversal (pointer chasing).
+type Point { x: int; y: int; tag: str; }
+fn main() -> int {
+    var rows: list = list();
+    var i: int = 0;
+    while (i < 60000) {
+        push(rows, Point(i % 997, i % 991, "pt"));
+        i = i + 1;
+    }
+    print("mem_live", memory_used());
+    var total: int = 0;
+    var pass: int = 0;
+    while (pass < 40) {
+        i = 0;
+        while (i < len(rows)) {
+            let p: Point = rows[i];
+            total = total + p.x + p.y;
+            i = i + 1;
+        }
+        pass = pass + 1;
+    }
+    print("checksum", total, len(rows));
+    return 0;
+}

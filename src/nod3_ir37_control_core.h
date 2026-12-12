@@ -36,7 +36,13 @@ enum {
  I38_NUM_CONST,I38_NIL_CONST,I38_BUILTIN,I38_DROP,I38_PRINT,
  I38_INDEX,I38_BIN,I38_UNARY,I38_BOOL_CONST,
  I39_RECORD_NEW,I39_RECORD_GET,I39_RECORD_SET,I39_CLEAR,
- I41_GRAPH
+ I41_GRAPH,
+ /* SUPERARE2 blocco 4: agent statement tick. Emitted only for
+  * `intent agent` programs, at exactly the boundaries the General
+  * frontend ticks (before every block statement and on every while
+  * condition evaluation), so the ops budget and the seed virtual
+  * clock count identically on General and PE64 IR79. */
+ I85_TICK
 };
 /* Additional semantic kinds are carried only by the unified typed frontend.
  * The frozen GP36 ABI remains restricted to int/bool/str slots. */
@@ -65,7 +71,20 @@ enum {N3B_LIST=1,N3B_MAP,N3B_PUSH,N3B_GET,N3B_SET,
  N3B_TRY_READ_BYTES,N3B_TRY_WRITE_BYTES,N3B_TRY_TCP_LISTEN,N3B_TRY_TCP_ACCEPT,
  N3B_SIN,N3B_COS,N3B_TAN,N3B_ASIN,N3B_ACOS,N3B_ATAN,N3B_ATAN2,
  N3B_SINH,N3B_COSH,N3B_TANH,N3B_LOG,N3B_LOG10,N3B_EXP,N3B_POW,
- N3B_FN_NEW,N3B_FN_ID,N3B_FN_ENV,N3B_CHECK,N3B_CAP_CHECK};
+ N3B_FN_NEW,N3B_FN_ID,N3B_FN_ENV,N3B_CHECK,N3B_CAP_CHECK,
+ /* M14 capability packs + event readiness: names known to the IR so
+  * arity/type checks agree with General; PE64 emit rejects them by
+  * name (General-only, declared divergence). Appended after the
+  * internal primitives so no existing id moves. */
+ N3B_TRY_POLL,N3B_TRY_HTTPS_REQUEST,N3B_TRY_SQLITE_AVAILABLE,
+ N3B_TRY_SQLITE_OPEN,N3B_TRY_SQLITE_EXEC,N3B_TRY_SQLITE_QUERY,
+ N3B_TRY_SQLITE_CLOSE,
+ N3B_TRY_GFX_OPEN,N3B_TRY_GFX_DRAW,N3B_TRY_GFX_PRESENT,
+ N3B_TRY_GFX_SAVE,N3B_TRY_GFX_CLOSE,
+ N3B_TRY_ARR_CREATE,N3B_TRY_ARR_OP,N3B_TRY_ARR_STATS,
+ N3B_TRY_ARR_SHAPE,N3B_TRY_ARR_GET,N3B_TRY_ARR_CLOSE,
+ /* SUPERARE blocco 5: binary TCP, General-only (PE64 rejects). */
+ N3B_TRY_TCP_SEND_BYTES,N3B_TRY_TCP_RECV_BYTES};
 static const char*n3ir38_builtin_name(int id){
  /* Internal closure primitives: not public builtins, not in the
   * 36-name catalogue below. */
@@ -86,11 +105,20 @@ static const char*n3ir38_builtin_name(int id){
   "try_tcp_connect","try_tcp_send","try_tcp_recv","try_tcp_close",
   "try_read_bytes","try_write_bytes","try_tcp_listen","try_tcp_accept",
   "sin","cos","tan","asin","acos","atan","atan2",
-  "sinh","cosh","tanh","log","log10","exp","pow"};
- return id>=N3B_LIST&&id<=N3B_POW?names[id]:NULL;
+  "sinh","cosh","tanh","log","log10","exp","pow",
+  "","","","","", /* internal primitives above, not public names */
+  "try_poll","try_https_request","try_sqlite_available",
+  "try_sqlite_open","try_sqlite_exec","try_sqlite_query",
+  "try_sqlite_close","try_gfx_open","try_gfx_draw",
+  "try_gfx_present","try_gfx_save","try_gfx_close",
+  "try_arr_create","try_arr_op","try_arr_stats","try_arr_shape",
+  "try_arr_get","try_arr_close",
+  "try_tcp_send_bytes","try_tcp_recv_bytes"};
+ return (id>=N3B_LIST&&id<=N3B_POW)||
+        (id>=N3B_TRY_POLL&&id<=N3B_TRY_TCP_RECV_BYTES)?names[id]:NULL;
 }
 static int n3ir38_builtin_id(const char*name){
- for(int i=N3B_LIST;i<=N3B_CAP_CHECK;i++)
+ for(int i=N3B_LIST;i<=N3B_TRY_TCP_RECV_BYTES;i++)
   if(!strcmp(name,n3ir38_builtin_name(i)))return i;
  return 0;
 }
@@ -275,7 +303,7 @@ static int n3ir39_field_type(N3IR31Parser*x,int owner,const char*field){
 /* The parser uses the public General builtin arity catalogue. Dynamic
  * values marked 'any' defer checks to the existing C11 General runtime. */
 static void n3ir40_builtin_validate(GPParser*p,int id,int argc,const int*types){
- if(id>=N3B_FN_NEW){
+ if(id>=N3B_FN_NEW&&id<=N3B_CAP_CHECK){
   const int want=id==N3B_FN_NEW?3:id==N3B_FN_ENV?1:2;
   if(argc!=want)gp_fail(p,"internal primitive arity");
   return;
@@ -390,9 +418,20 @@ static int n3ir40_builtin_result(int id,int argc,const int*types){
  case N3B_TRY_RUN:case N3B_TRY_TCP_CONNECT:case N3B_TRY_TCP_SEND:
  case N3B_TRY_TCP_RECV:case N3B_TRY_TCP_CLOSE:
  case N3B_TRY_READ_BYTES:case N3B_TRY_WRITE_BYTES:
- case N3B_TRY_TCP_LISTEN:case N3B_TRY_TCP_ACCEPT:return N3T_MAP;
+ case N3B_TRY_TCP_LISTEN:case N3B_TRY_TCP_ACCEPT:
+ case N3B_TRY_POLL:case N3B_TRY_HTTPS_REQUEST:
+ case N3B_TRY_SQLITE_OPEN:case N3B_TRY_SQLITE_EXEC:
+ case N3B_TRY_SQLITE_QUERY:case N3B_TRY_SQLITE_CLOSE:
+ case N3B_TRY_GFX_OPEN:case N3B_TRY_GFX_DRAW:
+ case N3B_TRY_GFX_PRESENT:case N3B_TRY_GFX_SAVE:
+ case N3B_TRY_GFX_CLOSE:
+ case N3B_TRY_ARR_CREATE:case N3B_TRY_ARR_OP:case N3B_TRY_ARR_STATS:
+ case N3B_TRY_ARR_SHAPE:case N3B_TRY_ARR_GET:
+ case N3B_TRY_ARR_CLOSE:case N3B_TRY_TCP_SEND_BYTES:
+ case N3B_TRY_TCP_RECV_BYTES:return N3T_MAP;
  case N3B_SET:return types[0];
- case N3B_HAS:case N3B_CONTAINS:case N3B_FILE_EXISTS:return T_BOOL;
+ case N3B_HAS:case N3B_CONTAINS:case N3B_FILE_EXISTS:
+ case N3B_TRY_SQLITE_AVAILABLE:return T_BOOL;
  case N3B_STR:case N3B_TYPE:case N3B_LOWER:case N3B_JOIN:
  case N3B_READ_TEXT:case N3B_READ_STDIN:case N3B_SLICE:return T_STR;
  case N3B_PRINT:case N3B_ASSERT:case N3B_SLEEP_MS:
@@ -819,8 +858,10 @@ static void n3ir31_body(N3IR31Parser*x){
  if(++x->nesting>64)gp_fail(x->p,"typed IR nesting too deep");
  int scope_first=x->ir->vars;
  gp_expect(x->p,"{");
- while(!gp_is(x->p,"}")&&x->p->ts[x->p->pos].kind!=GP_END)
+ while(!gp_is(x->p,"}")&&x->p->ts[x->p->pos].kind!=GP_END){
+  if(x->p->agent_declared)n3ir31_emit(x,I85_TICK,0,0,0);
   n3ir31_statement(x);
+ }
  gp_expect(x->p,"}");
  for(int i=scope_first;i<x->ir->vars;i++){
   x->active[i]=0;
@@ -906,6 +947,7 @@ static void n3ir31_statement(N3IR31Parser*x){
  if(gp_take(p,"while")){
   int start=n3ir31_label(x),end=n3ir31_label(x);
   n3ir31_mark(x,start);
+  if(p->agent_declared)n3ir31_emit(x,I85_TICK,0,0,0);
   gp_expect(p,"(");int type=n3ir31_expr(x,1);gp_expect(p,")");
   if((type!=T_BOOL&&type!=N3T_ANY)||n3ir31_pop(x)!=type)
    gp_fail(p,"while expects boolean condition");
@@ -1109,6 +1151,8 @@ static int n3ir31_parse(GPParser*p,N3IR31Module*m){
    x.active[a]=1;x.owner_depth[a]=0;
   }
   n3ir31_mark(&x,n3ir31_label(&x));
+  if(p->funcs[i].is_native_decl)
+   gp_fail(p,"native fn declarations are General-only (M14 capability pack): not available on PE64 IR79");
   p->pos=p->funcs[i].body;
   n3ir31_body(&x);
   if(body->depth)gp_fail(p,"function exits with nonempty evaluation stack");
@@ -1132,8 +1176,9 @@ static const char*n3ir31_name(int op){
  "print-text","string-length","concat-text","string-equals","string-not-equals",
  "num-constant","nil-constant","builtin","drop","print-dynamic",
  "index-dynamic","binary-dynamic","unary-dynamic","bool-constant",
- "record-new","record-get","record-set","root-clear","graph-call"};
- return op>0&&op<=I41_GRAPH?names[op]:"invalid";
+ "record-new","record-get","record-set","root-clear","graph-call",
+ "agent-tick"};
+ return op>0&&op<=I85_TICK?names[op]:"invalid";
 }
 static void n3ir31_json(const N3IR31Module*m,FILE*out){
  fprintf(out,"{\"schema\":\"N3TIR-body-v2\",\"scope\":\"int-bool-multifunction\","

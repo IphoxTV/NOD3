@@ -1,0 +1,75 @@
+{
+ "demo_nod3_stdout": "rows=3 total=30.00 best=apple converted=60.00",
+ "demo_audit_ops": [
+  "agent_init",
+  "try_read_text",
+  "try_tcp_connect",
+  "try_tcp_send",
+  "try_tcp_recv",
+  "try_tcp_recv",
+  "try_tcp_recv",
+  "try_tcp_close",
+  "try_write_text_atomic"
+ ],
+ "demo_report": "rows=3 total=30.00 best=apple converted=60.00",
+ "replay": {
+  "replay": "identical",
+  "exit": 0,
+  "audit_events": 8
+ },
+ "demo_python_stdout": "rows=3 total=30.00 best=apple converted=60.00",
+ "demo_outputs_equal": true,
+ "demo_wall_s_median": {
+  "nod3_agent_runner": 12.167,
+  "python": 0.1104,
+  "note": "runner includes nod3.py build-cache check; program-only startup measured in bench/tesi"
+ },
+ "demo_exe_wall_s_median": 0.0048,
+ "demo_exe_bytes": 187048,
+ "demo_source_bytes": {
+  "nod3": 3135,
+  "python": 924
+ },
+ "demo_source_tokens_est": {
+  "nod3": 783,
+  "python": 231
+ },
+ "hostile_check_exit": 1,
+ "hostile_check_error": "[NOD3 General] ERROR /tmp/tmpt80j1i67/hostile.n3:4:32: intent violation: literal path secret.txt is outside declared file_read roots repair:{\"action\":\"move_path_under_root\",\"kind\":\"file_read\"} near '\"secret.txt\"'",
+ "hostile_python_stdout": "TOPSECRET",
+ "budgets": {
+  "ops": {
+   "exit": 2,
+   "wall_s": 1.483,
+   "error": "[NOD3 runtime] budget_exceeded:ops repair:{\"action\":\"raise_budget\",\"budget\":\"ops\"}"
+  },
+  "output_bytes": {
+   "exit": 2,
+   "wall_s": 1.715,
+   "error": "[NOD3 runtime] budget_exceeded:output_bytes repair:{\"action\":\"raise_budget\",\"budget\":\"output_bytes\"}"
+  },
+  "time_ms": {
+   "exit": 2,
+   "wall_s": 3.19,
+   "error": "[NOD3 runtime] budget_exceeded:time_ms repair:{\"action\":\"raise_budget\",\"budget\":\"time_ms\"}"
+  },
+  "memory_kb": {
+   "exit": 2,
+   "wall_s": 2.312,
+   "error": "[NOD3 runtime] budget_exceeded:memory_kb repair:{\"action\":\"raise_budget\",\"budget\":\"memory_kb\"}"
+  }
+ },
+ "repair": {
+  "repair": "check_passed",
+  "rounds": 4,
+  "out": "/tmp/tmpt80j1i67/fixed.n3"
+ },
+ "repair_stderr": [
+  "round 1: applied {'action': 'add_declaration', 'text': 'capabilities;'}",
+  "round 2: applied {'action': 'add_capability', 'capability': 'file_read'}",
+  "round 3: applied {'action': 'add_capability', 'capability': 'network'}",
+  "round 4: applied {'action': 'add_intent_host', 'host': 'example.com'}"
+ ],
+ "repair_fixed_source": "intent agent, host \"127.0.0.1\", host \"example.com\";\ncapabilities file_read \".\", network;\nfn main() -> int {\n    let r: map = try_read_text(\"data/sales.csv\");\n    let c: map = try_tcp_connect(\"example.com\", 80, 500);\n    print(r[\"ok\"], c[\"ok\"]);\n    return 0;\n}\n",
+ "python_repair_note": "no declaration to check against: the Python version is valid code that simply does the hostile thing; a traceback only appears after an effect already happened"
+}

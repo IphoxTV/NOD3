@@ -1,0 +1,13 @@
+fn main() -> int {
+    let a: list = args();
+    var sum: int = 0;
+    var invalid: int = 0;
+    var i: int = 0;
+    while (i < len(a)) {
+        let r: map = try_parse_int(a[i]);
+        if (r["ok"]) { sum = sum + r["value"]; } else { invalid = invalid + 1; }
+        i = i + 1;
+    }
+    print(sum, invalid);
+    return 0;
+}

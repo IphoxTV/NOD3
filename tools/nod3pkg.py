@@ -10,6 +10,13 @@
                                     # no sources: install the dependencies
                                     # declared by <project>/nod3-package.json
     python tools/nod3pkg.py list    [--project DIR] [--vendor]
+    python tools/nod3pkg.py gen     schema.json --out DIR
+                                    [--registry DIR --key FILE]
+                                    [--project DIR]
+    python tools/nod3pkg.py registry-keygen --key FILE
+    python tools/nod3pkg.py publish <pkg.nod3pkg|dir> --registry DIR --key FILE
+    python tools/nod3pkg.py registry-verify --registry DIR --key FILE
+    python tools/nod3pkg.py install --registry DIR --key FILE [--project DIR]
 
 Format and rules: PACKAGES.md. In short: a package is a directory (or a
 zip archive with the .nod3pkg suffix) containing nod3-package.json
@@ -29,10 +36,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -496,7 +506,8 @@ def resolve(roots: list[Package], root_deps: dict[str, str],
 
 
 def _install_tree(project: Path, vendor: bool,
-                  chosen: dict[str, Package]) -> dict:
+                  chosen: dict[str, Package],
+                  graph_hashes: dict[str, str] | None = None) -> dict:
     dest_root = _packages_dir(project, vendor)
     dest_root.mkdir(parents=True, exist_ok=True)
     # Stage everything first (hash verification included); only when
@@ -550,6 +561,8 @@ def _install_tree(project: Path, vendor: bool,
             "installed_in": "vendor" if vendor else ".nod3/packages",
             "files": manifest["files"],
         }
+        if graph_hashes and name in graph_hashes:
+            lock["packages"][name]["graph_hash"] = graph_hashes[name]
     lock_path.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n",
                          encoding="utf-8")
     return lock
@@ -558,6 +571,16 @@ def _install_tree(project: Path, vendor: bool,
 def cmd_install(args: argparse.Namespace) -> int:
     project = Path(args.project)
     project.mkdir(parents=True, exist_ok=True)
+    # A signed registry is verified before anything else: a tampered
+    # index/archive is a refusal even if the install itself would
+    # then be a usage error.
+    index = None
+    if getattr(args, "registry", None):
+        if not args.key:
+            print("nod3pkg: install --registry needs --key FILE "
+                  "(the registry index is signed)", file=sys.stderr)
+            return 2
+        index = verify_registry(Path(args.registry), Path(args.key))
     roots = [Package(Path(s)) for s in args.sources]
     root_deps: dict[str, str] = {}
     if not roots:
@@ -573,9 +596,18 @@ def cmd_install(args: argparse.Namespace) -> int:
             print("nod3pkg: project manifest declares no dependencies",
                   file=sys.stderr)
             return 2
-    pool = _scan_pool(Path(args.from_dir) if args.from_dir else None)
+    graph_hashes = {} if index is not None else None
+    if index is not None:
+        pool = _scan_pool(Path(args.registry))
+    else:
+        pool = _scan_pool(Path(args.from_dir) if args.from_dir else None)
     chosen = resolve(roots, root_deps, pool)
-    lock = _install_tree(project, args.vendor, chosen)
+    if graph_hashes is not None:
+        # Record the exact version's graph hash, not any version's.
+        graph_hashes = {
+            name: index["packages"][name][pkg.version]["graph_hash"]
+            for name, pkg in chosen.items()}
+    lock = _install_tree(project, args.vendor, chosen, graph_hashes)
     dest = _packages_dir(project, args.vendor)
     for name in sorted(chosen):
         pkg = chosen[name]
@@ -644,6 +676,431 @@ def _verify_project(project: Path, vendor: bool) -> int:
     return 0
 
 
+# ------------------------------------------- generation + signed registry
+# SUPERARE blocco 3: ecosystem without decades. A package is generated
+# from a small schema/intent (functions with typed signatures and a
+# body/expression, plus example tests), verified by the compiler and
+# by running its tests, packed, and published to an offline registry
+# directory whose index is HMAC-SHA256 signed and carries a hash
+# graph (each entry hashes its files + its dependencies' graph
+# hashes). Install --registry verifies signature, archive hashes and
+# the graph before installing anything; the compiler then re-verifies
+# module hashes against manifest+lockfile at import time. The key is
+# a local file: this authenticates the registry to whoever holds the
+# key, it is not a public PKI (declared in PACKAGES.md).
+
+IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+GEN_TYPES = {"int", "num", "bool", "str", "list", "map", "any", "nil"}
+REGISTRY_INDEX = "index.json"
+
+
+def _canonical(data: object) -> bytes:
+    return json.dumps(data, sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def _graph_hash(name: str, version: str, files: dict,
+                dep_graph: dict) -> str:
+    return hashlib.sha256(_canonical({
+        "name": name, "version": version, "files": files,
+        "dependencies": dep_graph})).hexdigest()
+
+
+def _read_key(key_path: Path) -> bytes:
+    try:
+        raw = key_path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise PkgError(f"cannot read registry key {key_path}: {exc}")
+    try:
+        key = bytes.fromhex(raw)
+    except ValueError:
+        raise PkgError(f"registry key {key_path} is not hex "
+                       "(create one with registry-keygen)")
+    if len(key) < 16:
+        raise PkgError(f"registry key {key_path} too short (<16 bytes)")
+    return key
+
+
+def _sign_index(index: dict, key: bytes) -> str:
+    body = {k: v for k, v in index.items() if k != "signature"}
+    return hmac.new(key, _canonical(body), hashlib.sha256).hexdigest()
+
+
+def _load_index(registry: Path) -> dict:
+    path = registry / REGISTRY_INDEX
+    if not path.is_file():
+        return {"version": 1, "packages": {}}
+    try:
+        index = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PkgError(f"{path}: malformed registry index: {exc}")
+    if not isinstance(index, dict) or \
+            not isinstance(index.get("packages"), dict):
+        raise PkgError(f"{path}: malformed registry index shape")
+    return index
+
+
+def verify_registry(registry: Path, key_path: Path) -> dict:
+    """Verify signature, every archive hash, manifest/file hashes and
+    the dependency hash graph. Returns the verified index."""
+    if not registry.is_dir():
+        raise PkgError(f"registry directory not found: {registry}")
+    key = _read_key(key_path)
+    index = _load_index(registry)
+    signature = index.get("signature")
+    if not isinstance(signature, str) or \
+            not hmac.compare_digest(signature, _sign_index(index, key)):
+        raise PkgError(
+            f"{registry}: registry index signature mismatch "
+            "(tampered index or wrong key); refusing registry")
+    # Graph hashes first (dependencies before dependents, cycle-safe).
+    computed: dict[tuple[str, str], str] = {}
+
+    def graph_of(name: str, version: str, stack: tuple) -> str:
+        if (name, version) in computed:
+            return computed[(name, version)]
+        if (name, version) in stack:
+            raise PkgError("registry dependency cycle: " +
+                           " -> ".join(n for n, _ in stack + ((name, version),)))
+        versions = index["packages"].get(name)
+        if not isinstance(versions, dict) or version not in versions:
+            raise PkgError(
+                f"registry graph: {name} {version} is not in the index")
+        info = versions[version]
+        dep_graph = {}
+        for dep, dep_version in sorted(
+                info.get("resolved_dependencies", {}).items()):
+            dep_graph[dep] = graph_of(dep, dep_version,
+                                      stack + ((name, version),))
+        digest = _graph_hash(name, version, info.get("files", {}),
+                             dep_graph)
+        if digest != info.get("graph_hash"):
+            raise PkgError(
+                f"registry graph hash mismatch for {name} {version} "
+                "(index does not match its own hash graph)")
+        computed[(name, version)] = digest
+        return digest
+
+    for name in sorted(index["packages"]):
+        for version in sorted(index["packages"][name]):
+            info = index["packages"][name][version]
+            graph_of(name, version, ())
+            archive = registry / info.get("archive", "")
+            if not archive.is_file():
+                raise PkgError(f"registry archive missing: {archive}")
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            if digest != info.get("archive_sha256"):
+                raise PkgError(
+                    f"registry archive sha256 mismatch for "
+                    f"{name} {version} (tampered archive); refusing")
+            pkg = Package(archive)
+            files = pkg.verified_files()  # per-file hashes vs manifest
+            actual = {rel: hashlib.sha256(data).hexdigest()
+                      for rel, data in sorted(files.items())}
+            if pkg.name != name or pkg.version != version or \
+                    actual != info.get("files"):
+                raise PkgError(
+                    f"registry entry {name} {version} does not match "
+                    "the archive manifest/files; refusing")
+    return index
+
+
+def cmd_registry_keygen(args: argparse.Namespace) -> int:
+    key_path = Path(args.key)
+    if key_path.exists():
+        raise PkgError(f"key file already exists: {key_path} "
+                       "(refusing to overwrite a signing key)")
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    key_path.write_text(secrets.token_hex(32) + "\n", encoding="utf-8")
+    try:
+        os.chmod(key_path, 0o600)
+    except OSError:
+        pass
+    print(f"registry key written to {key_path} (keep it private; "
+          "whoever holds it can sign the registry)")
+    return 0
+
+
+def _publish(pkg: Package, registry: Path, key_path: Path) -> dict:
+    """Pack (deterministically) into the registry and re-sign the
+    index with the updated hash graph. Dependencies must already be
+    published at a version satisfying the constraint: the graph hash
+    names exact dependency versions, never a floating constraint."""
+    key = _read_key(key_path)
+    registry.mkdir(parents=True, exist_ok=True)
+    index = _load_index(registry)
+    if index["packages"] and index.get("signature") != \
+            _sign_index(index, key):
+        raise PkgError(f"{registry}: existing index signature "
+                       "mismatch; refusing to publish over it")
+    files = pkg.verified_files()
+    file_hashes = {rel: hashlib.sha256(data).hexdigest()
+                   for rel, data in sorted(files.items())}
+    resolved = {}
+    for dep, constraint in sorted(pkg.manifest["dependencies"].items()):
+        versions = index["packages"].get(dep, {})
+        candidates = [v for v in versions
+                      if satisfies(parse_version(v), constraint, dep)]
+        if not candidates:
+            raise PkgError(
+                f"cannot publish {pkg.name}: dependency {dep} "
+                f"{constraint!r} is not in the registry yet "
+                "(publish dependencies first; the graph hash pins "
+                "exact versions)")
+        resolved[dep] = max(candidates, key=parse_version)
+    dep_graph = {dep: index["packages"][dep][ver]["graph_hash"]
+                 for dep, ver in sorted(resolved.items())}
+    archive_name = f"{pkg.name}-{pkg.version}.nod3pkg"
+    archive_path = registry / archive_name
+    manifest = pkg.packed_manifest(files)
+    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        stamp = zipfile.ZipInfo(MANIFEST, date_time=(1980, 1, 1, 0, 0, 0))
+        stamp.external_attr = 0o644 << 16
+        zf.writestr(stamp, json.dumps(manifest, indent=2, sort_keys=True)
+                    + "\n")
+        for rel in sorted(files):
+            info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
+            info.external_attr = 0o644 << 16
+            zf.writestr(info, files[rel])
+    entry = {
+        "archive": archive_name,
+        "archive_sha256": hashlib.sha256(
+            archive_path.read_bytes()).hexdigest(),
+        "entry": manifest["entry"],
+        "dependencies": manifest["dependencies"],
+        "resolved_dependencies": resolved,
+        "files": file_hashes,
+        "graph_hash": _graph_hash(pkg.name, pkg.version, file_hashes,
+                                  dep_graph),
+    }
+    index["packages"].setdefault(pkg.name, {})[pkg.version] = entry
+    index["signature"] = _sign_index(index, key)
+    tmp = registry / (REGISTRY_INDEX + ".tmp")
+    tmp.write_text(json.dumps(index, indent=2, sort_keys=True) + "\n",
+                   encoding="utf-8")
+    os.replace(tmp, registry / REGISTRY_INDEX)
+    return entry
+
+
+def cmd_publish(args: argparse.Namespace) -> int:
+    entry = _publish(Package(Path(args.source)), Path(args.registry),
+                     Path(args.key))
+    print(f"published {args.source} -> {args.registry}/"
+          f"{entry['archive']} graph={entry['graph_hash'][:16]}... "
+          "(index re-signed)")
+    return 0
+
+
+def cmd_registry_verify(args: argparse.Namespace) -> int:
+    index = verify_registry(Path(args.registry), Path(args.key))
+    total = sum(len(v) for v in index["packages"].values())
+    print(f"ok registry {args.registry}: {total} package version(s), "
+          "signature + archive hashes + hash graph verified")
+    return 0
+
+
+def _gen_literal(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    raise PkgError(f"gen: test expect must be a number/bool/string, "
+                   f"got {type(value).__name__}")
+
+
+def cmd_gen(args: argparse.Namespace) -> int:
+    """Generate a package from a schema/intent JSON, verify it with
+    the compiler + its own tests, optionally publish + install it.
+    One command from intent to an installed, hash-verified package."""
+    schema_path = Path(args.schema)
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PkgError(f"{schema_path}: cannot read schema: {exc}")
+    if not isinstance(schema, dict):
+        raise PkgError("gen: schema must be a JSON object")
+    unknown = set(schema) - {"name", "version", "description", "intent",
+                             "dependencies", "functions", "tests"}
+    if unknown:
+        raise PkgError(f"gen: unknown schema keys: {sorted(unknown)}")
+    name = schema.get("name")
+    if not isinstance(name, str) or not NAME_RE.match(name):
+        raise PkgError(f"gen: invalid package name {name!r}")
+    version = ".".join(str(v) for v in parse_version(
+        schema.get("version", "0.1.0"), "gen version"))
+    intent = schema.get("intent", "")
+    description = schema.get("description", intent)
+    if not isinstance(intent, str) or not isinstance(description, str):
+        raise PkgError("gen: intent/description must be strings")
+    deps = schema.get("dependencies", {})
+    if not isinstance(deps, dict):
+        raise PkgError("gen: dependencies must be an object")
+    for dep, constraint in deps.items():
+        if not NAME_RE.match(dep) or dep == name:
+            raise PkgError(f"gen: invalid dependency {dep!r}")
+        _constraint_clauses(constraint, f"gen dependency {dep}")
+    functions = schema.get("functions")
+    if not isinstance(functions, list) or not functions:
+        raise PkgError("gen: functions must be a non-empty list")
+    seen = set()
+    module_lines = [f"# {name} {version} - generated by nod3pkg gen "
+                    "from a schema/intent.", f"# Intent: {intent}"]
+    for dep in sorted(deps):
+        module_lines.append(f'import "pkg:{dep}";')
+    spec_lines = [f"# {name} {version} (mini-spec)", "",
+                  f"Intent: {intent}", "",
+                  f'Import: `import "pkg:{name}";`', "", "## Functions"]
+    for fn in functions:
+        if not isinstance(fn, dict) or set(fn) - {
+                "name", "params", "returns", "expr", "body", "doc"}:
+            raise PkgError(f"gen: bad function entry: {fn!r}")
+        fname = fn.get("name")
+        if not isinstance(fname, str) or not IDENT_RE.match(fname) \
+                or fname in seen:
+            raise PkgError(f"gen: invalid/duplicate function {fname!r}")
+        seen.add(fname)
+        params = fn.get("params", [])
+        if not isinstance(params, list):
+            raise PkgError(f"gen: {fname} params must be a list")
+        sig_parts = []
+        for param in params:
+            if not (isinstance(param, list) and len(param) == 2 and
+                    isinstance(param[0], str) and
+                    IDENT_RE.match(param[0]) and param[1] in GEN_TYPES):
+                raise PkgError(f"gen: {fname} bad param {param!r} "
+                               f"(types: {sorted(GEN_TYPES)})")
+            sig_parts.append(f"{param[0]}: {param[1]}")
+        returns = fn.get("returns", "any")
+        if returns not in GEN_TYPES:
+            raise PkgError(f"gen: {fname} bad returns {returns!r}")
+        expr, body = fn.get("expr"), fn.get("body")
+        if bool(expr) == bool(body) or \
+                not isinstance(expr or body, str):
+            raise PkgError(f"gen: {fname} needs exactly one of "
+                           "expr/body (NOD3 code)")
+        code = expr or body
+        # Generated packages are pure: no imports/capabilities/native
+        # smuggled through a body; dependencies are declared above.
+        if re.search(r"\b(import|capabilities|intent|native)\b", code):
+            raise PkgError(f"gen: {fname} body may not declare "
+                           "import/capabilities/intent/native")
+        doc = fn.get("doc", "")
+        if not isinstance(doc, str):
+            raise PkgError(f"gen: {fname} doc must be a string")
+        if doc:
+            module_lines.append(f"# {doc}")
+        module_lines.append(
+            f"fn {fname}({', '.join(sig_parts)}) -> {returns} {{")
+        if expr:
+            module_lines.append(f"    return {expr};")
+        else:
+            for line in body.strip().splitlines():
+                module_lines.append("    " + line.rstrip())
+        module_lines.append("}")
+        spec_lines.append(
+            f"- `{fname}({', '.join(sig_parts)}) -> {returns}`"
+            + (f" - {doc}" if doc else ""))
+    tests = schema.get("tests", [])
+    if not isinstance(tests, list):
+        raise PkgError("gen: tests must be a list")
+    test_lines = [f"# {name} tests - generated; run: "
+                  "python tools/nod3.py run test.n3",
+                  'import "main.n3";', "fn main() -> int {"]
+    spec_lines += ["", "## Verified examples"]
+    for i, test in enumerate(tests):
+        if not isinstance(test, dict) or set(test) != {"call", "expect"} \
+                or not isinstance(test["call"], str):
+            raise PkgError(f"gen: bad test entry: {test!r}")
+        if re.search(r"\b(import|capabilities|intent|native)\b",
+                     test["call"]):
+            raise PkgError("gen: test call may not declare "
+                           "import/capabilities/intent/native")
+        test_lines.append(
+            f"    assert({test['call']} == "
+            f"{_gen_literal(test['expect'])});")
+        spec_lines.append(f"- `{test['call']}` == "
+                          f"`{json.dumps(test['expect'])}`")
+    test_lines.append(f'    print("PASS {name} {len(tests)} tests");')
+    test_lines.append("    return 0;")
+    test_lines.append("}")
+    spec_lines += ["", "Generated + compiler/test-verified by "
+                   "`nod3pkg gen`; hashes in the packed manifest, "
+                   "the signed registry index and the project "
+                   "lockfile; the compiler re-verifies at import."]
+    out = Path(args.out)
+    if out.exists() and any(out.iterdir()) and not args.force:
+        raise PkgError(f"gen: output directory not empty: {out} "
+                       "(--force to overwrite generated files)")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "main.n3").write_text("\n".join(module_lines) + "\n",
+                                 encoding="utf-8")
+    (out / "test.n3").write_text("\n".join(test_lines) + "\n",
+                                 encoding="utf-8")
+    (out / "SPEC.md").write_text("\n".join(spec_lines) + "\n",
+                                 encoding="utf-8")
+    manifest = {"name": name, "version": version, "entry": "main.n3",
+                "description": description, "dependencies": deps,
+                "files": ["main.n3", "test.n3", "SPEC.md"]}
+    (out / MANIFEST).write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8")
+    if deps:
+        if not args.registry or not args.key:
+            raise PkgError("gen: schema dependencies need "
+                           "--registry/--key so the generated tests "
+                           "can resolve pkg: imports")
+        index = verify_registry(Path(args.registry), Path(args.key))
+        pool = _scan_pool(Path(args.registry))
+        chosen = resolve([], deps, pool)
+        _install_tree(out, False, chosen, {
+            n: index["packages"][n][pkg.version]["graph_hash"]
+            for n, pkg in chosen.items()})
+    # Verify with the real compiler and by running the tests: a
+    # generated package that does not compile/pass is a defined
+    # refusal and is never published or installed.
+    root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "NOD3_HOME": str(root)}
+    for cmd in (["check", str(out / "test.n3")],
+                ["run", str(out / "test.n3")]):
+        proc = subprocess.run(
+            [sys.executable, str(root / "tools" / "nod3.py"), *cmd],
+            capture_output=True, text=True, env=env, timeout=120)
+        if proc.returncode != 0:
+            raise PkgError(
+                f"gen: generated package failed compiler/test "
+                f"verification ({' '.join(cmd)}):\n"
+                f"{proc.stdout}{proc.stderr}".strip())
+    print(f"generated {name} {version} -> {out} "
+          f"(module+mini-spec+{len(tests)} tests, compiler-verified)")
+    if args.registry:
+        if not args.key:
+            raise PkgError("gen --registry needs --key FILE")
+        entry = _publish(Package(out), Path(args.registry),
+                         Path(args.key))
+        print(f"published -> {args.registry}/{entry['archive']} "
+              f"graph={entry['graph_hash'][:16]}... (index re-signed)")
+    if args.project:
+        if not args.registry:
+            raise PkgError("gen --project needs --registry/--key "
+                           "(install comes from the signed registry)")
+        # Install by name through the registry pool, pinned exact.
+        project = Path(args.project)
+        project.mkdir(parents=True, exist_ok=True)
+        index = verify_registry(Path(args.registry), Path(args.key))
+        pool = _scan_pool(Path(args.registry))
+        chosen = resolve([], {name: f"={version}"}, pool)
+        graph_hashes = {
+            n: index["packages"][n][pkg.version]["graph_hash"]
+            for n, pkg in chosen.items()}
+        _install_tree(project, False, chosen, graph_hashes)
+        print(f"installed {name} {version} -> "
+              f"{project}/.nod3/packages/{name} "
+              f"(lockfile {project}/{LOCKFILE})")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="nod3pkg", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -664,7 +1121,35 @@ def main(argv: list[str]) -> int:
     p.add_argument("--project", default=".")
     p.add_argument("--vendor", action="store_true",
                    help="install into vendor/ instead of .nod3/packages/")
+    p.add_argument("--registry",
+                   help="signed offline registry directory "
+                        "(verified before install)")
+    p.add_argument("--key", help="registry signing key file")
     p.set_defaults(fn=cmd_install)
+    p = sub.add_parser("gen", help="generate+verify a package from "
+                                   "a schema/intent JSON")
+    p.add_argument("schema")
+    p.add_argument("--out", required=True)
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--registry")
+    p.add_argument("--key")
+    p.add_argument("--project",
+                   help="also install into this project from the registry")
+    p.set_defaults(fn=cmd_gen)
+    p = sub.add_parser("registry-keygen", help="create a registry key")
+    p.add_argument("--key", required=True)
+    p.set_defaults(fn=cmd_registry_keygen)
+    p = sub.add_parser("publish", help="publish to a signed offline "
+                                       "registry")
+    p.add_argument("source")
+    p.add_argument("--registry", required=True)
+    p.add_argument("--key", required=True)
+    p.set_defaults(fn=cmd_publish)
+    p = sub.add_parser("registry-verify",
+                       help="verify a signed offline registry")
+    p.add_argument("--registry", required=True)
+    p.add_argument("--key", required=True)
+    p.set_defaults(fn=cmd_registry_verify)
     p = sub.add_parser("list", help="list installed packages from lockfile")
     p.add_argument("--project", default=".")
     p.add_argument("--vendor", action="store_true")

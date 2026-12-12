@@ -1,0 +1,6 @@
+import "std/ui.n3"; import "std/exact.n3";
+fn main()->int{
+ let nodes:list=list(ui_label(ui_node("button",10,10,120,32),"PLAY","play"));
+ let a:map=exact_parse("0.1"); let b:map=exact_parse("0.2");
+ print("hit",ui_hit(nodes,20,20),"exact",exact_format(exact_add(a["value"],b["value"])));
+ return 0;}

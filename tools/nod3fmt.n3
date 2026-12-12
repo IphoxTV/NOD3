@@ -1,0 +1,382 @@
+# nod3fmt.n3 - canonical formatter + doc extractor, written in NOD3.
+#
+# Self-hosting component (SUPERARE blocco 9): a true toolchain piece
+# reimplemented in NOD3 itself, byte-parity with tools/nod3fmt.py on
+# the repo corpus (bench/superare/selfhost_bench.py). No std imports:
+# the executable is autonomous. Declared permissions: read/write
+# under the current directory only (paths must be relative, no "..";
+# the Python original also accepts absolute paths - declared delta).
+# Error delta: an unformattable byte aborts with a runtime error
+# (exit 2, message on stderr) instead of a Python traceback (exit 1).
+# Tokenizer is byte-oriented: whitespace is space/tab/LF/CR (Python
+# also treats form feed / vertical tab / unicode spaces as space).
+#
+# Usage: nod3fmt file.n3 [--write] | nod3fmt --docs file.n3
+capabilities file_read ".", file_write ".";
+
+type Toks { kinds: list; vals: list; }
+type Fmt { lines: list; cur: str; depth: int; }
+
+fn ch(src: str, i: int) -> str {
+    if (i < 0 or i >= len(src)) { return ""; }
+    return slice(src, i, i + 1);
+}
+
+fn is_digit(c: str) -> bool { return c >= "0" and c <= "9"; }
+
+fn is_alpha(c: str) -> bool {
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_";
+}
+
+fn is_ws(c: str) -> bool {
+    return c == " " or c == "\t" or c == "\n" or c == "\r";
+}
+
+fn fail_at(src: str, i: int) -> int {
+    assert(false, "unformattable byte at " + str(i) + ": '" + ch(src, i) + "'");
+    return 0;
+}
+
+fn tokens(src: str) -> Toks {
+    let kinds: list = list();
+    let vals: list = list();
+    let n: int = len(src);
+    var i: int = 0;
+    while (i < n) {
+        let c: str = ch(src, i);
+        if (is_ws(c)) {
+            i = i + 1;
+        } else if (c == "#" or (c == "/" and ch(src, i + 1) == "/")) {
+            var j: int = i;
+            while (j < n and ch(src, j) != "\n") { j = j + 1; }
+            push(kinds, 1);
+            push(vals, slice(src, i, j));
+            i = j;
+        } else if (c == "\"") {
+            var j: int = i + 1;
+            var ok: bool = false;
+            while (j < n) {
+                let d: str = ch(src, j);
+                if (d == "\\") {
+                    if (j + 1 >= n or ch(src, j + 1) == "\n") { j = n; }
+                    else { j = j + 2; }
+                } else if (d == "\"") {
+                    j = j + 1;
+                    ok = true;
+                    break;
+                } else if (d == "\n") {
+                    break;
+                } else {
+                    j = j + 1;
+                }
+            }
+            if (not ok) { fail_at(src, i); }
+            push(kinds, 0);
+            push(vals, slice(src, i, j));
+            i = j;
+        } else if (is_digit(c) or (c == "." and is_digit(ch(src, i + 1)))) {
+            var j: int = i;
+            if (c == ".") {
+                j = i + 1;
+                while (is_digit(ch(src, j))) { j = j + 1; }
+            } else {
+                while (is_digit(ch(src, j))) { j = j + 1; }
+                if (ch(src, j) == "." and is_digit(ch(src, j + 1))) {
+                    j = j + 1;
+                    while (is_digit(ch(src, j))) { j = j + 1; }
+                }
+                let e: str = ch(src, j);
+                if (e == "e" or e == "E") {
+                    var k: int = j + 1;
+                    if (ch(src, k) == "+" or ch(src, k) == "-") { k = k + 1; }
+                    if (is_digit(ch(src, k))) {
+                        j = k;
+                        while (is_digit(ch(src, j))) { j = j + 1; }
+                    }
+                }
+            }
+            push(kinds, 0);
+            push(vals, slice(src, i, j));
+            i = j;
+        } else if (is_alpha(c)) {
+            var j: int = i;
+            while (is_alpha(ch(src, j)) or is_digit(ch(src, j))) { j = j + 1; }
+            push(kinds, 0);
+            push(vals, slice(src, i, j));
+            i = j;
+        } else {
+            let two: str = slice(src, i, i + 2);
+            if (two == "==" or two == "!=" or two == "<=" or two == ">="
+                or two == "&&" or two == "||" or two == "->") {
+                push(kinds, 0);
+                push(vals, two);
+                i = i + 2;
+            } else if (contains("{}()[];,:.=<>+-*/%!", c)) {
+                push(kinds, 0);
+                push(vals, c);
+                i = i + 1;
+            } else {
+                fail_at(src, i);
+            }
+        }
+    }
+    return Toks(kinds, vals);
+}
+
+fn strip_ws(s: str) -> str {
+    var a: int = 0;
+    var b: int = len(s);
+    while (a < b and is_ws(ch(s, a))) { a = a + 1; }
+    while (b > a and is_ws(ch(s, b - 1))) { b = b - 1; }
+    return slice(s, a, b);
+}
+
+fn rstrip_ws(s: str) -> str {
+    var b: int = len(s);
+    while (b > 0 and is_ws(ch(s, b - 1))) { b = b - 1; }
+    return slice(s, 0, b);
+}
+
+fn indent(depth: int) -> str {
+    var out: str = "";
+    var i: int = 0;
+    while (i < depth) { out = out + "    "; i = i + 1; }
+    return out;
+}
+
+fn flush(f: Fmt) -> int {
+    let body: str = strip_ws(f.cur);
+    if (body != "") { push(f.lines, indent(f.depth) + body); }
+    f.cur = "";
+    return 0;
+}
+
+fn format_toks(t: Toks) -> str {
+    let f: Fmt = Fmt(list(), "", 0);
+    var idx: int = 0;
+    while (idx < len(t.vals)) {
+        let kind: int = t.kinds[idx];
+        let val: str = t.vals[idx];
+        idx = idx + 1;
+        if (kind == 1) {
+            flush(f);
+            push(f.lines, indent(f.depth) + val);
+        } else if (val == "}") {
+            flush(f);
+            if (f.depth > 0) { f.depth = f.depth - 1; }
+            f.cur = "}";
+        } else if (val == "{") {
+            if (strip_ws(f.cur) != "") { f.cur = rstrip_ws(f.cur) + " {"; }
+            else { f.cur = "{"; }
+            flush(f);
+            f.depth = f.depth + 1;
+        } else if (val == ";") {
+            f.cur = rstrip_ws(f.cur) + ";";
+            flush(f);
+        } else if (val == ")" or val == "]" or val == "," or val == ":"
+                   or val == ".") {
+            var tail: str = "";
+            if (val == "," or val == ":") { tail = " "; }
+            f.cur = rstrip_ws(f.cur) + val + tail;
+        } else if (val == "(" or val == "[") {
+            f.cur = rstrip_ws(f.cur) + val;
+        } else {
+            let last: str = ch(f.cur, len(f.cur) - 1);
+            if (f.cur != "" and last != " " and last != "(" and last != "["
+                and last != ".") {
+                f.cur = f.cur + " ";
+            }
+            f.cur = f.cur + val + " ";
+        }
+    }
+    flush(f);
+    return join(f.lines, "\n") + "\n";
+}
+
+fn format_src(src: str) -> str { return format_toks(tokens(src)); }
+
+# Fast scanner over a byte list (try_read_bytes): same token stream
+# as tokens(), but classification is integer comparison instead of a
+# sliced 1-byte string per byte. The string scanner needs ~8.4 s on
+# the 480 KB concatenated corpus; this is the shipped path and
+# tokens() remains the fallback above the 1 MB byte-read limit.
+fn tokens_bytes(src: str, b: list) -> Toks {
+    let kinds: list = list();
+    let vals: list = list();
+    let n: int = len(b);
+    var i: int = 0;
+    while (i < n) {
+        let c: int = b[i];
+        if (c == 32 or c == 9 or c == 10 or c == 13) {
+            i = i + 1;
+        } else if (c == 35 or (c == 47 and i + 1 < n and b[i + 1] == 47)) {
+            var j: int = i;
+            while (j < n and b[j] != 10) { j = j + 1; }
+            push(kinds, 1);
+            push(vals, slice(src, i, j));
+            i = j;
+        } else if (c == 34) {
+            var j: int = i + 1;
+            var ok: bool = false;
+            while (j < n) {
+                let d: int = b[j];
+                if (d == 92) {
+                    if (j + 1 >= n or b[j + 1] == 10) { j = n; }
+                    else { j = j + 2; }
+                } else if (d == 34) {
+                    j = j + 1;
+                    ok = true;
+                    break;
+                } else if (d == 10) {
+                    break;
+                } else {
+                    j = j + 1;
+                }
+            }
+            if (not ok) { fail_at(src, i); }
+            push(kinds, 0);
+            push(vals, slice(src, i, j));
+            i = j;
+        } else if ((c >= 48 and c <= 57)
+                   or (c == 46 and i + 1 < n and b[i + 1] >= 48
+                       and b[i + 1] <= 57)) {
+            var j: int = i;
+            if (c == 46) {
+                j = i + 1;
+                while (j < n and b[j] >= 48 and b[j] <= 57) { j = j + 1; }
+            } else {
+                while (j < n and b[j] >= 48 and b[j] <= 57) { j = j + 1; }
+                if (j + 1 < n and b[j] == 46 and b[j + 1] >= 48
+                    and b[j + 1] <= 57) {
+                    j = j + 1;
+                    while (j < n and b[j] >= 48 and b[j] <= 57) {
+                        j = j + 1;
+                    }
+                }
+                if (j < n and (b[j] == 101 or b[j] == 69)) {
+                    var k: int = j + 1;
+                    if (k < n and (b[k] == 43 or b[k] == 45)) { k = k + 1; }
+                    if (k < n and b[k] >= 48 and b[k] <= 57) {
+                        j = k;
+                        while (j < n and b[j] >= 48 and b[j] <= 57) {
+                            j = j + 1;
+                        }
+                    }
+                }
+            }
+            push(kinds, 0);
+            push(vals, slice(src, i, j));
+            i = j;
+        } else if ((c >= 97 and c <= 122) or (c >= 65 and c <= 90)
+                   or c == 95) {
+            var j: int = i + 1;
+            var scanning: bool = true;
+            while (scanning and j < n) {
+                let d: int = b[j];
+                if ((d >= 97 and d <= 122) or (d >= 65 and d <= 90)
+                    or d == 95 or (d >= 48 and d <= 57)) { j = j + 1; }
+                else { scanning = false; }
+            }
+            push(kinds, 0);
+            push(vals, slice(src, i, j));
+            i = j;
+        } else {
+            var d: int = -1;
+            if (i + 1 < n) { d = b[i + 1]; }
+            if ((c == 61 and d == 61) or (c == 33 and d == 61)
+                or (c == 60 and d == 61) or (c == 62 and d == 61)
+                or (c == 38 and d == 38) or (c == 124 and d == 124)
+                or (c == 45 and d == 62)) {
+                push(kinds, 0);
+                push(vals, slice(src, i, i + 2));
+                i = i + 2;
+            } else if (c == 123 or c == 125 or c == 40 or c == 41
+                       or c == 91 or c == 93 or c == 59 or c == 44
+                       or c == 58 or c == 46 or c == 61 or c == 60
+                       or c == 62 or c == 43 or c == 45 or c == 42
+                       or c == 47 or c == 37 or c == 33) {
+                push(kinds, 0);
+                push(vals, slice(src, i, i + 1));
+                i = i + 1;
+            } else {
+                fail_at(src, i);
+            }
+        }
+    }
+    return Toks(kinds, vals);
+}
+
+fn starts_with(s: str, prefix: str) -> bool {
+    if (len(s) < len(prefix)) { return false; }
+    return slice(s, 0, len(prefix)) == prefix;
+}
+
+fn docs(src: str) -> list {
+    let out: list = list();
+    var pending: list = list();
+    let lines: list = split(src, "\n");
+    var i: int = 0;
+    while (i < len(lines)) {
+        let s: str = strip_ws(lines[i]);
+        i = i + 1;
+        if (starts_with(s, "#")) {
+            push(pending, strip_ws(slice(s, 1, len(s))));
+        } else if (starts_with(s, "fn ")) {
+            let sig: str = strip_ws(split(s, "{")[0]);
+            let kept: list = list();
+            var k: int = 0;
+            while (k < len(pending)) {
+                if (pending[k] != "") { push(kept, pending[k]); }
+                k = k + 1;
+            }
+            let doc: str = join(kept, " ");
+            var line: str = "- `" + sig + "`";
+            if (doc != "") { line = line + " — " + doc; }
+            push(out, line);
+            pending = list();
+        } else if (s != "") {
+            pending = list();
+        }
+    }
+    return out;
+}
+
+fn main() -> int {
+    let argv: list = args();
+    var path: str = "";
+    var want_docs: bool = false;
+    var want_write: bool = false;
+    var i: int = 0;
+    while (i < len(argv)) {
+        let a: str = argv[i];
+        i = i + 1;
+        if (a == "--docs") { want_docs = true; }
+        else if (a == "--write") { want_write = true; }
+        else if (not starts_with(a, "--") and path == "") { path = a; }
+    }
+    if (path == "") {
+        assert(false, "usage: nod3fmt file.n3 [--write] | nod3fmt --docs file.n3");
+        return 2;
+    }
+    let src: str = read_text(path);
+    if (want_docs) {
+        let lines: list = docs(src);
+        var k: int = 0;
+        while (k < len(lines)) { print(lines[k]); k = k + 1; }
+        return 0;
+    }
+    var formatted: str = "";
+    let rb: map = try_read_bytes(path);
+    if (rb["ok"]) {
+        formatted = format_toks(tokens_bytes(src, rb["value"]));
+    } else {
+        formatted = format_src(src);
+    }
+    if (want_write) {
+        write_text(path, formatted);
+        return 0;
+    }
+    # print adds exactly one newline; formatted already ends with one.
+    print(slice(formatted, 0, len(formatted) - 1));
+    return 0;
+}

@@ -2,6 +2,11 @@
   "name": "demo-greet",
   "version": "1.2.0",
   "entry": "main.n3",
-  "dependencies": {"demo-shout": "^1.0.0"},
-  "files": ["main.n3", "extra.n3"]
+  "dependencies": {
+    "demo-shout": "^1.0.0"
+  },
+  "files": {
+    "main.n3": "0c4dc8d1ddef6cdde38ffeba3aebf87c9e807e02c62f3c8f5bc805550b3bcb12",
+    "extra.n3": "ed247a43902a2b298a3b4c177492dbbf1ba459547900d844e1347b8c4ee263ab"
+  }
 }

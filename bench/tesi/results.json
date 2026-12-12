@@ -1,0 +1,332 @@
+{
+  "environment": {
+    "python3": "/usr/bin/python3",
+    "node": "/usr/bin/node",
+    "go": null,
+    "rustc": null,
+    "java": null,
+    "javac": null,
+    "dotnet": null,
+    "gcc": "/usr/bin/gcc",
+    "g++": "/usr/bin/g++",
+    "lua": null,
+    "php": null,
+    "ruby": null,
+    "swiftc": null,
+    "kotlinc": null,
+    "sqlite3": "/usr/bin/sqlite3",
+    "bash": "/usr/bin/bash"
+  },
+  "spec_bytes": 14026,
+  "spec_tokens_est_bytes_div_4": 3506,
+  "nod3_builds": {
+    "hello": {
+      "exe_bytes": 21544,
+      "build_exit": 0
+    },
+    "loop": {
+      "exe_bytes": 64616,
+      "build_exit": 0
+    },
+    "data": {
+      "exe_bytes": 172528,
+      "build_exit": 0
+    },
+    "tasks": {
+      "exe_bytes": 160096,
+      "build_exit": 0
+    },
+    "db": {
+      "exe_bytes": 151704,
+      "build_exit": 0
+    },
+    "ui_exact": {
+      "exe_bytes": 122912,
+      "build_exit": 0
+    },
+    "native": {
+      "exe_bytes": 22424,
+      "build_exit": 0
+    },
+    "glue": {
+      "exe_bytes": 64256,
+      "build_exit": 0
+    },
+    "traversal": {
+      "exe_bytes": 32048,
+      "build_exit": 0
+    }
+  },
+  "nod3": {
+    "hello_startup": {
+      "median_s": 0.001216,
+      "runs_s": [
+        0.001544,
+        0.001197,
+        0.001216,
+        0.001187,
+        0.001268,
+        0.001291,
+        0.00108,
+        0.001005,
+        0.001257
+      ],
+      "exit": 0,
+      "stdout": "hello"
+    },
+    "loop_10m": {
+      "median_s": 0.082429,
+      "runs_s": [
+        0.078311,
+        0.083155,
+        0.082371,
+        0.082429,
+        0.082852
+      ],
+      "exit": 0,
+      "stdout": "50000005000000"
+    },
+    "data_schema_csv_stats": {
+      "median_s": 0.001598,
+      "runs_s": [
+        0.002002,
+        0.001695,
+        0.001598,
+        0.001551,
+        0.001414
+      ],
+      "exit": 0,
+      "stdout": "repairs 3 rows 2 median 90"
+    },
+    "tasks_1000x10": {
+      "median_s": 0.066428,
+      "runs_s": [
+        0.070882,
+        0.066428,
+        0.065004
+      ],
+      "exit": 0,
+      "stdout": "tasks 1000 steps 11000 virtual_ms 0"
+    },
+    "db_injection": {
+      "cmd": [
+        "/home/hatch/workspace/nod3/NOD3-main/build_general/db"
+      ],
+      "exit": 0,
+      "stdout": "injection_rows 1 count 2",
+      "stderr": "",
+      "seconds": 0.001732
+    },
+    "ui_exact": {
+      "cmd": [
+        "/home/hatch/workspace/nod3/NOD3-main/build_general/ui_exact"
+      ],
+      "exit": 0,
+      "stdout": "hit play exact 0.3",
+      "stderr": "",
+      "seconds": 0.001436
+    },
+    "native_ffi": {
+      "cmd": [
+        "/home/hatch/workspace/nod3/NOD3-main/build_general/native"
+      ],
+      "exit": 0,
+      "stdout": "5",
+      "stderr": "",
+      "seconds": 0.001616
+    },
+    "glue_no_shell": {
+      "cmd": [
+        "/home/hatch/workspace/nod3/NOD3-main/build_general/glue"
+      ],
+      "exit": 0,
+      "stdout": "glue 0 3",
+      "stderr": "",
+      "seconds": 0.004294
+    },
+    "traversal": {
+      "cmd": [
+        "/home/hatch/workspace/nod3/NOD3-main/build_general/traversal"
+      ],
+      "exit": 0,
+      "stdout": "false capability_denied",
+      "stderr": "",
+      "seconds": 0.001144
+    },
+    "hostile_check": {
+      "cmd": [
+        "/usr/bin/python3",
+        "tools/nod3.py",
+        "check",
+        "bench/tesi/hostile.n3"
+      ],
+      "exit": 1,
+      "stdout": "",
+      "stderr": "[NOD3 General] ERROR bench/tesi/hostile.n3:2:30: capability not declared: network required by try_tcp_connect near 'try_tcp_connect'",
+      "seconds": 0.054357
+    },
+    "check_data_direct_nod3c": {
+      "median_s": 0.093199,
+      "runs_s": [
+        0.106377,
+        0.086773,
+        0.130959,
+        0.093199,
+        0.098282,
+        0.088994,
+        0.096209,
+        0.088291,
+        0.087164
+      ],
+      "exit": 0,
+      "stdout": "[NOD3 General] OK bench/tesi/data.n3 (79 functions, 9 modules)"
+    }
+  },
+  "comparators": {
+    "python_hello": {
+      "median_s": 0.025122,
+      "runs_s": [
+        0.025122,
+        0.025262,
+        0.025283,
+        0.025107,
+        0.024845,
+        0.025226,
+        0.02461,
+        0.029002,
+        0.024719
+      ],
+      "exit": 0,
+      "stdout": "hello"
+    },
+    "node_hello": {
+      "median_s": 0.087364,
+      "runs_s": [
+        0.1484,
+        0.118399,
+        0.083094,
+        0.095285,
+        0.086072,
+        0.088773,
+        0.083384,
+        0.087364,
+        0.080627
+      ],
+      "exit": 0,
+      "stdout": "hello"
+    },
+    "python_loop_10m": {
+      "median_s": 0.996404,
+      "runs_s": [
+        0.993076,
+        0.998428,
+        0.996404
+      ],
+      "exit": 0,
+      "stdout": "50000005000000"
+    },
+    "node_loop_10m": {
+      "median_s": 0.10299,
+      "runs_s": [
+        0.105204,
+        0.102756,
+        0.098126,
+        0.109895,
+        0.10299
+      ],
+      "exit": 0,
+      "stdout": "50000005000000"
+    },
+    "c_loop_10m": {
+      "median_s": 0.006555,
+      "runs_s": [
+        0.006852,
+        0.006555,
+        0.006566,
+        0.00628,
+        0.006324
+      ],
+      "exit": 0,
+      "stdout": "50000005000000"
+    },
+    "c_exe_bytes": 16008,
+    "python_data": {
+      "median_s": 0.043972,
+      "runs_s": [
+        0.052307,
+        0.04283,
+        0.043972,
+        0.044726,
+        0.042321
+      ],
+      "exit": 0,
+      "stdout": "rows 2 median 90"
+    },
+    "python_asyncio_1000x10": {
+      "median_s": 0.118234,
+      "runs_s": [
+        0.130188,
+        0.117112,
+        0.118234
+      ],
+      "exit": 0,
+      "stdout": "tasks 1000"
+    },
+    "bash_glue": {
+      "cmd": [
+        "bash",
+        "-c",
+        "printf 'a b c\\n' | wc -w"
+      ],
+      "exit": 0,
+      "stdout": "3",
+      "stderr": "",
+      "seconds": 0.00551
+    },
+    "sqlite_injection_bound": {
+      "cmd": [
+        "sqlite3",
+        ":memory:",
+        "create table users(name,score); insert into users values('x''; DROP TABLE users; --',90),('Astra',70); select count(*) from users where name='x''; DROP TABLE users; --'; select count(*) from users;"
+      ],
+      "exit": 0,
+      "stdout": "1\n2",
+      "stderr": "",
+      "seconds": 0.006302
+    },
+    "node_json": {
+      "cmd": [
+        "node",
+        "-e",
+        "console.log(JSON.stringify(JSON.parse('{\\\"hp\\\":90}')))"
+      ],
+      "exit": 0,
+      "stdout": "{\"hp\":90}",
+      "stderr": "",
+      "seconds": 0.078491
+    },
+    "python_decimal": {
+      "cmd": [
+        "/usr/bin/python3",
+        "-c",
+        "from decimal import Decimal;print(Decimal('0.1')+Decimal('0.2'))"
+      ],
+      "exit": 0,
+      "stdout": "0.3",
+      "stderr": "",
+      "seconds": 0.030991
+    }
+  },
+  "source_bytes": {
+    "data.n3": 534,
+    "db.n3": 512,
+    "glue.n3": 236,
+    "hello.n3": 47,
+    "hostile.n3": 127,
+    "loop.n3": 173,
+    "native.n3": 131,
+    "tasks.n3": 445,
+    "traversal.n3": 131,
+    "ui_exact.n3": 300
+  }
+}

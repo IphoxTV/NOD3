@@ -1,0 +1,12 @@
+# Senza intent: prova solo se ogni loop e' limitato staticamente.
+capabilities file_read "data";
+fn main() -> int {
+    let xs: list = range(0, 5);
+    var total: int = 0;
+    for x in xs { total = total + x; }
+    var i: int = 5;
+    while (i > 0) { total = total + i; i = i - 1; }
+    let r: map = try_read_text("data/" + "in.txt");
+    print(total, r["ok"]);
+    return 0;
+}

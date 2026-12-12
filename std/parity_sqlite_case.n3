@@ -1,10 +1,19 @@
-# M10 parity: declared SQLite interface is honestly unavailable.
+# M14 parity: real SQLite pack on General; PE64 IR79 rejects the
+# try_sqlite_* builtins at compile time (declared divergence in
+# tests/parity/manifest.json and TARGETS.md). Assumes a system
+# libsqlite3, as on Linux/macOS/Windows; absence is the defined
+# sqlite_unavailable covered by tests/m14_packs_integration.py.
 import "sqlite.n3";
 
 fn main() -> int {
     print(sqlite_available());
-    print(sqlite_open("app.db")["error"]);
-    print(sqlite_exec(map(), "SELECT 1", list())["error"]);
-    print(sqlite_query(map(), "SELECT ?", list(1))["error"]);
+    let opened: map = sqlite_open(":memory:");
+    let db: int = opened["value"];
+    sqlite_exec(db, "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT)",
+                list());
+    sqlite_exec(db, "INSERT INTO t(name) VALUES (?)", list("o'reilly"));
+    let rows: map = sqlite_query(db, "SELECT id, name FROM t", list());
+    print(rows["value"][0]["id"], rows["value"][0]["name"]);
+    print(sqlite_close(db)["ok"], sqlite_close(db)["error"]);
     return 0;
 }

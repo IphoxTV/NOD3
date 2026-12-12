@@ -408,11 +408,18 @@
       }
     },
     {
-      "id": "std_sqlite_stub",
+      "id": "std_sqlite_pack",
       "file": "std/parity_sqlite_case.n3",
-      "expected_stdout": "false\nsqlite_unavailable\nsqlite_unavailable\nsqlite_unavailable\n",
+      "expected_stdout": "true\n1 o'reilly\ntrue invalid_handle\n",
       "expected_exit": 0,
-      "parity": "identical"
+      "parity": "declared_divergence"
+    },
+    {
+      "id": "std_ml_pack",
+      "file": "std/parity_ml_case.n3",
+      "expected_stdout": "19 22 43 50\n2.5 10\ndimension_mismatch\ntrue invalid_handle\n2 1 1\n",
+      "expected_exit": 0,
+      "parity": "declared_divergence"
     },
     {
       "id": "package_import",

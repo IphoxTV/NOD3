@@ -1,0 +1,2 @@
+import idiom;
+print(stats_line([4, 8, 15, 16, 23, 42]));

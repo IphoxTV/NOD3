@@ -1,0 +1,74 @@
+# Embedded sensor loop (SUPERARE2 blocco 5): declared freestanding
+# subset (tools/nod3_embedded.py build-freestanding, docs/embedded.md).
+# Deterministic simulated sensor: LCG noise + slow drift, clamped to
+# 0..100, 8-sample ring buffer, moving average, threshold alarms and
+# a checksum, so hosted / arena / freestanding / ARM64 outputs can be
+# compared field by field. Latency histogram buckets are counted
+# in-program with monotonic(); on a shared VM the tail is scheduling
+# noise, the collector contribution is exactly zero (no GC).
+#   python3 tools/nod3_embedded.py build-freestanding \
+#       examples/general/embedded_sensor.n3 --arena 16384
+#   ./build_general/embedded_sensor_freestanding 1000000 95
+capabilities;
+
+fn clamp(x: num, lo: num, hi: num) -> num {
+    if (x < lo) { return lo; }
+    if (x > hi) { return hi; }
+    return x;
+}
+
+fn main() -> int {
+    let argv: list = args();
+    var steps: int = 100000;
+    var threshold: num = 95.0;
+    if (len(argv) >= 1) {
+        let parsed: map = try_parse_int(argv[0]);
+        if (parsed["ok"]) { steps = parsed["value"]; }
+    }
+    if (len(argv) >= 2) {
+        let parsed: map = try_parse_int(argv[1]);
+        if (parsed["ok"]) { threshold = parsed["value"]; }
+    }
+    var ring: list = [];
+    var i: int = 0;
+    while (i < 8) { push(ring, 0); i = i + 1; }
+    var state: int = 987654321;
+    var alarms: int = 0;
+    var checksum: int = 0;
+    var sum: num = 0;
+    var over_10us: int = 0;
+    var over_100us: int = 0;
+    var over_1ms: int = 0;
+    var worst_ms: num = 0;
+    i = 0;
+    while (i < steps) {
+        let started: num = monotonic();
+        state = (state * 1103515245 + 12345) % 2147483648;
+        let drift: num = (i % 10000) / 1000.0;
+        let raw: num = clamp(state % 1200 / 10.0 - 10.0 + drift,
+                             0.0, 100.0);
+        set(ring, i % 8, raw);
+        sum = sum + raw;
+        if (raw > threshold) { alarms = alarms + 1; }
+        checksum = (checksum * 31 + state % 1000003) % 2147483647;
+        let elapsed_ms: num = (monotonic() - started) * 1000;
+        if (elapsed_ms > 0.01) { over_10us = over_10us + 1; }
+        if (elapsed_ms > 0.1) { over_100us = over_100us + 1; }
+        if (elapsed_ms > 1) { over_1ms = over_1ms + 1; }
+        if (elapsed_ms > worst_ms) { worst_ms = elapsed_ms; }
+        i = i + 1;
+    }
+    var ring_total: num = 0;
+    i = 0;
+    while (i < len(ring)) {
+        ring_total = ring_total + ring[i];
+        i = i + 1;
+    }
+    print("sensor steps", steps, "threshold", threshold,
+          "mean", sum / steps, "ring_mean", ring_total / 8,
+          "alarms", alarms, "checksum", checksum,
+          "over_10us", over_10us, "over_100us", over_100us,
+          "over_1ms", over_1ms, "worst_ms", worst_ms,
+          "memory_used", memory_used(), "gc", gc());
+    return 0;
+}

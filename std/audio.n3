@@ -1,0 +1,220 @@
+# std/audio.n3 - own sound synthesis (SUPERARE blocco 7).
+# Import: import "std/audio.n3";  Mini-spec: docs/graphics.md.
+#
+# No audio device, no SDL, no sample files: a tone is computed
+# (sine/square/triangle/noise with an exponential decay envelope)
+# into a PCM16 byte list and wrapped as a WAV byte list, written
+# with try_write_bytes (file_write capability) or handed to a host
+# player. Deterministic: same parameters, same bytes, every machine
+# (noise is a seeded LCG). Playback on a real device is the host's
+# job (declared boundary, docs/graphics.md); synthesis is ours.
+#
+#   audio_tone(freq, ms, rate, wave, seed) -> result list of bytes
+#       wave: "sine"|"square"|"triangle"|"noise"; freq 20..20000,
+#       ms 1..5000, rate 8000|11025|22050|44100|48000
+#   audio_mix(a, b) -> result bytes (PCM16 sum, clamped)
+#   audio_wav(pcm_bytes, rate) -> result bytes (RIFF/WAVE header)
+#   audio_save_wav(path, pcm_bytes, rate) -> result bytes written
+
+fn audio_err(error: str) -> map {
+    var r: map = map();
+    set(r, "ok", false); set(r, "value", nil); set(r, "error", error);
+    return r;
+}
+fn audio_ok(value: any) -> map {
+    var r: map = map();
+    set(r, "ok", true); set(r, "value", value); set(r, "error", nil);
+    return r;
+}
+fn audio_rate_ok(rate: int) -> bool {
+    return rate == 8000 or rate == 11025 or rate == 22050 or
+           rate == 44100 or rate == 48000;
+}
+fn audio_push16(out: list, sample: int) -> nil {
+    var v: int = sample;
+    if (v > 32767) { v = 32767; }
+    if (v < -32768) { v = -32768; }
+    if (v < 0) { v = v + 65536; }
+    push(out, v % 256);
+    push(out, floor(v / 256));
+    return nil;
+}
+fn audio_tone(freq: int, ms: int, rate: int, wave: str,
+              seed: int) -> map {
+    if (freq < 20 or freq > 20000 or ms < 1 or ms > 5000 or
+        not audio_rate_ok(rate)) {
+        return audio_err("invalid_tone");
+    }
+    if (wave != "sine" and wave != "square" and
+        wave != "triangle" and wave != "noise") {
+        return audio_err("invalid_wave");
+    }
+    let frames: int = floor(rate * ms / 1000);
+    var out: list = list();
+    var state: int = seed % 2147483648;
+    if (state < 0) { state = state + 2147483648; }
+    if (state == 0) { state = 1234567; }
+    var i: int = 0;
+    while (i < frames) {
+        let phase: num = freq * i / rate;
+        let frac: num = phase - floor(phase);
+        var value: num = 0;
+        if (wave == "sine") {
+            value = sin(6.283185307179586 * phase);
+        } else if (wave == "square") {
+            if (frac < 0.5) { value = 0.6; } else { value = -0.6; }
+        } else if (wave == "triangle") {
+            if (frac < 0.5) { value = frac * 4 - 1; }
+            else { value = 3 - frac * 4; }
+        } else {
+            state = (state * 1103515245 + 12345) % 2147483648;
+            value = state / 1073741824 - 1;
+        }
+        # Exponential decay envelope: a beep, not a click train.
+        let envelope: num = exp(-3 * i / frames);
+        audio_push16(out, floor(value * envelope * 26000));
+        i = i + 1;
+    }
+    return audio_ok(out);
+}
+fn audio_sample_at(pcm: list, frame: int) -> int {
+    let lo: int = pcm[frame * 2];
+    let hi: int = pcm[frame * 2 + 1];
+    var v: int = lo + hi * 256;
+    if (v >= 32768) { v = v - 65536; }
+    return v;
+}
+fn audio_mix(a: list, b: list) -> map {
+    if (len(a) % 2 != 0 or len(b) % 2 != 0) {
+        return audio_err("invalid_pcm");
+    }
+    var frames: int = floor(len(a) / 2);
+    if (floor(len(b) / 2) > frames) { frames = floor(len(b) / 2); }
+    var out: list = list();
+    var i: int = 0;
+    while (i < frames) {
+        var sum: int = 0;
+        if (i * 2 < len(a)) { sum = sum + audio_sample_at(a, i); }
+        if (i * 2 < len(b)) { sum = sum + audio_sample_at(b, i); }
+        audio_push16(out, sum);
+        i = i + 1;
+    }
+    return audio_ok(out);
+}
+fn audio_push32(out: list, v: int) -> nil {
+    push(out, v % 256);
+    push(out, floor(v / 256) % 256);
+    push(out, floor(v / 65536) % 256);
+    push(out, floor(v / 16777216) % 256);
+    return nil;
+}
+fn audio_push_text(out: list, text: str) -> nil {
+    # Only the four ASCII tags below are ever passed.
+    let table: str = "RIFFWAVEfmt data";
+    var i: int = 0;
+    while (i < len(text)) {
+        let ch: str = slice(text, i, i + 1);
+        var code: int = 32;
+        if (ch == "R") { code = 82; }
+        if (ch == "I") { code = 73; }
+        if (ch == "F") { code = 70; }
+        if (ch == "W") { code = 87; }
+        if (ch == "A") { code = 65; }
+        if (ch == "V") { code = 86; }
+        if (ch == "E") { code = 69; }
+        if (ch == "f") { code = 102; }
+        if (ch == "m") { code = 109; }
+        if (ch == "t") { code = 116; }
+        if (ch == "d") { code = 100; }
+        if (ch == "a") { code = 97; }
+        push(out, code);
+        i = i + 1;
+    }
+    return nil;
+}
+fn audio_wav(pcm: list, rate: int) -> map {
+    if (len(pcm) % 2 != 0 or not audio_rate_ok(rate)) {
+        return audio_err("invalid_pcm");
+    }
+    var out: list = list();
+    audio_push_text(out, "RIFF");
+    audio_push32(out, 36 + len(pcm));
+    audio_push_text(out, "WAVE");
+    audio_push_text(out, "fmt ");
+    audio_push32(out, 16);
+    audio_push16(out, 1);
+    audio_push16(out, 1);
+    audio_push32(out, rate);
+    audio_push32(out, rate * 2);
+    audio_push16(out, 2);
+    audio_push16(out, 16);
+    audio_push_text(out, "data");
+    audio_push32(out, len(pcm));
+    var i: int = 0;
+    while (i < len(pcm)) {
+        push(out, pcm[i]);
+        i = i + 1;
+    }
+    return audio_ok(out);
+}
+fn audio_save_wav(path: str, pcm: list, rate: int) -> map {
+    let wav: map = audio_wav(pcm, rate);
+    if (not wav["ok"]) { return wav; }
+    return try_write_bytes(path, wav["value"]);
+}
+
+# ---- PCM tools (SUPERARE2 blocco 6) ----
+# Verifiable synthesis: stats/gain/concat over PCM16 byte lists,
+# so a host/test can prove what was synthesized (peak, RMS, frame
+# count) without an audio device. Playback boundary unchanged:
+# typed native declarations cover scalar/str signatures only, so
+# libasound can be probed (snd_asoundlib_version) but its
+# pointer-based PCM API cannot be declared honestly yet; see
+# docs/graphics.md. Synthesis + WAV remain the portable path.
+#   audio_stats(pcm) -> {frames, peak, rms} (peak/rms 0..32768)
+#   audio_gain(pcm, gain_num) -> PCM16 scaled, clamped
+#   audio_concat(a, b) -> PCM16 a followed by b
+fn audio_stats(pcm: list) -> map {
+    if (len(pcm) % 2 != 0) { return audio_err("invalid_pcm"); }
+    let frames: int = floor(len(pcm) / 2);
+    var peak: int = 0;
+    var squares: num = 0;
+    var i: int = 0;
+    while (i < frames) {
+        let sample: int = audio_sample_at(pcm, i);
+        var mag: int = sample;
+        if (mag < 0) { mag = 0 - mag; }
+        if (mag > peak) { peak = mag; }
+        squares = squares + sample * sample;
+        i = i + 1;
+    }
+    var value: map = map();
+    set(value, "frames", frames);
+    set(value, "peak", peak);
+    if (frames > 0) { set(value, "rms", sqrt(squares / frames)); }
+    else { set(value, "rms", 0); }
+    return audio_ok(value);
+}
+fn audio_gain(pcm: list, gain: num) -> map {
+    if (len(pcm) % 2 != 0 or gain < 0) {
+        return audio_err("invalid_pcm");
+    }
+    var out: list = list();
+    var i: int = 0;
+    while (i < floor(len(pcm) / 2)) {
+        audio_push16(out, floor(audio_sample_at(pcm, i) * gain));
+        i = i + 1;
+    }
+    return audio_ok(out);
+}
+fn audio_concat(a: list, b: list) -> map {
+    if (len(a) % 2 != 0 or len(b) % 2 != 0) {
+        return audio_err("invalid_pcm");
+    }
+    var out: list = list();
+    var i: int = 0;
+    while (i < len(a)) { push(out, a[i]); i = i + 1; }
+    i = 0;
+    while (i < len(b)) { push(out, b[i]); i = i + 1; }
+    return audio_ok(out);
+}

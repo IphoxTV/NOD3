@@ -1,0 +1,3 @@
+capabilities native;
+native fn c_hypot(x:num,y:num)->num from "m" symbol "hypot";
+fn main()->int{ print(c_hypot(3,4)); return 0; }

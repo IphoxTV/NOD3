@@ -10,6 +10,12 @@ fn is_space(c: str) -> bool {
 
 # Copy without leading/trailing space, tab, LF, CR.
 fn trim(s: str) -> str {
+    # Fast path: nothing to trim (the common header/token case)
+    # returns s itself instead of a slice copy.
+    if (len(s) == 0 or (not is_space(slice(s, 0, 1)) and
+                        not is_space(slice(s, len(s) - 1, len(s))))) {
+        return s;
+    }
     var a: int = 0;
     var b: int = len(s);
     while (a < b and is_space(slice(s, a, a + 1))) { a = a + 1; }
@@ -31,25 +37,25 @@ fn ends_with(s: str, suffix: str) -> bool {
 # Empty `from` returns s unchanged.
 fn replace(s: str, from: str, to: str) -> str {
     if (len(from) == 0) { return s; }
-    var out: str = "";
-    var i: int = 0;
-    while (i < len(s)) {
-        if (i + len(from) <= len(s) and slice(s, i, i + len(from)) == from) {
-            out = out + to;
-            i = i + len(from);
-        } else {
-            out = out + slice(s, i, i + 1);
-            i = i + 1;
-        }
-    }
-    return out;
+    if (not contains(s, from)) { return s; }
+    # split keeps empty pieces and join reassembles them, so this
+    # is exactly non-overlapping left-to-right replacement, done
+    # by the C split/join instead of a per-byte NOD3 loop.
+    return join(split(s, from), to);
 }
 
 # s repeated n times (n <= 0 gives "").
 fn repeat_str(s: str, n: int) -> str {
+    # Doubling: O(log n) concatenations instead of n (the naive
+    # loop copies the growing string every step).
     var out: str = "";
-    var i: int = 0;
-    while (i < n) { out = out + s; i = i + 1; }
+    var chunk: str = s;
+    var left: int = n;
+    while (left > 0) {
+        if (left % 2 == 1) { out = out + chunk; }
+        left = floor(left / 2);
+        if (left > 0) { chunk = chunk + chunk; }
+    }
     return out;
 }
 

@@ -1,0 +1,347 @@
+# std/data.n3 - declarative analytic queries (SUPERARE blocco 6).
+# Import: import "std/data.n3";  Mini-spec: docs/data.md.
+#
+# Two engines, one declarative idea: the query is DATA (a map/list
+# spec), never a concatenated string built from user values.
+#
+# 1) data_query(db, spec) over std/sqlite.n3 (system libsqlite3).
+#    spec keys (all optional except "from" and "select"):
+#      "from":   table name            "as": alias (default "t")
+#      "join":   {table, as, on_left, on_right}   one inner join
+#      "where":  list of {col, op, value}  op in = != < <= > >=
+#                values are ALWAYS bound parameters, never inlined
+#      "group_by": list of columns
+#      "select": list of {col} or {agg, col, as}
+#                agg in count sum avg min max; col may be "a.b"
+#                or "a.b * c.d" for sum/avg (product of two columns)
+#      "order_by": list of columns/aliases, "order_desc": bool
+#      "limit":  int 1..10000
+#    Identifiers are validated [A-Za-z_][A-Za-z0-9_]* (optionally
+#    alias-qualified); anything else is "invalid_identifier" and no
+#    SQL is executed. Injection through values is impossible by
+#    construction (bound), through identifiers by validation.
+#    Requires file_read+file_write capabilities (SQLite pack).
+#
+# 2) Columnar dataframe over dense f64 arrays (array pack, no
+#    capability, pure compute): a frame is an Nx2 handle [key,value]
+#    plus a Gx1 dimension table. data_col_seq(n,mul,add,mod) builds
+#    a deterministic column (i*mul+add)%mod; data_col_frame(k,v)
+#    hstacks two Nx1 columns; data_col_join_groupby(frame, dim,
+#    threshold) is one C pass: filter value>=threshold, join
+#    dim[key], group by key -> Gx3 handle [key,count,sum].
+#    General C11 only (PE64 rejects try_arr_*/try_sqlite_*).
+
+import "sqlite.n3";
+
+fn data_err(error: str) -> map {
+    var r: map = map();
+    set(r, "ok", false); set(r, "value", nil); set(r, "error", error);
+    return r;
+}
+fn data_ok(value: any) -> map {
+    var r: map = map();
+    set(r, "ok", true); set(r, "value", value); set(r, "error", nil);
+    return r;
+}
+fn data_ident_ok(s: str) -> bool {
+    if (len(s) < 1 or len(s) > 63) { return false; }
+    let letters: str =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
+    let rest: str = letters + "0123456789";
+    if (not contains(letters, slice(s, 0, 1))) { return false; }
+    var i: int = 1;
+    while (i < len(s)) {
+        if (not contains(rest, slice(s, i, i + 1))) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+# "col" or "alias.col", both identifiers.
+fn data_col_ok(s: str) -> bool {
+    let parts: list = split(s, ".");
+    if (len(parts) == 1) { return data_ident_ok(parts[0]); }
+    if (len(parts) == 2) {
+        return data_ident_ok(parts[0]) and data_ident_ok(parts[1]);
+    }
+    return false;
+}
+fn data_trim(s: str) -> str {
+    var a: int = 0;
+    var b: int = len(s);
+    while (a < b and slice(s, a, a + 1) == " ") { a = a + 1; }
+    while (b > a and slice(s, b - 1, b) == " ") { b = b - 1; }
+    return slice(s, a, b);
+}
+# Column expression: "a.b" or "a.b * c.d". Returns "" when invalid.
+fn data_expr_ok(s: str) -> str {
+    let parts: list = split(s, "*");
+    if (len(parts) == 1) {
+        let one: str = data_trim(parts[0]);
+        if (data_col_ok(one)) { return one; }
+        return "";
+    }
+    if (len(parts) == 2) {
+        let left: str = data_trim(parts[0]);
+        let right: str = data_trim(parts[1]);
+        if (data_col_ok(left) and data_col_ok(right)) {
+            return left + " * " + right;
+        }
+    }
+    return "";
+}
+
+fn data_query(db: int, spec: map) -> map {
+    if (not has(spec, "from") or not has(spec, "select")) {
+        return data_err("invalid_spec");
+    }
+    let from_table: str = spec["from"];
+    if (not data_ident_ok(from_table)) {
+        return data_err("invalid_identifier");
+    }
+    var from_alias: str = "t";
+    if (has(spec, "as")) { from_alias = spec["as"]; }
+    if (not data_ident_ok(from_alias)) {
+        return data_err("invalid_identifier");
+    }
+    let select: list = spec["select"];
+    if (len(select) < 1 or len(select) > 64) {
+        return data_err("invalid_spec");
+    }
+    var sql: str = "SELECT ";
+    var i: int = 0;
+    while (i < len(select)) {
+        let item: map = select[i];
+        if (i > 0) { sql = sql + ", "; }
+        if (has(item, "agg")) {
+            let agg: str = item["agg"];
+            if (agg != "count" and agg != "sum" and agg != "avg" and
+                agg != "min" and agg != "max") {
+                return data_err("invalid_agg");
+            }
+            if (not has(item, "col") or not has(item, "as")) {
+                return data_err("invalid_spec");
+            }
+            let expr: str = data_expr_ok(item["col"]);
+            if (len(expr) == 0) {
+                return data_err("invalid_identifier");
+            }
+            if (not data_ident_ok(item["as"])) {
+                return data_err("invalid_identifier");
+            }
+            sql = sql + agg + "(" + expr + ") AS " + item["as"];
+        } else {
+            if (not has(item, "col")) {
+                return data_err("invalid_spec");
+            }
+            let expr2: str = data_expr_ok(item["col"]);
+            if (len(expr2) == 0) {
+                return data_err("invalid_identifier");
+            }
+            sql = sql + expr2;
+            if (has(item, "as")) {
+                if (not data_ident_ok(item["as"])) {
+                    return data_err("invalid_identifier");
+                }
+                sql = sql + " AS " + item["as"];
+            }
+        }
+        i = i + 1;
+    }
+    sql = sql + " FROM " + from_table + " AS " + from_alias;
+    if (has(spec, "join")) {
+        let join_spec: map = spec["join"];
+        if (not has(join_spec, "table") or not has(join_spec, "as") or
+            not has(join_spec, "on_left") or not has(join_spec, "on_right")) {
+            return data_err("invalid_spec");
+        }
+        if (not data_ident_ok(join_spec["table"]) or
+            not data_ident_ok(join_spec["as"]) or
+            not data_col_ok(join_spec["on_left"]) or
+            not data_col_ok(join_spec["on_right"])) {
+            return data_err("invalid_identifier");
+        }
+        sql = sql + " JOIN " + join_spec["table"] + " AS " + join_spec["as"] +
+              " ON " + join_spec["on_left"] + " = " + join_spec["on_right"];
+    }
+    var params: list = list();
+    if (has(spec, "where")) {
+        let where: list = spec["where"];
+        i = 0;
+        while (i < len(where)) {
+            let cond: map = where[i];
+            if (not has(cond, "col") or not has(cond, "op") or
+                not has(cond, "value")) {
+                return data_err("invalid_spec");
+            }
+            if (not data_col_ok(cond["col"])) {
+                return data_err("invalid_identifier");
+            }
+            let op: str = cond["op"];
+            if (op != "=" and op != "!=" and op != "<" and
+                op != "<=" and op != ">" and op != ">=") {
+                return data_err("invalid_op");
+            }
+            if (i == 0) { sql = sql + " WHERE "; }
+            else { sql = sql + " AND "; }
+            sql = sql + cond["col"] + " " + op + " ?";
+            push(params, cond["value"]);
+            i = i + 1;
+        }
+    }
+    if (has(spec, "group_by")) {
+        let group_by: list = spec["group_by"];
+        i = 0;
+        while (i < len(group_by)) {
+            if (not data_col_ok(group_by[i])) {
+                return data_err("invalid_identifier");
+            }
+            if (i == 0) { sql = sql + " GROUP BY "; }
+            else { sql = sql + ", "; }
+            sql = sql + group_by[i];
+            i = i + 1;
+        }
+    }
+    if (has(spec, "order_by")) {
+        let order_by: list = spec["order_by"];
+        i = 0;
+        while (i < len(order_by)) {
+            if (not data_col_ok(order_by[i])) {
+                return data_err("invalid_identifier");
+            }
+            if (i == 0) { sql = sql + " ORDER BY "; }
+            else { sql = sql + ", "; }
+            sql = sql + order_by[i];
+            i = i + 1;
+        }
+        if (has(spec, "order_desc") and spec["order_desc"]) {
+            sql = sql + " DESC";
+        }
+    }
+    if (has(spec, "limit")) {
+        let limit: int = spec["limit"];
+        if (limit < 1 or limit > 10000) {
+            return data_err("invalid_spec");
+        }
+        sql = sql + " LIMIT ?";
+        push(params, limit);
+    }
+    return try_sqlite_query(db, sql, params);
+}
+
+# ---- columnar dataframe (dense arrays) ----
+fn data_col_seq(n: int, mul: int, add: int, mod: int) -> map {
+    return try_arr_create(n, 1,
+        "seq:" + str(mul) + ":" + str(add) + ":" + str(mod));
+}
+fn data_col_frame(key_col: int, values: int) -> map {
+    return try_arr_op("hstack", key_col, values, 0);
+}
+fn data_col_join_groupby(frame: int, dim: int,
+                         threshold: num) -> map {
+    return try_arr_op("join_groupby", frame, dim, threshold);
+}
+fn data_col_get(handle: int) -> map {
+    return try_arr_get(handle);
+}
+fn data_col_close(handle: int) -> map {
+    return try_arr_close(handle);
+}
+
+# ---- dictionary encoding + full aggregates (SUPERARE2 blocco 6) ----
+# String category labels become dense integer codes 0..G-1 in
+# first-appearance order (pandas factorize(sort=False) semantics),
+# so the columnar kernel can group by them; the dictionary list
+# maps key -> label back. Encoding is one C hash pass in the
+# array pack; aggregation is one C pass too.
+#   data_dict_encode(labels) -> {codes: list, dict: list}
+#   data_dict_decode(dict, codes) -> list of labels
+#   data_col_from_list(values) -> Nx1 handle from a number list
+#   data_groupby_agg(frame, dim, threshold) -> Gx6 handle
+#       [key,count,sum,avg,min,max] over value*dim[key],
+#       filter value>=threshold; empty group all-zero (declared)
+#   data_join_lookup(keys_handle, dim_handle) -> Nx1 handle:
+#       sparse integer codes joined against an Mx2 [key,value]
+#       dimension via a C hash index; duplicate/missing key is
+#       invalid_data (total inner join, declared)
+#   data_agg_rows(agg_handle, dict) -> list of maps
+#       {key,label,count,sum,avg,min,max}; dict may be nil
+fn data_dict_encode(labels: list) -> map {
+    if (len(labels) < 1) { return data_err("invalid_shape"); }
+    # One C hash pass in the array pack: {codes: Nx1 handle, dict}.
+    return try_arr_create(len(labels), 1, labels);
+}
+fn data_dict_codes_list(codes: int) -> map {
+    let got: map = data_col_get(codes);
+    if (not got["ok"]) { return got; }
+    var out: list = list();
+    var i: int = 0;
+    let rows: list = got["value"];
+    while (i < len(rows)) { push(out, rows[i][0]); i = i + 1; }
+    return data_ok(out);
+}
+fn data_dict_decode(dict: list, codes: list) -> map {
+    var labels: list = list();
+    var i: int = 0;
+    while (i < len(codes)) {
+        let key: int = codes[i];
+        if (key < 0 or key >= len(dict)) {
+            return data_err("invalid_data");
+        }
+        push(labels, dict[key]);
+        i = i + 1;
+    }
+    return data_ok(labels);
+}
+fn data_col_from_list(values: list) -> map {
+    if (len(values) < 1) { return data_err("invalid_shape"); }
+    return try_arr_create(len(values), 1, values);
+}
+fn data_frame_from_lists(codes: list, values: list) -> map {
+    if (len(codes) != len(values) or len(codes) < 1) {
+        return data_err("invalid_shape");
+    }
+    let key_col: map = data_col_from_list(codes);
+    if (not key_col["ok"]) { return key_col; }
+    let value_col: map = data_col_from_list(values);
+    if (not value_col["ok"]) {
+        data_col_close(key_col["value"]);
+        return value_col;
+    }
+    let frame: map = data_col_frame(key_col["value"],
+                                    value_col["value"]);
+    data_col_close(key_col["value"]);
+    data_col_close(value_col["value"]);
+    return frame;
+}
+fn data_groupby_agg(frame: int, dim: int, threshold: num) -> map {
+    return try_arr_op("groupby_agg", frame, dim, threshold);
+}
+fn data_join_lookup(codes: int, dim: int) -> map {
+    return try_arr_op("join_lookup", codes, dim, 0);
+}
+fn data_agg_rows(agg: int, dict: any) -> map {
+    let got: map = data_col_get(agg);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    var out: list = list();
+    var i: int = 0;
+    while (i < len(rows)) {
+        let row: list = rows[i];
+        if (len(row) != 6) { return data_err("invalid_shape"); }
+        var item: map = map();
+        set(item, "key", row[0]);
+        if (type(dict) == "list") {
+            set(item, "label", dict[row[0]]);
+        } else {
+            set(item, "label", str(row[0]));
+        }
+        set(item, "count", row[1]);
+        set(item, "sum", row[2]);
+        set(item, "avg", row[3]);
+        set(item, "min", row[4]);
+        set(item, "max", row[5]);
+        push(out, item);
+        i = i + 1;
+    }
+    return data_ok(out);
+}

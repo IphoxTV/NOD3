@@ -1,0 +1,5 @@
+intent agent, ops 1000;
+capabilities;
+var t = 0;
+for x in range(0, 100000) { t += 1; }
+print(t);

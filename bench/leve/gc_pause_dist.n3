@@ -1,0 +1,40 @@
+# Leva2 GC pause distribution: identical workload to gc_pause.n3
+# (40k live 2-key maps, 100 rounds x 2000 garbage objects, then an
+# explicit gc() timed with monotonic()), but every pause is printed
+# in microseconds so the runner can build the full distribution
+# instead of trusting a floored sum/max. Keep workload in sync with
+# gc_pause.n3; only the reporting differs.
+fn main() -> int {
+    var live: list = list();
+    var i: int = 0;
+    while (i < 40000) {
+        var m: map = map();
+        set(m, "a", i % 997);
+        set(m, "b", "value-" + str(i % 100));
+        push(live, m);
+        i = i + 1;
+    }
+    print("mem_live", memory_used());
+    var total: int = 0;
+    var pauses: list = list();
+    var round: int = 0;
+    while (round < 100) {
+        i = 0;
+        while (i < 2000) {
+            let s: str = "garbage-" + str(i) + "-x";
+            let xs: list = list(s, i, i + 1);
+            total = total + len(xs[0]);
+            i = i + 1;
+        }
+        let t0: num = monotonic();
+        gc();
+        let dt: num = monotonic() - t0;
+        push(pauses, floor(dt * 1000000));
+        round = round + 1;
+    }
+    var j: int = 0;
+    while (j < len(pauses)) { print("pause_us", pauses[j]); j = j + 1; }
+    print("checksum", total, len(live));
+    print("mem_after", memory_used());
+    return 0;
+}

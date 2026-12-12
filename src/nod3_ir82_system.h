@@ -71,6 +71,13 @@ static void n82_enable_imports(Compiler*c,const N3IR31Module*m){
   c->m10_imports|=N83_IMPORT_NETWORK;
  if(n82_uses(m,N3B_TRY_TCP_CONNECT))
   c->m9_imports|=N82_IMPORT_QPC; /* connect deadline */
+ if(c->agent_enabled){
+  /* Agent init reads the supervisor audit path from the
+   * environment and the budget deadline from QPC. */
+  c->process_env_enabled=1;
+  c->file_try_enabled=1;
+  c->m9_imports|=N82_IMPORT_QPC;
+ }
 }
 
 /* ---- small emit helpers ---- */
@@ -346,6 +353,13 @@ static void n82_double_const_xmm1(Compiler*c,double value){
  N82_BYTES(c,0x66,0x48,0x0F,0x6E,0xC8);      /* movq xmm1,rax */
 }
 static void n82_emit_now_epoch(Compiler*c){
+ if(c->agent_enabled&&c->agent_seed_set){
+  /* Seed virtual clock, identical to General:
+   * 1700000000 + seed mod 1e6, no wall clock read. */
+  double fixed=1700000000.0+(double)(c->agent_seed%1000000);
+  uint64_t bits=0;memcpy(&bits,&fixed,sizeof(bits));
+  n43_emit_u64(c,bits);emit8(c,0x50);return;
+ }
  n35_io_frame_enter(c);n82_sub_rsp(c,128);
  n82_lea_rcx_rsp(c,64);
  n3ir34_call(c,F82_SYSTEM_TIME);
@@ -360,6 +374,22 @@ static void n82_emit_now_epoch(Compiler*c){
  emit8(c,0x50);
 }
 static void n82_emit_monotonic(Compiler*c){
+ if(c->agent_enabled&&c->agent_seed_set){
+  /* Seed virtual clock: ops counter / 1e6, identical to General
+   * because statement ticks count the same boundaries. */
+  n85_load_state(c,0,N85_OFF_OPS);
+  const unsigned char conv[]={
+   0xF2,0x48,0x0F,0x2A,0xC0, /* cvtsi2sd xmm0,rax */
+   0x48,0xB8};seq(c,conv,sizeof(conv));
+  {double million=1000000.0;uint64_t bits=0;
+   memcpy(&bits,&million,sizeof(bits));u64(c,bits);}
+  const unsigned char div[]={
+   0x66,0x48,0x0F,0x6E,0xC8, /* movq xmm1,rax */
+   0xF2,0x0F,0x5E,0xC1,      /* divsd xmm0,xmm1 */
+   0x66,0x48,0x0F,0x7E,0xC0  /* movq rax,xmm0 */
+  };seq(c,div,sizeof(div));
+  emit8(c,0x50);return;
+ }
  n35_io_frame_enter(c);n82_sub_rsp(c,128);
  n82_lea_rcx_rsp(c,72);
  n3ir34_call(c,F82_QPF);
@@ -381,6 +411,7 @@ static void n82_emit_sleep_ms(Compiler*c){
  n42_to_signed_integer(c);                  /* rax=ms */
  N82_BYTES(c,0x48,0x3D);u32(c,3600000);     /* cmp rax,3600000 */
  failure(c,0x87);                           /* ja: out of range */
+ n85_sleep_deadline_check(c);               /* agent: refuse past deadline */
  N82_BYTES(c,0x89,0xC1);                    /* mov ecx,eax */
  n35_io_frame_enter(c);
  n3ir34_call(c,F70_SLEEP);

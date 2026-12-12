@@ -1,0 +1,18 @@
+fn main() -> int {
+    var n: int = 100000;
+    let a0: list = args();
+    if (len(a0) > 0) { let r: map = try_parse_int(a0[0]); if (r["ok"]) { n = r["value"]; } }
+    let a: list = list();
+    var i: int = 0;
+    while (i < n) { push(a, i); i = i + 1; }
+    var totale: int = 0;
+    var rep: int = 0;
+    while (rep < 100) {
+        totale = 0;
+        i = 0;
+        while (i < len(a)) { totale = totale + a[i]; i = i + 1; }
+        rep = rep + 1;
+    }
+    print(totale);
+    return 0;
+}

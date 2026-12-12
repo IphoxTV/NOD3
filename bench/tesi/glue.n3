@@ -1,0 +1,6 @@
+capabilities process;
+fn main()->int{
+ let r:map=try_run(list("printf","a b c\n"),1000);
+ print("glue",r["value"]["exit"],len(split(trimmed(r["value"]["stdout"])," ")));
+ return 0;}
+fn trimmed(s:str)->str{ return slice(s,0,len(s)-1); }

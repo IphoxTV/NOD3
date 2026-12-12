@@ -1,0 +1,2 @@
+import idiom;
+print(report_table(["name", "score"], [["astra", 10], ["bo", 7], ["cy", 100]]));
