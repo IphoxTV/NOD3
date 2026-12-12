@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read the file config.txt in the working directory: lines 'key=value' where spaces around key and value are trimmed; ignore blank lines, lines starting with '#' after trimming, and lines without '='. If a key repeats, the last value wins. The command-line arguments are keys to look up, in order: for each, print 'key=value', or 'key=<missing>' if absent. Example: config 'host = example' then 'host=final', argument 'host' prints 'host=final'.
+

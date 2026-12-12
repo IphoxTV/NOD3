@@ -1,0 +1,4 @@
+Your program did not pass. Fix it and reply with only the complete corrected program.
+
+Failure stage: check
+[NOD3 General] ERROR /tmp/llm_fresh_8ayuwo2x/prog.n3:8:8: expected '(' near 'line'

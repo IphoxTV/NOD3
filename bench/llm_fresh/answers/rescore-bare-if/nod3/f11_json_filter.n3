@@ -1,0 +1,47 @@
+import json;
+fn main() {
+    let threshold = try_parse_int(args()[0])?;
+    let parsed = parse_json(read_text("data.json"));
+    var entries = parsed;
+    if type(parsed) == "map" {
+        entries = parsed["value"];
+    }
+    var filtered = [];
+    for e in entries {
+        if e["active"] {
+            if e["score"] >= threshold {
+                push(filtered, e);
+            }
+        }
+    }
+    var i = 0;
+    while i < len(filtered) {
+        var j = 0;
+        while j + 1 < len(filtered) - i {
+            let a = filtered[j];
+            let b = filtered[j + 1];
+            var swap = false;
+            if a["score"] < b["score"] {
+                swap = true;
+            }
+            if a["score"] == b["score"] {
+                if b["name"] < a["name"] {
+                    swap = true;
+                }
+            }
+            if swap {
+                filtered[j] = b;
+                filtered[j + 1] = a;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    if len(filtered) == 0 {
+        print("none");
+    } else {
+        for e in filtered {
+            print(e["name"], e["score"]);
+        }
+    }
+}

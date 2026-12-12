@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read one line from stdin (letters only, possibly empty). Print its run-length encoding: each maximal run as the letter followed by the run length, always including the count. Example: 'aaabccccd' prints 'a3b1c4d1'. An empty line prints an empty line.
+

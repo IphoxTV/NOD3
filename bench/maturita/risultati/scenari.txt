@@ -1,0 +1,500 @@
+$ gestionale aiuto  [exit 0]
+GESTIONALE MAGAZZINO/ORDINI
+Uso: gestionale <comando> [opzioni]
+
+Comandi:
+  aiuto                          questo testo
+  importa --prodotti P.csv --clienti C.json --ordini O.json --stato S.json
+  valida --stato S.json          validazione completa dello stato
+  report --stato S.json [--categoria X] [--json]
+  elenco --stato S.json [--cerca T] [--solo-attivi]
+         [--ordina sku|nome|prezzo|scorta|valore] [--limite N]
+  ordini --stato S.json [--stato-ordine nuovo|confermato|evaso|annullato]
+  cliente --stato S.json --id C1
+  fattura --stato S.json --ordine O1
+  evadi --stato S.json --ordine O1 [--simula] [--data AAAA-MM-GG]
+  riordino --stato S.json
+  stats --stato S.json
+  movimenti --stato S.json [--limite N]
+  export --stato S.json --out prodotti.csv
+  autotest                       test interni
+
+Codici di uscita: 0 ok, 1 errore applicativo, 2 uso errato.
+
+$ gestionale   [exit 2]
+GESTIONALE MAGAZZINO/ORDINI
+Uso: gestionale <comando> [opzioni]
+
+Comandi:
+  aiuto                          questo testo
+  importa --prodotti P.csv --clienti C.json --ordini O.json --stato S.json
+  valida --stato S.json          validazione completa dello stato
+  report --stato S.json [--categoria X] [--json]
+  elenco --stato S.json [--cerca T] [--solo-attivi]
+         [--ordina sku|nome|prezzo|scorta|valore] [--limite N]
+  ordini --stato S.json [--stato-ordine nuovo|confermato|evaso|annullato]
+  cliente --stato S.json --id C1
+  fattura --stato S.json --ordine O1
+  evadi --stato S.json --ordine O1 [--simula] [--data AAAA-MM-GG]
+  riordino --stato S.json
+  stats --stato S.json
+  movimenti --stato S.json [--limite N]
+  export --stato S.json --out prodotti.csv
+  autotest                       test interni
+
+Codici di uscita: 0 ok, 1 errore applicativo, 2 uso errato.
+
+$ gestionale autotest  [exit 0]
+ok soldi zero
+ok soldi centesimi
+ok soldi migliaia
+ok soldi negativo
+ok soldi milioni
+ok percentuale meta
+ok percentuale zero totale
+ok percentuale terzo
+ok quota pct esatta
+ok quota pct arrotonda su
+ok quota pct half up
+ok quota pct negativa
+ok intero da str ok
+ok intero da str ko
+ok intero da str vuoto
+ok bool si
+ok bool ko
+ok contiene ci
+ok contiene ci ko
+ok tronca
+ok mediana dispari
+ok mediana pari
+ok unici
+ok ordina str primo
+ok ordina str ultimo
+ok ordina desc
+ok ordina desc ultimo
+ok sku valido
+ok sku invalido
+ok id cliente
+ok id ordine ko
+ok prodotto cattivo molti errori
+ok prodotto buono
+ok schema rifiuta campo extra
+ok schema rifiuta prezzo str
+ok csv quoted
+ok csv invalido
+ok json ok
+ok json invalido
+ok errori referenziali zero
+ok totale lordo O1
+ok totale sconto O1
+ok totale netto O1
+ok pezzi O1
+ok valore magazzino
+ok sotto minimo
+ok proposte riordino
+ok costo riordino positivo
+ok abc totale
+ok stats prodotti
+ok stats ordini
+ok evasione simulata ok
+ok simulazione non muta scorta
+ok simulazione non muta stato
+ok evasione vera ok
+ok scorta decrementata
+ok ordine evaso
+ok movimenti registrati
+ok doppia evasione rifiutata
+ok evasione senza scorta rifiutata
+ok evasione ordine ignoto
+ok salva stato
+ok carica stato
+ok stato ricaricato prodotti
+ok stato ricaricato errori
+ok scorta persistita
+ok movimenti persistiti
+ok export csv ok
+ok export csv riparsato
+ok fattura ok
+ok report generale
+ok report stats
+autotest: 72 passed, 0 failed
+
+$ gestionale importa --prodotti bench/maturita/dati/prodotti.csv --clienti bench/maturita/dati/clienti.json --ordini bench/maturita/dati/ordini.json --stato bench/maturita/lavoro/stato.json  [exit 0]
+Importati 24 prodotti, 8 clienti, 10 ordini
+Stato scritto in bench/maturita/lavoro/stato.json
+Avvisi: 9
+  AVVISO prodotto CAN-002 sotto scorta minima (38 < 60)
+  AVVISO prodotto CAN-003 attivo ma esaurito
+  AVVISO prodotto CAN-004 disattivato con 150 pezzi a magazzino
+  AVVISO prodotto ELE-005 sotto scorta minima (3 < 15)
+  AVVISO prodotto PUL-003 sotto scorta minima (25 < 40)
+  AVVISO prodotto ALI-003 sotto scorta minima (8 < 30)
+  AVVISO prodotto PUL-004 sotto scorta minima (12 < 25)
+  AVVISO ordine O8 aperto per cliente inattivo C7
+  AVVISO ordine O10 aperto da oltre 30 giorni
+
+$ gestionale valida --stato bench/maturita/lavoro/stato.json  [exit 0]
+VALIDAZIONE STATO
+-----------------
+Prodotti                    24
+Clienti                     8
+Ordini                      10
+Movimenti                   0
+
+Errori: 0
+Avvisi: 9
+  AVVISO prodotto CAN-002 sotto scorta minima (38 < 60)
+  AVVISO prodotto CAN-003 attivo ma esaurito
+  AVVISO prodotto CAN-004 disattivato con 150 pezzi a magazzino
+  AVVISO prodotto ELE-005 sotto scorta minima (3 < 15)
+  AVVISO prodotto PUL-003 sotto scorta minima (25 < 40)
+  AVVISO prodotto ALI-003 sotto scorta minima (8 < 30)
+  AVVISO prodotto PUL-004 sotto scorta minima (12 < 25)
+  AVVISO ordine O8 aperto per cliente inattivo C7
+  AVVISO ordine O10 aperto da oltre 30 giorni
+Esito: VALIDO
+
+$ gestionale report --stato bench/maturita/lavoro/stato.json  [exit 0]
+REPORT MAGAZZINO
+----------------
+Prodotti                    24 (22 attivi in totale)
+Pezzi a magazzino           1946
+Valore magazzino            18.703,12 EUR
+Clienti                     8 (7 attivi)
+Ordini                      10
+Fatturato evaso             1.550,25 EUR
+Valore ordini aperti        1.354,80 EUR
+
+Per categoria:
+Categoria               Prodotti    Pezzi       Valore
+Alimentari              4           208         1.585,92 EUR
+Arredo                  5           49          5.289,51 EUR
+Cancelleria             5           1108        2.181,00 EUR
+Elettronica             6           316         7.780,84 EUR
+Pulizia                 4           265         1.865,85 EUR
+
+Per fornitore:
+Fornitore               Prodotti    Pezzi       Valore
+Alfa Office             8           1308        3.739,00 EUR
+Beta Tech               6           316         7.780,84 EUR
+Delta Clean             5           273         1.893,77 EUR
+Gamma Arredi            5           49          5.289,51 EUR
+
+Sotto scorta minima: 6
+  ALI-003 Acqua minerale 6x1.5L          scorta 8 minimo 30
+  CAN-002 Quaderno A4 righe              scorta 38 minimo 60
+  CAN-003 Evidenziatore giallo           scorta 0 minimo 50
+  ELE-005 Hub USB-C 7 porte              scorta 3 minimo 15
+  PUL-003 Sacchi spazzatura 50L          scorta 25 minimo 40
+  PUL-004 Guanti monouso 100pz           scorta 12 minimo 25
+
+Top 5 per valore di giacenza:
+  ELE-004 Cavo HDMI 2m                   2.727,90 EUR
+  ARR-001 Sedia ergonomica               2.279,88 EUR
+  ELE-001 Mouse wireless                 1.663,36 EUR
+  ELE-002 Tastiera meccanica             1.349,82 EUR
+  ARR-002 Scrivania 140cm                1.249,95 EUR
+
+$ gestionale report --stato bench/maturita/lavoro/stato.json --categoria Elettronica  [exit 0]
+REPORT MAGAZZINO
+----------------
+Categoria                   Elettronica
+Prodotti                    6 (22 attivi in totale)
+Pezzi a magazzino           316
+Valore magazzino            7.780,84 EUR
+Clienti                     8 (7 attivi)
+Ordini                      10
+Fatturato evaso             1.550,25 EUR
+Valore ordini aperti        1.354,80 EUR
+
+Per categoria:
+Categoria               Prodotti    Pezzi       Valore
+Elettronica             6           316         7.780,84 EUR
+
+Per fornitore:
+Fornitore               Prodotti    Pezzi       Valore
+Beta Tech               6           316         7.780,84 EUR
+
+Sotto scorta minima: 1
+  ELE-005 Hub USB-C 7 porte              scorta 3 minimo 15
+
+Top 5 per valore di giacenza:
+  ELE-004 Cavo HDMI 2m                   2.727,90 EUR
+  ELE-001 Mouse wireless                 1.663,36 EUR
+  ELE-002 Tastiera meccanica             1.349,82 EUR
+  ELE-003 Monitor 24 pollici             1.049,93 EUR
+  ELE-006 Webcam Full HD                 839,86 EUR
+
+$ gestionale report --stato bench/maturita/lavoro/stato.json --json  [exit 0]
+{"prodotti":24,"prodotti_attivi":22,"clienti":8,"ordini":10,"pezzi":1946,"valore_magazzino_cents":1870312,"fatturato_evaso_cents":155025,"valore_aperto_cents":135480,"sotto_minimo":6}
+
+$ gestionale elenco --stato bench/maturita/lavoro/stato.json  [exit 0]
+ELENCO PRODOTTI
+---------------
+SKU        Nome                            Categoria         Prezzo        IVA    Scorta    Attivo
+ALI-001    Caffe in grani 1kg              Alimentari        18,99         10%    45        si
+ALI-002    Zucchero bustine 200pz          Alimentari        6,99          10%    60        si
+ALI-003    Acqua minerale 6x1.5L           Alimentari        3,49          10%    8         si
+ALI-004    Biscotti frollini 500g          Alimentari        2,99          4%     95        si
+ARR-001    Sedia ergonomica                Arredo            189,99        22%    12        si
+ARR-002    Scrivania 140cm                 Arredo            249,99        22%    5         si
+ARR-003    Lampada da tavolo               Arredo            39,99         22%    26        si
+ARR-004    Cassettiera tre cassetti        Arredo            89,99         22%    0         no
+ARR-005    Scaffale metallico              Arredo            119,99        22%    6         si
+CAN-001    Penna a sfera blu               Cancelleria       1,50          22%    420       si
+CAN-002    Quaderno A4 righe               Cancelleria       4,50          22%    38        si
+CAN-003    Evidenziatore giallo            Cancelleria       2,10          22%    0         si
+CAN-004    Cartellina con elastico         Cancelleria       3,20          22%    150       no
+CAN-005    Blocco note adesivo             Cancelleria       1,80          22%    500       si
+ELE-001    Mouse wireless                  Elettronica       25,99         22%    64        si
+ELE-002    Tastiera meccanica              Elettronica       74,99         22%    18        si
+ELE-003    Monitor 24 pollici              Elettronica       149,99        22%    7         si
+ELE-004    Cavo HDMI 2m                    Elettronica       12,99         22%    210       si
+ELE-005    Hub USB-C 7 porte               Elettronica       49,99         22%    3         si
+ELE-006    Webcam Full HD                  Elettronica       59,99         22%    14        si
+PUL-001    Detergente multiuso 1L          Pulizia           5,99          22%    88        si
+PUL-002    Carta igienica 12 rotoli        Pulizia           7,99          22%    140       si
+PUL-003    Sacchi spazzatura 50L           Pulizia           4,49          22%    25        si
+PUL-004    Guanti monouso 100pz            Pulizia           8,99          22%    12        si
+Mostrati 24 di 24 prodotti
+
+$ gestionale elenco --stato bench/maturita/lavoro/stato.json --cerca caffe  [exit 0]
+ELENCO PRODOTTI
+---------------
+SKU        Nome                            Categoria         Prezzo        IVA    Scorta    Attivo
+ALI-001    Caffe in grani 1kg              Alimentari        18,99         10%    45        si
+Mostrati 1 di 1 prodotti
+
+$ gestionale elenco --stato bench/maturita/lavoro/stato.json --ordina valore --limite 5  [exit 0]
+ELENCO PRODOTTI
+---------------
+SKU        Nome                            Categoria         Prezzo        IVA    Scorta    Attivo
+ELE-004    Cavo HDMI 2m                    Elettronica       12,99         22%    210       si
+ARR-001    Sedia ergonomica                Arredo            189,99        22%    12        si
+ELE-001    Mouse wireless                  Elettronica       25,99         22%    64        si
+ELE-002    Tastiera meccanica              Elettronica       74,99         22%    18        si
+ARR-002    Scrivania 140cm                 Arredo            249,99        22%    5         si
+Mostrati 5 di 24 prodotti
+
+$ gestionale elenco --stato bench/maturita/lavoro/stato.json --solo-attivi --ordina prezzo  [exit 0]
+ELENCO PRODOTTI
+---------------
+SKU        Nome                            Categoria         Prezzo        IVA    Scorta    Attivo
+CAN-001    Penna a sfera blu               Cancelleria       1,50          22%    420       si
+CAN-005    Blocco note adesivo             Cancelleria       1,80          22%    500       si
+CAN-003    Evidenziatore giallo            Cancelleria       2,10          22%    0         si
+ALI-004    Biscotti frollini 500g          Alimentari        2,99          4%     95        si
+ALI-003    Acqua minerale 6x1.5L           Alimentari        3,49          10%    8         si
+PUL-003    Sacchi spazzatura 50L           Pulizia           4,49          22%    25        si
+CAN-002    Quaderno A4 righe               Cancelleria       4,50          22%    38        si
+PUL-001    Detergente multiuso 1L          Pulizia           5,99          22%    88        si
+ALI-002    Zucchero bustine 200pz          Alimentari        6,99          10%    60        si
+PUL-002    Carta igienica 12 rotoli        Pulizia           7,99          22%    140       si
+PUL-004    Guanti monouso 100pz            Pulizia           8,99          22%    12        si
+ELE-004    Cavo HDMI 2m                    Elettronica       12,99         22%    210       si
+ALI-001    Caffe in grani 1kg              Alimentari        18,99         10%    45        si
+ELE-001    Mouse wireless                  Elettronica       25,99         22%    64        si
+ARR-003    Lampada da tavolo               Arredo            39,99         22%    26        si
+ELE-005    Hub USB-C 7 porte               Elettronica       49,99         22%    3         si
+ELE-006    Webcam Full HD                  Elettronica       59,99         22%    14        si
+ELE-002    Tastiera meccanica              Elettronica       74,99         22%    18        si
+ARR-005    Scaffale metallico              Arredo            119,99        22%    6         si
+ELE-003    Monitor 24 pollici              Elettronica       149,99        22%    7         si
+ARR-001    Sedia ergonomica                Arredo            189,99        22%    12        si
+ARR-002    Scrivania 140cm                 Arredo            249,99        22%    5         si
+Mostrati 22 di 22 prodotti
+
+$ gestionale ordini --stato bench/maturita/lavoro/stato.json  [exit 0]
+ELENCO ORDINI
+-------------
+Ordine    Data          Cliente     Stato         Prio    Pezzi     Totale
+O10       2026-10-15    C2          nuovo         1       4         60,22 EUR
+O1        2026-11-20    C3          evaso         3       10        1.036,90 EUR
+O6        2026-11-28    C5          evaso         2       150       269,38 EUR
+O2        2026-12-01    C1          evaso         2       30        243,97 EUR
+O8        2026-12-02    C7          nuovo         1       10        14,64 EUR
+O3        2026-12-05    C2          confermato    4       27        428,75 EUR
+O4        2026-12-08    C6          nuovo         3       22        173,68 EUR
+O5        2026-12-09    C4          nuovo         5       3         548,96 EUR
+O7        2026-12-10    C8          confermato    3       15        128,55 EUR
+O9        2026-12-11    C3          annullato     2       1         259,24 EUR
+Ordini: 10  Totale: 3.164,29 EUR
+
+$ gestionale ordini --stato bench/maturita/lavoro/stato.json --stato-ordine nuovo  [exit 0]
+ELENCO ORDINI
+-------------
+Ordine    Data          Cliente     Stato         Prio    Pezzi     Totale
+O10       2026-10-15    C2          nuovo         1       4         60,22 EUR
+O8        2026-12-02    C7          nuovo         1       10        14,64 EUR
+O4        2026-12-08    C6          nuovo         3       22        173,68 EUR
+O5        2026-12-09    C4          nuovo         5       3         548,96 EUR
+Ordini: 4  Totale: 797,50 EUR
+
+$ gestionale cliente --stato bench/maturita/lavoro/stato.json --id C3  [exit 0]
+CLIENTE C3
+----------
+Nome                        Hotel Aurora
+Citta                       Genova
+Sconto                      15%
+Attivo                      si
+Credito massimo             5.000,00 EUR
+Credito usato (aperti)      0,00 EUR (0,0%)
+Spesa evasa                 1.036,90 EUR in 1 ordini
+
+Ordini del cliente:
+  O1 2026-11-20 evaso       1.036,90 EUR
+  O9 2026-12-11 annullato   259,24 EUR
+
+$ gestionale cliente --stato bench/maturita/lavoro/stato.json --id C99  [exit 1]
+ERRORE: cliente sconosciuto: C99
+
+$ gestionale fattura --stato bench/maturita/lavoro/stato.json --ordine O3  [exit 0]
+FATTURA O3
+----------
+Cliente                     C2 Studio Bianchi (Milano)
+Data ordine                 2026-12-05
+Stato                       confermato
+Sconto cliente              5%
+
+SKU        Descrizione                     Qta     Prezzo        Netto         IVA     Totale
+ELE-001    Mouse wireless                  5       25,99         123,45        22%     150,61
+ELE-002    Tastiera meccanica              2       74,99         142,48        22%     173,83
+CAN-002    Quaderno A4 righe               20      4,50          85,50         22%     104,31
+------------------------------------------------------------------------
+Totale lordo                369,93 EUR
+Sconto                      -18,50 EUR
+Imponibile                  351,43 EUR
+IVA 22% su 351,43           77,32 EUR
+TOTALE                      428,75 EUR
+
+$ gestionale fattura --stato bench/maturita/lavoro/stato.json --ordine O99  [exit 1]
+ERRORE: ordine sconosciuto: O99
+
+$ gestionale evadi --stato bench/maturita/lavoro/stato.json --ordine O3 --simula  [exit 0]
+Simulazione evasione O3 (nessuna modifica):
+  CAN-002 Quaderno A4 righe: scorta 38 -> 18
+  ELE-001 Mouse wireless: scorta 64 -> 59
+  ELE-002 Tastiera meccanica: scorta 18 -> 16
+Pezzi: 27  Totale fattura: 428,75 EUR
+
+$ gestionale evadi --stato bench/maturita/lavoro/stato.json --ordine O5  [exit 1]
+ERRORE: evasione O5 rifiutata: credito superato per C4: ordini aperti 548,96 EUR oltre il massimo 300,00 EUR
+
+$ gestionale evadi --stato bench/maturita/lavoro/stato.json --ordine O8  [exit 1]
+ERRORE: evasione O8 rifiutata: cliente inattivo: C7
+
+$ gestionale evadi --stato bench/maturita/lavoro/stato.json --ordine O3 --data 2026-12-12  [exit 0]
+Ordine O3 evaso il 2026-12-12:
+  CAN-002 Quaderno A4 righe: scorta 38 -> 18
+  ELE-001 Mouse wireless: scorta 64 -> 59
+  ELE-002 Tastiera meccanica: scorta 18 -> 16
+Pezzi: 27  Totale fattura: 428,75 EUR
+
+$ gestionale movimenti --stato bench/maturita/lavoro/stato.json  [exit 0]
+MOVIMENTI MAGAZZINO
+-------------------
+Data          Ordine      SKU         Delta     Tipo
+2026-12-12    O3          CAN-002     -20       evasione
+2026-12-12    O3          ELE-001     -5        evasione
+2026-12-12    O3          ELE-002     -2        evasione
+Movimenti mostrati: 3 di 3
+
+$ gestionale valida --stato bench/maturita/lavoro/stato.json  [exit 0]
+VALIDAZIONE STATO
+-----------------
+Prodotti                    24
+Clienti                     8
+Ordini                      10
+Movimenti                   3
+
+Errori: 0
+Avvisi: 9
+  AVVISO prodotto CAN-002 sotto scorta minima (18 < 60)
+  AVVISO prodotto CAN-003 attivo ma esaurito
+  AVVISO prodotto CAN-004 disattivato con 150 pezzi a magazzino
+  AVVISO prodotto ELE-005 sotto scorta minima (3 < 15)
+  AVVISO prodotto PUL-003 sotto scorta minima (25 < 40)
+  AVVISO prodotto ALI-003 sotto scorta minima (8 < 30)
+  AVVISO prodotto PUL-004 sotto scorta minima (12 < 25)
+  AVVISO ordine O8 aperto per cliente inattivo C7
+  AVVISO ordine O10 aperto da oltre 30 giorni
+Esito: VALIDO
+
+$ gestionale report --stato bench/maturita/lavoro/stato.json  [exit 0]
+REPORT MAGAZZINO
+----------------
+Prodotti                    24 (22 attivi in totale)
+Pezzi a magazzino           1919
+Valore magazzino            18.333,19 EUR
+Clienti                     8 (7 attivi)
+Ordini                      10
+Fatturato evaso             1.979,00 EUR
+Valore ordini aperti        926,05 EUR
+
+Per categoria:
+Categoria               Prodotti    Pezzi       Valore
+Alimentari              4           208         1.585,92 EUR
+Arredo                  5           49          5.289,51 EUR
+Cancelleria             5           1088        2.091,00 EUR
+Elettronica             6           309         7.500,91 EUR
+Pulizia                 4           265         1.865,85 EUR
+
+Per fornitore:
+Fornitore               Prodotti    Pezzi       Valore
+Alfa Office             8           1288        3.649,00 EUR
+Beta Tech               6           309         7.500,91 EUR
+Delta Clean             5           273         1.893,77 EUR
+Gamma Arredi            5           49          5.289,51 EUR
+
+Sotto scorta minima: 6
+  ALI-003 Acqua minerale 6x1.5L          scorta 8 minimo 30
+  CAN-002 Quaderno A4 righe              scorta 18 minimo 60
+  CAN-003 Evidenziatore giallo           scorta 0 minimo 50
+  ELE-005 Hub USB-C 7 porte              scorta 3 minimo 15
+  PUL-003 Sacchi spazzatura 50L          scorta 25 minimo 40
+  PUL-004 Guanti monouso 100pz           scorta 12 minimo 25
+
+Top 5 per valore di giacenza:
+  ELE-004 Cavo HDMI 2m                   2.727,90 EUR
+  ARR-001 Sedia ergonomica               2.279,88 EUR
+  ELE-001 Mouse wireless                 1.533,41 EUR
+  ARR-002 Scrivania 140cm                1.249,95 EUR
+  ELE-002 Tastiera meccanica             1.199,84 EUR
+
+$ gestionale export --stato bench/maturita/lavoro/stato.json --out bench/maturita/lavoro/export.csv  [exit 0]
+Esportati 24 prodotti in bench/maturita/lavoro/export.csv
+
+$ gestionale importa --prodotti bench/maturita/dati/prodotti_invalidi.csv --clienti bench/maturita/dati/clienti.json --ordini bench/maturita/dati/ordini_invalidi.json --stato bench/maturita/lavoro/stato_invalidi.json  [exit 1]
+Importazione rifiutata, 9 errori:
+  ERRORE riga 3: SKU duplicato CAN-001
+  ERRORE prodotto bad-sku: SKU non valido (formato AAA-123)
+  ERRORE riga 5: attivo booleano non valido: forse
+  ERRORE riga 6: prezzo_cents intero non valido: abc
+  ERRORE riga 7: attese 9 colonne, trovate 6
+  ERRORE ordine 2: schema ordine non valido
+  ERRORE ordine 3: schema ordine non valido
+  ERRORE ordine O1: cliente sconosciuto C99
+  ERRORE ordine O1: SKU sconosciuto XXX-999
+
+$ gestionale report --stato bench/maturita/lavoro/manca.json  [exit 1]
+ERRORE: lettura bench/maturita/lavoro/manca.json fallita: not_found
+
+$ gestionale comando-inesistente --stato bench/maturita/lavoro/stato.json  [exit 2]
+ERRORE: comando sconosciuto: comando-inesistente
+Prova: gestionale aiuto
+
+$ gestionale report  [exit 2]
+ERRORE: il comando report richiede --stato
+Prova: gestionale aiuto
+
+$ gestionale elenco --stato bench/maturita/lavoro/stato.json --ordina boh  [exit 2]
+ERRORE: criterio di ordinamento sconosciuto: boh
+Prova: gestionale aiuto
+
+$ gestionale report --stato bench/maturita/lavoro/stato.json --opzione-ignota  [exit 2]
+ERRORE: argomenti non validi: unknown_option:--opzione-ignota
+Prova: gestionale aiuto
+
+$ gestionale report --stato bench/maturita/lavoro/stato.json --limite  [exit 2]
+ERRORE: argomenti non validi: missing_value:--limite
+Prova: gestionale aiuto

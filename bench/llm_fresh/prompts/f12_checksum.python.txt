@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read the file note.txt in the working directory as text. Print two lines: 'bytes N' where N is its length in bytes, and 'fnv1a32 H' where H is the unsigned 32-bit FNV-1a hash of its bytes (offset basis 2166136261, prime 16777619; for each byte: hash = (hash XOR byte) * prime modulo 2^32). Example: an empty file prints 'bytes 0' then 'fnv1a32 2166136261'.
+

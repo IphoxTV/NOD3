@@ -1,0 +1,16 @@
+import idiom;
+fn main() -> int {
+    let ls = lines(read_stdin());
+    var s = "";
+    if (len(ls) > 0) { s = ls[0]; }
+    var out = "";
+    var i = 0;
+    while (i < len(s)) {
+        var j = i;
+        while (j < len(s) and char_at(s, j) == char_at(s, i)) { j += 1; }
+        out = out + char_at(s, i) + str(j - i);
+        i = j;
+    }
+    print(out);
+    return 0;
+}

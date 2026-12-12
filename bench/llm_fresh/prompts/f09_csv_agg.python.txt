@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read the file sales.csv in the working directory. The first line is the header 'region,amount'; each following non-empty line is 'region,amount' with amount an integer (region has no comma). Aggregate per region and print one line per region: 'region total count avg' where avg is total/count rounded down (floor). Sort by total descending, ties by region ascending. Example: rows 'north,100' and 'north,30' contribute to a line 'north 130 2 65'.
+

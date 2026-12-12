@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+The first command-line argument is a positive integer width. Read all of stdin as whitespace-separated words. Print the words greedily wrapped: each line holds as many words as fit within width characters including single spaces between words; a word longer than width goes alone on its own line. No trailing spaces. Example: width 10 and words 'the quick brown fox jumps' prints 'the quick', 'brown fox', 'jumps' on separate lines.
+

@@ -1,0 +1,16 @@
+import json;
+import csv;
+capabilities file_read "bench/maturita", file_write "bench/maturita";
+fn main() {
+  let a = args();
+  let letto = try_read_text(a[1]);
+  print("byte", len(letto["value"]));
+  if (a[0] == "json") {
+    let r = parse_json(letto["value"]);
+    print("json ok", r["ok"], len(keys(r["value"])));
+  } else {
+    let r = parse_csv(letto["value"]);
+    print("csv ok", r["ok"], len(r["value"]));
+  }
+  return 0;
+}

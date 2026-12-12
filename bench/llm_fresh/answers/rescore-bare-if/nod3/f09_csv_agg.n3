@@ -1,0 +1,74 @@
+fn parse_amt(s) {
+    var done = false;
+    while len(s) > 0 and done == false {
+        let c = slice(s, 0, 1);
+        if c == " " or c == "\r" or c == "\t" {
+            s = slice(s, 1, len(s));
+        } else {
+            done = true;
+        }
+    }
+    done = false;
+    while len(s) > 0 and done == false {
+        let c = slice(s, len(s) - 1, len(s));
+        if c == " " or c == "\r" or c == "\t" {
+            s = slice(s, 0, len(s) - 1);
+        } else {
+            done = true;
+        }
+    }
+    let r = try_parse_int(s);
+    return r["value"];
+}
+let content = read_text("sales.csv");
+let lines = split(content, "\n");
+var totals = map();
+var counts = map();
+var keys = [];
+var idx = 0;
+for line in lines {
+    if idx > 0 and line != "" and line != "\r" {
+        let parts = split(line, ",");
+        let region = parts[0];
+        let amt = parse_amt(parts[1]);
+        if has(totals, region) {
+            totals[region] += amt;
+            counts[region] += 1;
+        } else {
+            totals[region] = amt;
+            counts[region] = 1;
+            push(keys, region);
+        }
+    }
+    idx += 1;
+}
+let n = len(keys);
+var i = 0;
+while i < n {
+    var j = 0;
+    while j + 1 < n - i {
+        let a = keys[j];
+        let b = keys[j + 1];
+        var swap = false;
+        if totals[a] < totals[b] {
+            swap = true;
+        }
+        if totals[a] == totals[b] {
+            if b < a {
+                swap = true;
+            }
+        }
+        if swap {
+            keys[j] = b;
+            keys[j + 1] = a;
+        }
+        j += 1;
+    }
+    i += 1;
+}
+for k in keys {
+    let total = totals[k];
+    let count = counts[k];
+    let avg = floor(total / count);
+    print(k, total, count, avg);
+}

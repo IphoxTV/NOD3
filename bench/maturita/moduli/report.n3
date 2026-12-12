@@ -1,0 +1,346 @@
+// report.n3 - rendering testuale di elenchi, fatture e riepiloghi.
+// Ogni funzione ritorna una stringa: la stampa e compito del main,
+// cosi i report sono confrontabili byte a byte nei test.
+import "logica.n3";
+import json;
+
+fn intestazione(titolo) {
+  return [titolo, separatore(len(titolo))];
+}
+
+fn riga_kv(chiave, valore) {
+  return pad_destra(chiave, 28) + valore;
+}
+
+fn report_generale(stato, categoria) {
+  var righe = intestazione("REPORT MAGAZZINO");
+  var prodotti = stato["prodotti"];
+  if (categoria != "") {
+    prodotti = filter_list(prodotti, fn(p) {
+      return lower(p.categoria) == lower(categoria);
+    });
+    push(righe, riga_kv("Categoria", categoria));
+  }
+  let stats = statistiche(stato);
+  righe = extend_list(righe, [
+    riga_kv("Prodotti",
+      f"{len(prodotti)} ({stats["prodotti_attivi"]} attivi in totale)"),
+    riga_kv("Pezzi a magazzino", str(pezzi_magazzino(prodotti))),
+    riga_kv("Valore magazzino", soldi_euro(valore_magazzino(prodotti))),
+    riga_kv("Clienti",
+      f"{stats["clienti"]} ({stats["clienti_attivi"]} attivi)"),
+    riga_kv("Ordini", str(stats["ordini"])),
+    riga_kv("Fatturato evaso", soldi_euro(stats["fatturato_evaso"])),
+    riga_kv("Valore ordini aperti", soldi_euro(stats["valore_aperto"])),
+    "", "Per categoria:"
+  ]);
+  push(righe, riga_tabella(["Categoria", "Prodotti", "Pezzi", "Valore"],
+    [22, 10, 10]));
+  for g in aggregati_categoria(prodotti) {
+    push(righe, riga_tabella([g["chiave"], str(g["prodotti"]),
+      str(g["pezzi"]), soldi_euro(g["valore"])], [22, 10, 10]));
+  }
+  push(righe, "");
+  push(righe, "Per fornitore:");
+  push(righe, riga_tabella(["Fornitore", "Prodotti", "Pezzi", "Valore"],
+    [22, 10, 10]));
+  for g in aggregati_fornitore(prodotti) {
+    push(righe, riga_tabella([g["chiave"], str(g["prodotti"]),
+      str(g["pezzi"]), soldi_euro(g["valore"])], [22, 10, 10]));
+  }
+  push(righe, "");
+  let sotto = prodotti_sotto_minimo(prodotti);
+  push(righe, f"Sotto scorta minima: {len(sotto)}");
+  for p in sotto {
+    push(righe, f"  {p.sku} {pad_destra(tronca(p.nome, 30), 30)}" +
+      f" scorta {p.scorta} minimo {p.minimo}");
+  }
+  push(righe, "");
+  push(righe, "Top 5 per valore di giacenza:");
+  for p in top_prodotti_valore(prodotti, 5) {
+    push(righe, f"  {p.sku} {pad_destra(tronca(p.nome, 30), 30)}" +
+      f" {soldi_euro(p.prezzo * p.scorta)}");
+  }
+  return unisci_righe(righe);
+}
+
+fn report_generale_json(stato) {
+  let stats = statistiche(stato);
+  let mappa = {
+    "prodotti": stats["prodotti"],
+    "prodotti_attivi": stats["prodotti_attivi"],
+    "clienti": stats["clienti"],
+    "ordini": stats["ordini"],
+    "pezzi": stats["pezzi"],
+    "valore_magazzino_cents": stats["valore_magazzino"],
+    "fatturato_evaso_cents": stats["fatturato_evaso"],
+    "valore_aperto_cents": stats["valore_aperto"],
+    "sotto_minimo": stats["sotto_minimo"]
+  };
+  return ok_or(to_json(mappa), "{}");
+}
+
+// sort_by e stabile: prima SKU (spareggio), poi la chiave scelta.
+fn ordina_prodotti(prodotti, criterio) {
+  let per_sku = sort_by(prodotti, fn(p) { return p.sku; });
+  if (criterio == "prezzo") {
+    return sort_by(per_sku, fn(p) { return p.prezzo; });
+  }
+  if (criterio == "scorta") {
+    return sort_by(per_sku, fn(p) { return p.scorta; });
+  }
+  if (criterio == "valore") {
+    return sort_by(per_sku, fn(p) { return 0 - p.prezzo * p.scorta; });
+  }
+  if (criterio == "nome") {
+    return sort_by(per_sku, fn(p) { return lower(p.nome); });
+  }
+  return per_sku;
+}
+
+fn elenco_prodotti(stato, cerca, solo_attivi, criterio, limite) {
+  let selezionati = filter_list(stato["prodotti"], fn(p) {
+    if (solo_attivi and not p.attivo) { return false; }
+    if (cerca == "") { return true; }
+    return contiene_ci(p.nome, cerca) or contiene_ci(p.sku, cerca) or
+      contiene_ci(p.categoria, cerca) or contiene_ci(p.fornitore, cerca);
+  });
+  let ordinati = ordina_prodotti(selezionati, criterio);
+  var mostrati = ordinati;
+  if (limite > 0) { mostrati = take(ordinati, limite); }
+  var righe = intestazione("ELENCO PRODOTTI");
+  push(righe, riga_tabella(
+    ["SKU", "Nome", "Categoria", "Prezzo", "IVA", "Scorta", "Attivo"],
+    [9, 30, 16, 12, 5, 8]));
+  for p in mostrati {
+    push(righe, riga_tabella(
+      [p.sku, p.nome, p.categoria, soldi(p.prezzo), str(p.iva) + "%",
+       str(p.scorta), bool_a_str(p.attivo)],
+      [9, 30, 16, 12, 5, 8]));
+  }
+  push(righe, f"Mostrati {len(mostrati)} di {len(selezionati)} prodotti");
+  return unisci_righe(righe);
+}
+
+fn elenco_ordini(stato, filtro_stato) {
+  let idx_p = indice_prodotti(stato["prodotti"]);
+  let idx_c = indice_clienti(stato["clienti"]);
+  let selezionati = filter_list(stato["ordini"], fn(o) {
+    return filtro_stato == "" or o.stato == filtro_stato;
+  });
+  let ordinati = sort_with(selezionati, fn(a, b) {
+    if (a.data != b.data) { return cmp_num(a.data, b.data); }
+    return cmp_str(a.id, b.id);
+  });
+  var righe = intestazione("ELENCO ORDINI");
+  push(righe, riga_tabella(
+    ["Ordine", "Data", "Cliente", "Stato", "Prio", "Pezzi", "Totale"],
+    [8, 12, 10, 12, 6, 8]));
+  var totale_generale = 0;
+  for o in ordinati {
+    let cliente = idx_c[o.cliente];
+    var pezzi = 0;
+    var totale = 0;
+    if (cliente != nil) {
+      let t = totali_ordine(o, idx_p, cliente);
+      pezzi = t["pezzi"];
+      totale = t["totale"];
+    }
+    totale_generale += totale;
+    push(righe, riga_tabella(
+      [o.id, data_breve(o.data), o.cliente, o.stato, str(o.priorita),
+       str(pezzi), soldi_euro(totale)],
+      [8, 12, 10, 12, 6, 8]));
+  }
+  push(righe, f"Ordini: {len(ordinati)}" +
+    f"  Totale: {soldi_euro(totale_generale)}");
+  return unisci_righe(righe);
+}
+
+fn fattura(stato, ordine_id) {
+  let ordine = trova_ordine(stato["ordini"], ordine_id);
+  if (ordine == nil) { return ris_err(f"ordine sconosciuto: {ordine_id}"); }
+  let idx_p = indice_prodotti(stato["prodotti"]);
+  let cliente = trova_cliente(stato["clienti"], ordine.cliente);
+  if (cliente == nil) {
+    return ris_err(f"cliente sconosciuto: {ordine.cliente}");
+  }
+  let dettaglio = dettaglio_ordine(ordine, idx_p, cliente);
+  let totali = totali_ordine(ordine, idx_p, cliente);
+  var righe = extend_list(intestazione(f"FATTURA {ordine.id}"), [
+    riga_kv("Cliente", f"{cliente.id} {cliente.nome} ({cliente.citta})"),
+    riga_kv("Data ordine", data_breve(ordine.data)),
+    riga_kv("Stato", ordine.stato),
+    riga_kv("Sconto cliente", f"{cliente.sconto}%"),
+    ""
+  ]);
+  push(righe, riga_tabella(
+    ["SKU", "Descrizione", "Qta", "Prezzo", "Netto", "IVA", "Totale"],
+    [9, 30, 6, 12, 12, 6]));
+  for r in dettaglio["righe"] {
+    push(righe, riga_tabella(
+      [r["sku"], r["nome"], str(r["qta"]), soldi(r["prezzo"]),
+       soldi(r["netto"]), str(r["aliquota"]) + "%", soldi(r["totale"])],
+      [9, 30, 6, 12, 12, 6]));
+  }
+  push(righe, separatore(72));
+  push(righe, riga_kv("Totale lordo", soldi_euro(totali["lordo"])));
+  push(righe, riga_kv("Sconto", "-" + soldi_euro(totali["sconto"])));
+  push(righe, riga_kv("Imponibile", soldi_euro(totali["netto"])));
+  for voce in riepilogo_iva(dettaglio) {
+    push(righe, riga_kv(
+      f"IVA {voce["aliquota"]}% su {soldi(voce["imponibile"])}",
+      soldi_euro(voce["imposta"])));
+  }
+  push(righe, riga_kv("TOTALE", soldi_euro(totali["totale"])));
+  return ris_ok(unisci_righe(righe));
+}
+
+fn dettaglio_cliente(stato, cliente_id) {
+  let cliente = trova_cliente(stato["clienti"], cliente_id);
+  if (cliente == nil) { return ris_err(f"cliente sconosciuto: {cliente_id}"); }
+  let idx_p = indice_prodotti(stato["prodotti"]);
+  var righe = extend_list(intestazione(f"CLIENTE {cliente.id}"), [
+    riga_kv("Nome", cliente.nome),
+    riga_kv("Citta", cliente.citta),
+    riga_kv("Sconto", f"{cliente.sconto}%"),
+    riga_kv("Attivo", bool_a_str(cliente.attivo)),
+    riga_kv("Credito massimo", soldi_euro(cliente.credito_max))
+  ]);
+  let usato = credito_usato(stato, cliente, idx_p);
+  push(righe, riga_kv("Credito usato (aperti)",
+    f"{soldi_euro(usato)} ({percentuale(usato, cliente.credito_max)})"));
+  let spesa = spesa_cliente(stato, cliente, idx_p);
+  push(righe, riga_kv("Spesa evasa",
+    f"{soldi_euro(spesa["totale"])} in {spesa["ordini"]} ordini"));
+  push(righe, "");
+  push(righe, "Ordini del cliente:");
+  let suoi = filter_list(stato["ordini"],
+    fn(o) { return o.cliente == cliente.id; });
+  let ordinati = sort_with(suoi, fn(a, b) {
+    if (a.data != b.data) { return cmp_num(a.data, b.data); }
+    return cmp_str(a.id, b.id);
+  });
+  for o in ordinati {
+    let t = totali_ordine(o, idx_p, cliente);
+    push(righe, f"  {o.id} {data_breve(o.data)} " +
+      f"{pad_destra(o.stato, 12)}{soldi_euro(t["totale"])}");
+  }
+  if (len(ordinati) == 0) { push(righe, "  nessuno"); }
+  return ris_ok(unisci_righe(righe));
+}
+
+fn report_riordino(stato) {
+  let proposte = proposte_riordino(stato);
+  var righe = intestazione("PROPOSTE DI RIORDINO");
+  if (len(proposte) == 0) {
+    push(righe, "Nessun prodotto sotto scorta minima.");
+    return unisci_righe(righe);
+  }
+  var fornitore_corrente = "";
+  var subtotale = 0;
+  for proposta in proposte {
+    if (proposta["fornitore"] != fornitore_corrente) {
+      if (fornitore_corrente != "") {
+        push(righe, f"  Subtotale {fornitore_corrente}: " +
+          soldi_euro(subtotale));
+      }
+      fornitore_corrente = proposta["fornitore"];
+      subtotale = 0;
+      push(righe, f"Fornitore: {fornitore_corrente}");
+    }
+    subtotale += proposta["costo"];
+    push(righe, f"  {proposta["sku"]} " +
+      f"{pad_destra(tronca(proposta["nome"], 30), 30)}" +
+      f" scorta {proposta["scorta"]} minimo {proposta["minimo"]}" +
+      f" ordina {proposta["qta"]} costo {soldi_euro(proposta["costo"])}");
+  }
+  push(righe, f"  Subtotale {fornitore_corrente}: {soldi_euro(subtotale)}");
+  push(righe, f"Costo totale riordino: {soldi_euro(costo_riordino(proposte))}");
+  return unisci_righe(righe);
+}
+
+fn report_stats(stato) {
+  let stats = statistiche(stato);
+  let idx_p = indice_prodotti(stato["prodotti"]);
+  let idx_c = indice_clienti(stato["clienti"]);
+  var righe = extend_list(intestazione("STATISTICHE"), [
+    riga_kv("Prodotti",
+      f"{stats["prodotti"]} ({stats["prodotti_attivi"]} attivi)"),
+    riga_kv("Prezzo medio", soldi_euro(stats["prezzo_medio"])),
+    riga_kv("Prezzo mediano", soldi_euro(stats["prezzo_mediano"])),
+    riga_kv("Valore magazzino", soldi_euro(stats["valore_magazzino"])),
+    riga_kv("Sotto scorta minima", str(stats["sotto_minimo"])),
+    riga_kv("Fatturato evaso", soldi_euro(stats["fatturato_evaso"])),
+    riga_kv("Valore ordini aperti", soldi_euro(stats["valore_aperto"])),
+    "", "Ordini per stato:"
+  ]);
+  let conteggi = conteggi_stati(stato["ordini"]);
+  for s in stati_ordine() {
+    push(righe, f"  {pad_destra(s, 14)}{conteggi[s]}" +
+      f" ({percentuale(conteggi[s], stats["ordini"])})");
+  }
+  push(righe, "");
+  push(righe, "Ordini per mese (annullati esclusi):");
+  for voce in ordini_per_mese(stato, idx_p, idx_c) {
+    push(righe, f"  {voce["mese"]}  ordini {voce["ordini"]}" +
+      f"  totale {soldi_euro(voce["totale"])}");
+  }
+  push(righe, "");
+  push(righe, "Classificazione ABC per valore di giacenza:");
+  let abc = classifica_abc(stato["prodotti"]);
+  for classe in ["A", "B", "C"] {
+    push(righe, f"  {classe}: {abc["conteggi"][classe]} prodotti, " +
+      f"{soldi_euro(abc["valori"][classe])}" +
+      f" ({percentuale(abc["valori"][classe], abc["totale"])})");
+  }
+  push(righe, "");
+  push(righe, "Top clienti per spesa evasa:");
+  for voce in top_clienti(stato, idx_p, 5) {
+    push(righe, f"  {voce["id"]} " +
+      f"{pad_destra(tronca(voce["nome"], 28), 28)}" +
+      f" ordini {voce["ordini"]}  {soldi_euro(voce["totale"])}");
+  }
+  return unisci_righe(righe);
+}
+
+fn report_movimenti(stato, limite) {
+  var righe = intestazione("MOVIMENTI MAGAZZINO");
+  let movimenti = stato["movimenti"];
+  var mostrati = movimenti;
+  if (limite > 0 and len(movimenti) > limite) {
+    mostrati = drop(movimenti, len(movimenti) - limite);
+  }
+  push(righe, riga_tabella(["Data", "Ordine", "SKU", "Delta", "Tipo"],
+    [12, 10, 10, 8]));
+  for m in mostrati {
+    push(righe, riga_tabella(
+      [data_breve(m.data), m.ordine, m.sku, str(m.delta), m.tipo],
+      [12, 10, 10, 8]));
+  }
+  push(righe, f"Movimenti mostrati: {len(mostrati)} di {len(movimenti)}");
+  return unisci_righe(righe);
+}
+
+fn report_valida(stato, errori_caricamento) {
+  var errori = extend_list(errori_caricamento, errori_referenziali(stato));
+  let avvisi = avvisi_stato(stato);
+  var righe = extend_list(intestazione("VALIDAZIONE STATO"), [
+    riga_kv("Prodotti", str(len(stato["prodotti"]))),
+    riga_kv("Clienti", str(len(stato["clienti"]))),
+    riga_kv("Ordini", str(len(stato["ordini"]))),
+    riga_kv("Movimenti", str(len(stato["movimenti"]))),
+    ""
+  ]);
+  push(righe, f"Errori: {len(errori)}");
+  for e in errori { push(righe, f"  ERRORE {e}"); }
+  push(righe, f"Avvisi: {len(avvisi)}");
+  for a in avvisi { push(righe, f"  AVVISO {a}"); }
+  if (len(errori) == 0) {
+    push(righe, "Esito: VALIDO");
+  } else {
+    push(righe, "Esito: NON VALIDO");
+  }
+  return {"testo": unisci_righe(righe), "errori": len(errori),
+    "avvisi": len(avvisi)};
+}

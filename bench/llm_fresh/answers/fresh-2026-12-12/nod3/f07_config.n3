@@ -1,0 +1,26 @@
+import idiom;
+let content = read_text("config.txt");
+let cfg = map();
+for line in lines(content) {
+    let t = trim(line);
+    if len(t) == 0 { continue; }
+    if starts_with(t, "#") { continue; }
+    var idx = -1;
+    for i, c in chars(t) {
+        if c == "=" {
+            if idx == -1 { idx = i; }
+        }
+    }
+    if idx >= 0 {
+        let key = trim(slice(t, 0, idx));
+        let val = trim(slice(t, idx + 1, len(t)));
+        cfg[key] = val;
+    }
+}
+for k in args() {
+    if has(cfg, k) {
+        print(k + "=" + cfg[k]);
+    } else {
+        print(k + "=<missing>");
+    }
+}

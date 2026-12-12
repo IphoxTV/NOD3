@@ -1,0 +1,19 @@
+import idiom;
+let a = args();
+let r = try_parse_int(a[0]);
+let width = r["value"];
+let ws = words(read_stdin());
+var line = "";
+for w in ws {
+    if line == "" {
+        line = w;
+    } else if len(line) + 1 + len(w) <= width {
+        line = line + " " + w;
+    } else {
+        print(line);
+        line = w;
+    }
+}
+if line != "" {
+    print(line);
+}

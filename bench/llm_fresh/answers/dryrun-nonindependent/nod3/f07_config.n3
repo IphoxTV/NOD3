@@ -1,0 +1,22 @@
+import idiom;
+fn main() -> int {
+    let r = try_read_text("config.txt");
+    var cfg = map();
+    if (r["ok"]) {
+        for line in lines(r["value"]) {
+            let t = trim(line);
+            if (len(t) > 0 and not starts_with(t, "#") and
+                contains(t, "=")) {
+                let parts = split(t, "=");
+                let key = trim(parts[0]);
+                let value = trim(join(drop(parts, 1), "="));
+                cfg[key] = value;
+            }
+        }
+    }
+    for key in args() {
+        if (has(cfg, key)) { print(key + "=" + cfg[key]); }
+        else { print(key + "=<missing>"); }
+    }
+    return 0;
+}

@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read the file inventory.txt in the working directory. Each non-empty line is 'name qty threshold' (name has no spaces, qty and threshold are integers). For every item with qty < threshold, print 'name deficit' where deficit = threshold - qty, sorted by deficit descending, ties by name ascending. Finally print 'total N' where N is the sum of all deficits (0 if none). Example: lines 'apple 3 10' and 'pear 12 5' print 'apple 7' then 'total 7'.
+

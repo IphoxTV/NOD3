@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read stdin. Each non-empty line is 'arrival name service' (arrival and service are non-negative integers, name has no spaces), sorted by arrival, ties in input order. Simulate one server serving first-come-first-served: a job starts at max(arrival, when the server becomes free), finishes service time later, wait = start - arrival. For each job in input order print 'name start finish wait'. Example: lines '0 ann 5' and '1 bob 3' print 'ann 0 5 0' then 'bob 5 8 4'.
+

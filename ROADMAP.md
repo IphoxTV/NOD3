@@ -858,3 +858,46 @@ TENERE con guadagno misurato, spec 13.356 B invariata, builtin
 92. Numeri in bench/superare/REPORT.md e docs/leve-*.md.
 Prossimi: matmul microkernel/decisione FMA, builtin canon
 nativo, FFI audio handle, carico GitHub decisione Dario.
+
+## Maturita + maturita2 (2026-12-12, locale, no push)
+Audit da utente esterno (gestionale vero multi-modulo) e cure
+alla radice in 5 blocchi + integrazione cross-blocco: trace
+errori file:linea (freestanding incluso; PE64 nomi-only,
+dichiarato), stringhe con lunghezza + mappe hash, parse_json/
+parse_csv de-chunk (1,49 MB: 653->463 ms CPU/parse, Python
+9,7 ms: residuo ~48x dichiarato, causa slice-per-byte+GC),
+tetto PE64 256->1024 con tree-shaking (gestionale IR79 371 fn),
+idiom/result 39->52 fn (gestionale 19.860 token vs Python
+18.299, +8,5%, 40/40 scenari identici), capability per
+raggiungibilita' + root ancorata ./data (PE64 fail-closed),
+typo chiave near-miss a compile-time, lint/REPL/debugger
+(std lint 153->28 finding, residui bounded/accettati motivati).
+Spec LLM_SPEC 14.662->14.631 B, CORE 5.076 invariata, builtin
+invariati. Gate: build GCC+Clang -Werror, regressione 90/90
+entrambi, parita' General 69/69 (native SKIPPED Linux),
+consistency PASS, fuzz 600+extended 0 crash, test_a-e+cross
+708 differenziali, integrazioni agent/package/web/idee/leve/
+maturita b1-b4 verdi (web 46/47 sotto carico, rerun 47/47).
+Dettaglio attrito->cura->misura->residuo in
+bench/maturita2/REPORT.md. Residui dichiarati: JSON ~48x
+Python (serve primitiva byte/slice-singleton runtime), PE64
+evidenza emulatore non Windows vero, trace PE64 senza
+file:linea, REPL ~1,5 s/eval, debugger overhead ~9-10x.
+
+## Maturita3 blocco C (2026-12-12, locale, no push)
+Audit fresco strumenti/prestazioni/sicurezza/PE64, dettaglio
+trovato->cura->misura->residuo in bench/maturita3_c/C.md,
+gate bench/maturita3_c/test_c.py 18/18. Strumenti: fast path
+clang -O0+PCH per REPL/debugger (5 chunk 6,85->~1,0 s),
+debugger break-only, lint/test --jobs output identico, fmt
+multi-file e lineare su statement lunghi; cache build con
+tutti gli header. Sicurezza ostile chiusa: SQLite
+ATTACH/VACUUM INTO/load_extension negati da authorizer,
+ca_file HTTPS sotto file_read root, root ancorate
+symlink-risolte sempre (POSIX), loader Windows solo
+System32+app-dir, pkg cap entry/archivio + nomi riservati +
+collisioni case. PE64 agent: trace file:line byte-identica a
+General in emulatore (108 PASS), root ancorata rifiuto
+compile-time definito. Residui: JSON ~10x Python, REPL
+compilazione per chunk, plain root lexical fuori agent,
+Windows vero non verificato.

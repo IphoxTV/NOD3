@@ -1,0 +1,606 @@
+{
+  "seal_ok": true,
+  "reports": [
+    {
+      "answer_dir": "bench/llm_fresh/answers/dryrun-nonindependent",
+      "meta": {
+        "independent": false,
+        "model": "dry-run sample answers written by the benchmark author (same session that designed the tasks, full repo context)",
+        "note": "NOT an independent model measurement. Proves the protocol executes end to end and that the diet spec suffices to express the tasks. Do not quote pass rates as model performance."
+      },
+      "languages": {
+        "nod3": {
+          "summary": {
+            "tasks": 12,
+            "check_first_try": 12,
+            "pass_first_shot": 12,
+            "pass_final": 12,
+            "repair_rounds_total": 0,
+            "context_bytes_total": 76433,
+            "output_bytes_total": 7203,
+            "context_tokens_est_total": 19112,
+            "output_tokens_est_total": 1806,
+            "token_source": "estimate ceil(bytes/4)",
+            "usage_reported": null,
+            "median_check_ms": 387.2,
+            "total_tokens_est_fresh_context_each": 20918,
+            "total_tokens_est_spec_paid_once": 5848
+          },
+          "tasks": [
+            {
+              "id": "f01_interval_merge",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 6280,
+              "context_tokens_est": 1570,
+              "output_bytes": 613,
+              "output_tokens_est": 154,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 671.4,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 671.4,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f02_rle",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 6197,
+              "context_tokens_est": 1550,
+              "output_bytes": 371,
+              "output_tokens_est": 93,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 574.9,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 574.9,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f03_inventory",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 6391,
+              "context_tokens_est": 1598,
+              "output_bytes": 649,
+              "output_tokens_est": 163,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 287.8,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 287.8,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f04_wrap",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 6379,
+              "context_tokens_est": 1595,
+              "output_bytes": 411,
+              "output_tokens_est": 103,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 387.2,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 387.2,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f05_brackets",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 6382,
+              "context_tokens_est": 1596,
+              "output_bytes": 887,
+              "output_tokens_est": 222,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 374.4,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 374.4,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f06_matrix",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 6368,
+              "context_tokens_est": 1592,
+              "output_bytes": 755,
+              "output_tokens_est": 189,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 448.5,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 448.5,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f07_config",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 6390,
+              "context_tokens_est": 1598,
+              "output_bytes": 641,
+              "output_tokens_est": 161,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 492.4,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 492.4,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f08_queue_sim",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 6414,
+              "context_tokens_est": 1604,
+              "output_bytes": 494,
+              "output_tokens_est": 124,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 464.3,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 464.3,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f09_csv_agg",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 6393,
+              "context_tokens_est": 1599,
+              "output_bytes": 726,
+              "output_tokens_est": 182,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 238.9,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 238.9,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f10_pagination",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 6468,
+              "context_tokens_est": 1617,
+              "output_bytes": 731,
+              "output_tokens_est": 183,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 105.6,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 105.6,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f11_json_filter",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 6468,
+              "context_tokens_est": 1617,
+              "output_bytes": 664,
+              "output_tokens_est": 166,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 125.5,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 125.5,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f12_checksum",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 6303,
+              "context_tokens_est": 1576,
+              "output_bytes": 261,
+              "output_tokens_est": 66,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 59.5,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 59.5,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            }
+          ]
+        },
+        "python": {
+          "summary": {
+            "tasks": 12,
+            "check_first_try": 12,
+            "pass_first_shot": 12,
+            "pass_final": 12,
+            "repair_rounds_total": 0,
+            "context_bytes_total": 8321,
+            "output_bytes_total": 3101,
+            "context_tokens_est_total": 2084,
+            "output_tokens_est_total": 779,
+            "token_source": "estimate ceil(bytes/4)",
+            "usage_reported": null,
+            "median_check_ms": 95.3,
+            "total_tokens_est_fresh_context_each": 2863
+          },
+          "tasks": [
+            {
+              "id": "f01_interval_merge",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 604,
+              "context_tokens_est": 151,
+              "output_bytes": 290,
+              "output_tokens_est": 73,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 95.3,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 95.3,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f02_rle",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 521,
+              "context_tokens_est": 131,
+              "output_bytes": 176,
+              "output_tokens_est": 44,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 98.5,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 98.5,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f03_inventory",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 715,
+              "context_tokens_est": 179,
+              "output_bytes": 247,
+              "output_tokens_est": 62,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 98.1,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 98.1,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f04_wrap",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 703,
+              "context_tokens_est": 176,
+              "output_bytes": 218,
+              "output_tokens_est": 55,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 95.3,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 95.3,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f05_brackets",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 706,
+              "context_tokens_est": 177,
+              "output_bytes": 374,
+              "output_tokens_est": 94,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 98.6,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 98.6,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f06_matrix",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 692,
+              "context_tokens_est": 173,
+              "output_bytes": 306,
+              "output_tokens_est": 77,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 54.1,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 54.1,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f07_config",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 714,
+              "context_tokens_est": 179,
+              "output_bytes": 239,
+              "output_tokens_est": 60,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 84.1,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 84.1,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f08_queue_sim",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 738,
+              "context_tokens_est": 185,
+              "output_bytes": 217,
+              "output_tokens_est": 55,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 112.6,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 112.6,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f09_csv_agg",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 717,
+              "context_tokens_est": 180,
+              "output_bytes": 304,
+              "output_tokens_est": 76,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 85.1,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 85.1,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f10_pagination",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 792,
+              "context_tokens_est": 198,
+              "output_bytes": 352,
+              "output_tokens_est": 88,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 84.1,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 84.1,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f11_json_filter",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 792,
+              "context_tokens_est": 198,
+              "output_bytes": 242,
+              "output_tokens_est": 61,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 94.8,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 94.8,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            },
+            {
+              "id": "f12_checksum",
+              "attempts": 1,
+              "repair_rounds": 0,
+              "context_bytes": 627,
+              "context_tokens_est": 157,
+              "output_bytes": 136,
+              "output_tokens_est": 34,
+              "first_shot": {
+                "check_pass": true,
+                "check_ms": 75.9,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              },
+              "final": {
+                "check_pass": true,
+                "check_ms": 75.9,
+                "pass": true,
+                "stage": "pass",
+                "error": ""
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

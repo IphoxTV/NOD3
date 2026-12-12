@@ -1,0 +1,10 @@
+import hash;
+fn main() -> int {
+    let r = try_read_text("note.txt");
+    if (not r["ok"]) { return 1; }
+    let h = fnv1a32(r["value"]);
+    if (not h["ok"]) { return 1; }
+    print("bytes", len(r["value"]));
+    print("fnv1a32", h["value"]);
+    return 0;
+}

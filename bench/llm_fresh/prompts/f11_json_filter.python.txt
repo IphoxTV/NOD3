@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read the file data.json in the working directory: a JSON array of objects with fields 'name' (string), 'score' (number) and 'active' (boolean). The first command-line argument is an integer threshold. Print 'name score' for every active entry with score >= threshold, sorted by score descending, ties by name ascending. Scores in the data are integers and must print without decimals. If none qualify, print 'none'. Example: entries ann/9/active, bob/9/active, cid/12/inactive with threshold 8 print 'ann 9' then 'bob 9'.
+

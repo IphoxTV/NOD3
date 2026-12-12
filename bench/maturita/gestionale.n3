@@ -1,0 +1,302 @@
+// gestionale.n3 - magazzino/ordini: CLI multi-modulo in NOD3.
+// Uso (dalla radice del repo, le capability sono relative alla cwd):
+//   python3 tools/nod3.py run bench/maturita/gestionale.n3 aiuto
+import "moduli/autotest.n3";
+
+capabilities file_read "bench/maturita", file_write "bench/maturita";
+
+fn testo_aiuto() {
+  return unisci_righe([
+    "GESTIONALE MAGAZZINO/ORDINI",
+    "Uso: gestionale <comando> [opzioni]",
+    "",
+    "Comandi:",
+    "  aiuto                          questo testo",
+    "  importa --prodotti P.csv --clienti C.json --ordini O.json --stato S.json",
+    "  valida --stato S.json          validazione completa dello stato",
+    "  report --stato S.json [--categoria X] [--json]",
+    "  elenco --stato S.json [--cerca T] [--solo-attivi]",
+    "         [--ordina sku|nome|prezzo|scorta|valore] [--limite N]",
+    "  ordini --stato S.json [--stato-ordine nuovo|confermato|evaso|annullato]",
+    "  cliente --stato S.json --id C1",
+    "  fattura --stato S.json --ordine O1",
+    "  evadi --stato S.json --ordine O1 [--simula] [--data AAAA-MM-GG]",
+    "  riordino --stato S.json",
+    "  stats --stato S.json",
+    "  movimenti --stato S.json [--limite N]",
+    "  export --stato S.json --out prodotti.csv",
+    "  autotest                       test interni",
+    "",
+    "Codici di uscita: 0 ok, 1 errore applicativo, 2 uso errato."
+  ]);
+}
+
+fn opzione(opzioni, nome, predefinita) {
+  return get_or(opzioni, nome, predefinita);
+}
+
+fn flag_presente(flags, nome) {
+  return get_or(flags, nome, false);
+}
+
+fn opzione_intera(opzioni, nome, predefinita) {
+  if (not has(opzioni, nome)) { return ris_ok(predefinita); }
+  return err_prefix(intero_da_str(opzioni[nome]),
+    "opzione --" + nome + ": ");
+}
+
+fn errore(messaggio) {
+  print("ERRORE: " + messaggio);
+  return 1;
+}
+
+fn errore_uso(messaggio) {
+  print("ERRORE: " + messaggio);
+  print("Prova: gestionale aiuto");
+  return 2;
+}
+
+// Carica lo stato e passa il value {stato, errori} ad azione, o
+// stampa l'errore e ritorna 1: il pattern carica-o-fallisci degli
+// handler in un posto solo (la catena result lato CLI).
+fn con_stato(percorso, azione) {
+  let caricato = carica_stato(percorso);
+  if (not caricato["ok"]) { return errore(caricato["error"]); }
+  return azione(caricato["value"]);
+}
+
+fn comando_importa(opzioni) {
+  let percorso_prodotti = opzione(opzioni, "prodotti", "");
+  let percorso_clienti = opzione(opzioni, "clienti", "");
+  let percorso_ordini = opzione(opzioni, "ordini", "");
+  let percorso_stato = opzione(opzioni, "stato", "");
+  if (percorso_prodotti == "" or percorso_clienti == ""
+      or percorso_ordini == "" or percorso_stato == "") {
+    return errore_uso("importa richiede --prodotti, --clienti, --ordini e --stato");
+  }
+  // Tre letture indipendenti: first_err riporta il primo fallimento
+  // nell'ordine prodotti/clienti/ordini, come i controlli in sequenza.
+  let prodotti = importa_prodotti_csv(percorso_prodotti);
+  let clienti = importa_clienti_json(percorso_clienti);
+  let ordini = importa_ordini_json(percorso_ordini);
+  let fallito = first_err([prodotti, clienti, ordini]);
+  if (fallito != nil) { return errore(fallito["error"]); }
+  let stato = {
+    "prodotti": prodotti["value"]["prodotti"],
+    "clienti": clienti["value"]["clienti"],
+    "ordini": ordini["value"]["ordini"],
+    "movimenti": []
+  };
+  var errori = [];
+  for lista in [prodotti["value"]["errori"], clienti["value"]["errori"],
+      ordini["value"]["errori"], errori_referenziali(stato)] {
+    errori = extend_list(errori, lista);
+  }
+  if (len(errori) > 0) {
+    print("Importazione rifiutata, " + str(len(errori)) + " errori:");
+    for e in errori { print("  ERRORE " + e); }
+    return 1;
+  }
+  let salvato = salva_stato(percorso_stato, stato);
+  if (not salvato["ok"]) { return errore(salvato["error"]); }
+  print("Importati " + str(len(stato["prodotti"])) + " prodotti, " +
+    str(len(stato["clienti"])) + " clienti, " +
+    str(len(stato["ordini"])) + " ordini");
+  print("Stato scritto in " + percorso_stato);
+  let avvisi = avvisi_stato(stato);
+  print("Avvisi: " + str(len(avvisi)));
+  for a in avvisi { print("  AVVISO " + a); }
+  return 0;
+}
+
+fn comando_valida(percorso_stato) {
+  return con_stato(percorso_stato, fn(caricato) {
+    let esito = report_valida(caricato["stato"],
+      caricato["errori"]);
+    print(esito["testo"]);
+    if (esito["errori"] > 0) { return 1; }
+    return 0;
+  });
+}
+
+fn comando_report(percorso_stato, opzioni, flags) {
+  return con_stato(percorso_stato, fn(caricato) {
+    let stato = caricato["stato"];
+    if (flag_presente(flags, "json")) {
+      print(report_generale_json(stato));
+      return 0;
+    }
+    print(report_generale(stato, opzione(opzioni, "categoria", "")));
+    return 0;
+  });
+}
+
+fn comando_elenco(percorso_stato, opzioni, flags) {
+  return con_stato(percorso_stato, fn(caricato) {
+    let limite = opzione_intera(opzioni, "limite", 0);
+    if (not limite["ok"]) { return errore_uso(limite["error"]); }
+    let criterio = opzione(opzioni, "ordina", "sku");
+    if (not contains_value(["sku", "nome", "prezzo", "scorta", "valore"], criterio)) {
+      return errore_uso("criterio di ordinamento sconosciuto: " + criterio);
+    }
+    print(elenco_prodotti(caricato["stato"],
+      opzione(opzioni, "cerca", ""), flag_presente(flags, "solo-attivi"),
+      criterio, limite["value"]));
+    return 0;
+  });
+}
+
+fn comando_ordini(percorso_stato, opzioni) {
+  return con_stato(percorso_stato, fn(caricato) {
+    let filtro = opzione(opzioni, "stato-ordine", "");
+    if (filtro != "" and not contains_value(stati_ordine(), filtro)) {
+      return errore_uso("stato ordine sconosciuto: " + filtro);
+    }
+    print(elenco_ordini(caricato["stato"], filtro));
+    return 0;
+  });
+}
+
+fn comando_cliente(percorso_stato, opzioni) {
+  let id = opzione(opzioni, "id", "");
+  if (id == "") { return errore_uso("cliente richiede --id"); }
+  return con_stato(percorso_stato, fn(caricato) {
+    let esito = dettaglio_cliente(caricato["stato"], id);
+    if (not esito["ok"]) { return errore(esito["error"]); }
+    print(esito["value"]);
+    return 0;
+  });
+}
+
+fn comando_fattura(percorso_stato, opzioni) {
+  let id = opzione(opzioni, "ordine", "");
+  if (id == "") { return errore_uso("fattura richiede --ordine"); }
+  return con_stato(percorso_stato, fn(caricato) {
+    let esito = fattura(caricato["stato"], id);
+    if (not esito["ok"]) { return errore(esito["error"]); }
+    print(esito["value"]);
+    return 0;
+  });
+}
+
+fn comando_evadi(percorso_stato, opzioni, flags) {
+  let id = opzione(opzioni, "ordine", "");
+  if (id == "") { return errore_uso("evadi richiede --ordine"); }
+  return con_stato(percorso_stato, fn(caricato) {
+    let stato = caricato["stato"];
+    let ordine = trova_ordine(stato["ordini"], id);
+    var data_movimento = 0;
+    if (ordine != nil) { data_movimento = ordine.data; }
+    let data_testo = opzione(opzioni, "data", "");
+    if (data_testo != "") {
+      let parsed = parse_iso(data_testo);
+      if (not parsed["ok"]) {
+        return errore_uso("data non valida: " + data_testo);
+      }
+      data_movimento = parsed["value"];
+    }
+    let simula = flag_presente(flags, "simula");
+    let esito = evadi_ordine(stato, id, simula, data_movimento);
+    if (not esito["ok"]) {
+      return errore("evasione " + id + " rifiutata: " + esito["error"]);
+    }
+    if (simula) {
+      print("Simulazione evasione " + id + " (nessuna modifica):");
+    } else {
+      let salvato = salva_stato(percorso_stato, stato);
+      if (not salvato["ok"]) { return errore(salvato["error"]); }
+      print("Ordine " + id + " evaso il " + data_breve(data_movimento) + ":");
+    }
+    for messaggio in esito["value"]["messaggi"] {
+      print("  " + messaggio);
+    }
+    print("Pezzi: " + str(esito["value"]["pezzi"]) +
+      "  Totale fattura: " + soldi_euro(esito["value"]["totale"]));
+    return 0;
+  });
+}
+
+fn comando_semplice(comando, percorso_stato, opzioni) {
+  return con_stato(percorso_stato, fn(caricato) {
+    let stato = caricato["stato"];
+    if (comando == "riordino") {
+      print(report_riordino(stato));
+      return 0;
+    }
+    if (comando == "stats") {
+      print(report_stats(stato));
+      return 0;
+    }
+    if (comando == "movimenti") {
+      let limite = opzione_intera(opzioni, "limite", 0);
+      if (not limite["ok"]) { return errore_uso(limite["error"]); }
+      print(report_movimenti(stato, limite["value"]));
+      return 0;
+    }
+    return errore_uso("comando sconosciuto: " + comando);
+  });
+}
+
+fn comando_export(percorso_stato, opzioni) {
+  let out = opzione(opzioni, "out", "");
+  if (out == "") { return errore_uso("export richiede --out"); }
+  return con_stato(percorso_stato, fn(caricato) {
+    let csv_testo = prodotti_a_csv(caricato["stato"]["prodotti"]);
+    if (not csv_testo["ok"]) { return errore(csv_testo["error"]); }
+    let scritto = scrivi_testo_atomico(out, csv_testo["value"]);
+    if (not scritto["ok"]) { return errore(scritto["error"]); }
+    print("Esportati " + str(len(caricato["stato"]["prodotti"])) +
+      " prodotti in " + out);
+    return 0;
+  });
+}
+
+fn main() {
+  let argv = args();
+  let parsed = cli_parse(argv,
+    ["stato", "prodotti", "clienti", "ordini", "categoria", "cerca",
+     "ordina", "limite", "id", "ordine", "out", "data", "stato-ordine"],
+    ["json", "simula", "solo-attivi"]);
+  if (not parsed["ok"]) {
+    return errore_uso("argomenti non validi: " + parsed["error"]);
+  }
+  let opzioni = parsed["value"]["options"];
+  let flags = parsed["value"]["flags"];
+  let posizionali = parsed["value"]["positional"];
+  if (len(posizionali) == 0) {
+    print(testo_aiuto());
+    return 2;
+  }
+  let comando = posizionali[0];
+  if (len(posizionali) > 1) {
+    return errore_uso("argomenti extra: " + posizionali[1]);
+  }
+  if (comando == "aiuto") {
+    print(testo_aiuto());
+    return 0;
+  }
+  if (comando == "autotest") {
+    let falliti = esegui_autotest("bench/maturita/lavoro/autotest_stato.json");
+    if (falliti > 0) { return 1; }
+    return 0;
+  }
+  if (comando == "importa") {
+    return comando_importa(opzioni);
+  }
+  let percorso_stato = opzione(opzioni, "stato", "");
+  if (percorso_stato == "") {
+    return errore_uso("il comando " + comando + " richiede --stato");
+  }
+  if (comando == "valida") { return comando_valida(percorso_stato); }
+  if (comando == "report") { return comando_report(percorso_stato, opzioni, flags); }
+  if (comando == "elenco") { return comando_elenco(percorso_stato, opzioni, flags); }
+  if (comando == "ordini") { return comando_ordini(percorso_stato, opzioni); }
+  if (comando == "cliente") { return comando_cliente(percorso_stato, opzioni); }
+  if (comando == "fattura") { return comando_fattura(percorso_stato, opzioni); }
+  if (comando == "evadi") { return comando_evadi(percorso_stato, opzioni, flags); }
+  if (comando == "export") { return comando_export(percorso_stato, opzioni); }
+  if (comando == "riordino" or comando == "stats" or comando == "movimenti") {
+    return comando_semplice(comando, percorso_stato, opzioni);
+  }
+  return errore_uso("comando sconosciuto: " + comando);
+}

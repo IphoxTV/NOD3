@@ -1,0 +1,33 @@
+import idiom;
+import json;
+import fs;
+import cli;
+import task;
+capabilities file_read, file_write, process;
+
+fn main() {
+    let dir = arg_at(0, ".");
+    var prima = {};
+    let stato = read_json_file(dir + "/stato.json");
+    if (stato["ok"]) { prima = get_or(stato["value"], "snap", {}); }
+    var esito = 0;
+    let w = run_watch(2, 10, fn(ciclo) {
+        let snap = fs_snapshot(dir, "*.txt");
+        if (not snap["ok"]) { return false; }
+        let diff = diff_keys(prima, snap["value"]);
+        if (len(diff) == 0) {
+            print("ciclo", ciclo, "invariato");
+            return true;
+        }
+        let r = run_out(["echo", join(diff, ",")], 5000);
+        print("ciclo", ciclo, r["out"]);
+        esito = exit_code(r["exit"]);
+        prima = snap["value"];
+        let s = write_json_atomic(dir + "/stato.json",
+                                  {"snap": prima});
+        return s["ok"];
+    });
+    if (not w["ok"]) { return 1; }
+    print("cicli", w["value"]["cycles"]);
+    return esito;
+}

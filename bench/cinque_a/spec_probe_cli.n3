@@ -1,0 +1,30 @@
+import cli;
+import fs;
+import idiom;
+import json;
+capabilities file_read, env;
+
+fn spec() {
+    return [["dir", "str", env_or("PROBE_DIR", "."), "cartella"],
+            ["min", "int", 0, "byte minimi", 0],
+            ["json", "flag", false, "output JSON"]];
+}
+fn cmd_lista(o) {
+    let r = fs_files(o["dir"], "*.txt", true, o["min"]);
+    if (not r["ok"]) {
+        print("errore:", r["error"]);
+        return 2;
+    }
+    let files = sort_desc_by(r["value"],
+                             fn(f) { return f["size"]; });
+    if (o["json"]) {
+        print(to_json(files)["value"]);
+        return 0;
+    }
+    for f in files { print(f["name"], f["size"]); }
+    print("totale", sum_field(files, "size"));
+    return 0;
+}
+fn main() {
+    return cli_main(args(), "probe", [["lista", spec, cmd_lista]], nil);
+}

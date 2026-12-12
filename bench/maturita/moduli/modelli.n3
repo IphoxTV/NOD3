@@ -1,0 +1,271 @@
+// modelli.n3 - record di dominio, schemi JSON e validazione strutturale.
+// Niente globali nel linguaggio: le "costanti" sono funzioni che
+// ricostruiscono liste/mappe a ogni chiamata.
+import "util.n3";
+import regex;
+import schema;
+import datetime;
+
+type Prodotto {
+  sku: str;
+  nome: str;
+  categoria: str;
+  prezzo: num;
+  iva: num;
+  scorta: num;
+  minimo: num;
+  fornitore: str;
+  attivo: bool;
+}
+
+type Cliente {
+  id: str;
+  nome: str;
+  citta: str;
+  sconto: num;
+  credito_max: num;
+  attivo: bool;
+}
+
+type Riga {
+  sku: str;
+  qta: num;
+}
+
+type Ordine {
+  id: str;
+  cliente: str;
+  data: num;
+  stato: str;
+  priorita: num;
+  righe: list;
+}
+
+type Movimento {
+  data: num;
+  ordine: str;
+  sku: str;
+  delta: num;
+  tipo: str;
+}
+
+fn aliquote_iva() {
+  return [4, 10, 22];
+}
+
+fn stati_ordine() {
+  return ["nuovo", "confermato", "evaso", "annullato"];
+}
+
+fn stati_aperti() {
+  return ["nuovo", "confermato"];
+}
+
+fn tipi_movimento() {
+  return ["evasione", "carico", "rettifica"];
+}
+
+fn schema_prodotto() {
+  return {
+    "sku": "str", "nome": "str", "categoria": "str",
+    "prezzo": {"type": "int", "min": 0, "required": true},
+    "iva": {"type": "int", "min": 0, "required": true},
+    "scorta": {"type": "int", "min": 0, "required": true},
+    "minimo": {"type": "int", "min": 0, "required": true},
+    "fornitore": "str", "attivo": "bool"
+  };
+}
+
+fn schema_cliente() {
+  return {
+    "id": "str", "nome": "str", "citta": "str",
+    "sconto": {"type": "int", "min": 0, "max": 60, "required": true},
+    "credito_max": {"type": "int", "min": 0, "required": true},
+    "attivo": "bool"
+  };
+}
+
+fn schema_riga() {
+  return {
+    "sku": "str",
+    "qta": {"type": "int", "min": 1, "required": true}
+  };
+}
+
+fn schema_ordine() {
+  return {
+    "id": "str", "cliente": "str", "data": "str", "stato": "str",
+    "priorita": {"type": "int", "min": 1, "max": 5, "required": true},
+    "righe": "list"
+  };
+}
+
+fn schema_movimento() {
+  return {
+    "data": "str", "ordine": "str", "sku": "str",
+    "delta": {"type": "int", "required": true},
+    "tipo": "str"
+  };
+}
+
+fn sku_valido(sku) {
+  return ok_or(regex_match("^[A-Z]{3}-[0-9]{3}$", sku), false);
+}
+
+fn id_cliente_valido(id) {
+  return ok_or(regex_match("^C[0-9]+$", id), false);
+}
+
+fn id_ordine_valido(id) {
+  return ok_or(regex_match("^O[0-9]+$", id), false);
+}
+
+// Ogni valida_* appende messaggi a "errori" e ritorna quanti ne ha aggiunti.
+fn segnala(errori, messaggio) {
+  push(errori, messaggio);
+  return 1;
+}
+fn valida_prodotto(p, errori) {
+  var n = 0;
+  let prefisso = f"prodotto {p.sku}: ";
+  if (not sku_valido(p.sku)) { n += segnala(errori, prefisso + "SKU non valido (formato AAA-123)"); }
+  if (vuoto(p.nome)) { n += segnala(errori, prefisso + "nome vuoto"); }
+  if (len(p.nome) > 80) { n += segnala(errori, prefisso + "nome troppo lungo"); }
+  if (vuoto(p.categoria)) { n += segnala(errori, prefisso + "categoria vuota"); }
+  if (vuoto(p.fornitore)) { n += segnala(errori, prefisso + "fornitore vuoto"); }
+  if (not e_intero(p.prezzo) or p.prezzo <= 0) { n += segnala(errori, prefisso + "prezzo deve essere un intero positivo (centesimi)"); }
+  if (not contains_value(aliquote_iva(), p.iva)) { n += segnala(errori, f"{prefisso}aliquota IVA non ammessa: {p.iva}"); }
+  if (not e_intero(p.scorta) or p.scorta < 0) { n += segnala(errori, prefisso + "scorta deve essere un intero >= 0"); }
+  if (not e_intero(p.minimo) or p.minimo < 0) { n += segnala(errori, prefisso + "scorta minima deve essere un intero >= 0"); }
+  if (p.minimo > 100000) { n += segnala(errori, prefisso + "scorta minima irrealistica"); }
+  return n;
+}
+
+fn valida_cliente(c, errori) {
+  var n = 0;
+  let prefisso = f"cliente {c.id}: ";
+  if (not id_cliente_valido(c.id)) { n += segnala(errori, prefisso + "id non valido (formato C123)"); }
+  if (vuoto(c.nome)) { n += segnala(errori, prefisso + "nome vuoto"); }
+  if (vuoto(c.citta)) { n += segnala(errori, prefisso + "citta vuota"); }
+  if (not e_intero(c.sconto) or c.sconto < 0 or c.sconto > 60) { n += segnala(errori, prefisso + "sconto deve essere un intero tra 0 e 60"); }
+  if (not e_intero(c.credito_max) or c.credito_max < 0) { n += segnala(errori, prefisso + "credito massimo deve essere un intero >= 0"); }
+  return n;
+}
+
+fn valida_riga(r, prefisso, errori) {
+  var n = 0;
+  if (not sku_valido(r.sku)) { n += segnala(errori, f"{prefisso}SKU riga non valido: {r.sku}"); }
+  if (not e_intero(r.qta) or r.qta <= 0) { n += segnala(errori, prefisso + "quantita deve essere un intero positivo"); }
+  if (r.qta > 10000) { n += segnala(errori, f"{prefisso}quantita irrealistica: {r.qta}"); }
+  return n;
+}
+
+fn valida_ordine(o, errori) {
+  var n = 0;
+  let prefisso = f"ordine {o.id}: ";
+  if (not id_ordine_valido(o.id)) { n += segnala(errori, prefisso + "id non valido (formato O123)"); }
+  if (not id_cliente_valido(o.cliente)) { n += segnala(errori, f"{prefisso}cliente non valido: {o.cliente}"); }
+  if (not contains_value(stati_ordine(), o.stato)) { n += segnala(errori, f"{prefisso}stato non ammesso: {o.stato}"); }
+  if (not e_intero(o.priorita) or o.priorita < 1 or o.priorita > 5) { n += segnala(errori, prefisso + "priorita deve essere un intero tra 1 e 5"); }
+  if (len(o.righe) == 0) { n += segnala(errori, prefisso + "nessuna riga"); }
+  if (len(o.righe) > 200) { n += segnala(errori, prefisso + "troppe righe"); }
+  for r in o.righe {
+    n += valida_riga(r, prefisso, errori);
+  }
+  // SKU duplicati nello stesso ordine: ammessi ma segnalati a parte
+  // come avviso dal livello logico; qui restano validi.
+  return n;
+}
+
+fn valida_movimento(m, errori) {
+  var n = 0;
+  let prefisso = f"movimento {m.ordine}/{m.sku}: ";
+  if (not sku_valido(m.sku)) { n += segnala(errori, prefisso + "SKU non valido"); }
+  if (not contains_value(tipi_movimento(), m.tipo)) { n += segnala(errori, f"{prefisso}tipo non ammesso: {m.tipo}"); }
+  if (not e_intero(m.delta) or m.delta == 0) { n += segnala(errori, prefisso + "delta deve essere un intero diverso da 0"); }
+  return n;
+}
+
+// Conversioni record <-> mappa JSON. to_json rifiuta i record,
+// quindi ogni entita ha la sua coppia di conversioni manuali.
+fn prodotto_a_mappa(p) {
+  return {
+    "sku": p.sku, "nome": p.nome, "categoria": p.categoria,
+    "prezzo": p.prezzo, "iva": p.iva, "scorta": p.scorta,
+    "minimo": p.minimo, "fornitore": p.fornitore, "attivo": p.attivo
+  };
+}
+
+fn prodotto_da_mappa(m) {
+  let v = schema_validate(schema_prodotto(), m);
+  if (not v["ok"]) { return ris_err("schema prodotto non valido"); }
+  let d = v["value"];
+  return ris_ok(Prodotto(d["sku"], d["nome"], d["categoria"], d["prezzo"],
+    d["iva"], d["scorta"], d["minimo"], d["fornitore"], d["attivo"]));
+}
+
+fn cliente_a_mappa(c) {
+  return {
+    "id": c.id, "nome": c.nome, "citta": c.citta,
+    "sconto": c.sconto, "credito_max": c.credito_max, "attivo": c.attivo
+  };
+}
+
+fn cliente_da_mappa(m) {
+  let v = schema_validate(schema_cliente(), m);
+  if (not v["ok"]) { return ris_err("schema cliente non valido"); }
+  let d = v["value"];
+  return ris_ok(Cliente(d["id"], d["nome"], d["citta"], d["sconto"],
+    d["credito_max"], d["attivo"]));
+}
+
+fn riga_a_mappa(r) {
+  return {"sku": r.sku, "qta": r.qta};
+}
+
+fn riga_da_mappa(m) {
+  let v = schema_validate(schema_riga(), m);
+  if (not v["ok"]) { return ris_err("schema riga non valido"); }
+  let d = v["value"];
+  return ris_ok(Riga(d["sku"], d["qta"]));
+}
+
+fn ordine_a_mappa(o) {
+  return {
+    "id": o.id, "cliente": o.cliente, "data": data_breve(o.data),
+    "stato": o.stato, "priorita": o.priorita,
+    "righe": map_list(o.righe, riga_a_mappa)
+  };
+}
+
+fn ordine_da_mappa(m) {
+  let v = schema_validate(schema_ordine(), m);
+  if (not v["ok"]) { return ris_err("schema ordine non valido"); }
+  let d = v["value"];
+  let dp = parse_iso(d["data"]);
+  if (not dp["ok"]) { return ris_err(f"data ordine non valida: {d["data"]}"); }
+  var righe = [];
+  for rm in d["righe"] {
+    if (not e_mappa(rm)) { return ris_err("riga ordine non e una mappa"); }
+    let riga = riga_da_mappa(rm)?;
+    push(righe, riga);
+  }
+  return ris_ok(Ordine(d["id"], d["cliente"], dp["value"], d["stato"],
+    d["priorita"], righe));
+}
+
+fn movimento_a_mappa(m) {
+  return {
+    "data": data_breve(m.data), "ordine": m.ordine, "sku": m.sku,
+    "delta": m.delta, "tipo": m.tipo
+  };
+}
+
+fn movimento_da_mappa(m) {
+  let v = schema_validate(schema_movimento(), m);
+  if (not v["ok"]) { return ris_err("schema movimento non valido"); }
+  let d = v["value"];
+  let dp = parse_iso(d["data"]);
+  if (not dp["ok"]) { return ris_err(f"data movimento non valida: {d["data"]}"); }
+  return ris_ok(Movimento(dp["value"], d["ordine"], d["sku"], d["delta"], d["tipo"]));
+}

@@ -1,0 +1,148 @@
+// util.n3 - helper generici del gestionale (nessuna logica di dominio).
+// Liste/mappe/result generici stanno in std/idiom (importato qui):
+// qui resta solo cio che e specifico del gestionale (soldi, tabelle).
+// Convenzione errori: result map {"ok","value","error"} come la std.
+import idiom;
+import format;
+import datetime;
+import cli;
+
+fn ris_ok(valore) {
+  return {"ok": true, "value": valore, "error": nil};
+}
+
+fn ris_err(messaggio) {
+  return {"ok": false, "value": nil, "error": messaggio};
+}
+
+fn e_intero(x) {
+  if (type(x) != "num") { return false; }
+  return floor(x) == x;
+}
+
+fn e_lista(x) {
+  return type(x) == "list";
+}
+
+fn e_mappa(x) {
+  return type(x) == "map";
+}
+
+// Intero da stringa CSV: spazi ai bordi tollerati, resto strict.
+fn intero_da_str(s) {
+  let t = trim(s);
+  if (t == "") { return ris_err("intero vuoto"); }
+  let r = try_parse_int(t);
+  if (not r["ok"]) { return ris_err(f"intero non valido: {s}"); }
+  return ris_ok(r["value"]);
+}
+
+fn bool_da_str(s) {
+  let t = lower(trim(s));
+  if (t == "si" or t == "true" or t == "1") { return ris_ok(true); }
+  if (t == "no" or t == "false" or t == "0") { return ris_ok(false); }
+  return ris_err(f"booleano non valido: {s}");
+}
+
+fn bool_a_str(b) {
+  if (b) { return "si"; }
+  return "no";
+}
+
+// Percentuale intera di un importo in centesimi, arrotondamento
+// "half away from zero" con aritmetica intera esatta.
+fn quota_pct(importo, pct) {
+  var segno = 1;
+  var a = importo;
+  if (a < 0) { segno = 0 - 1; a = 0 - a; }
+  let q = floor((a * pct + 50) / 100);
+  return segno * q;
+}
+
+// Centesimi -> "1.234,56" (formato italiano), segno incluso.
+fn soldi(centesimi) {
+  var segno = "";
+  var c = centesimi;
+  if (c < 0) { segno = "-"; c = 0 - c; }
+  let euro = floor(c / 100);
+  let resto = c % 100;
+  let intera = format_grouped(euro, 0, ".");
+  var dec = str(resto);
+  if (resto < 10) { dec = "0" + dec; }
+  return segno + intera + "," + dec;
+}
+
+fn soldi_euro(centesimi) {
+  return soldi(centesimi) + " EUR";
+}
+
+// "12,3%" con un decimale, calcolato in decimi interi.
+fn percentuale(parte, totale) {
+  if (totale == 0) { return "0,0%"; }
+  let decimi = floor((parte * 1000) / totale + 0.5);
+  let intera = floor(decimi / 10);
+  let resto = decimi % 10;
+  return f"{intera},{resto}%";
+}
+
+fn pad_destra(s, larghezza) {
+  return pad_right(s, larghezza, " ");
+}
+
+fn tronca(s, larghezza) {
+  if (len(s) <= larghezza) { return s; }
+  if (larghezza <= 2) { return slice(s, 0, larghezza); }
+  return slice(s, 0, larghezza - 2) + "..";
+}
+
+fn contiene_ci(testo, ago) {
+  if (ago == "") { return true; }
+  return contains(lower(testo), lower(ago));
+}
+
+fn vuoto(s) {
+  return trim(s) == "";
+}
+
+fn unisci_righe(righe) {
+  return join(righe, "\n");
+}
+
+// Riga di tabella: celle allineate a sinistra, ultima cella libera.
+fn riga_tabella(celle, larghezze) {
+  var parti = [];
+  for i, cella in celle {
+    if (i < len(larghezze)) {
+      push(parti, pad_destra(tronca(cella, larghezze[i]), larghezze[i]));
+    } else {
+      push(parti, cella);
+    }
+  }
+  return trim(join(parti, "  "));
+}
+
+fn separatore(larghezza) {
+  return repeat_str("-", larghezza);
+}
+
+fn mediana_num(xs) {
+  if (len(xs) == 0) { return 0; }
+  let ordinati = sort_num(xs);
+  let n = len(ordinati);
+  let meta = floor(n / 2);
+  if (n % 2 == 1) { return ordinati[meta]; }
+  return (ordinati[meta - 1] + ordinati[meta]) / 2;
+}
+
+fn data_breve(epoch) {
+  return slice(format_iso(epoch), 0, 10);
+}
+
+fn mese_chiave(epoch) {
+  return slice(format_iso(epoch), 0, 7);
+}
+
+fn giorni_tra(epoch_a, epoch_b) {
+  return floor((epoch_b - epoch_a) / 86400);
+}
+

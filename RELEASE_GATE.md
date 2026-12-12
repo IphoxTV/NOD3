@@ -81,7 +81,8 @@ Capability/coverage residuals (detail in `COVERAGE.md`):
   2048 literal slots — `TARGETS.md` table); IR80 also
   rejects the M9/M10 system/network builtins.
 - Text-only I/O (NUL rejected), byte-string semantics, recursion
-  ≤256, 64 MiB heap budget, SHA-256 ~0.14 s/KiB, regex subset with
+  ≤256, 64 MiB heap budget, SHA-256/SHA-1/FNV native both backends
+  (hash-native), regex subset with
   step budget, JSON depth ≤64, HTTP body ≤256 KiB; trig |x|≤1e7.
 - No REPL/debugger/profiler/formatter/LSP (`std/test.n3` unit-test
   framework exists since M13 blocco 3).

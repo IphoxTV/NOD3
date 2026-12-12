@@ -1,0 +1,4 @@
+Your program did not pass. Fix it and reply with only the complete corrected program.
+
+Failure stage: check
+[NOD3 General] ERROR /tmp/llm_fresh_45p4nr16/prog.n3:6:12: expected '(' near 'len'

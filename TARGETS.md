@@ -26,8 +26,12 @@ For a corpus case, General and IR79 are at parity when all of these match:
 2. **exit code** (runtime errors exit 2 on both);
 3. **declared output files** (exact bytes, listed in the manifest).
 
-Not part of parity: stderr/error message text, compile-time diagnostic
-wording, performance, binary size, GC timing. A case that is known to
+Not part of parity: stderr/error message text (since blocco C the
+PE64 agent budget trace also carries `(file:line)` per frame and
+the frames-total line, byte-identical to General in the emulator
+gate; non-budget PE runtime errors remain a silent exit 2),
+compile-time
+diagnostic wording, performance, binary size, GC timing. A case that is known to
 differ is marked `declared_divergence` in `tests/parity/manifest.json`
 with a reason; it is reported, never silently counted as PASS. Every
 other case must match exactly, or the harness fails.
@@ -46,12 +50,12 @@ be declared here, not discovered.
 
 | Limit | General C11 | PE64 IR79 |
 |---|---|---|
-| Functions | 1024 | 256 (unwind profiles; M13, was 32) |
+| Functions | 1024 | 1024 (maturita2 B, was 256; tree-shaking keeps only functions reachable from `main`, literals compacted to referenced ones, so std imports no longer consume the ceiling with dead code) |
 | Parameters per function | 24 | 24 (M13, was 4; unwind frame vars below still bound params+locals) |
 | Locals per function | 2048 slots | 64 |
 | String literals | <1024 bytes each, no declared count cap | 2048 slots total (M13, was 32 default / 48 `try_*` / 512 system tiers), <=1023 bytes each; record labels share the slots; 10 slots are private runtime names, so 2038 user literal occurrences (not deduplicated) with no `try_*` table, 1997 with the M9 system table, 1979 with the M13 network table (minus 2 per record type, graph node slots, and one per declared capability root); the 1 MiB `.data` section is the real bound for many/long literals |
-| Unwind frame vars | n/a | <=24 vars per function (params + locals + hidden slots for `and`/`or` and effect-call statements); frame <=240 bytes |
-| Emitted code / relocations | C compiler decides | code buffer 1 MiB, 32768 relocation/runtime-check slots and 32768 call/branch/GC/formatter patch slots (M13); PE section is trimmed to emitted bytes. Per-function IR cap is 4096 ops / 512 labels, so the generated closure dispatch function bounds very large closure sets before the 256-function ceiling |
+| Unwind frame vars | n/a | params + locals + hidden slots; frame <=560 bytes (maturita2 B: split allocation past the 240-byte UWOP_SET_FPREG nibble limit; structural unwind simulation only, real Windows RtlVirtualUnwind unverified) |
+| Emitted code / relocations | C compiler decides | code buffer 4 MiB, 65536 relocation/runtime-check slots and 65536 call/branch/GC/formatter patch slots (maturita2 B, was 1 MiB/32768); PE section trimmed to emitted bytes. Per-function IR cap 4096 ops / 512 labels, so the generated closure dispatch bounds very large closure sets before the function ceiling |
 | Record types × fields | 256 × 24 | bounded by label slots above |
 | Graph modules / nodes / inputs | 12 modules | 12 modules (M13, was 4), 16 nodes, 4 inputs/seek axes |
 | File read / text ops | 4 MiB | 4 MiB (M13, was 32 KiB; stdin 1 MiB on both) |
@@ -59,7 +63,7 @@ be declared here, not discovered.
 | Recursion | explicit cap 256, clean runtime error | no declared cap (Windows stack) |
 | Heap budget | 64 MiB | 64 MiB |
 | Builtins | 92 | same 92 names known to the IR (36 through M8, +14 system builtins in M9, +4 network builtins in M10, +4 binary-I/O/TCP-server and +14 numeric builtins in M13, +7 M14 Blocco A capability-pack, +5 M14 Blocco B graphics, +6 M14 Blocco C dense-array and +2 SUPERARE blocco 5 binary-TCP builtins implemented on General only and rejected by name on PE64) |
-| Function values / closures | lambda arity <=23, captures <=256 | lambda arity <=23 (env + params <= 24, M13), captures <=256; each lambda/reference + one dispatch counts toward the 256-function ceiling |
+| Function values / closures | lambda arity <=23, captures <=256 | lambda arity <=23 (env + params <= 24, M13), captures <=256; each lambda/reference + one dispatch counts toward the 1024-function ceiling (dead-code lambdas stay reachable through dispatch: shaking is conservative there) |
 
 ## Capabilities and sandbox (M9)
 
@@ -74,8 +78,14 @@ cover it either, and `try_gfx_save` also needs `file_write` with its
 path under the write roots). `try_sqlite_open` requires both
 `file_read` and `file_write`. Enforcement is in the shared front-end, so both backends
 reject identically at compile time (`file:line:col`) when a builtin
-needs an undeclared category — including uses inside imported
-modules. `capabilities;` declares none.
+needs an undeclared category. Since maturita2 D enforcement is by
+reachability from `main`/script top level (direct/transitive calls,
+callbacks, closures, qualified aliases): effect builtins inside
+unreachable imported functions do not force the declaration, while a
+reachable imported effect without declaration stays a compile error.
+Resolution is by name, conservatively: ambiguity counts as reachable
+(false refusal possible, never false permission). A library checked
+without `main` counts everything reachable. `capabilities;` = none.
 
 **No declaration = legacy full access.** This is deliberate: the
 existing corpus, examples and std modules predate capabilities and
@@ -90,7 +100,22 @@ component boundary); otherwise `try_*` returns `capability_denied`,
 `file_exists` returns false, and fatal variants raise a runtime
 error. The check is **lexical only: symlinks are not resolved** on
 either backend, so a symlink inside a root can still point outside
-it. Roots are not a substitute for OS permissions.
+it. Roots are not a substitute for OS permissions. Exception
+(blocco C): an anchored root (`"./data"`, below) is
+symlink-resolved on POSIX in every mode, not only agent mode —
+anchoring is the confinement a program opts into by source
+location. Plain cwd roots stay lexical outside agent mode.
+
+A root written `"./data"` is anchored to the directory of the root
+source file, captured at compile time (maturita2 D); paths are still
+written `data/a.txt` (or `./data/a.txt`). A plain `"data"` root stays
+cwd-relative, as before. Anchoring means a distributed binary points
+at the build-time source directory. **Declared divergence:** backends
+without anchoring (PE64 IR79, IR37 bridge) reject an anchored
+root at compile time with a defined error naming the divergence
+(blocco C; previously a silent runtime deny) whenever a path
+check for that root is emitted — fail closed, never silently
+cwd-relative. The anchored path is symlink-resolved on POSIX.
 
 System builtin limits, both backends unless noted: `try_list_dir`
 max 10,000 names in OS order (std `fs_glob` sorts); `try_run` argv

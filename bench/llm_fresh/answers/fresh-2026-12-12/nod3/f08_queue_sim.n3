@@ -1,0 +1,28 @@
+fn main() {
+    let data = read_stdin();
+    let lines = split(data, "\n");
+    var free = 0;
+    for line in lines {
+        if len(line) > 0 {
+            var toks = [];
+            for t in split(line, " ") {
+                if len(t) > 0 {
+                    push(toks, t);
+                }
+            }
+            if len(toks) >= 3 {
+                let arrival = try_parse_int(toks[0])["value"];
+                let name = toks[1];
+                let service = try_parse_int(toks[2])["value"];
+                var start = free;
+                if arrival > start {
+                    start = arrival;
+                }
+                let finish = start + service;
+                let wait = start - arrival;
+                free = finish;
+                print(name, start, finish, wait);
+            }
+        }
+    }
+}

@@ -1,0 +1,20 @@
+import idiom;
+import json;
+fn main() -> int {
+    let threshold = parse_int_or(args()[0], 0);
+    let r = try_read_text("data.json");
+    if (not r["ok"]) { return 1; }
+    let parsed = parse_json(r["value"]);
+    if (not parsed["ok"]) { return 1; }
+    var rows = [];
+    for entry in parsed["value"] {
+        if (entry["active"] and entry["score"] >= threshold) {
+            push(rows, entry);
+        }
+    }
+    if (len(rows) == 0) { print("none"); return 0; }
+    rows = sort_desc_by(sort_by(rows, fn(x) { return x["name"]; }),
+                        fn(x) { return x["score"]; });
+    for row in rows { print(row["name"], row["score"]); }
+    return 0;
+}

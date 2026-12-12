@@ -1,0 +1,29 @@
+type Item { name: str; deficit: int; }
+var items = [];
+var total = 0;
+let content = read_text("inventory.txt");
+for line in split(content, "\n") {
+    if line != "" {
+        let parts = split(line, " ");
+        let qty = try_parse_int(parts[1])["value"];
+        let threshold = try_parse_int(parts[2])["value"];
+        if qty < threshold {
+            let deficit = threshold - qty;
+            total += deficit;
+            push(items, Item(parts[0], deficit));
+        }
+    }
+}
+for i in range(0, len(items)) {
+    for j in range(i + 1, len(items)) {
+        if (items[j].deficit > items[i].deficit) or ((items[j].deficit == items[i].deficit) and (items[j].name < items[i].name)) {
+            let tmp = items[i];
+            items[i] = items[j];
+            items[j] = tmp;
+        }
+    }
+}
+for item in items {
+    print(item.name, item.deficit);
+}
+print("total", total);

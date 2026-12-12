@@ -1,0 +1,22 @@
+fn main() {
+    let a = args();
+    let total = try_parse_int(a[0])["value"];
+    let per_page = try_parse_int(a[1])["value"];
+    let page = try_parse_int(a[2])["value"];
+    let pages = floor((total + per_page - 1) / per_page);
+    if (total > 0 and page > pages) {
+        print("error page");
+        exit(2);
+    }
+    print(f"pages {pages}");
+    if (total == 0) {
+        print("items none");
+    } else {
+        let first = (page - 1) * per_page + 1;
+        var last = page * per_page;
+        if (last > total) { last = total; }
+        print(f"items {first}-{last}");
+    }
+    if (page > 1) { print("prev yes"); } else { print("prev no"); }
+    if (page < pages) { print("next yes"); } else { print("next no"); }
+}

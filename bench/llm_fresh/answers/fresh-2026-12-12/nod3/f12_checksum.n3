@@ -1,0 +1,32 @@
+import idiom;
+import hash;
+let s = read_text("note.txt");
+var h = 2166136261;
+var use_lib = false;
+for b in chars(s) {
+  if type(b) == "str" { use_lib = true; }
+  if type(b) != "str" {
+    var low = h % 256;
+    var x = 0;
+    var bit = 1;
+    var lb = low;
+    var bb = b;
+    while bit < 256 {
+      if lb % 2 != bb % 2 { x += bit; }
+      lb = floor(lb / 2);
+      bb = floor(bb / 2);
+      bit *= 2;
+    }
+    h = h - low + x;
+    var a = floor(h / 65536);
+    var c = h % 65536;
+    var t = (a * 403 + c * 256) % 65536;
+    h = (t * 65536 + c * 403) % 4294967296;
+  }
+}
+if use_lib {
+  let r = fnv1a32(s);
+  h = r["value"];
+}
+print("bytes", len(s));
+print("fnv1a32", h);

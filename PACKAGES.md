@@ -71,7 +71,9 @@ checkout and vice versa (CI #25), and existing LF
 manifests/lockfiles verify unchanged. Archive (`.nod3pkg` zip)
 hashes stay raw-byte exact. Limits,
 aligned with the compiler: at most 256 files, 8 MiB per file,
-32 MiB total, manifest at most 64 KiB.
+32 MiB total, manifest at most 64 KiB, archive at most 40 MiB
+and 320 zip entries (blocco C: entry-flood and oversized-archive
+refusals happen before any entry is read).
 
 ## Constraints
 
@@ -105,7 +107,11 @@ python tools/nod3pkg.py verify --project .
 - Every file's SHA-256 is verified against the packed manifest
   before anything is accepted. Archives with unlisted extra files,
   missing files, duplicate entries, symlink entries, absolute or
-  `..` paths, or a manifest without hashes are refused. Installation
+  `..` paths, Windows reserved names (`CON`, `AUX`, `COM1`, …),
+  trailing dot/space components, case-insensitive path collisions
+  (paths differing only by letter case, one file on
+  Windows/macOS), or a manifest
+  without hashes are refused (blocco C). Installation
   stages into a temporary directory inside the destination and only
   then swaps package directories in, so a refused package installs
   nothing and writes nothing outside the destination.

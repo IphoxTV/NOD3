@@ -1,0 +1,47 @@
+import idiom;
+let text = read_stdin();
+var matrix = [];
+for line in lines(text) {
+    let ws = words(line);
+    if len(ws) > 0 {
+        var row = [];
+        for w in ws {
+            let r = try_parse_int(w);
+            push(row, r["value"]);
+        }
+        push(matrix, row);
+    }
+}
+var row_sums = [];
+var col_sums = [];
+for j in range(0, len(matrix[0])) {
+    push(col_sums, 0);
+}
+var max_v = matrix[0][0];
+var max_r = 1;
+var max_c = 1;
+for i in range(0, len(matrix)) {
+    var s = 0;
+    for j in range(0, len(matrix[i])) {
+        let v = matrix[i][j];
+        s += v;
+        col_sums[j] += v;
+        if v > max_v {
+            max_v = v;
+            max_r = i + 1;
+            max_c = j + 1;
+        }
+    }
+    push(row_sums, s);
+}
+var out_rows = "rows";
+for s in row_sums {
+    out_rows = out_rows + " " + str(s);
+}
+print(out_rows);
+var out_cols = "cols";
+for s in col_sums {
+    out_cols = out_cols + " " + str(s);
+}
+print(out_cols);
+print("max " + str(max_v) + " " + str(max_r) + " " + str(max_c));

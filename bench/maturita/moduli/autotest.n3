@@ -1,0 +1,164 @@
+// autotest.n3 - test interni con std/test, dati costruiti in memoria
+// piu un giro completo salva/carica stato su file temporaneo.
+import "report.n3";
+import test;
+import csv;
+import json;
+import datetime;
+
+fn stato_di_prova() {
+  let prodotti = [
+    Prodotto("CAN-001", "Penna blu", "Cancelleria", 150, 22, 100, 20, "Alfa", true),
+    Prodotto("CAN-002", "Quaderno A4", "Cancelleria", 450, 22, 5, 20, "Alfa", true),
+    Prodotto("ELE-001", "Mouse wireless", "Elettronica", 2599, 22, 30, 10, "Beta", true),
+    Prodotto("ALI-001", "Caffe 1kg", "Alimentari", 1299, 10, 0, 5, "Gamma", true)
+  ];
+  let clienti = [
+    Cliente("C1", "Bar Centrale", "Torino", 10, 100000, true),
+    Cliente("C2", "Studio Bianchi", "Milano", 0, 5000, true)
+  ];
+  let d1 = parse_iso("2026-12-01")["value"];
+  let d2 = parse_iso("2026-12-10")["value"];
+  let ordini = [
+    Ordine("O1", "C1", d1, "confermato", 3, [Riga("CAN-001", 10), Riga("ELE-001", 2)]),
+    Ordine("O2", "C2", d2, "nuovo", 1, [Riga("CAN-002", 50)]),
+    Ordine("O3", "C1", d2, "evaso", 2, [Riga("ALI-001", 3)])
+  ];
+  return {"prodotti": prodotti, "clienti": clienti,
+    "ordini": ordini, "movimenti": []};
+}
+
+fn esegui_autotest(percorso_temp) {
+  let s = test_suite("autotest");
+  // util: soldi e percentuali
+  test_assert_eq(s, "soldi zero", soldi(0), "0,00");
+  test_assert_eq(s, "soldi centesimi", soldi(5), "0,05");
+  test_assert_eq(s, "soldi migliaia", soldi(123456), "1.234,56");
+  test_assert_eq(s, "soldi negativo", soldi(0 - 123456), "-1.234,56");
+  test_assert_eq(s, "soldi milioni", soldi(123456789), "1.234.567,89");
+  test_assert_eq(s, "percentuale meta", percentuale(1, 2), "50,0%");
+  test_assert_eq(s, "percentuale zero totale", percentuale(5, 0), "0,0%");
+  test_assert_eq(s, "percentuale terzo", percentuale(1, 3), "33,3%");
+  test_assert_eq(s, "quota pct esatta", quota_pct(10000, 22), 2200);
+  test_assert_eq(s, "quota pct arrotonda su", quota_pct(1050, 10), 105);
+  test_assert_eq(s, "quota pct half up", quota_pct(1055, 10), 106);
+  test_assert_eq(s, "quota pct negativa", quota_pct(0 - 1055, 10), 0 - 106);
+  test_assert_eq(s, "intero da str ok", intero_da_str(" 42 ")["value"], 42);
+  test_assert(s, "intero da str ko", not intero_da_str("4.2")["ok"]);
+  test_assert(s, "intero da str vuoto", not intero_da_str("")["ok"]);
+  test_assert_eq(s, "bool si", bool_da_str("si")["value"], true);
+  test_assert(s, "bool ko", not bool_da_str("forse")["ok"]);
+  test_assert(s, "contiene ci", contiene_ci("Mouse Wireless", "wire"));
+  test_assert(s, "contiene ci ko", not contiene_ci("Mouse", "tastiera"));
+  test_assert_eq(s, "tronca", tronca("abcdefghij", 6), "abcd..");
+  test_assert_eq(s, "mediana dispari", mediana_num([3, 1, 2]), 2);
+  test_assert_eq(s, "mediana pari", mediana_num([1, 2, 3, 4]), 2.5);
+  test_assert_eq(s, "unici", len(unique(["a", "b", "a"])), 2);
+  // ordinamento generico
+  let parole = sort_with(["pera", "mela", "kiwi"],
+    fn(a, b) { return cmp_str(a, b); });
+  test_assert_eq(s, "ordina str primo", parole[0], "kiwi");
+  test_assert_eq(s, "ordina str ultimo", parole[2], "pera");
+  let numeri = sort_with([5, 3, 9, 3, 1],
+    fn(a, b) { return cmp_num(b, a); });
+  test_assert_eq(s, "ordina desc", numeri[0], 9);
+  test_assert_eq(s, "ordina desc ultimo", numeri[4], 1);
+  // modelli e validazione
+  test_assert(s, "sku valido", sku_valido("CAN-001"));
+  test_assert(s, "sku invalido", not sku_valido("can-1"));
+  test_assert(s, "id cliente", id_cliente_valido("C12"));
+  test_assert(s, "id ordine ko", not id_ordine_valido("X1"));
+  var errori = [];
+  let cattivo = Prodotto("x", "", "", 0 - 5, 7, 0 - 1, 0, "", true);
+  let n_errori = valida_prodotto(cattivo, errori);
+  test_assert(s, "prodotto cattivo molti errori", n_errori >= 6);
+  var errori2 = [];
+  let buono = Prodotto("CAN-009", "Gomma", "Cancelleria", 80, 22, 10, 2, "Alfa", true);
+  test_assert_eq(s, "prodotto buono", valida_prodotto(buono, errori2), 0);
+  // schema JSON: campo extra e tipo sbagliato devono fallire
+  let extra = prodotto_da_mappa({"sku": "CAN-001", "nome": "x",
+    "categoria": "c", "prezzo": 100, "iva": 22, "scorta": 1,
+    "minimo": 0, "fornitore": "f", "attivo": true, "sorpresa": 1});
+  test_assert(s, "schema rifiuta campo extra", not extra["ok"]);
+  let tipo_sbagliato = prodotto_da_mappa({"sku": "CAN-001", "nome": "x",
+    "categoria": "c", "prezzo": "cento", "iva": 22, "scorta": 1,
+    "minimo": 0, "fornitore": "f", "attivo": true});
+  test_assert(s, "schema rifiuta prezzo str", not tipo_sbagliato["ok"]);
+  // csv/json std
+  let csv_r = parse_csv("a,b\n\"x,y\",2\n");
+  test_assert(s, "csv quoted", csv_r["ok"] and csv_r["value"][1][0] == "x,y");
+  test_assert(s, "csv invalido", not parse_csv("\"aperto")["ok"]);
+  let json_r = parse_json("{\"a\": [1, 2]}");
+  test_assert(s, "json ok", json_r["ok"] and json_r["value"]["a"][1] == 2);
+  test_assert(s, "json invalido", not parse_json("{a:1}")["ok"]);
+  // logica su stato di prova
+  let stato = stato_di_prova();
+  test_assert_eq(s, "errori referenziali zero",
+    len(errori_referenziali(stato)), 0);
+  let idx_p = indice_prodotti(stato["prodotti"]);
+  let cliente = trova_cliente(stato["clienti"], "C1");
+  let ordine = trova_ordine(stato["ordini"], "O1");
+  let totali = totali_ordine(ordine, idx_p, cliente);
+  // lordo 150*10+2599*2=6698, sconto 10% per riga: 150+520=670
+  test_assert_eq(s, "totale lordo O1", totali["lordo"], 6698);
+  test_assert_eq(s, "totale sconto O1", totali["sconto"], 670);
+  test_assert_eq(s, "totale netto O1", totali["netto"], 6028);
+  test_assert_eq(s, "pezzi O1", totali["pezzi"], 12);
+  test_assert_eq(s, "valore magazzino", valore_magazzino(stato["prodotti"]),
+    150 * 100 + 450 * 5 + 2599 * 30);
+  test_assert_eq(s, "sotto minimo", len(prodotti_sotto_minimo(stato["prodotti"])), 2);
+  let proposte = proposte_riordino(stato);
+  test_assert_eq(s, "proposte riordino", len(proposte), 2);
+  test_assert(s, "costo riordino positivo", costo_riordino(proposte) > 0);
+  let abc = classifica_abc(stato["prodotti"]);
+  test_assert_eq(s, "abc totale", abc["totale"], valore_magazzino(stato["prodotti"]));
+  let stats = statistiche(stato);
+  test_assert_eq(s, "stats prodotti", stats["prodotti"], 4);
+  test_assert_eq(s, "stats ordini", stats["ordini"], 3);
+  // evasione simulata non muta, evasione vera si
+  let data_mov = parse_iso("2026-12-12")["value"];
+  let sim = evadi_ordine(stato, "O1", true, data_mov);
+  test_assert(s, "evasione simulata ok", sim["ok"]);
+  test_assert_eq(s, "simulazione non muta scorta",
+    idx_p["CAN-001"].scorta, 100);
+  test_assert_eq(s, "simulazione non muta stato", ordine.stato, "confermato");
+  let vera = evadi_ordine(stato, "O1", false, data_mov);
+  test_assert(s, "evasione vera ok", vera["ok"]);
+  test_assert_eq(s, "scorta decrementata", idx_p["CAN-001"].scorta, 90);
+  test_assert_eq(s, "ordine evaso", ordine.stato, "evaso");
+  test_assert_eq(s, "movimenti registrati", len(stato["movimenti"]), 2);
+  let doppia = evadi_ordine(stato, "O1", false, data_mov);
+  test_assert(s, "doppia evasione rifiutata", not doppia["ok"]);
+  let impossibile = evadi_ordine(stato, "O2", false, data_mov);
+  test_assert(s, "evasione senza scorta rifiutata", not impossibile["ok"]);
+  let sconosciuto = evadi_ordine(stato, "O99", false, data_mov);
+  test_assert(s, "evasione ordine ignoto", not sconosciuto["ok"]);
+  // persistenza: salva e ricarica, confronto campi chiave
+  let salvato = salva_stato(percorso_temp, stato);
+  test_assert(s, "salva stato", salvato["ok"]);
+  let caricato = carica_stato(percorso_temp);
+  test_assert(s, "carica stato", caricato["ok"]);
+  if (caricato["ok"]) {
+    let stato2 = caricato["value"]["stato"];
+    test_assert_eq(s, "stato ricaricato prodotti", len(stato2["prodotti"]), 4);
+    test_assert_eq(s, "stato ricaricato errori",
+      len(caricato["value"]["errori"]), 0);
+    let idx2 = indice_prodotti(stato2["prodotti"]);
+    test_assert_eq(s, "scorta persistita", idx2["CAN-001"].scorta, 90);
+    test_assert_eq(s, "movimenti persistiti", len(stato2["movimenti"]), 2);
+  }
+  // export CSV rigenerabile
+  let esportato = prodotti_a_csv(stato["prodotti"]);
+  test_assert(s, "export csv ok", esportato["ok"]);
+  if (esportato["ok"]) {
+    let riparsato = parse_csv(esportato["value"]);
+    test_assert(s, "export csv riparsato",
+      riparsato["ok"] and len(riparsato["value"]) == 5);
+  }
+  // fattura e report non vuoti
+  let fatt = fattura(stato, "O3");
+  test_assert(s, "fattura ok", fatt["ok"] and len(fatt["value"]) > 100);
+  test_assert(s, "report generale", len(report_generale(stato, "")) > 200);
+  test_assert(s, "report stats", len(report_stats(stato)) > 200);
+  return test_summary(s);
+}

@@ -1,0 +1,174 @@
+{
+  "nod3_check_s": 3.735979194000265,
+  "nod3_check_stdout": "[NOD3 General] OK bench/maturita/gestionale.n3 (432 functions, 20 modules)",
+  "nod3_build_s": 66.9876371639998,
+  "nod3_build_stdout": "",
+  "nod3_exe_byte": 801896,
+  "nod3_c_generato_byte": 1198727,
+  "python_bytecompile_s": 0.5850799279996863,
+  "nod3_scenari_s": 1.4799034910015507,
+  "nod3_medi_s": 31.220947075999902,
+  "nod3_medi_dettaglio": [
+    {
+      "args": "importa",
+      "secondi": 4.790707009000016,
+      "exit": 0,
+      "stdout_byte": 28973
+    },
+    {
+      "args": "valida",
+      "secondi": 6.13931437500014,
+      "exit": 0,
+      "stdout_byte": 29056
+    },
+    {
+      "args": "report",
+      "secondi": 6.371399375999772,
+      "exit": 0,
+      "stdout_byte": 8416
+    },
+    {
+      "args": "stats",
+      "secondi": 4.889244712000163,
+      "exit": 0,
+      "stdout_byte": 1517
+    },
+    {
+      "args": "elenco",
+      "secondi": 2.8170829380001123,
+      "exit": 0,
+      "stdout_byte": 2060
+    },
+    {
+      "args": "ordini",
+      "secondi": 3.882920776999981,
+      "exit": 0,
+      "stdout_byte": 13304
+    },
+    {
+      "args": "riordino",
+      "secondi": 2.330277888999717,
+      "exit": 0,
+      "stdout_byte": 10408
+    }
+  ],
+  "python_scenari_s": 14.395820798999921,
+  "python_medi_s": 5.474232281999775,
+  "python_medi_dettaglio": [
+    {
+      "args": "importa",
+      "secondi": 1.3134147759997177,
+      "exit": 0,
+      "stdout_byte": 28973
+    },
+    {
+      "args": "valida",
+      "secondi": 0.365069756000139,
+      "exit": 0,
+      "stdout_byte": 29056
+    },
+    {
+      "args": "report",
+      "secondi": 0.4067490329998691,
+      "exit": 0,
+      "stdout_byte": 8416
+    },
+    {
+      "args": "stats",
+      "secondi": 0.9908497740002531,
+      "exit": 0,
+      "stdout_byte": 1517
+    },
+    {
+      "args": "elenco",
+      "secondi": 0.7357430560000466,
+      "exit": 0,
+      "stdout_byte": 2060
+    },
+    {
+      "args": "ordini",
+      "secondi": 0.7964361670001381,
+      "exit": 0,
+      "stdout_byte": 13304
+    },
+    {
+      "args": "riordino",
+      "secondi": 0.8659697199996117,
+      "exit": 0,
+      "stdout_byte": 10408
+    }
+  ],
+  "scenari_totali": 40,
+  "scenari_differenti": 0,
+  "differenze": [],
+  "file": {
+    "nod3": {
+      "stato.json": {
+        "byte": 6196,
+        "sha256": "84b5d4da68fdffa87c854778d13f73ef6e52116a5e8fc5f7a7f757cc378d07e2"
+      },
+      "export.csv": {
+        "byte": 1649,
+        "sha256": "7c156bab81002292d83e87808ef569f1abfdb1d469c9ded2e5b423a71111a19f"
+      },
+      "autotest_stato.json": {
+        "byte": 1361,
+        "sha256": "627f8b639fe17c2b64b31efb8636dff23d40fce314efc6548dafd4911c0487d0"
+      },
+      "stato_medio.json": {
+        "byte": 421978,
+        "sha256": "8e80b7f12f8380a34a1fff4026c2d14ab536087ff0ec05d22ab208dec4d97b3c"
+      }
+    },
+    "python": {
+      "stato.json": {
+        "byte": 6196,
+        "sha256": "84b5d4da68fdffa87c854778d13f73ef6e52116a5e8fc5f7a7f757cc378d07e2"
+      },
+      "export.csv": {
+        "byte": 1649,
+        "sha256": "7c156bab81002292d83e87808ef569f1abfdb1d469c9ded2e5b423a71111a19f"
+      },
+      "autotest_stato.json": {
+        "byte": 1361,
+        "sha256": "627f8b639fe17c2b64b31efb8636dff23d40fce314efc6548dafd4911c0487d0"
+      },
+      "stato_medio.json": {
+        "byte": 421978,
+        "sha256": "8e80b7f12f8380a34a1fff4026c2d14ab536087ff0ec05d22ab208dec4d97b3c"
+      }
+    }
+  },
+  "file_identici": true,
+  "nod3_report_x20_s": 1.06981032900012,
+  "python_report_x20_s": 8.301451803999953,
+  "codice_nod3": {
+    "file": 7,
+    "righe": 1867,
+    "righe_codice": 1665,
+    "byte": 65245,
+    "token_stimati": 19697
+  },
+  "codice_python": {
+    "file": 7,
+    "righe": 1970,
+    "righe_codice": 1669,
+    "byte": 71506,
+    "token_stimati": 18299
+  },
+  "funzioni_nod3": 129,
+  "funzioni_python": 137,
+  "boilerplate": {
+    "nod3_ris_ok_err": 44,
+    "python_ris_ok_err": 70,
+    "nod3_check_ok": 44,
+    "python_check_ok": 48,
+    "nod3_accesso_value": 47,
+    "python_accesso_value": 45,
+    "nod3_push": 94,
+    "python_append": 127,
+    "nod3_set_mappa_lista": 0,
+    "nod3_str_concat": 52,
+    "python_fstring": 127
+  }
+}

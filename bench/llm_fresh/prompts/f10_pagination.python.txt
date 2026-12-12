@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Command-line arguments: total per_page page (integers; total >= 0, per_page >= 1, page >= 1). Pages are numbered from 1; pages = ceil(total/per_page), which is 0 when total is 0. If total > 0 and page > pages, print 'error page' and exit with code 2. Otherwise print four lines: 'pages N'; 'items A-B' with the 1-based first and last item on this page, or 'items none' when total is 0; 'prev yes' or 'prev no'; 'next yes' or 'next no'. Example: arguments '95 10 3' print 'pages 10', 'items 21-30', 'prev yes', 'next yes'.
+

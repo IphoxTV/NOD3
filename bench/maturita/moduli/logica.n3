@@ -1,0 +1,416 @@
+// logica.n3 - regole di business: prezzi, IVA, credito, evasione,
+// riordino, aggregazioni e statistiche. Nessun I/O qui dentro.
+import "io_dati.n3";
+
+fn indice_prodotti(prodotti) {
+  return index_by(prodotti, fn(p) { return p.sku; });
+}
+
+fn indice_clienti(clienti) {
+  return index_by(clienti, fn(c) { return c.id; });
+}
+
+fn trova_ordine(ordini, id) {
+  return find_by(ordini, fn(o) { return o.id == id; });
+}
+
+fn trova_cliente(clienti, id) {
+  return find_by(clienti, fn(c) { return c.id == id; });
+}
+
+fn errori_referenziali(stato) {
+  var errori = [];
+  let idx_p = indice_prodotti(stato["prodotti"]);
+  let idx_c = indice_clienti(stato["clienti"]);
+  for o in stato["ordini"] {
+    if (not has(idx_c, o.cliente)) {
+      push(errori, f"ordine {o.id}: cliente sconosciuto {o.cliente}");
+    }
+    for r in o.righe {
+      if (not has(idx_p, r.sku)) {
+        push(errori, f"ordine {o.id}: SKU sconosciuto {r.sku}");
+      }
+    }
+  }
+  for m in stato["movimenti"] {
+    if (not has(idx_p, m.sku)) {
+      push(errori, f"movimento {m.ordine}: SKU sconosciuto {m.sku}");
+    }
+  }
+  return errori;
+}
+
+fn data_piu_recente(stato) {
+  var massima = 0;
+  for o in stato["ordini"] {
+    if (o.data > massima) { massima = o.data; }
+  }
+  return massima;
+}
+
+fn avvisi_stato(stato) {
+  var avvisi = [];
+  let idx_c = indice_clienti(stato["clienti"]);
+  let idx_p = indice_prodotti(stato["prodotti"]);
+  for p in stato["prodotti"] {
+    if (p.attivo and p.scorta == 0) {
+      push(avvisi, f"prodotto {p.sku} attivo ma esaurito");
+    } else if (p.attivo and p.scorta < p.minimo) {
+      push(avvisi, f"prodotto {p.sku} sotto scorta minima " +
+        f"({p.scorta} < {p.minimo})");
+    }
+    if (not p.attivo and p.scorta > 0) {
+      push(avvisi, "prodotto " + p.sku + " disattivato con " +
+        str(p.scorta) + " pezzi a magazzino");
+    }
+  }
+  let riferimento = data_piu_recente(stato);
+  for o in stato["ordini"] {
+    if (contains_value(stati_aperti(), o.stato)) {
+      let cliente = idx_c[o.cliente];
+      if (cliente != nil and not cliente.attivo) {
+        push(avvisi, f"ordine {o.id} aperto per cliente inattivo {o.cliente}");
+      }
+      if (riferimento > 0 and giorni_tra(o.data, riferimento) > 30) {
+        push(avvisi, f"ordine {o.id} aperto da oltre 30 giorni");
+      }
+      for r in o.righe {
+        let p = idx_p[r.sku];
+        if (p != nil and not p.attivo) {
+          push(avvisi, f"ordine {o.id} contiene prodotto disattivato {r.sku}");
+        }
+      }
+    }
+  }
+  return avvisi;
+}
+
+// Totali di una riga: lordo, sconto cliente, netto, IVA sulla riga
+// (arrotondata per riga), totale. Tutto in centesimi interi.
+fn totali_riga(prodotto, qta, sconto_pct) {
+  let lordo = prodotto.prezzo * qta;
+  let sconto = quota_pct(lordo, sconto_pct);
+  let netto = lordo - sconto;
+  let iva = quota_pct(netto, prodotto.iva);
+  return {
+    "sku": prodotto.sku, "nome": prodotto.nome, "qta": qta,
+    "prezzo": prodotto.prezzo, "aliquota": prodotto.iva,
+    "lordo": lordo, "sconto": sconto, "netto": netto,
+    "iva": iva, "totale": netto + iva
+  };
+}
+
+fn dettaglio_ordine(ordine, idx_p, cliente) {
+  var righe = [];
+  var pezzi = 0;
+  for r in ordine.righe {
+    let p = idx_p[r.sku];
+    if (p == nil) { continue; }
+    push(righe, totali_riga(p, r.qta, cliente.sconto));
+    pezzi += r.qta;
+  }
+  return {"righe": righe, "pezzi": pezzi};
+}
+
+fn totali_ordine(ordine, idx_p, cliente) {
+  let dettaglio = dettaglio_ordine(ordine, idx_p, cliente);
+  let righe = dettaglio["righe"];
+  return {
+    "pezzi": dettaglio["pezzi"],
+    "lordo": sum_field(righe, "lordo"),
+    "sconto": sum_field(righe, "sconto"),
+    "netto": sum_field(righe, "netto"),
+    "iva": sum_field(righe, "iva"),
+    "totale": sum_field(righe, "totale")
+  };
+}
+
+// Riepilogo IVA per aliquota: lista di {aliquota, imponibile, imposta}
+// ordinata per aliquota crescente.
+fn riepilogo_iva(dettaglio) {
+  var per_aliquota = {};
+  for r in dettaglio["righe"] {
+    let chiave = str(r["aliquota"]);
+    if (has(per_aliquota, chiave)) {
+      let voce = per_aliquota[chiave];
+      voce["imponibile"] += r["netto"];
+      voce["imposta"] += r["iva"];
+    } else {
+      per_aliquota[chiave] = {
+        "aliquota": r["aliquota"], "imponibile": r["netto"], "imposta": r["iva"]
+      };
+    }
+  }
+  let voci = map_list(sorted_keys(per_aliquota),
+    fn(k) { return per_aliquota[k]; });
+  return sort_by(voci, fn(v) { return v["aliquota"]; });
+}
+
+fn valore_magazzino(prodotti) {
+  return sum_num(map_list(prodotti,
+    fn(p) { return p.prezzo * p.scorta; }));
+}
+
+fn pezzi_magazzino(prodotti) {
+  return sum_num(map_list(prodotti, fn(p) { return p.scorta; }));
+}
+
+fn prodotti_sotto_minimo(prodotti) {
+  let out = filter_list(prodotti,
+    fn(p) { return p.attivo and p.scorta < p.minimo; });
+  return sort_by(out, fn(p) { return p.sku; });
+}
+
+// Aggregazione generica per chiave testuale del prodotto.
+// chiave_di e una fn value: senza generics/classi e l'unico riuso possibile.
+fn aggrega_prodotti(prodotti, chiave_di) {
+  var gruppi = {};
+  for p in prodotti {
+    let chiave = chiave_di(p);
+    if (has(gruppi, chiave)) {
+      let g = gruppi[chiave];
+      g[0] += 1;
+      g[1] += p.scorta;
+      g[2] += p.prezzo * p.scorta;
+    } else {
+      gruppi[chiave] = [1, p.scorta, p.prezzo * p.scorta];
+    }
+  }
+  return map_list(sorted_keys(gruppi), fn(chiave) {
+    let g = gruppi[chiave];
+    return {"chiave": chiave, "prodotti": g[0], "pezzi": g[1],
+      "valore": g[2]};
+  });
+}
+
+fn aggregati_categoria(prodotti) {
+  return aggrega_prodotti(prodotti, fn(p) { return p.categoria; });
+}
+
+fn aggregati_fornitore(prodotti) {
+  return aggrega_prodotti(prodotti, fn(p) { return p.fornitore; });
+}
+
+// Valore di giacenza decrescente, SKU come spareggio.
+fn cmp_valore_desc(a, b) {
+  let va = a.prezzo * a.scorta;
+  let vb = b.prezzo * b.scorta;
+  if (va != vb) { return cmp_num(vb, va); }
+  return cmp_str(a.sku, b.sku);
+}
+
+fn top_prodotti_valore(prodotti, limite) {
+  let ordinati = sort_with(prodotti, cmp_valore_desc);
+  return take(ordinati, limite);
+}
+
+// Classificazione ABC per valore di giacenza: A fino all'80% cumulato,
+// B fino al 95%, C il resto.
+fn classifica_abc(prodotti) {
+  let totale = valore_magazzino(prodotti);
+  let ordinati = sort_with(prodotti, cmp_valore_desc);
+  var conteggi = {"A": 0, "B": 0, "C": 0};
+  var valori = {"A": 0, "B": 0, "C": 0};
+  var cumulato = 0;
+  for p in ordinati {
+    let valore = p.prezzo * p.scorta;
+    cumulato += valore;
+    var classe = "C";
+    if (totale > 0 and cumulato * 100 <= totale * 80) {
+      classe = "A";
+    } else if (totale > 0 and cumulato * 100 <= totale * 95) {
+      classe = "B";
+    }
+    add_key(conteggi, classe, 1);
+    add_key(valori, classe, valore);
+  }
+  return {"conteggi": conteggi, "valori": valori, "totale": totale};
+}
+
+fn credito_usato(stato, cliente, idx_p) {
+  var totale = 0;
+  for o in stato["ordini"] {
+    if (o.cliente == cliente.id and contains_value(stati_aperti(), o.stato)) {
+      totale += totali_ordine(o, idx_p, cliente)["totale"];
+    }
+  }
+  return totale;
+}
+
+fn spesa_cliente(stato, cliente, idx_p) {
+  var totale = 0;
+  var ordini_n = 0;
+  for o in stato["ordini"] {
+    if (o.cliente == cliente.id and o.stato == "evaso") {
+      totale += totali_ordine(o, idx_p, cliente)["totale"];
+      ordini_n += 1;
+    }
+  }
+  return {"totale": totale, "ordini": ordini_n};
+}
+
+fn conteggi_stati(ordini) {
+  return merge_maps(
+    {"nuovo": 0, "confermato": 0, "evaso": 0, "annullato": 0},
+    count_by(map_list(ordini, fn(o) { return o.stato; })));
+}
+
+fn ordini_per_mese(stato, idx_p, idx_c) {
+  var mesi = {};
+  for o in stato["ordini"] {
+    if (o.stato == "annullato") { continue; }
+    let cliente = idx_c[o.cliente];
+    if (cliente == nil) { continue; }
+    let chiave = mese_chiave(o.data);
+    let totale = totali_ordine(o, idx_p, cliente)["totale"];
+    if (has(mesi, chiave)) {
+      let voce = mesi[chiave];
+      voce["ordini"] += 1;
+      voce["totale"] += totale;
+    } else {
+      mesi[chiave] = {"mese": chiave, "ordini": 1, "totale": totale};
+    }
+  }
+  return map_list(sorted_keys(mesi), fn(k) { return mesi[k]; });
+}
+
+fn top_clienti(stato, idx_p, limite) {
+  let righe = map_list(stato["clienti"], fn(c) {
+    let spesa = spesa_cliente(stato, c, idx_p);
+    return {"id": c.id, "nome": c.nome,
+      "ordini": spesa["ordini"], "totale": spesa["totale"]};
+  });
+  let ordinati = sort_with(righe, fn(a, b) {
+    if (a["totale"] != b["totale"]) { return cmp_num(b["totale"], a["totale"]); }
+    return cmp_str(a["id"], b["id"]);
+  });
+  return take(ordinati, limite);
+}
+
+// Proposte di riordino: riportare la scorta al doppio del minimo
+// (almeno 10 pezzi se il minimo e 0 ma il prodotto e esaurito).
+fn proposte_riordino(stato) {
+  var proposte = [];
+  for p in prodotti_sotto_minimo(stato["prodotti"]) {
+    var obiettivo = p.minimo * 2;
+    if (obiettivo < 10) { obiettivo = 10; }
+    let qta = obiettivo - p.scorta;
+    if (qta <= 0) { continue; }
+    push(proposte, {
+      "fornitore": p.fornitore, "sku": p.sku, "nome": p.nome,
+      "scorta": p.scorta, "minimo": p.minimo, "qta": qta,
+      "costo": qta * p.prezzo
+    });
+  }
+  return sort_with(proposte, fn(a, b) {
+    let c = cmp_str(a["fornitore"], b["fornitore"]);
+    if (c != 0) { return c; }
+    return cmp_str(a["sku"], b["sku"]);
+  });
+}
+
+fn costo_riordino(proposte) {
+  return sum_field(proposte, "costo");
+}
+
+// Quantita richiesta per SKU in un ordine (righe duplicate sommate).
+fn quantita_per_sku(ordine) {
+  var quantita = {};
+  for r in ordine.righe { add_key(quantita, r.sku, r.qta); }
+  return quantita;
+}
+
+// Evasione: controlli completi prima di toccare lo stato; se simula e
+// vero non muta nulla. Ritorna result {messaggi, movimenti, totale}.
+fn evadi_ordine(stato, ordine_id, simula, data_movimento) {
+  let ordine = trova_ordine(stato["ordini"], ordine_id);
+  if (ordine == nil) {
+    return ris_err(f"ordine sconosciuto: {ordine_id}");
+  }
+  if (not contains_value(stati_aperti(), ordine.stato)) {
+    return ris_err(f"ordine {ordine_id} non evadibile (stato {ordine.stato})");
+  }
+  let idx_p = indice_prodotti(stato["prodotti"]);
+  let cliente = trova_cliente(stato["clienti"], ordine.cliente);
+  if (cliente == nil) {
+    return ris_err(f"cliente sconosciuto: {ordine.cliente}");
+  }
+  if (not cliente.attivo) {
+    return ris_err(f"cliente inattivo: {cliente.id}");
+  }
+  var problemi = [];
+  let quantita = quantita_per_sku(ordine);
+  for sku in sorted_keys(quantita) {
+    let p = idx_p[sku];
+    if (p == nil) {
+      push(problemi, f"SKU sconosciuto {sku}");
+    } else if (not p.attivo) {
+      push(problemi, f"prodotto disattivato {sku}");
+    } else if (p.scorta < quantita[sku]) {
+      push(problemi, f"scorta insufficiente per {sku}: richiesti " +
+        f"{quantita[sku]}, disponibili {p.scorta}");
+    }
+  }
+  let totali = totali_ordine(ordine, idx_p, cliente);
+  let usato = credito_usato(stato, cliente, idx_p);
+  if (usato > cliente.credito_max) {
+    push(problemi, f"credito superato per {cliente.id}: ordini aperti " +
+      f"{soldi_euro(usato)} oltre il massimo {soldi_euro(cliente.credito_max)}");
+  }
+  if (len(problemi) > 0) {
+    return ris_err(join(problemi, "; "));
+  }
+  var messaggi = [];
+  var movimenti = [];
+  for sku in sorted_keys(quantita) {
+    let p = idx_p[sku];
+    let qta = quantita[sku];
+    push(messaggi, f"{sku} {p.nome}: scorta {p.scorta}" +
+      f" -> {p.scorta - qta}");
+    push(movimenti, Movimento(data_movimento, ordine.id, sku, 0 - qta, "evasione"));
+    if (not simula) {
+      p.scorta -= qta;
+    }
+  }
+  if (not simula) {
+    ordine.stato = "evaso";
+    for m in movimenti { push(stato["movimenti"], m); }
+  }
+  return ris_ok({
+    "messaggi": messaggi, "movimenti": movimenti,
+    "totale": totali["totale"], "pezzi": totali["pezzi"]
+  });
+}
+
+fn statistiche(stato) {
+  let prodotti = stato["prodotti"];
+  let prezzi = map_list(prodotti, fn(p) { return p.prezzo; });
+  let attivi = len(filter_list(prodotti, fn(p) { return p.attivo; }));
+  let clienti_attivi = len(filter_list(stato["clienti"],
+    fn(c) { return c.attivo; }));
+  let idx_p = indice_prodotti(prodotti);
+  let idx_c = indice_clienti(stato["clienti"]);
+  var fatturato_evaso = 0;
+  var valore_aperto = 0;
+  for o in stato["ordini"] {
+    let cliente = idx_c[o.cliente];
+    if (cliente == nil) { continue; }
+    if (o.stato == "evaso") {
+      fatturato_evaso += totali_ordine(o, idx_p, cliente)["totale"];
+    } else if (contains_value(stati_aperti(), o.stato)) {
+      valore_aperto += totali_ordine(o, idx_p, cliente)["totale"];
+    }
+  }
+  return {
+    "prodotti": len(prodotti), "prodotti_attivi": attivi,
+    "clienti": len(stato["clienti"]), "clienti_attivi": clienti_attivi,
+    "ordini": len(stato["ordini"]), "movimenti": len(stato["movimenti"]),
+    "pezzi": pezzi_magazzino(prodotti),
+    "valore_magazzino": valore_magazzino(prodotti),
+    "prezzo_medio": floor(average_num(prezzi) + 0.5),
+    "prezzo_mediano": floor(mediana_num(prezzi) + 0.5),
+    "sotto_minimo": len(prodotti_sotto_minimo(prodotti)),
+    "fatturato_evaso": fatturato_evaso,
+    "valore_aperto": valore_aperto
+  };
+}

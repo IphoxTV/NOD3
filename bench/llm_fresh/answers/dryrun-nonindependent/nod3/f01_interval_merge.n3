@@ -1,0 +1,25 @@
+import idiom;
+fn main() -> int {
+    var ivs = [];
+    for line in lines(read_stdin()) {
+        let n = ints_in(line);
+        if (len(n) == 2) { push(ivs, n); }
+    }
+    if (len(ivs) == 0) { print("none"); return 0; }
+    ivs = sort_by(ivs, fn(x) { return x[0]; });
+    var cs = ivs[0][0];
+    var ce = ivs[0][1];
+    var i = 1;
+    while (i < len(ivs)) {
+        if (ivs[i][0] <= ce + 1) {
+            if (ivs[i][1] > ce) { ce = ivs[i][1]; }
+        } else {
+            print(cs, ce);
+            cs = ivs[i][0];
+            ce = ivs[i][1];
+        }
+        i += 1;
+    }
+    print(cs, ce);
+    return 0;
+}

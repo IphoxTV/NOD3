@@ -1,0 +1,24 @@
+import idiom;
+fn main() -> int {
+    let r = try_read_text("sales.csv");
+    if (not r["ok"]) { return 1; }
+    var totals = map();
+    var counts = map();
+    for i, line in lines(r["value"]) {
+        if (i > 0 and len(trim(line)) > 0) {
+            let p = split(line, ",");
+            add_key(totals, p[0], parse_int_or(p[1], 0));
+            inc_key(counts, p[0]);
+        }
+    }
+    var rows = [];
+    for region in keys(totals) {
+        push(rows, [region, totals[region], counts[region]]);
+    }
+    rows = sort_desc_by(sort_by(rows, fn(x) { return x[0]; }),
+                        fn(x) { return x[1]; });
+    for row in rows {
+        print(row[0], row[1], row[2], floor(row[1] / row[2]));
+    }
+    return 0;
+}

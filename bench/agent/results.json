@@ -7,7 +7,6 @@
   "try_tcp_send",
   "try_tcp_recv",
   "try_tcp_recv",
-  "try_tcp_recv",
   "try_tcp_close",
   "try_write_text_atomic"
  ],
@@ -20,49 +19,49 @@
  "demo_python_stdout": "rows=3 total=30.00 best=apple converted=60.00",
  "demo_outputs_equal": true,
  "demo_wall_s_median": {
-  "nod3_agent_runner": 12.167,
-  "python": 0.1104,
+  "nod3_agent_runner": 0.2768,
+  "python": 0.0502,
   "note": "runner includes nod3.py build-cache check; program-only startup measured in bench/tesi"
  },
- "demo_exe_wall_s_median": 0.0048,
- "demo_exe_bytes": 187048,
+ "demo_exe_wall_s_median": 0.0025,
+ "demo_exe_bytes": 179144,
  "demo_source_bytes": {
-  "nod3": 3135,
+  "nod3": 2961,
   "python": 924
  },
  "demo_source_tokens_est": {
-  "nod3": 783,
+  "nod3": 740,
   "python": 231
  },
  "hostile_check_exit": 1,
- "hostile_check_error": "[NOD3 General] ERROR /tmp/tmpt80j1i67/hostile.n3:4:32: intent violation: literal path secret.txt is outside declared file_read roots repair:{\"action\":\"move_path_under_root\",\"kind\":\"file_read\"} near '\"secret.txt\"'",
+ "hostile_check_error": "[NOD3 General] ERROR /tmp/tmppsdx_bla/hostile.n3:4:32: intent violation: literal path secret.txt is outside declared file_read roots repair:{\"action\":\"move_path_under_root\",\"kind\":\"file_read\"} near '\"secret.txt\"'",
  "hostile_python_stdout": "TOPSECRET",
  "budgets": {
   "ops": {
    "exit": 2,
-   "wall_s": 1.483,
+   "wall_s": 0.747,
    "error": "[NOD3 runtime] budget_exceeded:ops repair:{\"action\":\"raise_budget\",\"budget\":\"ops\"}"
   },
   "output_bytes": {
    "exit": 2,
-   "wall_s": 1.715,
+   "wall_s": 0.715,
    "error": "[NOD3 runtime] budget_exceeded:output_bytes repair:{\"action\":\"raise_budget\",\"budget\":\"output_bytes\"}"
   },
   "time_ms": {
    "exit": 2,
-   "wall_s": 3.19,
+   "wall_s": 1.557,
    "error": "[NOD3 runtime] budget_exceeded:time_ms repair:{\"action\":\"raise_budget\",\"budget\":\"time_ms\"}"
   },
   "memory_kb": {
    "exit": 2,
-   "wall_s": 2.312,
+   "wall_s": 1.8,
    "error": "[NOD3 runtime] budget_exceeded:memory_kb repair:{\"action\":\"raise_budget\",\"budget\":\"memory_kb\"}"
   }
  },
  "repair": {
   "repair": "check_passed",
   "rounds": 4,
-  "out": "/tmp/tmpt80j1i67/fixed.n3"
+  "out": "/tmp/tmppsdx_bla/fixed.n3"
  },
  "repair_stderr": [
   "round 1: applied {'action': 'add_declaration', 'text': 'capabilities;'}",

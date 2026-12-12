@@ -1,0 +1,26 @@
+import idiom;
+import json;
+
+type Riga { nome: str; punti: num; }
+
+fn leggi(testo) {
+    let dati = parse_json(testo)?;
+    return {"ok": true, "value": dati, "error": nil};
+}
+fn main() {
+    let r = leggi("[{\"nome\":\"ana\",\"punti\":3},"
+                  + "{\"nome\":\"bob\",\"punti\":5},"
+                  + "{\"nome\":\"ana\",\"punti\":2}]");
+    if (not r["ok"]) { return 2; }
+    let righe = [];
+    for m in r["value"] { push(righe, Riga(m["nome"], m["punti"])); }
+    let per_nome = group_by(righe, fn(x) { return x.nome; });
+    for nome in sorted_keys(per_nome) {
+        var totale = 0;
+        for x in per_nome[nome] { totale += x.punti; }
+        print(nome, totale, len(per_nome[nome]));
+    }
+    let conteggi = count_by(words(lower("RED green red")));
+    print(report_kv({"red": conteggi["red"]}));
+    return 0;
+}

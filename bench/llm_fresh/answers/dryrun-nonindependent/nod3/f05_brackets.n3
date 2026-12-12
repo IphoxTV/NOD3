@@ -1,0 +1,29 @@
+import idiom;
+fn main() -> int {
+    for line in lines(read_stdin()) {
+        var stack = [];
+        var res = "";
+        var i = 0;
+        while (i < len(line) and len(res) == 0) {
+            let c = char_at(line, i);
+            if (contains("([{", c)) { push(stack, c); }
+            else if (contains(")]}", c)) {
+                var want = "(";
+                if (c == "]") { want = "["; }
+                if (c == "}") { want = "{"; }
+                if (len(stack) == 0 or stack[len(stack) - 1] != want) {
+                    res = "error " + str(i + 1);
+                } else {
+                    stack = pop_list(stack);
+                }
+            }
+            i += 1;
+        }
+        if (len(res) == 0) {
+            if (len(stack) > 0) { res = "unclosed " + str(len(stack)); }
+            else { res = "ok"; }
+        }
+        print(res);
+    }
+    return 0;
+}

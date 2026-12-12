@@ -1,0 +1,23 @@
+import idiom;
+fn main() -> int {
+    let a = args();
+    let total = parse_int_or(a[0], 0);
+    let per = parse_int_or(a[1], 1);
+    let page = parse_int_or(a[2], 1);
+    var pages = 0;
+    if (total > 0) { pages = floor((total + per - 1) / per); }
+    if (total > 0 and page > pages) {
+        print("error page");
+        return 2;
+    }
+    print("pages", pages);
+    if (total == 0) { print("items none"); }
+    else {
+        var last = page * per;
+        if (last > total) { last = total; }
+        print("items " + str((page - 1) * per + 1) + "-" + str(last));
+    }
+    if (page > 1) { print("prev yes"); } else { print("prev no"); }
+    if (page < pages) { print("next yes"); } else { print("next no"); }
+    return 0;
+}

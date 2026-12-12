@@ -1,0 +1,220 @@
+// io_dati.n3 - lettura/scrittura CSV, JSON e file di stato.
+// Lo stato in memoria e una mappa {prodotti, clienti, ordini, movimenti}
+// di liste di record; su disco e un unico JSON scritto in modo atomico.
+import "modelli.n3";
+import csv;
+import json;
+
+fn leggi_testo(percorso) {
+  return err_prefix(try_read_text(percorso),
+    f"lettura {percorso} fallita: ");
+}
+
+fn scrivi_testo_atomico(percorso, testo) {
+  err_prefix(try_write_text_atomic(percorso, testo),
+    f"scrittura {percorso} fallita: ")?;
+  return ris_ok(percorso);
+}
+
+fn intestazione_prodotti() {
+  return ["sku", "nome", "categoria", "prezzo_cents", "iva",
+    "scorta", "minimo", "fornitore", "attivo"];
+}
+
+fn stessa_intestazione(riga, attesa) {
+  if (len(riga) != len(attesa)) { return false; }
+  for i, atteso in attesa {
+    if (trim(riga[i]) != atteso) { return false; }
+  }
+  return true;
+}
+
+// Ritorna result con value {prodotti, errori}: gli errori di riga non
+// interrompono la lettura, vengono accumulati con numero di riga.
+fn importa_prodotti_csv(percorso) {
+  let testo = leggi_testo(percorso)?;
+  let righe = err_prefix(parse_csv(testo),
+    f"CSV {percorso} non valido: ")?;
+  var errori = [];
+  var prodotti = [];
+  if (len(righe) == 0) {
+    push(errori, "file prodotti vuoto");
+    return ris_ok({"prodotti": prodotti, "errori": errori});
+  }
+  if (not stessa_intestazione(righe[0], intestazione_prodotti())) {
+    push(errori, "intestazione CSV diversa da quella attesa");
+    return ris_ok({"prodotti": prodotti, "errori": errori});
+  }
+  var visti = {};
+  for i, riga in righe {
+    if (i == 0) { continue; }
+    let numero = i + 1;
+    if (len(riga) == 1 and trim(riga[0]) == "") { continue; }
+    if (len(riga) != 9) {
+      push(errori, f"riga {numero}: attese 9 colonne, trovate {len(riga)}");
+      continue;
+    }
+    let prezzo = intero_da_str(riga[3]);
+    let iva = intero_da_str(riga[4]);
+    let scorta = intero_da_str(riga[5]);
+    let minimo = intero_da_str(riga[6]);
+    let attivo = bool_da_str(riga[8]);
+    var riga_ok = true;
+    for campo in [[prezzo, "prezzo_cents"], [iva, "iva"],
+        [scorta, "scorta"], [minimo, "minimo"], [attivo, "attivo"]] {
+      if (not campo[0]["ok"]) {
+        push(errori, f"riga {numero}: {campo[1]} {campo[0]["error"]}");
+        riga_ok = false;
+      }
+    }
+    if (riga_ok) {
+      let p = Prodotto(trim(riga[0]), trim(riga[1]), trim(riga[2]),
+        prezzo["value"], iva["value"], scorta["value"], minimo["value"],
+        trim(riga[7]), attivo["value"]);
+      if (has(visti, p.sku)) {
+        push(errori, f"riga {numero}: SKU duplicato {p.sku}");
+      } else {
+        visti[p.sku] = true;
+        valida_prodotto(p, errori);
+        push(prodotti, p);
+      }
+    }
+  }
+  return ris_ok({"prodotti": prodotti, "errori": errori});
+}
+
+fn leggi_json(percorso) {
+  let testo = leggi_testo(percorso)?;
+  return err_prefix(parse_json(testo),
+    f"JSON {percorso} non valido: ");
+}
+
+// Convertitore generico lista-di-mappe -> lista-di-record con duplicati.
+// Niente generics: il convertitore e il validatore arrivano come fn value,
+// la chiave di unicita va estratta con una terza fn.
+fn converti_lista(elementi, converti, valida, chiave_di, etichetta) {
+  var errori = [];
+  var out = [];
+  var visti = {};
+  for i, elemento in elementi {
+    if (not e_mappa(elemento)) {
+      push(errori, f"{etichetta} {i + 1}: non e una mappa");
+      continue;
+    }
+    let r = converti(elemento);
+    if (not r["ok"]) {
+      push(errori, f"{etichetta} {i + 1}: {r["error"]}");
+      continue;
+    }
+    let record = r["value"];
+    let chiave = chiave_di(record);
+    if (has(visti, chiave)) {
+      push(errori, f"{etichetta} {chiave}: duplicato");
+      continue;
+    }
+    visti[chiave] = true;
+    valida(record, errori);
+    push(out, record);
+  }
+  return {"elementi": out, "errori": errori};
+}
+
+fn importa_lista_json(percorso, converti, valida, chiave_di, etichetta,
+    campo) {
+  let valore = leggi_json(percorso)?;
+  if (not e_lista(valore)) {
+    return ris_err(f"{campo}: atteso un array JSON");
+  }
+  let esito = converti_lista(valore, converti, valida,
+    chiave_di, etichetta);
+  var out = {"errori": esito["errori"]};
+  out[campo] = esito["elementi"];
+  return ris_ok(out);
+}
+
+fn importa_clienti_json(percorso) {
+  return importa_lista_json(percorso, cliente_da_mappa, valida_cliente,
+    fn(c) { return c.id; }, "cliente", "clienti");
+}
+
+fn importa_ordini_json(percorso) {
+  return importa_lista_json(percorso, ordine_da_mappa, valida_ordine,
+    fn(o) { return o.id; }, "ordine", "ordini");
+}
+
+fn stato_a_mappa(stato) {
+  return {
+    "versione": 1,
+    "prodotti": map_list(stato["prodotti"], prodotto_a_mappa),
+    "clienti": map_list(stato["clienti"], cliente_a_mappa),
+    "ordini": map_list(stato["ordini"], ordine_a_mappa),
+    "movimenti": map_list(stato["movimenti"], movimento_a_mappa)
+  };
+}
+
+fn stato_da_mappa(m) {
+  if (not e_mappa(m)) { return ris_err("stato: attesa una mappa JSON"); }
+  if (m["versione"] != 1) { return ris_err("stato: versione non supportata"); }
+  let campi = ["prodotti", "clienti", "ordini", "movimenti"];
+  for campo in campi {
+    if (not e_lista(m[campo])) {
+      return ris_err(f"stato: campo {campo} mancante o non lista");
+    }
+  }
+  let prodotti = converti_lista(m["prodotti"],
+    prodotto_da_mappa, valida_prodotto,
+    fn(p) { return p.sku; }, "prodotto");
+  let clienti = converti_lista(m["clienti"],
+    cliente_da_mappa, valida_cliente,
+    fn(c) { return c.id; }, "cliente");
+  let ordini = converti_lista(m["ordini"],
+    ordine_da_mappa, valida_ordine,
+    fn(o) { return o.id; }, "ordine");
+  var movimenti = [];
+  var errori_mov = [];
+  for mm in m["movimenti"] {
+    if (not e_mappa(mm)) {
+      push(errori_mov, "movimento: non e una mappa");
+      continue;
+    }
+    let r = movimento_da_mappa(mm);
+    if (not r["ok"]) {
+      push(errori_mov, f"movimento: {r["error"]}");
+      continue;
+    }
+    valida_movimento(r["value"], errori_mov);
+    push(movimenti, r["value"]);
+  }
+  var errori = [];
+  for lista in [prodotti["errori"], clienti["errori"],
+      ordini["errori"], errori_mov] {
+    errori = extend_list(errori, lista);
+  }
+  let stato = {
+    "prodotti": prodotti["elementi"], "clienti": clienti["elementi"],
+    "ordini": ordini["elementi"], "movimenti": movimenti
+  };
+  return ris_ok({"stato": stato, "errori": errori});
+}
+
+fn carica_stato(percorso) {
+  let mappa = leggi_json(percorso)?;
+  return stato_da_mappa(mappa);
+}
+
+fn salva_stato(percorso, stato) {
+  let testo = err_prefix(to_json(stato_a_mappa(stato)),
+    "serializzazione stato fallita: ")?;
+  return scrivi_testo_atomico(percorso, testo + "\n");
+}
+
+fn prodotti_a_csv(prodotti) {
+  let ordinati = sort_by(prodotti, fn(p) { return p.sku; });
+  var righe = [intestazione_prodotti()];
+  for p in ordinati {
+    push(righe, [p.sku, p.nome, p.categoria, str(p.prezzo), str(p.iva),
+      str(p.scorta), str(p.minimo), p.fornitore, bool_a_str(p.attivo)]);
+  }
+  let testo = err_prefix(to_csv(righe), "export CSV fallito: ")?;
+  return ris_ok(testo + "\n");
+}

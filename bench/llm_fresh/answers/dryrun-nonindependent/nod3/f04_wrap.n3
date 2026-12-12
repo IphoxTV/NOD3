@@ -1,0 +1,16 @@
+import idiom;
+fn main() -> int {
+    let width = parse_int_or(args()[0], 0);
+    var line = "";
+    for word in words(read_stdin()) {
+        if (len(line) == 0) { line = word; }
+        else if (len(line) + 1 + len(word) <= width) {
+            line = line + " " + word;
+        } else {
+            print(line);
+            line = word;
+        }
+    }
+    if (len(line) > 0) { print(line); }
+    return 0;
+}

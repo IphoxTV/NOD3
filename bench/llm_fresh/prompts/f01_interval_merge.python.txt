@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read stdin. Each non-empty line holds two integers 'start end' with start <= end. Merge intervals that overlap or touch (next.start <= current.end + 1). Print each merged interval as 'start end' on its own line, sorted by start. If there are no intervals, print 'none'. Example: input '5 9', '1 3', '2 6' (one per line) prints '1 9'.
+

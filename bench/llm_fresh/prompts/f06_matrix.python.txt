@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read stdin: rows of space-separated integers (possibly negative), every row the same length, at least one row and one column. Print three lines: 'rows' followed by each row sum, 'cols' followed by each column sum, and 'max V R C' where V is the largest value and R, C its 1-based row and column (first occurrence in row-major order on ties). Example: rows '1 2 3' and '4 5 6' print 'rows 6 15', 'cols 5 7 9', 'max 6 2 3'.
+
