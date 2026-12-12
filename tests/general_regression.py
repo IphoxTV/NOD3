@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Independent integration checks for additive NOD3 general-purpose frontend."""
 from __future__ import annotations
-import os, pathlib, shutil, subprocess, sys, tempfile
+import os, pathlib, shutil, subprocess, sys, tempfile, time
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 COMPILER = ROOT / 'build_general' / ('nod3c.exe' if os.name=='nt' else 'nod3c')
 TIMEOUT = int(os.environ.get('NOD3_TEST_TIMEOUT', '60'))
@@ -22,10 +22,25 @@ def cc_command(source, output):
         cmd.append('-lws2_32')  # M10 sockets (MSVC: runtime pragma)
     return cmd
 
-def run(cmd, *, cwd=ROOT, timeout=TIMEOUT):
-    return subprocess.run([str(x) for x in cmd], cwd=cwd, text=True,
-                          encoding='utf-8', errors='replace',
-                          capture_output=True, timeout=timeout)
+TIMING = os.environ.get('NOD3_TEST_TIMING') == '1'
+
+def run(cmd, *, cwd=ROOT, timeout=TIMEOUT, phase='run', name='?'):
+    # CI #21: a bare TimeoutExpired did not say whether nod3c, the C
+    # compiler or the program itself hung. Label every phase and, with
+    # NOD3_TEST_TIMING=1, print per-phase seconds so slow tests are
+    # visible before they cross the timeout on a slower runner.
+    started = time.monotonic()
+    try:
+        result = subprocess.run([str(x) for x in cmd], cwd=cwd, text=True,
+                              encoding='utf-8', errors='replace',
+                              capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise AssertionError(
+            f'{name}: phase {phase} timed out after {timeout}s: {cmd}')
+    if TIMING:
+        print(f'timing {name} {phase} {time.monotonic()-started:.2f}s',
+              flush=True)
+    return result
 
 def test_compile(src: str, temp: pathlib.Path, name: str,
                  expected_stdout: str | None = '',
@@ -35,18 +50,18 @@ def test_compile(src: str, temp: pathlib.Path, name: str,
                  cli_args: tuple[str, ...] = (), expected_exit: int = 0):
     source = temp/(name+'.n3'); c = temp/(name+'.c'); exe=temp/(name+'.exe')
     source.write_text(src, encoding='utf8')
-    p=run([COMPILER,'--general',source,c])
+    p=run([COMPILER,'--general',source,c],phase='nod3c',name=name)
     if expected_fail is not None:
         assert p.returncode!=0, (name, 'ACCEPTED INVALID SOURCE',p.stdout,p.stderr)
         assert expected_fail in p.stderr, (name,p.stderr)
         assert not c.exists(), (name,'invalid source wrote C')
         return
     assert p.returncode==0 and c.exists(),(name,p.stdout,p.stderr)
-    p=run(cc_command(c, exe))
+    p=run(cc_command(c, exe),phase='cc',name=name)
     assert p.returncode==0,(name,'generated C failed to compile',p.stdout,p.stderr)
     if stdin_file:
         (temp/'sample.txt').write_text(stdin_file,encoding='utf8')
-    p=run([exe,*cli_args],cwd=temp)
+    p=run([exe,*cli_args],cwd=temp,phase='exec',name=name)
     if runtime_fail is not None:
         assert p.returncode!=0 and runtime_fail in p.stderr,(name,'runtime did not reject',p.stdout,p.stderr)
         return

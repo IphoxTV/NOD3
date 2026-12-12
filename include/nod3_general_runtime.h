@@ -74,12 +74,31 @@
 #endif
 
 
+/* CI #21: the runtime is one header in every generated TU. Marking the
+ * large cold functions noinline stops MSVC /O2 from inlining the whole
+ * builtin dispatch (and every try/tcp body behind it) at each call
+ * site, which made compiling a generated program with several builtin
+ * calls in loops (std/sort.n3) exceed the CI timeout on Windows while
+ * execution itself took milliseconds. Small hot helpers stay inline. */
+#if defined(_MSC_VER)
+#pragma warning(disable:4505) /* unreferenced static runtime helpers:
+                                 the header ships the whole runtime in
+                                 every TU; unused parts are expected */
+#define N3G_COLD __declspec(noinline) static
+#define N3G_COLD_NORETURN __declspec(noinline,noreturn) static
+#elif defined(__GNUC__) || defined(__clang__)
+#define N3G_COLD static __attribute__((noinline,unused))
+#define N3G_COLD_NORETURN static __attribute__((noinline,unused,noreturn))
+#else
+#define N3G_COLD static
+#define N3G_COLD_NORETURN _Noreturn static
+#endif
 /* File paths are UTF-8 byte strings on every platform. POSIX fopen takes
  * them as-is; Windows ANSI fopen would reinterpret them in the legacy
  * codepage, so convert to UTF-16 and use the wide CRT/WinAPI variants.
  * Invalid UTF-8 fails the open (errno=EINVAL) instead of mojibake. */
 #if defined(_WIN32)
-static inline wchar_t* n3g_utf8_to_wide(const char* text){
+N3G_COLD wchar_t* n3g_utf8_to_wide(const char* text){
     int needed=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text,-1,NULL,0);
     if(needed<=0)return NULL;
     wchar_t* wide=(wchar_t*)malloc((size_t)needed*sizeof(wchar_t));
@@ -132,13 +151,13 @@ static int n3g_call_depth = 0;
 static const char* n3g_callstack[256];
 static N3GValue n3g_program_args;
 
-_Noreturn static inline void n3g_error(const char* message) {
+N3G_COLD_NORETURN void n3g_error(const char* message) {
     fprintf(stderr, "[NOD3 runtime] %s\n", message);
     for(int i=n3g_call_depth-1;i>=0&&i>=n3g_call_depth-12;--i)
         if(i<256&&n3g_callstack[i])fprintf(stderr,"  at %s()\n",n3g_callstack[i]);
     exit(2);
 }
-static inline void* n3g_malloc(size_t count) {
+N3G_COLD void* n3g_malloc(size_t count) {
     /* Charge allocator bookkeeping to the same managed-memory budget.
      * This is still not a precise process-RSS limit (libc overhead/GC scratch
      * are external), but tiny allocations cannot bypass the configured cap. */
@@ -155,7 +174,7 @@ static inline void* n3g_malloc(size_t count) {
     n3g_total_allocation += charged; return p;
 }
 static inline char* n3g_copy(const char* s) { size_t n = strlen(s); char* p=(char*)n3g_malloc(n+1); memcpy(p,s,n+1); return p; }
-static inline void n3g_cleanup(void) { while(n3g_allocations) { N3GAlloc* h = n3g_allocations; n3g_allocations=h->next; free(h->ptr); free(h); } n3g_total_allocation=0; }
+N3G_COLD void n3g_cleanup(void) { while(n3g_allocations) { N3GAlloc* h = n3g_allocations; n3g_allocations=h->next; free(h->ptr); free(h); } n3g_total_allocation=0; }
 static inline N3GValue n3g_nil(void) { N3GValue v = {0}; v.kind=N3G_NIL; return v; }
 static inline N3GValue n3g_num(double d) { if(!isfinite(d)) n3g_error("non-finite numeric result"); N3GValue v=n3g_nil(); v.kind=N3G_NUMBER;v.as.number=d;return v; }
 static inline N3GValue n3g_bool(int b) { N3GValue v=n3g_nil();v.kind=N3G_BOOLEAN;v.as.boolean=!!b;return v; }
@@ -207,8 +226,8 @@ static inline void n3g_roots_register(N3GValue* locals,size_t nl,N3GValue* temps
     if(n3g_call_depth<=0)n3g_error("GC roots outside function");
     n3g_frames[n3g_call_depth-1]=(N3GFrame){locals,temps,nl,nt};
 }
-static inline N3GValue n3g_return(N3GValue v,const char* type);
-static inline N3GValue n3g_typed(N3GValue v, const char* type) {
+N3G_COLD N3GValue n3g_return(N3GValue v,const char* type);
+N3G_COLD N3GValue n3g_typed(N3GValue v, const char* type) {
     if(!strcmp(type,"any")) return v;
     int ok=(!strcmp(type,"num") && v.kind==N3G_NUMBER) || (!strcmp(type,"int") && v.kind==N3G_NUMBER && floor(v.as.number)==v.as.number && fabs(v.as.number)<=9007199254740991.0)
         || (!strcmp(type,"bool") && v.kind==N3G_BOOLEAN) || (!strcmp(type,"str") && v.kind==N3G_STRING)
@@ -218,7 +237,7 @@ static inline N3GValue n3g_typed(N3GValue v, const char* type) {
     if(!ok) {char buf[160];snprintf(buf,sizeof(buf),"type mismatch: expected %s",type);n3g_error(buf);}
     return v;
 }
-static inline N3GValue n3g_return(N3GValue v,const char* type){
+N3G_COLD N3GValue n3g_return(N3GValue v,const char* type){
     N3GValue result=n3g_typed(v,type);
     if(n3g_call_depth<=0)n3g_error("return outside function");
     n3g_frames[--n3g_call_depth]=(N3GFrame){0};return result;
@@ -267,7 +286,7 @@ static inline double n3g_mod_fast(double x,double y){
 /* Function values (closures): id indexes the generated dispatch,
  * env is the capture list (cells for var/param captures, values for
  * let captures). Created only by compiler-desugared code. */
-static inline N3GValue n3g_fn_new(N3GValue id,N3GValue arity,N3GValue env){
+N3G_COLD N3GValue n3g_fn_new(N3GValue id,N3GValue arity,N3GValue env){
     if(id.kind!=N3G_NUMBER||arity.kind!=N3G_NUMBER||env.kind!=N3G_LIST)
         n3g_error("invalid function value construction");
     N3GValue v=n3g_nil();v.kind=N3G_FUNCTION;
@@ -292,18 +311,18 @@ static inline N3GValue n3g_fn_env(N3GValue f){
     if(f.kind!=N3G_FUNCTION)n3g_error("call requires a function value");
     return f.as.function->env;
 }
-static inline N3GValue n3g_check_value(N3GValue v,const char* type){
+N3G_COLD N3GValue n3g_check_value(N3GValue v,const char* type){
     return n3g_typed(v,type);
 }
 static inline const char* n3g_type(N3GValue v) { const char* names[]={"nil","num","bool","str","list","map","record","fn"};
     return v.kind==N3G_RECORD?v.as.record->nominal_type:names[v.kind]; }
-static inline void n3g_printvalue(N3GValue v) {
+N3G_COLD void n3g_printvalue(N3GValue v) {
     switch(v.kind) {case N3G_NIL: fputs("nil",stdout);break;case N3G_NUMBER:printf("%.15g",v.as.number);break;
     case N3G_BOOLEAN:fputs(v.as.boolean?"true":"false",stdout);break;case N3G_STRING:fputs(v.as.str,stdout);break;
     case N3G_LIST:printf("<list:%zu>",v.as.list->len);break;case N3G_MAP:printf("<map:%zu>",v.as.map->len);break;
     case N3G_RECORD:printf("<%s>",v.as.record->nominal_type);break;case N3G_FUNCTION:fputs("<fn>",stdout);break;}
 }
-static inline char* n3g_text(N3GValue v) {
+N3G_COLD char* n3g_text(N3GValue v) {
     if(v.kind==N3G_STRING) return n3g_copy(v.as.str);
     char buf[96];
     if(v.kind==N3G_NUMBER) snprintf(buf,sizeof(buf),"%.15g",v.as.number);
@@ -312,7 +331,7 @@ static inline char* n3g_text(N3GValue v) {
     else snprintf(buf,sizeof(buf),"<%s>",n3g_type(v));
     return n3g_copy(buf);
 }
-static inline int n3g_equal(N3GValue a,N3GValue b) {
+N3G_COLD int n3g_equal(N3GValue a,N3GValue b) {
     if(a.kind!=b.kind)return 0;
     switch(a.kind) {case N3G_NIL:return 1;case N3G_NUMBER:return a.as.number==b.as.number;case N3G_BOOLEAN:return a.as.boolean==b.as.boolean;
     case N3G_STRING:return strcmp(a.as.str,b.as.str)==0;case N3G_LIST:return a.as.list==b.as.list;case N3G_MAP:return a.as.map==b.as.map;
@@ -321,12 +340,12 @@ static inline int n3g_equal(N3GValue a,N3GValue b) {
         (a.as.function->id<0&&a.as.function->id==b.as.function->id);}
     return 0;
 }
-static inline N3GValue n3g_unary(const char* op,N3GValue a) {
+N3G_COLD N3GValue n3g_unary(const char* op,N3GValue a) {
     if(!strcmp(op,"!"))return n3g_bool(!n3g_truth(a));
     if(!strcmp(op,"-"))return n3g_num(-n3g_number(a));
     n3g_error("unknown unary operator");
 }
-static inline N3GValue n3g_binary(const char* op,N3GValue a,N3GValue b) {
+N3G_COLD N3GValue n3g_binary(const char* op,N3GValue a,N3GValue b) {
     if(!strcmp(op,"=="))return n3g_bool(n3g_equal(a,b));
     if(!strcmp(op,"!="))return n3g_bool(!n3g_equal(a,b));
     if(!strcmp(op,"+") && a.kind==N3G_STRING && b.kind==N3G_STRING) {
@@ -373,7 +392,24 @@ static inline void n3g_set(N3GValue collection,N3GValue key,N3GValue value) {
     }
     n3g_error("set requires list or map");
 }
-static inline N3GValue n3g_record_create(const char* nominal,int count,const char*const* names,const char*const* types,const N3GValue* values){
+/* Direct-emit hot builtins (CI #21): the frontend emits these instead of
+ * the varargs strcmp dispatch for push/set/get/len/map/list(), so loops
+ * over collections neither pay dispatch per element nor force the
+ * optimizer to inline the dispatch body at every call site. Semantics
+ * and error messages are identical to the n3g_builtin branches. */
+static inline N3GValue n3g_b_push(N3GValue list,N3GValue item){
+    n3g_push(list,item);return list;
+}
+static inline N3GValue n3g_b_set(N3GValue c,N3GValue k,N3GValue v){
+    n3g_set(c,k,v);return c;
+}
+static inline N3GValue n3g_b_len(N3GValue a){
+    if(a.kind==N3G_LIST)return n3g_num((double)a.as.list->len);
+    if(a.kind==N3G_MAP)return n3g_num((double)a.as.map->len);
+    if(a.kind==N3G_STRING)return n3g_num((double)strlen(a.as.str));
+    n3g_error("len requires str/list/map");
+}
+N3G_COLD N3GValue n3g_record_create(const char* nominal,int count,const char*const* names,const char*const* types,const N3GValue* values){
     if(count<1||count>24)n3g_error("invalid record constructor size");
     N3GValue v=n3g_nil();v.kind=N3G_RECORD;
     v.as.record=(N3GRecord*)n3g_malloc(sizeof(N3GRecord));
@@ -384,16 +420,16 @@ static inline N3GValue n3g_record_create(const char* nominal,int count,const cha
     for(int i=0;i<count;++i){r->fields[i]=names[i];r->types[i]=types[i];r->values[i]=n3g_typed(values[i],types[i]);}
     return v;
 }
-static inline size_t n3g_record_index(N3GValue v,const char* field){
+N3G_COLD size_t n3g_record_index(N3GValue v,const char* field){
     if(v.kind!=N3G_RECORD)n3g_error("field access requires record");
     for(size_t i=0;i<v.as.record->len;++i)if(!strcmp(v.as.record->fields[i],field))return i;
     n3g_error("unknown record field");
 }
-static inline N3GValue n3g_record_get(N3GValue v,const char* field){
+N3G_COLD N3GValue n3g_record_get(N3GValue v,const char* field){
     size_t i=n3g_record_index(v,field); /* validate BEFORE dereferencing record */
     return v.as.record->values[i];
 }
-static inline void n3g_record_set(N3GValue v,const char* field,N3GValue value){
+N3G_COLD void n3g_record_set(N3GValue v,const char* field,N3GValue value){
     size_t i=n3g_record_index(v,field);
     v.as.record->values[i]=n3g_typed(value,v.as.record->types[i]);
 }
@@ -488,14 +524,14 @@ static size_t n3g_gc_collect(void){
     }
     return freed;
 }
-static inline void n3g_set_program_args(int argc,char** argv){
+N3G_COLD void n3g_set_program_args(int argc,char** argv){
     N3GValue result=n3g_list();
     for(int i=1;i<argc;++i)n3g_push(result,n3g_str(n3g_copy(argv[i])));
     n3g_program_args=result;
 }
 /* Structured, non-throwing results for expected I/O failures.
  * Shape: {"ok": bool, "value": any, "error": str|nil}. */
-static inline N3GValue n3g_io_result(int ok,N3GValue value,const char* error){
+N3G_COLD N3GValue n3g_io_result(int ok,N3GValue value,const char* error){
     N3GValue result=n3g_map();
     n3g_set(result,n3g_str("ok"),n3g_bool(ok));
     n3g_set(result,n3g_str("value"),ok?value:n3g_nil());
@@ -504,7 +540,7 @@ static inline N3GValue n3g_io_result(int ok,N3GValue value,const char* error){
 }
 /* GP13: strict locale-independent integer parsing. Shape follows the I/O
  * result map; all values remain exact in NOD3's IEEE-754 number representation. */
-static inline N3GValue n3g_try_parse_int(const char* value){
+N3G_COLD N3GValue n3g_try_parse_int(const char* value){
     const unsigned char* s=(const unsigned char*)value;
     int negative=0;
     if(*s=='-' || *s=='+'){negative=(*s=='-');++s;}
@@ -526,7 +562,7 @@ static inline N3GValue n3g_try_parse_int(const char* value){
  * If directory fsync fails, the replacement MAY already have happened. The
  * caller must retry only using the SAME persistent operation ID. */
 #if !defined(_WIN32)
-static inline int n3g_sync_parent_directory(const char* destination) {
+N3G_COLD int n3g_sync_parent_directory(const char* destination) {
     char parent[4096];
     const char* slash=strrchr(destination,'/');
     if(!slash) {
@@ -556,7 +592,7 @@ static inline int n3g_sync_parent_directory(const char* destination) {
  * replacement. A handled pre-rename failure preserves the old destination.
  * Post-rename directory-sync failure is an ambiguous commit: fail closed.
  * This is not a multi-process transaction, sandbox or physical power-loss proof. */
-static inline N3GValue n3g_try_write_text_atomic(const char* destination,const char* data){
+N3G_COLD N3GValue n3g_try_write_text_atomic(const char* destination,const char* data){
     size_t path_len=strlen(destination),data_len=strlen(data);
     if(path_len==0||path_len>4000u)
         return n3g_io_result(0,n3g_nil(),"invalid_path");
@@ -638,7 +674,7 @@ static HANDLE n3g_db_lock_handle=INVALID_HANDLE_VALUE;
 #else
 static int n3g_db_lock_fd=-1;
 #endif
-static inline N3GValue n3g_try_claim_file_lock(const char* path,int wait_ms){
+N3G_COLD N3GValue n3g_try_claim_file_lock(const char* path,int wait_ms){
     if(!path || !*path || strlen(path)>4000u)
         return n3g_io_result(0,n3g_nil(),"invalid_path");
     if(wait_ms<0 || wait_ms>5000)
@@ -695,7 +731,7 @@ static inline N3GValue n3g_try_claim_file_lock(const char* path,int wait_ms){
  * declared root. Lexical only (symlinks not resolved), identical rule on
  * the native backend. Non-string values pass through so the builtin
  * itself reports the type error. */
-static inline N3GValue n3g_cap_check(N3GValue path,const char*const* roots,int nroots){
+N3G_COLD N3GValue n3g_cap_check(N3GValue path,const char*const* roots,int nroots){
     if(path.kind!=N3G_STRING)return path;
     const char* s=path.as.str;
     size_t len=strlen(s);
@@ -720,7 +756,7 @@ static inline N3GValue n3g_cap_check(N3GValue path,const char*const* roots,int n
     return n3g_nil();
 }
 #if defined(_WIN32)
-static inline char* n3g_wide_to_utf8(const wchar_t* wide){
+N3G_COLD char* n3g_wide_to_utf8(const wchar_t* wide){
     int needed=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,-1,
                                    NULL,0,NULL,NULL);
     if(needed<=0)return NULL;
@@ -732,7 +768,7 @@ static inline char* n3g_wide_to_utf8(const wchar_t* wide){
 }
 #endif
 /* Shared stat: returns 0 ok, 1 not_found, 2 other failure. */
-static inline int n3g_stat_path(const char* path,double* size,int* is_dir,
+N3G_COLD int n3g_stat_path(const char* path,double* size,int* is_dir,
                                 double* mtime){
 #if defined(_WIN32)
     wchar_t* wpath=n3g_utf8_to_wide(path);
@@ -758,7 +794,7 @@ static inline int n3g_stat_path(const char* path,double* size,int* is_dir,
     return 0;
 #endif
 }
-static inline N3GValue n3g_try_stat(const char* path){
+N3G_COLD N3GValue n3g_try_stat(const char* path){
     if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
     double size=0,mtime=0;int is_dir=0;
     int rc=n3g_stat_path(path,&size,&is_dir,&mtime);
@@ -771,7 +807,7 @@ static inline N3GValue n3g_try_stat(const char* path){
     return n3g_io_result(1,info,NULL);
 }
 #define N3G_LIST_DIR_MAX 10000
-static inline N3GValue n3g_try_list_dir(const char* path){
+N3G_COLD N3GValue n3g_try_list_dir(const char* path){
     if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
     double size=0,mtime=0;int is_dir=0;
     int rc=n3g_stat_path(path,&size,&is_dir,&mtime);
@@ -836,7 +872,7 @@ static inline N3GValue n3g_try_list_dir(const char* path){
     return n3g_io_result(1,names,NULL);
 #endif
 }
-static inline N3GValue n3g_try_mkdir(const char* path){
+N3G_COLD N3GValue n3g_try_mkdir(const char* path){
     if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
 #if defined(_WIN32)
     wchar_t* wpath=n3g_utf8_to_wide(path);
@@ -855,7 +891,7 @@ static inline N3GValue n3g_try_mkdir(const char* path){
     return n3g_io_result(0,n3g_nil(),"mkdir_failed");
 #endif
 }
-static inline N3GValue n3g_try_remove_dir(const char* path){
+N3G_COLD N3GValue n3g_try_remove_dir(const char* path){
     if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
     double size=0,mtime=0;int is_dir=0;
     int rc=n3g_stat_path(path,&size,&is_dir,&mtime);
@@ -878,7 +914,7 @@ static inline N3GValue n3g_try_remove_dir(const char* path){
     return n3g_io_result(0,n3g_nil(),"remove_failed");
 #endif
 }
-static inline N3GValue n3g_try_remove_file(const char* path){
+N3G_COLD N3GValue n3g_try_remove_file(const char* path){
     if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
     double size=0,mtime=0;int is_dir=0;
     int rc=n3g_stat_path(path,&size,&is_dir,&mtime);
@@ -888,7 +924,7 @@ static inline N3GValue n3g_try_remove_file(const char* path){
     if(n3g_remove(path)==0)return n3g_io_result(1,n3g_nil(),NULL);
     return n3g_io_result(0,n3g_nil(),"remove_failed");
 }
-static inline N3GValue n3g_try_rename(const char* from,const char* to){
+N3G_COLD N3GValue n3g_try_rename(const char* from,const char* to){
     if(!*from||!*to)return n3g_io_result(0,n3g_nil(),"invalid_path");
     double size=0,mtime=0;int is_dir=0;
     if(n3g_stat_path(from,&size,&is_dir,&mtime)!=0)
@@ -906,7 +942,7 @@ static inline N3GValue n3g_try_rename(const char* from,const char* to){
 #endif
     return n3g_io_result(1,n3g_nil(),NULL);
 }
-static inline N3GValue n3g_try_set_env(const char* name,const char* value){
+N3G_COLD N3GValue n3g_try_set_env(const char* name,const char* value){
     if(!*name||strchr(name,'=')||strchr(name,'/')||strchr(name,'\\'))
         return n3g_io_result(0,n3g_nil(),"invalid_env");
 #if defined(_WIN32)
@@ -922,7 +958,7 @@ static inline N3GValue n3g_try_set_env(const char* name,const char* value){
 #endif
     return n3g_io_result(1,n3g_nil(),NULL);
 }
-static inline N3GValue n3g_try_cwd(void){
+N3G_COLD N3GValue n3g_try_cwd(void){
 #if defined(_WIN32)
     wchar_t buffer[4096];
     DWORD n=GetCurrentDirectoryW(4096,buffer);
@@ -939,7 +975,7 @@ static inline N3GValue n3g_try_cwd(void){
     return n3g_io_result(1,n3g_str(n3g_copy(buffer)),NULL);
 #endif
 }
-static inline double n3g_now_epoch(void){
+N3G_COLD double n3g_now_epoch(void){
 #if defined(_WIN32)
     FILETIME ft;GetSystemTimeAsFileTime(&ft);
     uint64_t ticks=((uint64_t)ft.dwHighDateTime<<32)|ft.dwLowDateTime;
@@ -950,7 +986,7 @@ static inline double n3g_now_epoch(void){
     return (double)ts.tv_sec+(double)ts.tv_nsec/1000000000.0;
 #endif
 }
-static inline double n3g_monotonic(void){
+N3G_COLD double n3g_monotonic(void){
 #if defined(_WIN32)
     LARGE_INTEGER counter,frequency;
     if(!QueryPerformanceCounter(&counter)||
@@ -963,7 +999,7 @@ static inline double n3g_monotonic(void){
     return (double)ts.tv_sec+(double)ts.tv_nsec/1000000000.0;
 #endif
 }
-static inline void n3g_sleep_ms(double ms){
+N3G_COLD void n3g_sleep_ms(double ms){
     if(floor(ms)!=ms||ms<0||ms>3600000)
         n3g_error("sleep_ms expects an integer in 0..3600000");
 #if defined(_WIN32)
@@ -988,7 +1024,7 @@ static inline void n3g_sleep_ms(double ms){
 #define N3G_RUN_MAX_ARGS 64
 #define N3G_RUN_MAX_TOTAL 8192
 #define N3G_RUN_MAX_OUTPUT 32768
-static inline N3GValue n3g_run_result(double code,const char* output,size_t len){
+N3G_COLD N3GValue n3g_run_result(double code,const char* output,size_t len){
     if(memchr(output,0,len))
         return n3g_io_result(0,n3g_nil(),"binary_unsupported");
     char* text=(char*)n3g_malloc(len+1);
@@ -998,7 +1034,7 @@ static inline N3GValue n3g_run_result(double code,const char* output,size_t len)
     n3g_set(info,n3g_str("stdout"),n3g_str(text));
     return n3g_io_result(1,info,NULL);
 }
-static inline int n3g_run_validate(N3GValue argv,double timeout_ms){
+N3G_COLD int n3g_run_validate(N3GValue argv,double timeout_ms){
     if(floor(timeout_ms)!=timeout_ms||timeout_ms<1||timeout_ms>600000)
         return 2; /* invalid_timeout */
     if(argv.kind!=N3G_LIST||!argv.as.list->len||
@@ -1021,14 +1057,14 @@ static inline int n3g_run_validate(N3GValue argv,double timeout_ms){
     return 0;
 }
 #if defined(__wasi__)
-static inline N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
+N3G_COLD N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
     int valid=n3g_run_validate(argv,timeout_ms);
     if(valid==2)return n3g_io_result(0,n3g_nil(),"invalid_timeout");
     if(valid)return n3g_io_result(0,n3g_nil(),"invalid_argv");
     return n3g_io_result(0,n3g_nil(),"process_unsupported");
 }
 #elif !defined(_WIN32)
-static inline N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
+N3G_COLD N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
     int valid=n3g_run_validate(argv,timeout_ms);
     if(valid==2)return n3g_io_result(0,n3g_nil(),"invalid_timeout");
     if(valid)return n3g_io_result(0,n3g_nil(),"invalid_argv");
@@ -1129,7 +1165,7 @@ static inline N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
     return result;
 }
 #else
-static inline N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
+N3G_COLD N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
     int valid=n3g_run_validate(argv,timeout_ms);
     if(valid==2)return n3g_io_result(0,n3g_nil(),"invalid_timeout");
     if(valid)return n3g_io_result(0,n3g_nil(),"invalid_argv");
@@ -1248,7 +1284,7 @@ static inline N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
  * "invalid_byte". Empty path is "invalid_path". Capabilities:
  * file_read / file_write, with root checks via the nil-path protocol. */
 #define N3G_BYTES_MAX 1000000u
-static inline N3GValue n3g_try_read_bytes(const char* path){
+N3G_COLD N3GValue n3g_try_read_bytes(const char* path){
     if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
     FILE* f=n3g_fopen(path,"rb");
     if(!f)return n3g_io_result(0,n3g_nil(),
@@ -1286,7 +1322,7 @@ static inline N3GValue n3g_try_read_bytes(const char* path){
     free(buffer);
     return n3g_io_result(1,result,NULL);
 }
-static inline N3GValue n3g_try_write_bytes(const char* path,
+N3G_COLD N3GValue n3g_try_write_bytes(const char* path,
                                            N3GValue bytes){
     if(bytes.kind!=N3G_LIST)n3g_error("try_write_bytes requires list");
     if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
@@ -1344,7 +1380,7 @@ typedef int n3g_socket_t;
 static struct { n3g_socket_t sock; double gen; int used; int kind; }
     n3g_tcp_table[N3G_TCP_MAX_CONN];
 static int n3g_tcp_started = 0;
-static inline int n3g_tcp_ensure_started(void){
+N3G_COLD int n3g_tcp_ensure_started(void){
     if(n3g_tcp_started)return 1;
 #if defined(_WIN32)
     WSADATA data;
@@ -1353,7 +1389,7 @@ static inline int n3g_tcp_ensure_started(void){
     n3g_tcp_started=1;
     return 1;
 }
-static inline void n3g_tcp_close_raw(n3g_socket_t sock){
+N3G_COLD void n3g_tcp_close_raw(n3g_socket_t sock){
 #if defined(_WIN32)
     closesocket(sock);
 #elif defined(__wasi__)
@@ -1362,14 +1398,14 @@ static inline void n3g_tcp_close_raw(n3g_socket_t sock){
     close(sock);
 #endif
 }
-static inline int n3g_tcp_last_error(void){
+N3G_COLD int n3g_tcp_last_error(void){
 #if defined(_WIN32)
     return WSAGetLastError();
 #else
     return errno;
 #endif
 }
-static inline int n3g_tcp_is_timeout_err(int err){
+N3G_COLD int n3g_tcp_is_timeout_err(int err){
 #if defined(__wasi__)
     (void)err;return 0;
 #elif defined(_WIN32)
@@ -1378,7 +1414,7 @@ static inline int n3g_tcp_is_timeout_err(int err){
     return err==EAGAIN||err==EWOULDBLOCK||err==ETIMEDOUT;
 #endif
 }
-static inline int n3g_tcp_is_closed_err(int err){
+N3G_COLD int n3g_tcp_is_closed_err(int err){
 #if defined(__wasi__)
     (void)err;return 0;
 #elif defined(_WIN32)
@@ -1393,7 +1429,7 @@ static inline int n3g_tcp_is_closed_err(int err){
            ;
 #endif
 }
-static inline int n3g_tcp_int_param(N3GValue v,double lo,double hi,
+N3G_COLD int n3g_tcp_int_param(N3GValue v,double lo,double hi,
                                     double* out){
     if(v.kind!=N3G_NUMBER)return 0;
     double x=v.as.number;
@@ -1401,7 +1437,7 @@ static inline int n3g_tcp_int_param(N3GValue v,double lo,double hi,
     *out=x;
     return 1;
 }
-static inline int n3g_tcp_host_valid(const char* host){
+N3G_COLD int n3g_tcp_host_valid(const char* host){
     size_t len=strlen(host);
     if(len<1||len>253)return 0;
     for(size_t i=0;i<len;++i){
@@ -1416,7 +1452,7 @@ static inline int n3g_tcp_host_valid(const char* host){
 }
 /* kind: 0 = connected client, 1 = listening server socket. Using a
  * handle with the wrong kind is invalid_handle, like a stale one. */
-static inline int n3g_tcp_handle_slot(N3GValue v){
+N3G_COLD int n3g_tcp_handle_slot(N3GValue v){
     double h;
     if(!n3g_tcp_int_param(v,1,9007199254740991.0,&h))return -1;
     double slot_d=fmod(h-1,N3G_TCP_MAX_CONN);
@@ -1426,12 +1462,12 @@ static inline int n3g_tcp_handle_slot(N3GValue v){
         return -1;
     return slot;
 }
-static inline int n3g_tcp_handle_slot_kind(N3GValue v,int kind){
+N3G_COLD int n3g_tcp_handle_slot_kind(N3GValue v,int kind){
     int slot=n3g_tcp_handle_slot(v);
     if(slot<0||n3g_tcp_table[slot].kind!=kind)return -1;
     return slot;
 }
-static inline int n3g_tcp_set_timeouts(n3g_socket_t sock,double ms){
+N3G_COLD int n3g_tcp_set_timeouts(n3g_socket_t sock,double ms){
 #if defined(__wasi__)
     (void)sock;(void)ms;return 0;
 #elif defined(_WIN32)
@@ -1450,7 +1486,7 @@ static inline int n3g_tcp_set_timeouts(n3g_socket_t sock,double ms){
                       &value,sizeof(value))==0;
 #endif
 }
-static inline int n3g_tcp_set_blocking(n3g_socket_t sock,int blocking){
+N3G_COLD int n3g_tcp_set_blocking(n3g_socket_t sock,int blocking){
 #if defined(__wasi__)
     (void)sock;(void)blocking;return 0;
 #elif defined(_WIN32)
@@ -1463,7 +1499,7 @@ static inline int n3g_tcp_set_blocking(n3g_socket_t sock,int blocking){
     return fcntl(sock,F_SETFL,flags)==0;
 #endif
 }
-static inline N3GValue n3g_try_tcp_connect(const char* host,
+N3G_COLD N3GValue n3g_try_tcp_connect(const char* host,
                                             N3GValue port_v,
                                             N3GValue timeout_v){
     if(!n3g_tcp_host_valid(host))
@@ -1565,7 +1601,7 @@ static inline N3GValue n3g_try_tcp_connect(const char* host,
     return n3g_io_result(1,n3g_num(handle),NULL);
 #endif
 }
-static inline N3GValue n3g_try_tcp_send(N3GValue handle_v,
+N3G_COLD N3GValue n3g_try_tcp_send(N3GValue handle_v,
                                          const char* data,
                                          N3GValue timeout_v){
     int slot=n3g_tcp_handle_slot_kind(handle_v,0);
@@ -1604,7 +1640,7 @@ static inline N3GValue n3g_try_tcp_send(N3GValue handle_v,
     return n3g_io_result(1,n3g_num((double)sent),NULL);
 #endif
 }
-static inline N3GValue n3g_try_tcp_recv(N3GValue handle_v,
+N3G_COLD N3GValue n3g_try_tcp_recv(N3GValue handle_v,
                                          N3GValue max_v,
                                          N3GValue timeout_v){
     int slot=n3g_tcp_handle_slot_kind(handle_v,0);
@@ -1655,7 +1691,7 @@ static inline N3GValue n3g_try_tcp_recv(N3GValue handle_v,
     return n3g_io_result(1,n3g_str(text),NULL);
 #endif
 }
-static inline N3GValue n3g_try_tcp_close(N3GValue handle_v){
+N3G_COLD N3GValue n3g_try_tcp_close(N3GValue handle_v){
     int slot=n3g_tcp_handle_slot(handle_v);
     if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
     n3g_tcp_close_raw(n3g_tcp_table[slot].sock);
@@ -1675,7 +1711,7 @@ static inline N3GValue n3g_try_tcp_close(N3GValue handle_v){
  * No SO_REUSEADDR: a second bind of a live port is the defined error
  * "address_in_use" on every platform. Accept checks for a free slot
  * before waiting, so "too_many_connections" never blocks. */
-static inline N3GValue n3g_try_tcp_listen(const char* host,
+N3G_COLD N3GValue n3g_try_tcp_listen(const char* host,
                                           N3GValue port_v){
     if(!n3g_tcp_host_valid(host))
         return n3g_io_result(0,n3g_nil(),"invalid_host");
@@ -1757,7 +1793,7 @@ static inline N3GValue n3g_try_tcp_listen(const char* host,
     return n3g_io_result(1,value,NULL);
 #endif
 }
-static inline N3GValue n3g_try_tcp_accept(N3GValue handle_v,
+N3G_COLD N3GValue n3g_try_tcp_accept(N3GValue handle_v,
                                           N3GValue timeout_v){
     int slot=n3g_tcp_handle_slot_kind(handle_v,1);
     if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
@@ -1802,7 +1838,21 @@ static inline N3GValue n3g_try_tcp_accept(N3GValue handle_v,
     return n3g_io_result(1,n3g_num(handle),NULL);
 #endif
 }
-static inline N3GValue n3g_builtin(const char* name,int argc,...) {
+/* Direct-emit print/list (CI #21, same rationale as n3g_b_push above):
+ * variadic helpers with dispatch-identical semantics, so a program
+ * using only hot builtins never references n3g_builtin and the whole
+ * try/tcp/system body behind the dispatch is dead in its TU. */
+N3G_COLD N3GValue n3g_b_print(int argc,...){
+    va_list va;va_start(va,argc);
+    for(int i=0;i<argc;++i){if(i)putchar(' ');n3g_printvalue(va_arg(va,N3GValue));}
+    va_end(va);putchar('\n');return n3g_nil();
+}
+N3G_COLD N3GValue n3g_b_list(int argc,...){
+    N3GValue l=n3g_list();va_list va;va_start(va,argc);
+    for(int i=0;i<argc;++i)n3g_push(l,va_arg(va,N3GValue));
+    va_end(va);return l;
+}
+N3G_COLD N3GValue n3g_builtin(const char* name,int argc,...) {
     if(argc<0||argc>128)n3g_error("invalid builtin arity");
     N3GValue args[128];va_list va;va_start(va,argc);for(int i=0;i<argc;++i)args[i]=va_arg(va,N3GValue);va_end(va);
     if(!strcmp(name,"gc")) {if(argc!=0)n3g_error("gc arity");return n3g_num((double)n3g_gc_collect());}

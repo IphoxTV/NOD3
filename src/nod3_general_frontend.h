@@ -580,9 +580,33 @@ static char* gp_primary(GPParser* p,int level){
                 gp_check_builtin_arity(p,t->s,n);
                 char* prefix=gp_fmt(p,"(");int slots[GP_MAXARGS];
                 for(int i=0;i<n;++i){slots[i]=gp_slot(p);prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,",prefix,slots[i],args[i]);}
-                out=gp_fmt(p,"%sn3g_builtin(\"%s\",%d",prefix,t->s,n);
-                for(int i=0;i<n;++i)out=gp_fmt(p,"%s,n3g_tmp[%d]",out,slots[i]);
-                out=gp_fmt(p,"%s))",out);
+                /* CI #21: hot collection builtins emit direct runtime
+                 * calls, not the varargs strcmp dispatch. Same arity
+                 * (checked above), semantics and error messages; loops
+                 * in std/sort.n3 no longer pay dispatch per element and
+                 * MSVC /O2 no longer inlines the dispatch body at every
+                 * call site when compiling the generated C. */
+                const char* direct=
+                    !strcmp(t->s,"push")?"n3g_b_push":
+                    !strcmp(t->s,"set")?"n3g_b_set":
+                    !strcmp(t->s,"get")?"n3g_get":
+                    !strcmp(t->s,"len")?"n3g_b_len":
+                    !strcmp(t->s,"map")?"n3g_map":
+                    !strcmp(t->s,"list")?"n3g_b_list":
+                    !strcmp(t->s,"print")?"n3g_b_print":NULL;
+                if(direct){
+                    int variadic=!strcmp(direct,"n3g_b_list")||
+                        !strcmp(direct,"n3g_b_print");
+                    out=variadic?gp_fmt(p,"%s%s(%d",prefix,direct,n)
+                                :gp_fmt(p,"%s%s(",prefix,direct);
+                    for(int i=0;i<n;++i)out=gp_fmt(p,"%s%sn3g_tmp[%d]",out,
+                        variadic||i?",":"",slots[i]);
+                    out=gp_fmt(p,"%s))",out);
+                }else{
+                    out=gp_fmt(p,"%sn3g_builtin(\"%s\",%d",prefix,t->s,n);
+                    for(int i=0;i<n;++i)out=gp_fmt(p,"%s,n3g_tmp[%d]",out,slots[i]);
+                    out=gp_fmt(p,"%s))",out);
+                }
             }else {
                 int seeking=0;GPGraph* graph=gp_findgraph(p,t->s,&seeking);
                 GPType* record=gp_findtype(p,t->s);
