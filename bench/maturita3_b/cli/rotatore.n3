@@ -1,0 +1,105 @@
+import cli;
+import fs;
+import idiom;
+import json;
+import datetime;
+
+capabilities file_read, file_write, env, process;
+
+fn errore(msg) {
+    print("errore: " + msg);
+    return 2;
+}
+
+fn dir_spec(desc) {
+    return ["dir", "str", env_or("ROTATORE_DIR", "."), desc];
+}
+fn scan_spec() {
+    return [dir_spec("cartella (default ROTATORE_DIR o .)"),
+            ["pattern", "str", "*", "glob sui nomi"],
+            ["min-size", "int", 0, "byte minimi", 0],
+            ["json", "flag", false, "output JSON"],
+            ["recursive", "flag", false, "sottocartelle"]];
+}
+fn prune_spec() {
+    return [dir_spec("cartella"), ["pattern", "str", "*", "glob"],
+            ["keep", "int", nil, "quanti tenere", 0],
+            ["yes", "flag", false, "cancella davvero (default dry-run)"]];
+}
+fn run_spec() {
+    return [["timeout", "int", 10000, "ms per tentativo", 1],
+            ["retries", "int", 1, "tentativi totali", 1],
+            ["lock", "str", "", "file di lock"]];
+}
+
+fn cmd_scan(o) {
+    let r = fs_files(o["dir"], o["pattern"], o["recursive"],
+                     o["min-size"]);
+    if (not r["ok"]) { return errore("scan " + o["dir"] + ": " + r["error"]); }
+    let files = r["value"];
+    if (o["json"]) {
+        print(to_json(files)["value"]);
+        return 0;
+    }
+    for f in files {
+        print(f["name"], f["size"], format_iso(f["mtime"]));
+    }
+    print("totale", len(files), "file", sum_field(files, "size"), "byte");
+    return 0;
+}
+
+fn cmd_prune(o) {
+    let r = fs_files(o["dir"], o["pattern"], false, 0);
+    if (not r["ok"]) { return errore("prune " + o["dir"] + ": " + r["error"]); }
+    // piu' recenti prima: mtime desc, nome asc a parita' (sort stabile)
+    let ordinati = sort_desc_by(
+        sort_by(r["value"], fn(f) { return f["name"]; }),
+        fn(f) { return f["mtime"]; });
+    var cancellati = 0;
+    for i, f in ordinati {
+        if (i < o["keep"]) { continue; }
+        if (o["yes"]) {
+            let d = try_remove_file(path_join(o["dir"], f["name"]));
+            if (not d["ok"]) {
+                print("errore: rimozione " + f["name"] + ": " + d["error"]);
+                return 1;
+            }
+            print("cancellato", f["name"]);
+        } else {
+            print("cancella", f["name"]);
+        }
+        cancellati += 1;
+    }
+    print("tenuti", len(ordinati) - cancellati, "cancellati", cancellati);
+    return 0;
+}
+
+fn cmd_run(o) {
+    if (len(o["positional"]) == 0) {
+        return errore("manca il comando dopo --");
+    }
+    if (o["lock"] != "" and
+        not claim_lock(o["lock"], "errore: lock " + o["lock"] + ":")) {
+        return 1;
+    }
+    let ultimo = run_retry(o["positional"], o["timeout"], o["retries"],
+        fn(i, r) {
+            if (not r["ok"]) {
+                print("tentativo", i, "errore", r["error"]);
+                return false;
+            }
+            if (r["out"] != "") { print(r["out"]); }
+            print("tentativo", i, "exit", r["exit"]);
+            return r["exit"] == 0;
+        });
+    return exit_code(ultimo);
+}
+
+fn main() {
+    return cli_main(args(), "rotatore",
+        [["scan", scan_spec, cmd_scan],
+         ["prune", prune_spec, cmd_prune],
+         ["run", run_spec, cmd_run]],
+        {"usage": "uso", "help": "aiuto", "error": "errore",
+         "unknown": "comando sconosciuto", "options": "opzioni"});
+}

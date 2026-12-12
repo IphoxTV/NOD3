@@ -76,6 +76,11 @@ steps, now_ms, results, order, cancelled_names}`. Incremental use:
 runs at most `budget` steps and returns `{done, ...}`; in realtime
 mode a slice returns instead of sleeping, which is how
 `std/web.n3` interleaves background tasks with socket polls.
+Watcher idiom: `run_watch(cycles, interval_ms, fn(cycle) -> bool)`
+runs the work closure once per cycle as a realtime task beside a
+heartbeat ticking every `max(interval_ms/2, 1)` ms (false stops
+early; result value `{tick, cycles}`), so automation programs do
+not hand-write step functions or shared-state maps.
 
 Limits, honestly: no preemption (a step that loops forever blocks
 the scheduler; the step budget cannot interrupt a single step), no

@@ -15,32 +15,32 @@ import "std/audio.n3";
 capabilities graphics, file_write ".";
 
 fn breakout_bricks(state: map) -> nil {
-    var bricks: list = list();
+    var bricks = [];
     var row: int = 0;
     while (row < 5) {
         var col: int = 0;
         while (col < 8) {
             push(bricks, 1);
-            col = col + 1;
+            col += 1;
         }
-        row = row + 1;
+        row += 1;
     }
-    set(state, "bricks", bricks);
-    set(state, "bricks_left", 40);
+    state["bricks"] = bricks;
+    state["bricks_left"] = 40;
     return nil;
 }
 fn breakout_reset_ball(state: map) -> nil {
-    set(state, "ball_x", 320);
-    set(state, "ball_y", 300);
+    state["ball_x"] = 320;
+    state["ball_y"] = 300;
     var speed: int = 3 + state["level"];
     if (speed > 7) { speed = 7; }
-    set(state, "vx", speed - 1);
-    set(state, "vy", 0 - speed);
+    state["vx"] = speed - 1;
+    state["vy"] = 0 - speed;
     return nil;
 }
 fn breakout_beep(state: map, kind: str) -> nil {
-    set(state, "beeps", state["beeps"] + 1);
-    set(state, "last_beep", kind);
+    state["beeps"] = state["beeps"] + 1;
+    state["last_beep"] = kind;
     return nil;
 }
 fn breakout_step(state: map) -> nil {
@@ -68,15 +68,15 @@ fn breakout_step(state: map) -> nil {
         let col: int = floor((x - 16) / 76);
         let row: int = floor((y - 64) / 26);
         let at: int = row * 8 + col;
-        let bricks: list = state["bricks"];
+        let bricks = state["bricks"];
         if (bricks[at] == 1) {
-            set(bricks, at, 0);
-            set(state, "bricks_left", state["bricks_left"] - 1);
-            set(state, "score", state["score"] + (5 - row) * 10);
+            bricks[at] = 0;
+            state["bricks_left"] = state["bricks_left"] - 1;
+            state["score"] = state["score"] + (5 - row) * 10;
             vy = 0 - vy;
             breakout_beep(state, "brick");
             if (state["bricks_left"] == 0) {
-                set(state, "level", state["level"] + 1);
+                state["level"] = state["level"] + 1;
                 breakout_bricks(state);
                 breakout_reset_ball(state);
                 return nil;
@@ -84,112 +84,99 @@ fn breakout_step(state: map) -> nil {
         }
     }
     if (y > 472) {
-        set(state, "lives", state["lives"] - 1);
+        state["lives"] = state["lives"] - 1;
         breakout_beep(state, "lose");
         if (state["lives"] <= 0) {
-            set(state, "alive", false);
+            state["alive"] = false;
             return nil;
         }
         breakout_reset_ball(state);
         return nil;
     }
-    set(state, "ball_x", x);
-    set(state, "ball_y", y);
-    set(state, "vx", vx);
-    set(state, "vy", vy);
+    state["ball_x"] = x;
+    state["ball_y"] = y;
+    state["vx"] = vx;
+    state["vy"] = vy;
     return nil;
 }
 fn breakout_render(state: map) -> list {
     # HUD as UI data: three labels laid out in a row.
-    let hud: list = list(
-        ui_label(ui_node("text", 0, 0, 180, 20),
-                 "SCORE " + str(state["score"]), ""),
-        ui_label(ui_node("text", 0, 0, 140, 20),
-                 "LIVES " + str(state["lives"]), ""),
-        ui_label(ui_node("text", 0, 0, 140, 20),
-                 "LEVEL " + str(state["level"]), ""));
+    let hud = [ui_label(ui_node("text", 0, 0, 180, 20),
+                 "SCORE " + str(state["score"]), ""), ui_label(ui_node("text", 0, 0, 140, 20),
+                 "LIVES " + str(state["lives"]), ""), ui_label(ui_node("text", 0, 0, 140, 20),
+                 "LEVEL " + str(state["level"]), "")];
     ui_layout_row(hud, 8, 8, 4, 24);
-    let rendered: map = ui_render(hud, list(12, 14, 28));
-    var commands: list = rendered["value"];
-    push(commands, list("box", 0, 40, 640, 440, 3, 90, 120, 200));
-    let bricks: list = state["bricks"];
+    let rendered = ui_render(hud, [12, 14, 28]);
+    var commands = rendered["value"];
+    push(commands, ["box", 0, 40, 640, 440, 3, 90, 120, 200]);
+    let bricks = state["bricks"];
     var row: int = 0;
     while (row < 5) {
         var col: int = 0;
         while (col < 8) {
             if (bricks[row * 8 + col] == 1) {
                 push(commands,
-                     list("rect", 16 + col * 76, 64 + row * 26,
-                          72, 20, 230 - row * 30, 80 + row * 30,
-                          90 + col * 15));
+                     ["rect", 16 + col * 76, 64 + row * 26, 72, 20, 230 - row * 30, 80 + row * 30, 90 + col * 15]);
             }
-            col = col + 1;
+            col += 1;
         }
-        row = row + 1;
+        row += 1;
     }
-    push(commands, list("rect", state["paddle_x"], 440, 90, 12,
-                        240, 240, 240));
-    push(commands, list("circle", state["ball_x"], state["ball_y"],
-                        7, 1, 255, 220, 60));
+    push(commands, ["rect", state["paddle_x"], 440, 90, 12, 240, 240, 240]);
+    push(commands, ["circle", state["ball_x"], state["ball_y"], 7, 1, 255, 220, 60]);
     if (not state["alive"]) {
-        push(commands, list("text", 220, 240, 4, 255, 80, 80,
-                            "GAME OVER"));
+        push(commands, ["text", 220, 240, 4, 255, 80, 80, "GAME OVER"]);
     }
     return commands;
 }
 fn main() -> int {
-    let argv: list = args();
-    var mode: str = "headless";
+    let argv = args();
+    var mode = "headless";
     var frames: int = 3600;
     if (len(argv) >= 1) { mode = argv[0]; }
     if (len(argv) >= 2) {
-        let parsed: map = try_parse_int(argv[1]);
+        let parsed = try_parse_int(argv[1]);
         if (parsed["ok"]) { frames = parsed["value"]; }
     }
     var fps: int = 60;
     if (len(argv) >= 3) {
-        let parsed_fps: map = try_parse_int(argv[2]);
+        let parsed_fps = try_parse_int(argv[2]);
         if (parsed_fps["ok"]) { fps = parsed_fps["value"]; }
     }
-    let opened: map = gfx_open(640, 480, "NOD3 Breakout", mode);
+    let opened = gfx_open(640, 480, "NOD3 Breakout", mode);
     if (not opened["ok"]) {
         print("open failed:", opened["error"]);
         return 1;
     }
     let handle: int = opened["value"]["handle"];
     print("backend", opened["value"]["backend"]);
-    var state: map = map();
-    set(state, "paddle_x", 275);
-    set(state, "score", 0);
-    set(state, "lives", 3);
-    set(state, "level", 1);
-    set(state, "alive", true);
-    set(state, "beeps", 0);
-    set(state, "last_beep", "");
+    var state = map();
+    state["paddle_x"] = 275;
+    state["score"] = 0;
+    state["lives"] = 3;
+    state["level"] = 1;
+    state["alive"] = true;
+    state["beeps"] = 0;
+    state["last_beep"] = "";
     breakout_bricks(state);
     breakout_reset_ball(state);
     let on_frame: fn = fn(frame: int, events: list) -> any {
             if (frame < 0) { return nil; }
-            var e: int = 0;
-            while (e < len(events)) {
-                let event: map = events[e];
+            for event in events {
                 if (event["kind"] == "key" and event["down"]) {
                     if (event["key"] == "Left" or
                         event["key"] == "a") {
-                        set(state, "paddle_x",
-                            state["paddle_x"] - 18);
+                        state["paddle_x"] = state["paddle_x"] - 18;
                     }
                     if (event["key"] == "Right" or
                         event["key"] == "d") {
-                        set(state, "paddle_x",
-                            state["paddle_x"] + 18);
+                        state["paddle_x"] = state["paddle_x"] + 18;
                     }
                     if (event["key"] == "Escape") { return nil; }
                 }
                 if (event["kind"] == "mouse") {
-                    set(state, "paddle_x", event["x"] - 45);
+                    state["paddle_x"] = event["x"] - 45;
                 }
-                e = e + 1;
             }
             if (mode == "headless") {
                 # Deterministic autopilot: track the ball with a
@@ -197,58 +184,58 @@ fn main() -> int {
                 let target: int = state["ball_x"] - 45;
                 var paddle: int = state["paddle_x"];
                 if (paddle < target) {
-                    paddle = paddle + 6;
+                    paddle += 6;
                     if (paddle > target) { paddle = target; }
                 } else if (paddle > target) {
                     paddle = paddle - 6;
                     if (paddle < target) { paddle = target; }
                 }
-                set(state, "paddle_x", paddle);
+                state["paddle_x"] = paddle;
             }
             if (state["paddle_x"] < 0) {
-                set(state, "paddle_x", 0);
+                state["paddle_x"] = 0;
             }
             if (state["paddle_x"] > 550) {
-                set(state, "paddle_x", 550);
+                state["paddle_x"] = 550;
             }
             breakout_step(state);
             return breakout_render(state);
         };
     # fps 0 = unpaced headless bench loop (same on_frame, no sleep);
     # fps >= 1 = gfx_run pacing for real play.
-    var result: map = map();
+    var result = map();
     if (fps == 0) {
-        var bench_events: list = list();
-        var bench_hash: str = "";
+        var bench_events = [];
+        var bench_hash = "";
         var bench_frame: int = 0;
-        var bench_ok: bool = true;
+        var bench_ok = true;
         while (bench_frame < frames and bench_ok) {
-            let commands: any = on_frame(bench_frame, bench_events);
+            let commands = on_frame(bench_frame, bench_events);
             if (type(commands) == "nil") { break; }
-            let drawn: map = gfx_draw(handle, commands);
+            let drawn = gfx_draw(handle, commands);
             if (not drawn["ok"]) {
                 result = drawn;
                 bench_ok = false;
             } else {
-                let presented: map = gfx_present(handle);
+                let presented = gfx_present(handle);
                 if (not presented["ok"]) {
                     result = presented;
                     bench_ok = false;
                 } else {
                     bench_hash = presented["value"]["hash"];
                     bench_events = presented["value"]["events"];
-                    bench_frame = bench_frame + 1;
+                    bench_frame += 1;
                 }
             }
         }
         if (bench_ok) {
-            var bench_value: map = map();
-            set(bench_value, "frames", bench_frame);
-            set(bench_value, "last_hash", bench_hash);
-            set(bench_value, "closed", false);
-            set(result, "ok", true);
-            set(result, "value", bench_value);
-            set(result, "error", nil);
+            var bench_value = map();
+            bench_value["frames"] = bench_frame;
+            bench_value["last_hash"] = bench_hash;
+            bench_value["closed"] = false;
+            result["ok"] = true;
+            result["value"] = bench_value;
+            result["error"] = nil;
         }
     } else {
         result = gfx_run(handle, on_frame, fps, frames);
@@ -258,13 +245,13 @@ fn main() -> int {
         gfx_close(handle);
         return 1;
     }
-    let saved: map = try_gfx_save(handle, "breakout.png", "png");
+    let saved = try_gfx_save(handle, "breakout.png", "png");
     # Synthesized sound effects: brick + paddle + wall tones mixed.
-    let brick_tone: map = audio_tone(880, 90, 22050, "square", 7);
-    let paddle_tone: map = audio_tone(440, 90, 22050, "sine", 7);
-    let mixed: map = audio_mix(brick_tone["value"],
+    let brick_tone = audio_tone(880, 90, 22050, "square", 7);
+    let paddle_tone = audio_tone(440, 90, 22050, "sine", 7);
+    let mixed = audio_mix(brick_tone["value"],
                                paddle_tone["value"]);
-    let wav: map = audio_save_wav("breakout.wav", mixed["value"],
+    let wav = audio_save_wav("breakout.wav", mixed["value"],
                                   22050);
     print("frames", result["value"]["frames"],
           "score", state["score"],

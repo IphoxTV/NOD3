@@ -132,7 +132,9 @@ static int g_is_graph(GDesugar* d, const char* name) {
 static int g_is_callable_name(GDesugar* d, const char* name) {
     return gp_builtin(name) || g_find_top(d, name) ||
            g_is_record(d, name) || g_is_graph(d, name) ||
-           !strcmp(name, "__cap_check"); /* M9 capability root check */
+           !strcmp(name, "__cap_check") || /* M9 capability root check */
+           !strcmp(name, "__json_parse") || /* cinque-b native JSON */
+           !strcmp(name, "__hash"); /* hash-native */
 }
 
 /* ---------- free-variable analysis (scope aware) ---------- */
@@ -198,7 +200,8 @@ static void ga_primary(GAnalyze* a, int* pos) {
         char name[64]; gp_copy_checked(d->p, name, sizeof(name), t->s);
         (*pos)++;
         if (g_is(d, *pos, "(")) {
-            if (ga_bound(a, name) || !g_is_callable_name(d, name))
+            if (!(t->synthetic && gp_builtin(name)) &&
+                (ga_bound(a, name) || !g_is_callable_name(d, name)))
                 ga_use(a, name);
             (*pos)++;
             if (!g_is(d, *pos, ")")) do { ga_expr(a, pos, 1); }
@@ -612,12 +615,22 @@ static void g_primary(GDesugar* d, GTokBuf* out, int* pos) {
     } else if (!strcmp(t.s, "fn")) {
         g_lambda(d, &cur, pos);
     } else if (t.kind == GP_IDENT) {
-        if (gp_reserved(t.s) && !(gp_builtin(t.s) && g_is(d, *pos + 1, "("))) {
-            d->p->pos = *pos; gp_fail_unknown_variable(d->p, t.s);
-        }
         char name[64]; gp_copy_checked(d->p, name, sizeof(name), t.s);
         GBinding* b = g_lookup(d, name);
-        if (g_is(d, *pos + 1, "(") && !b && g_is_callable_name(d, name)) {
+        /* `type` is keyword+builtin: a local named type reads/calls
+         * as an ordinary local; unbound, only type(x) is legal. */
+        if (gp_reserved(t.s) && !b &&
+            !(gp_builtin(t.s) && g_is(d, *pos + 1, "("))) {
+            d->p->pos = *pos; gp_fail_unknown_variable(d->p, t.s);
+        }
+        /* Local-first resolution: a call through a binding (even one
+         * shadowing a builtin) is an indirect fn-value call below;
+         * only an unbound callable name, or a synthetic sugar call
+         * (for/list/index/f-string desugaring, which must keep the
+         * builtin meaning inside a shadowing scope), stays direct. */
+        if (g_is(d, *pos + 1, "(") &&
+            ((t.synthetic && gp_builtin(name)) ||
+             (!b && g_is_callable_name(d, name)))) {
             (*pos)++;
             g_emit_ident(d, &cur, &t, name);
             g_emit_punct(d, &cur, &t, "(");

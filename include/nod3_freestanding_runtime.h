@@ -175,8 +175,13 @@ struct N3GValue { N3GKind kind; union { double number; int boolean;
     N3GFunction* function; } as; };
 struct N3GFunction { int id; int arity; N3GValue env; };
 typedef struct N3GFrame { N3GValue *locals, *temps; int nl, nt;
-                          const char* name; } N3GFrame;
+                          const char* name; const char* file; } N3GFrame;
 static N3GFrame n3g_frames[256];
+/* Maturita2 A tick_at, freestanding side: statement line per frame,
+   same layout/semantics as the hosted runtime (separate array so
+   the hot store is base+depth*4). No collector and no agent here,
+   so the tick variants are pure line stores. */
+static int n3g_frame_line[256];
 static int n3g_call_depth = 0;
 static N3GValue n3g_program_args;
 static int n3g_tick_slow = 0; /* no collector, no agent: never slow */
@@ -196,17 +201,40 @@ static void n3f_write_all(int fd, const char* buf, size_t len) {
 static void n3f_puts(int fd, const char* s) {
     n3f_write_all(fd, s, n3f_strlen(s));
 }
+static void n3f_put_int(int fd, int v) {
+    char rev[16]; int rn = 0;
+    if (v < 0) { n3f_puts(fd, "-"); v = -v; }
+    if (!v) rev[rn++] = '0';
+    while (v) { rev[rn++] = (char)('0' + v % 10); v /= 10; }
+    while (rn) { char c = rev[--rn]; n3f_write_all(fd, &c, 1); }
+}
 static void n3g_error(const char* message) {
     n3f_puts(2, "[NOD3 runtime] ");
     n3f_puts(2, message);
     n3f_puts(2, "\n");
-    for (int i = n3g_call_depth - 1; i >= 0 && i >= n3g_call_depth - 12;
-         --i)
-        if (i < 256 && n3g_frames[i].name) {
-            n3f_puts(2, "  at ");
-            n3f_puts(2, n3g_frames[i].name);
+    /* Same trace as hosted: depth 0 with a stale frame 0 is main()
+       having just returned (generated main-type check). */
+    int top = n3g_call_depth;
+    if (top == 0 && n3g_frames[0].name) top = 1;
+    for (int i = top - 1; i >= 0 && i >= top - 12; --i) {
+        if (i >= 256 || !n3g_frames[i].name) continue;
+        n3f_puts(2, "  at ");
+        n3f_puts(2, n3g_frames[i].name);
+        if (n3g_frames[i].file && n3g_frame_line[i] > 0) {
+            n3f_puts(2, "() (");
+            n3f_puts(2, n3g_frames[i].file);
+            n3f_puts(2, ":");
+            n3f_put_int(2, n3g_frame_line[i]);
+            n3f_puts(2, ")\n");
+        } else {
             n3f_puts(2, "()\n");
         }
+    }
+    if (top > 12) {
+        n3f_puts(2, "  ... (");
+        n3f_put_int(2, top);
+        n3f_puts(2, " frames total)\n");
+    }
     n3f_exit(2);
     for (;;) { }
 }
@@ -440,15 +468,26 @@ static inline size_t n3g_index(N3GValue a) {
         n3g_error("invalid index");
     return (size_t)n;
 }
-static inline void n3g_enter(const char* name) {
+static inline void n3g_enter_at(const char* name, const char* file,
+                                int line) {
     if (n3g_call_depth >= 256) n3g_error("recursion depth exceeded");
-    n3g_frames[n3g_call_depth] = (N3GFrame){0, 0, 0, 0, name};
+    n3g_frames[n3g_call_depth] = (N3GFrame){0, 0, 0, 0, name, file};
+    n3g_frame_line[n3g_call_depth] = line;
+    n3g_call_depth++;
+}
+static inline void n3g_enter(const char* name) {
+    n3g_enter_at(name, 0, 0);
+}
+static inline void n3g_enter_native_at(const char* name,
+                                       const char* file, int line) {
+    if (n3g_call_depth >= 256) n3g_error("recursion depth exceeded");
+    n3g_frames[n3g_call_depth].name = name;
+    n3g_frames[n3g_call_depth].file = file;
+    n3g_frame_line[n3g_call_depth] = line;
     n3g_call_depth++;
 }
 static inline void n3g_enter_native(const char* name) {
-    if (n3g_call_depth >= 256) n3g_error("recursion depth exceeded");
-    n3g_frames[n3g_call_depth].name = name;
-    n3g_call_depth++;
+    n3g_enter_native_at(name, 0, 0);
 }
 static inline void n3g_roots_register(N3GValue* locals, size_t nl,
                                       N3GValue* temps, size_t nt) {
@@ -459,6 +498,19 @@ static inline void n3g_roots_register(N3GValue* locals, size_t nl,
     n3g_frames[n3g_call_depth - 1].nt = (int)nt;
 }
 static inline void n3g_stmt_tick(void) { }
+static inline void n3g_stmt_tick_at(int line) {
+    if (n3g_call_depth > 0) n3g_frame_line[n3g_call_depth - 1] = line;
+}
+static inline void n3g_tick_at(int line) {
+    if (n3g_call_depth > 0) n3g_frame_line[n3g_call_depth - 1] = line;
+}
+static inline void n3g_tick_at_depth(int depth, int line) {
+    n3g_frame_line[depth] = line;
+}
+static inline void n3g_stmt_tick_at_depth(int depth, int line) {
+    n3g_frame_line[depth] = line;
+}
+static inline void n3g_stmt_tick_depth(int depth) { (void)depth; }
 static void n3g_tmps_reset(N3GValue* values, size_t n) {
     (void)values; (void)n;
 }
@@ -491,7 +543,8 @@ static N3GValue n3g_typed(N3GValue v, const char* type) {
 static N3GValue n3g_return(N3GValue v, const char* type) {
     N3GValue result = n3g_typed(v, type);
     if (n3g_call_depth <= 0) n3g_error("return outside function");
-    n3g_frames[--n3g_call_depth] = (N3GFrame){0};
+    { N3GFrame* fr = &n3g_frames[--n3g_call_depth];
+      fr->locals = 0; fr->temps = 0; fr->nl = 0; fr->nt = 0; }
     return result;
 }
 static inline N3GValue n3g_check_int(N3GValue v) {
@@ -514,7 +567,8 @@ static inline N3GValue n3g_check_value(N3GValue v, const char* type) {
 }
 static inline N3GValue n3g_return_fast(N3GValue v) {
     if (n3g_call_depth <= 0) n3g_error("return outside function");
-    n3g_frames[--n3g_call_depth] = (N3GFrame){0};
+    { N3GFrame* fr = &n3g_frames[--n3g_call_depth];
+      fr->locals = 0; fr->temps = 0; fr->nl = 0; fr->nt = 0; }
     return v;
 }
 static inline N3GValue n3g_return_int(N3GValue v) {
@@ -522,12 +576,14 @@ static inline N3GValue n3g_return_int(N3GValue v) {
 }
 static inline double n3g_leave_double(double v) {
     if (n3g_call_depth <= 0) n3g_error("return outside function");
-    n3g_frames[--n3g_call_depth] = (N3GFrame){0};
+    { N3GFrame* fr = &n3g_frames[--n3g_call_depth];
+      fr->locals = 0; fr->temps = 0; fr->nl = 0; fr->nt = 0; }
     return v;
 }
 static inline int n3g_leave_bool(int v) {
     if (n3g_call_depth <= 0) n3g_error("return outside function");
-    n3g_frames[--n3g_call_depth] = (N3GFrame){0};
+    { N3GFrame* fr = &n3g_frames[--n3g_call_depth];
+      fr->locals = 0; fr->temps = 0; fr->nl = 0; fr->nt = 0; }
     return !!v;
 }
 static inline double n3g_div_fast(double x, double y) {
@@ -799,10 +855,16 @@ static inline long long n3g_imul_checked_boxed_r(N3GValue a,
                                                  N3GI64 b) {
     return n3g_imul_checked(n3g_i64_from_number(a), b);
 }
-static inline void n3g_enter_depth(int depth, const char* name) {
+static inline void n3g_enter_depth_at(int depth, const char* name,
+                                      const char* file, int line) {
     if (depth >= 256) n3g_error("recursion depth exceeded");
     n3g_frames[depth].name = name;
+    n3g_frames[depth].file = file;
+    n3g_frame_line[depth] = line;
     n3g_call_depth = depth + 1;
+}
+static inline void n3g_enter_depth(int depth, const char* name) {
+    n3g_enter_depth_at(depth, name, 0, 0);
 }
 static inline long long n3g_leave_i64_depth(int depth, long long v) {
     n3g_call_depth = depth; return v;
@@ -815,7 +877,8 @@ static inline int n3g_leave_bool_depth(int depth, int v) {
 }
 static inline long long n3g_leave_i64(long long v) {
     if (n3g_call_depth <= 0) n3g_error("return outside function");
-    n3g_frames[--n3g_call_depth] = (N3GFrame){0};
+    { N3GFrame* fr = &n3g_frames[--n3g_call_depth];
+      fr->locals = 0; fr->temps = 0; fr->nl = 0; fr->nt = 0; }
     return v;
 }
 static inline long long n3g_leave_i64_fast(long long v) {
@@ -840,6 +903,19 @@ static inline int n3g_count_loop_ok(long long acc, long long i,
     long long ai = i < 0 ? -i : i, an = n < 0 ? -n : n;
     long long maxterm = ai > an ? ai : an;
     long long room = N3G_SAFE_INT - (acc < 0 ? -acc : acc);
+    if (maxterm > 0 && count > room / maxterm) return 0;
+    return 1;
+}
+static inline int n3g_count_loop_ok_k(long long acc, long long i,
+                                      long long n, long long step,
+                                      int lt, long long factor) {
+    if (lt ? i >= n : i > n) return 1;
+    long long count = lt ? (n - 1 - i) / step + 1 : (n - i) / step + 1;
+    long long final_i = i + count * step;
+    if (final_i > N3G_SAFE_INT) return 0;
+    long long ai = i < 0 ? -i : i, an = n < 0 ? -n : n;
+    long long maxterm = ai > an ? ai : an;
+    long long room = (N3G_SAFE_INT - (acc < 0 ? -acc : acc)) / factor;
     if (maxterm > 0 && count > room / maxterm) return 0;
     return 1;
 }
@@ -1217,6 +1293,493 @@ static N3GValue n3g_try_parse_int(const char* value) {
     }
     double n = (double)number;
     return n3g_io_result(1, n3g_num(negative ? -n : n), NULL);
+}
+
+/* Cinque-b: native JSON parser behind std parse_json, freestanding
+ * variant (internal
+ * primitive __json_parse, no new public builtin: the 92-name
+ * surface is unchanged). Semantics are exactly the former
+ * std/json.n3 interpreted parser, which remains the specification:
+ * strict grammar (no trailing commas/comments, no leading zeros
+ * or plus sign, raw control bytes in strings invalid), duplicate
+ * object keys keep the last value at the first insertion position,
+ * \uXXXX with surrogate pairs decoded to UTF-8, raw string bytes
+ * accepted iff printable ASCII or a supported UTF-8 byte
+ * (128..191, 194..244; no UTF-8 sequence validation, as before),
+ * nesting value depth > 64 is "too_deep", a \u escape for an
+ * unrepresentable control (NUL and controls except tab/LF/CR, and
+ * DEL) or \b/\f is "unsupported_byte", everything else malformed
+ * is "invalid_json". Numbers keep at most 19 significant digits
+ * and scale by repeated multiply/divide by 10 exactly as the std
+ * parser did, so results are bit-identical to it (overflow is
+ * "invalid_json", underflow gives 0, -0 gives +0). Resource
+ * limits are the existing defined ones: list/map entry cap
+ * 1,000,000 and the arena budget charges every allocation
+ * (n3g_malloc), so hostile input ends in the defined
+ * memory-budget error, never a crash or hang: work is linear in
+ * the input length and recursion depth is capped at 65. */
+typedef struct {
+    const unsigned char* s;
+    size_t n, pos;
+    int err; /* 1 invalid_json, 2 too_deep, 3 unsupported_byte */
+    int escaped; /* last string scan saw a backslash escape */
+} N3GJson;
+static void n3g_json_ws(N3GJson* p){
+    while(p->pos<p->n){
+        unsigned char c=p->s[p->pos];
+        if(c!=' '&&c!='\t'&&c!='\n'&&c!='\r')break;
+        p->pos++;
+    }
+}
+static int n3g_json_hex4(N3GJson* p){
+    int v=0;
+    for(int i=0;i<4;i++){
+        if(p->pos>=p->n)return -1;
+        unsigned char c=p->s[p->pos];
+        int d;
+        if(c>='0'&&c<='9')d=c-'0';
+        else if(c>='a'&&c<='f')d=c-'a'+10;
+        else if(c>='A'&&c<='F')d=c-'A'+10;
+        else return -1;
+        v=v*16+d;
+        p->pos++;
+    }
+    return v;
+}
+/* Scan one string literal (cursor on the opening quote). With
+ * out==NULL only validate and count decoded bytes; with out set,
+ * also write them (the caller allocated exactly the counted
+ * length, so no scratch buffer is charged to the budget).
+ * Returns decoded length, or (size_t)-1 with p->err set. On
+ * success the cursor is past the closing quote. */
+static size_t n3g_json_string_scan(N3GJson* p,char* out){
+    size_t i=p->pos+1,outlen=0;
+    p->escaped=0;
+    for(;;){
+        if(i>=p->n){p->err=1;return (size_t)-1;}
+        unsigned char c=p->s[i];
+        if(c=='"'){p->pos=i+1;return outlen;}
+        if(c!='\\'){
+            int ok=(c>=32&&c<=126)||
+                   (c>=128&&c<=191)||(c>=194&&c<=244);
+            if(!ok){p->err=1;return (size_t)-1;}
+            if(out)out[outlen]=(char)c;
+            outlen++;i++;
+            continue;
+        }
+        p->escaped=1;
+        i++;
+        if(i>=p->n){p->err=1;return (size_t)-1;}
+        unsigned char e=p->s[i++];
+        unsigned char simple=0;
+        if(e=='"'||e=='\\'||e=='/')simple=e;
+        else if(e=='n')simple='\n';
+        else if(e=='r')simple='\r';
+        else if(e=='t')simple='\t';
+        else if(e=='b'||e=='f'){p->err=3;return (size_t)-1;}
+        else if(e!='u'){p->err=1;return (size_t)-1;}
+        if(simple){
+            if(out)out[outlen]=(char)simple;
+            outlen++;
+            continue;
+        }
+        p->pos=i;
+        int cp=n3g_json_hex4(p);
+        if(cp<0){p->err=1;return (size_t)-1;}
+        i=p->pos;
+        if(cp>=55296&&cp<=56319){
+            if(i+1>=p->n||p->s[i]!='\\'||p->s[i+1]!='u'){
+                p->err=1;return (size_t)-1;
+            }
+            p->pos=i+2;
+            int lo=n3g_json_hex4(p);
+            if(lo<56320||lo>57343){p->err=1;return (size_t)-1;}
+            i=p->pos;
+            cp=65536+(cp-55296)*1024+(lo-56320);
+        }else if(cp>=56320&&cp<=57343){
+            p->err=1;return (size_t)-1;
+        }
+        if(cp<128){
+            if(!((cp>=32&&cp<=126)||cp==9||cp==10||cp==13)){
+                p->err=3;return (size_t)-1;
+            }
+            if(out)out[outlen]=(char)cp;
+            outlen++;
+        }else if(cp<2048){
+            if(out){
+                out[outlen]=(char)(192+(cp>>6));
+                out[outlen+1]=(char)(128+(cp&63));
+            }
+            outlen+=2;
+        }else if(cp<65536){
+            if(out){
+                out[outlen]=(char)(224+(cp>>12));
+                out[outlen+1]=(char)(128+((cp>>6)&63));
+                out[outlen+2]=(char)(128+(cp&63));
+            }
+            outlen+=3;
+        }else{
+            if(out){
+                out[outlen]=(char)(240+(cp>>18));
+                out[outlen+1]=(char)(128+((cp>>12)&63));
+                out[outlen+2]=(char)(128+((cp>>6)&63));
+                out[outlen+3]=(char)(128+(cp&63));
+            }
+            outlen+=4;
+        }
+    }
+}
+static const char* n3g_json_string(N3GJson* p){
+    size_t start=p->pos;
+    size_t len=n3g_json_string_scan(p,NULL);
+    if(p->err)return NULL;
+    size_t end=p->pos;
+    char* buf=(char*)n3g_malloc(len+1);
+    if(!p->escaped){
+        memcpy(buf,p->s+start+1,len);
+    }else{
+        p->pos=start;
+        (void)n3g_json_string_scan(p,buf);
+        p->pos=end;
+    }
+    buf[len]=0;
+    return buf;
+}
+static N3GValue n3g_json_number(N3GJson* p){
+    int neg=0;
+    if(p->s[p->pos]=='-'){neg=1;p->pos++;}
+    double value=0;
+    int kept=0;
+    long exp10=0;
+    long int_digits=0;
+    unsigned char first=0;
+    while(p->pos<p->n&&p->s[p->pos]>='0'&&p->s[p->pos]<='9'){
+        unsigned char c=p->s[p->pos++];
+        int d=c-'0';
+        if(int_digits==0)first=c;
+        int_digits++;
+        if(value!=0){
+            if(kept<19){value=value*10+d;kept++;}
+            else exp10++;
+        }else if(d!=0){value=d;kept=1;}
+    }
+    if(int_digits==0||(int_digits>1&&first=='0')){
+        p->err=1;return n3g_nil();
+    }
+    if(p->pos<p->n&&p->s[p->pos]=='.'){
+        p->pos++;
+        long frac_digits=0;
+        while(p->pos<p->n&&p->s[p->pos]>='0'&&p->s[p->pos]<='9'){
+            int d=p->s[p->pos++]-'0';
+            frac_digits++;
+            if(value!=0){
+                if(kept<19){value=value*10+d;kept++;exp10--;}
+            }else if(d!=0){value=d;kept=1;exp10--;}
+            else exp10--;
+        }
+        if(frac_digits==0){p->err=1;return n3g_nil();}
+    }
+    if(p->pos<p->n&&(p->s[p->pos]=='e'||p->s[p->pos]=='E')){
+        p->pos++;
+        int eneg=0;
+        if(p->pos<p->n&&(p->s[p->pos]=='-'||p->s[p->pos]=='+')){
+            eneg=p->s[p->pos]=='-';
+            p->pos++;
+        }
+        long e=0,edigits=0;
+        while(p->pos<p->n&&p->s[p->pos]>='0'&&p->s[p->pos]<='9'){
+            if(e<10000)e=e*10+(p->s[p->pos]-'0');
+            edigits++;
+            p->pos++;
+        }
+        if(edigits==0){p->err=1;return n3g_nil();}
+        exp10+=eneg?-e:e;
+    }
+    if(value==0)return n3g_num(0);
+    if(exp10>308){p->err=1;return n3g_nil();}
+    double result=value;
+    long step=exp10;
+    while(step>0){
+        if(result>1.7976931348623157e307){
+            p->err=1;return n3g_nil();
+        }
+        result*=10;
+        step--;
+    }
+    while(step<0){
+        result/=10;
+        step++;
+        if(result==0)step=0;
+    }
+    return n3g_num(neg?-result:result);
+}
+static N3GValue n3g_json_value(N3GJson* p,int depth);
+static N3GValue n3g_json_object(N3GJson* p,int depth){
+    p->pos++; /* consume { */
+    N3GValue obj=n3g_map_cap(4);
+    n3g_json_ws(p);
+    if(p->pos<p->n&&p->s[p->pos]=='}'){p->pos++;return obj;}
+    for(;;){
+        n3g_json_ws(p);
+        if(p->pos>=p->n||p->s[p->pos]!='"'){
+            p->err=1;return n3g_nil();
+        }
+        const char* key=n3g_json_string(p);
+        if(p->err)return n3g_nil();
+        n3g_json_ws(p);
+        if(p->pos>=p->n||p->s[p->pos]!=':'){
+            p->err=1;return n3g_nil();
+        }
+        p->pos++;
+        N3GValue val=n3g_json_value(p,depth+1);
+        if(p->err)return n3g_nil();
+        n3g_set(obj,n3g_str(key),val);
+        n3g_json_ws(p);
+        if(p->pos<p->n&&p->s[p->pos]==','){p->pos++;continue;}
+        if(p->pos<p->n&&p->s[p->pos]=='}'){p->pos++;return obj;}
+        p->err=1;return n3g_nil();
+    }
+}
+static N3GValue n3g_json_array(N3GJson* p,int depth){
+    p->pos++; /* consume [ */
+    N3GValue arr=n3g_list_cap(4);
+    n3g_json_ws(p);
+    if(p->pos<p->n&&p->s[p->pos]==']'){p->pos++;return arr;}
+    for(;;){
+        N3GValue val=n3g_json_value(p,depth+1);
+        if(p->err)return n3g_nil();
+        n3g_push(arr,val);
+        n3g_json_ws(p);
+        if(p->pos<p->n&&p->s[p->pos]==','){p->pos++;continue;}
+        if(p->pos<p->n&&p->s[p->pos]==']'){p->pos++;return arr;}
+        p->err=1;return n3g_nil();
+    }
+}
+static N3GValue n3g_json_value(N3GJson* p,int depth){
+    if(depth>64){p->err=2;return n3g_nil();}
+    n3g_json_ws(p);
+    if(p->pos>=p->n){p->err=1;return n3g_nil();}
+    unsigned char c=p->s[p->pos];
+    if(c=='"'){
+        const char* str=n3g_json_string(p);
+        if(p->err)return n3g_nil();
+        return n3g_str(str);
+    }
+    if(c=='{')return n3g_json_object(p,depth);
+    if(c=='[')return n3g_json_array(p,depth);
+    if(c=='-'||(c>='0'&&c<='9'))return n3g_json_number(p);
+    const char* word=NULL;
+    size_t wlen=0;
+    if(c=='t'){word="true";wlen=4;}
+    else if(c=='f'){word="false";wlen=5;}
+    else if(c=='n'){word="null";wlen=4;}
+    if(!word||p->pos+wlen>p->n||
+       memcmp(p->s+p->pos,word,wlen)!=0){
+        p->err=1;return n3g_nil();
+    }
+    p->pos+=wlen;
+    if(c=='t')return n3g_bool(1);
+    if(c=='f')return n3g_bool(0);
+    return n3g_nil();
+}
+static N3GValue n3g_json_parse(N3GValue input){
+    const char* s=n3g_string(input);
+    N3GJson p;
+    p.s=(const unsigned char*)s;
+    p.n=n3f_strlen(s);
+    p.pos=0;p.err=0;p.escaped=0;
+    N3GValue value=n3g_json_value(&p,0);
+    if(!p.err){
+        n3g_json_ws(&p);
+        if(p.pos!=p.n)p.err=1;
+    }
+    if(p.err){
+        const char* name=p.err==2?"too_deep":
+                         p.err==3?"unsupported_byte":"invalid_json";
+        return n3g_io_result(0,n3g_nil(),name);
+    }
+    return n3g_io_result(1,value,NULL);
+}
+
+#define N3G_HASH_STRLEN(s) n3f_strlen(s)
+#define N3G_HASH_HEX_STR(s) n3g_str(n3g_copy(s))
+/* Hash-native: native FNV-1a/SHA-1/SHA-256 behind std/hash and
+ * std/kit sha256_bytes (internal primitive __hash(value, kind),
+ * no new public builtin: the 92-name surface is unchanged).
+ * kind: 0 fnv1a32(str)->num, 1 sha256(str)->hex, 2 sha1(str)->
+ * byte list, 3 sha1(str)->hex, 4 sha256(byte list)->byte list.
+ * Semantics are exactly the former interpreted std/hash.n3:
+ * string kinds hash the string bytes and a byte outside the
+ * supported set (tab/LF/CR, printable ASCII, 128..191, 194..244;
+ * see std/bytes.n3) is the defined error "unsupported_byte";
+ * the list kind accepts every byte 0..255 and anything else is
+ * "invalid_byte". Pure computation: no capability, no I/O.
+ * Input is already in memory (string/list caps apply upstream);
+ * blocks are compressed streaming over it with O(1) extra state
+ * (one 64-byte block), no copy and no padding allocation, so
+ * hostile size ends in the existing upstream caps/budgets, never
+ * a crash or hang: work is linear in the input length. No GC
+ * runs inside, so C locals need no roots. Under intent agent
+ * this is one native call for the ops budget (the former code
+ * charged per interpreted statement; same declared shift as
+ * __json_parse), while the result allocation is charged to the
+ * memory budget like any other. */
+static int n3g_hash_byte_ok(unsigned char c){
+    return c==9||c==10||c==13||(c>=32&&c<=126)||
+           (c>=128&&c<=191)||(c>=194&&c<=244);
+}
+static uint32_t n3g_hash_rotr(uint32_t x,int n){
+    return (x>>n)|(x<<(32-n));
+}
+static void n3g_sha256_block(uint32_t h[8],const unsigned char* p){
+    static const uint32_t k[64]={
+     0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,
+     0x59f111f1u,0x923f82a4u,0xab1c5ed5u,0xd807aa98u,0x12835b01u,
+     0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,
+     0xc19bf174u,0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,
+     0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,0x983e5152u,
+     0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,
+     0x06ca6351u,0x14292967u,0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,
+     0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+     0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,
+     0xd6990624u,0xf40e3585u,0x106aa070u,0x19a4c116u,0x1e376c08u,
+     0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,
+     0x682e6ff3u,0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,
+     0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u};
+    uint32_t w[64];
+    for(int t=0;t<16;t++)
+        w[t]=((uint32_t)p[t*4]<<24)|((uint32_t)p[t*4+1]<<16)|
+             ((uint32_t)p[t*4+2]<<8)|(uint32_t)p[t*4+3];
+    for(int t=16;t<64;t++){
+        uint32_t x=w[t-15],y=w[t-2];
+        uint32_t s0=n3g_hash_rotr(x,7)^n3g_hash_rotr(x,18)^(x>>3);
+        uint32_t s1=n3g_hash_rotr(y,17)^n3g_hash_rotr(y,19)^(y>>10);
+        w[t]=w[t-16]+s0+w[t-7]+s1;
+    }
+    uint32_t a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7];
+    for(int t=0;t<64;t++){
+        uint32_t s1=n3g_hash_rotr(e,6)^n3g_hash_rotr(e,11)^
+                    n3g_hash_rotr(e,25);
+        uint32_t ch=g^(e&(f^g));
+        uint32_t temp1=hh+s1+ch+k[t]+w[t];
+        uint32_t s0=n3g_hash_rotr(a,2)^n3g_hash_rotr(a,13)^
+                    n3g_hash_rotr(a,22);
+        uint32_t maj=(a&b)^(c&(a^b));
+        uint32_t temp2=s0+maj;
+        hh=g;g=f;f=e;e=d+temp1;d=c;c=b;b=a;a=temp1+temp2;
+    }
+    h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=hh;
+}
+static void n3g_sha1_block(uint32_t h[5],const unsigned char* p){
+    uint32_t w[80];
+    for(int t=0;t<16;t++)
+        w[t]=((uint32_t)p[t*4]<<24)|((uint32_t)p[t*4+1]<<16)|
+             ((uint32_t)p[t*4+2]<<8)|(uint32_t)p[t*4+3];
+    for(int t=16;t<80;t++){
+        uint32_t x=w[t-3]^w[t-8]^w[t-14]^w[t-16];
+        w[t]=(x<<1)|(x>>31);
+    }
+    uint32_t a=h[0],b=h[1],c=h[2],d=h[3],e=h[4];
+    for(int t=0;t<80;t++){
+        uint32_t f,k;
+        if(t<20){f=d^(b&(c^d));k=0x5a827999u;}
+        else if(t<40){f=b^c^d;k=0x6ed9eba1u;}
+        else if(t<60){f=(b&c)^(d&(b^c));k=0x8f1bbcdcu;}
+        else{f=b^c^d;k=0xca62c1d6u;}
+        uint32_t temp=((a<<5)|(a>>27))+f+e+k+w[t];
+        e=d;d=c;c=(b<<30)|(b>>2);b=a;a=temp;
+    }
+    h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;
+}
+/* Feed the tail (tail_len < 64 bytes in buf) plus SHA padding for
+ * a message of total_len bytes, compressing one or two blocks. */
+static void n3g_hash_pad(int sha256,uint32_t* h,unsigned char* buf,
+                         size_t tail_len,uint64_t total_len){
+    buf[tail_len]=0x80;
+    if(tail_len>=56){
+        for(size_t i=tail_len+1;i<64;i++)buf[i]=0;
+        if(sha256)n3g_sha256_block(h,buf);
+        else n3g_sha1_block(h,buf);
+        tail_len=0;
+        buf[0]=0;
+    }
+    for(size_t i=tail_len+1;i<56;i++)buf[i]=0;
+    uint64_t bits=total_len*8u;
+    for(int i=0;i<8;i++)buf[56+i]=(unsigned char)(bits>>(56-8*i));
+    if(sha256)n3g_sha256_block(h,buf);
+    else n3g_sha1_block(h,buf);
+}
+static N3GValue n3g_hash_result(int kind,const uint32_t* h,int words){
+    if(kind==0)return n3g_io_result(1,n3g_num((double)h[0]),NULL);
+    if(kind==2||kind==4){
+        N3GValue out=n3g_list_cap((size_t)words*4u);
+        for(int i=0;i<words;i++)
+            for(int j=0;j<4;j++)
+                n3g_push(out,n3g_num((double)((h[i]>>(24-8*j))&255u)));
+        return n3g_io_result(1,out,NULL);
+    }
+    char hex[65];
+    static const char digits[]="0123456789abcdef";
+    for(int i=0;i<words;i++)
+        for(int j=0;j<8;j++)
+            hex[i*8+j]=digits[(h[i]>>(28-4*j))&15u];
+    hex[words*8]=0;
+    return n3g_io_result(1,N3G_HASH_HEX_STR(hex),NULL);
+}
+static N3GValue n3g_hash(N3GValue input,int kind){
+    uint32_t h[8]={0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,
+                   0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u};
+    if(kind==2||kind==3){
+        h[0]=0x67452301u;h[1]=0xefcdab89u;h[2]=0x98badcfeu;
+        h[3]=0x10325476u;h[4]=0xc3d2e1f0u;
+    }
+    const int sha256=(kind==1||kind==4);
+    const int words=kind==0?1:(kind==2||kind==3)?5:8;
+    unsigned char buf[64];
+    if(kind==4){
+        if(input.kind!=N3G_LIST)n3g_error("expected a list");
+        N3GList* list=input.as.list;
+        size_t fill=0;
+        for(size_t i=0;i<list->len;i++){
+            N3GValue v=list->data[i];
+            if(v.kind!=N3G_NUMBER||floor(v.as.number)!=v.as.number||
+               v.as.number<0||v.as.number>255)
+                return n3g_io_result(0,n3g_nil(),"invalid_byte");
+            buf[fill++]=(unsigned char)v.as.number;
+            if(fill==64){n3g_sha256_block(h,buf);fill=0;}
+        }
+        n3g_hash_pad(1,h,buf,fill,(uint64_t)list->len);
+        return n3g_hash_result(kind,h,words);
+    }
+    const unsigned char* s=(const unsigned char*)n3g_string(input);
+    size_t n=N3G_HASH_STRLEN((const char*)s);
+    if(kind==0){
+        uint32_t hash=2166136261u;
+        for(size_t i=0;i<n;i++){
+            if(!n3g_hash_byte_ok(s[i]))
+                return n3g_io_result(0,n3g_nil(),"unsupported_byte");
+            hash=(hash^s[i])*16777619u;
+        }
+        h[0]=hash;
+        return n3g_hash_result(kind,h,words);
+    }
+    size_t pos=0;
+    while(pos+64<=n){
+        for(int i=0;i<64;i++)
+            if(!n3g_hash_byte_ok(s[pos+(size_t)i]))
+                return n3g_io_result(0,n3g_nil(),"unsupported_byte");
+        if(sha256)n3g_sha256_block(h,s+pos);
+        else n3g_sha1_block(h,s+pos);
+        pos+=64;
+    }
+    size_t tail=n-pos;
+    for(size_t i=0;i<tail;i++){
+        if(!n3g_hash_byte_ok(s[pos+i]))
+            return n3g_io_result(0,n3g_nil(),"unsupported_byte");
+        buf[i]=s[pos+i];
+    }
+    n3g_hash_pad(sha256,h,buf,tail,(uint64_t)n);
+    return n3g_hash_result(kind,h,words);
 }
 
 /* ---- direct-emit pure builtins ---- */

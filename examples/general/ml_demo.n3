@@ -7,70 +7,69 @@ import "std/ml.n3";
 
 # Park-Miller LCG, exact in f64 (same generator as ml_rand).
 fn next_rand(state: list) -> num {
-    let s: num = (state[0] * 48271) % 2147483647;
-    set(state, 0, s);
+    let s = (state[0] * 48271) % 2147483647;
+    state[0] = s;
     return s / 2147483647;
 }
 
 fn main() -> int {
     # 240 points in [-1,1]^2, label = XOR of the coordinate signs
     # (not linearly separable: the hidden layer has to earn its keep).
-    let state: list = list(12345);
-    let x_rows: list = list();
-    let y_rows: list = list();
+    let state = [12345];
+    let x_rows = [];
+    let y_rows = [];
     var i: int = 0;
     while (i < 240) {
-        let a: num = next_rand(state) * 2 - 1;
-        let b: num = next_rand(state) * 2 - 1;
-        push(x_rows, list(a, b));
-        var label: num = 0;
+        let a = next_rand(state) * 2 - 1;
+        let b = next_rand(state) * 2 - 1;
+        push(x_rows, [a, b]);
+        var label = 0;
         if ((a > 0 and b < 0) or (a < 0 and b > 0)) { label = 1; }
-        push(y_rows, list(label));
-        i = i + 1;
+        push(y_rows, [label]);
+        i += 1;
     }
     let x: int = ml_from(x_rows)["value"];
     let y: int = ml_from(y_rows)["value"];
-    let model: map = ml_mlp_train(x, y, 8, 800, 2, 42)["value"];
+    let model = ml_mlp_train(x, y, 8, 800, 2, 42)["value"];
     print("mlp loss first", model["loss_first"]);
     print("mlp loss last", model["loss_last"]);
     let pred: int = ml_mlp_predict(model, x)["value"];
-    let pred_rows: list = ml_get(pred)["value"];
+    let pred_rows = ml_get(pred)["value"];
     var correct: int = 0;
     i = 0;
     while (i < 240) {
-        var guess: num = 0;
+        var guess = 0;
         if (pred_rows[i][0] > 0.5) { guess = 1; }
         if (guess == y_rows[i][0]) { correct = correct + 1; }
-        i = i + 1;
+        i += 1;
     }
     print("mlp accuracy", correct, "/ 240");
 
     # Linear regression on noisy y = 2.5x - 1.
-    let xs: list = list();
-    let ys: list = list();
+    let xs = [];
+    let ys = [];
     i = 0;
     while (i < 50) {
-        let xv: num = i / 5;
+        let xv = i / 5;
         push(xs, xv);
         push(ys, 2.5 * xv - 1 + (next_rand(state) - 0.5) * 0.4);
-        i = i + 1;
+        i += 1;
     }
-    let fit: map = ml_linreg(xs, ys)["value"];
+    let fit = ml_linreg(xs, ys)["value"];
     print("linreg slope", fit["slope"], "intercept",
           fit["intercept"], "r2", fit["r2"]);
 
     # k-means on three blobs.
-    let blob_rows: list = list();
+    let blob_rows = [];
     i = 0;
     while (i < 90) {
-        let cx: num = floor(i / 30) * 10;
-        push(blob_rows, list(cx + next_rand(state),
-                             cx + next_rand(state)));
-        i = i + 1;
+        let cx = floor(i / 30) * 10;
+        push(blob_rows, [cx + next_rand(state), cx + next_rand(state)]);
+        i += 1;
     }
     let blobs: int = ml_from(blob_rows)["value"];
-    let km: map = ml_kmeans(blobs, 3, 20)["value"];
-    let centroids: list = ml_get(km["centroids"])["value"];
+    let km = ml_kmeans(blobs, 3, 20)["value"];
+    let centroids = ml_get(km["centroids"])["value"];
     print("kmeans inertia", km["inertia"]);
     print("kmeans centroid0", centroids[0][0], centroids[0][1]);
     print("kmeans centroid1", centroids[1][0], centroids[1][1]);

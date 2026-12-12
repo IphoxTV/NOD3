@@ -107,19 +107,29 @@ report in `bench/superare/REPORT.md`).
   `NOD3_AUDIT_FILE` (opened once at init in append mode; the
   program cannot name or disable the register, including by
   rewriting the variable in its own environment), seed clock,
-  dynamic host allowlist, and `budget_exceeded` errors
-  byte-identical to General. Every other unified profile still
+  dynamic host allowlist, and `budget_exceeded` errors identical
+  to General including trace positions (blocco C: PE64 frames
+  carry `(file:line)` and the frames-total line; only the
+  wall-clock line at a time-budget crossing can differ, as it
+  can between two General runs). Every other unified profile still
   **refuses** agent programs with a defined error instead of
   silently dropping budgets/audit (no silent downgrade).
   Compile-time intent/capability enforcement is the shared
   frontend, identical on both backends. Evidence:
   `tests/superare2_pe64_agent_integration.py` runs IR79 executables
   under Unicorn (dirty 0xAA stack, virtual FS/env/clock) and
-  asserts byte-identical stdout/stderr/exit/audit/files against
-  General for budget/audit/hostile cases (108 PASS). Executing a
+  asserts byte-identical stdout/exit/audit/files/stderr against
+  General for budget/audit/hostile cases (time-budget cases
+  normalize only the crossing line number). Executing a
   PE on real Windows is still unverified: emulator evidence is
   not a Windows PASS.
-- PE64 residual divergences, declared: root check lexical (no
+- PE64 residual divergences, declared: a frame whose source
+  file exceeds the 32-file/255-byte trace table prints name-only
+  (General's fallback shape); anchored capability roots
+  (`"./data"`) are a defined compile-time rejection naming the
+  divergence (blocco C; previously a silent runtime deny), but
+  only when a path check for that root is actually emitted;
+  root check lexical (no
   symlink resolution, as on Windows General); charged memory bytes
   are backend accounting so the exact budget crossing can differ;
   audit path over 4095 bytes means no audit file; QPC failure

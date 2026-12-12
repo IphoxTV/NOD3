@@ -4,9 +4,16 @@ kit: url_encode/url_decode, hmac_sha256(key,msg)->hex,
   ({{k}} escaped, {{{k}}} raw, missing=missing_key:k),
   stats_summary(list), set_of/set_has, queue_new/push/pop/len.
   All fallible -> result map. Entropy is caller-supplied data.
-schema: schema_validate(schema,data)->{ok,value,error,repairs[]},
-  schema_to_json/schema_from_json. Rule: "int|num|str|bool|list|map"
-  or {type,required,default,min,max}. Unknown fields reported.
+schema: schema_validate(schema,data)->{ok,value,error,errors[],repairs[]},
+  schema_to_json/schema_from_json. Rule: "int|num|str|bool|list|map|any"
+  or {type,required,default,min,max,values} (values=allowed enum list;
+  absent optional field without default is ok and absent from value).
+  error=nil or "schema_invalid <field> <problem> (+N more)" naming the
+  first failed field; errors=["field:problem",...] for all failures;
+  repairs=[{field,problem,repair}] in schema order, unknown last;
+  problem: missing|type:<actual>|range|value|unknown|default; repair
+  names the field, the fix, and declared bounds/allowed values.
+  Unknown fields reported, not kept. Full table: std/README.md.
 exact: exact_parse(str)->result, exact_format, exact_add/sub/mul/cmp,
   exact_neg. Exact decimal, arbitrary digits, no float error.
 ui: ui_node(kind,x,y,w,h), ui_color, ui_label(node,text,id),

@@ -17,8 +17,8 @@ fn from_graph(input: num) -> Sample {
   return Sample(get(physics(input), "y"), lower("NODE"), true);
 }
 fn main() -> int {
-  let original: map = physics(2);
-  let optimal: map = physics_seek(0);
+  let original = physics(2);
+  let optimal = physics_seek(0);
   assert(get(original, "x") == 2);
   assert(get(original, "y") == 16);
   assert(get(original, "proofs_ok"));
@@ -30,9 +30,9 @@ fn main() -> int {
   let record: Sample = survive_record(from_graph(2));
   print("record", record.label, record.score, record.feasible);
 
-  let result: str = survive(lower("GC_SURVIVES"));
+  let result = survive(lower("GC_SURVIVES"));
   print("function", result);
-  print("two-roots", join_after_gc(list(lower("ARG_A")), lower("_ARG_B")));
+  print("two-roots", join_after_gc([lower("ARG_A")], lower("_ARG_B")));
 
   var count: int = 0;
   var index: int = 0;
@@ -40,9 +40,9 @@ fn main() -> int {
     let ephemeral: Sample = survive_record(
       Sample(get(physics(index % 8), "y"), lower("TEMP"), true));
     if (ephemeral.feasible and ephemeral.label == "temp") {
-      count = count + 1;
+      count += 1;
     }
-    index = index + 1;
+    index += 1;
   }
   print("iterations", index, count);
   assert(index == 48);

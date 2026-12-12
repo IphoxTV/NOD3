@@ -9,80 +9,80 @@ import "std/web.n3";
 capabilities network, file_read "examples", file_write "examples";
 
 fn main() -> int {
-    let argv: list = args();
+    let argv = args();
     var port_num: int = 8080;
     var max_requests: int = 0;
     if (len(argv) >= 1) {
-        let parsed: map = try_parse_int(argv[0]);
+        let parsed = try_parse_int(argv[0]);
         if (parsed["ok"]) { port_num = parsed["value"]; }
     }
     if (len(argv) >= 2) {
-        let parsed2: map = try_parse_int(argv[1]);
+        let parsed2 = try_parse_int(argv[1]);
         if (parsed2["ok"]) { max_requests = parsed2["value"]; }
     }
-    var shared: map = map();
-    set(shared, "heartbeats", 0);
-    set(shared, "visits", 0);
-    let webapp: map = web_app();
+    var shared = map();
+    shared["heartbeats"] = 0;
+    shared["visits"] = 0;
+    let webapp = web_app();
     web_secret(webapp, "demo-secret-change-me-please");
     web_static(webapp, "/static/", "examples/general/www");
     web_route(webapp, "GET", "/", fn(req: map) -> map {
-        set(shared, "visits", shared["visits"] + 1);
-        var values: map = map();
-        set(values, "visits", shared["visits"]);
-        set(values, "heartbeats", shared["heartbeats"]);
-        var user: str = "guest";
+        shared["visits"] = shared["visits"] + 1;
+        var values = map();
+        values["visits"] = shared["visits"];
+        values["heartbeats"] = shared["heartbeats"];
+        var user = "guest";
         if (has(req["session"], "user")) {
             user = req["session"]["user"];
         }
-        set(values, "user", user);
+        values["user"] = user;
         return web_html(200, web_template(
             "<link rel=\"stylesheet\" href=\"/static/style.css\">" +
             "<h1>Hello {{user}}</h1><p>visits {{visits}}, " +
             "heartbeats {{heartbeats}}</p>", values));
     });
     web_route(webapp, "POST", "/login", fn(req: map) -> map {
-        var user: str = "";
+        var user = "";
         if (has(req["form"], "user")) { user = req["form"]["user"]; }
         if (len(user) == 0) {
             return web_text(400, "missing user");
         }
-        var session: map = map();
-        set(session, "user", user);
-        set(session, "exp", now_epoch() + 3600);
-        var response: map = web_redirect("/");
-        set(response, "session", session);
+        var session = map();
+        session["user"] = user;
+        session["exp"] = now_epoch() + 3600;
+        var response = web_redirect("/");
+        response["session"] = session;
         return response;
     });
     web_route(webapp, "GET", "/users/:id", fn(req: map) -> map {
-        var values: map = map();
-        set(values, "id", req["params"]["id"]);
+        var values = map();
+        values["id"] = req["params"]["id"];
         return web_html(200,
             web_template("<h1>User {{id}}</h1>", values));
     });
     web_route(webapp, "POST", "/api/echo", fn(req: map) -> map {
-        var out: map = map();
-        set(out, "echo", req["json"]);
-        set(out, "query", req["query"]);
+        var out = map();
+        out["echo"] = req["json"];
+        out["query"] = req["query"];
         return web_json(200, out);
     });
     web_route(webapp, "GET", "/api/status", fn(req: map) -> map {
-        var out: map = map();
-        set(out, "ok", true);
-        set(out, "heartbeats", shared["heartbeats"]);
-        set(out, "visits", shared["visits"]);
+        var out = map();
+        out["ok"] = true;
+        out["heartbeats"] = shared["heartbeats"];
+        out["visits"] = shared["visits"];
         return web_json(200, out);
     });
-    var heartbeat: map = map();
-    set(heartbeat, "name", "heartbeat");
-    set(heartbeat, "fn", fn(ctx: map) -> map {
-        set(shared, "heartbeats", shared["heartbeats"] + 1);
+    var heartbeat = map();
+    heartbeat["name"] = "heartbeat";
+    heartbeat["fn"] = fn(ctx: map) -> map {
+        shared["heartbeats"] += 1;
         return task_sleep(100);
-    });
+    };
     print("listening", port_num);
-    let served: map = web_serve_tasks(webapp, "127.0.0.1", port_num,
+    let served = web_serve_tasks(webapp, "127.0.0.1", port_num,
                                       max_requests, 5000,
-                                      list(heartbeat));
+                                      [heartbeat]);
     print("served", served["ok"], served["error"]);
     if (served["ok"]) {
         print("requests", served["value"]["served"],

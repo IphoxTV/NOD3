@@ -1,7 +1,7 @@
 graph "graphs/parabola.n3" as parabola;
 fn main() -> int {
-  let original: map = parabola(2);
-  let optimal: map = parabola_seek(0);
+  let original = parabola(2);
+  let optimal = parabola_seek(0);
   print(get(original, "x"), get(original, "y"), get(original, "proofs_ok"));
   print(get(optimal, "x"), get(optimal, "y"), get(optimal, "seek_found"));
   return 0;

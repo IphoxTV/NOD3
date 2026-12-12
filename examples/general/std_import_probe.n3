@@ -1,7 +1,7 @@
 import "std/sort.n3";
 fn main() -> int {
-    let xs: list = list(5, 2, 9, 2);
-    let ys: list = sort_num(xs);
+    let xs = [5, 2, 9, 2];
+    let ys = sort_num(xs);
     print(ys[0], ys[1], ys[2], ys[3], is_sorted_num(ys));
     return 0;
 }

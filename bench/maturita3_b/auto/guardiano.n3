@@ -1,0 +1,80 @@
+import idiom;
+import json;
+import fs;
+import cli;
+import task;
+
+capabilities file_read, file_write, process;
+
+fn main() {
+    let config = arg_at(0, "");
+    if (config == "") {
+        print("uso: guardiano config.json");
+        return 2;
+    }
+    let cfg_r = read_json_file(config);
+    if (not cfg_r["ok"]) {
+        print("errore: config", cfg_r["error"]);
+        return 2;
+    }
+    let cfg = merge_maps(
+        {"dir": ".", "pattern": "*", "cmd": ["true"], "cicli": 1,
+         "intervallo_ms": 0, "timeout_ms": 10000,
+         "stato": "guardiano_stato.json"}, cfg_r["value"]);
+    let stato = cfg["stato"];
+    if (not claim_lock(stato + ".lock",
+                       "errore: gia in esecuzione")) {
+        return 1;
+    }
+
+    var prima = {};
+    let stato_r = read_json_file(stato);
+    if (stato_r["ok"]) {
+        prima = get_or(stato_r["value"], "snapshot", {});
+    }
+
+    // Un ciclo per chiamata, heartbeat in parallelo (run_watch);
+    // le var catturate sono lo stato tra un ciclo e l'altro.
+    var ultimo_exit = 0;
+    var guasto = nil;
+    let tasks = run_watch(cfg["cicli"], cfg["intervallo_ms"],
+        fn(ciclo) {
+            let snap = fs_snapshot(cfg["dir"], cfg["pattern"]);
+            if (not snap["ok"]) {
+                guasto = snap["error"];
+                return false;
+            }
+            let diff = diff_keys(prima, snap["value"]);
+            if (len(diff) == 0) {
+                print("ciclo", ciclo, "invariato");
+                return true;
+            }
+            let r = run_out(cfg["cmd"], cfg["timeout_ms"]);
+            if (not r["ok"]) {
+                print("ciclo", ciclo, "cambiati", join(diff, ","),
+                      "errore", r["error"]);
+                ultimo_exit = 1;
+            } else {
+                if (r["out"] != "") { print(r["out"]); }
+                ultimo_exit = r["exit"];
+                print("ciclo", ciclo, "cambiati", join(diff, ","),
+                      "exit", ultimo_exit);
+            }
+            prima = snap["value"];
+            let w = write_json_atomic(stato,
+                {"snapshot": prima, "ultimo_ciclo": ciclo,
+                 "ultimo_exit": ultimo_exit});
+            if (not w["ok"]) { guasto = w["error"]; }
+            return guasto == nil;
+        });
+    if (not tasks["ok"]) {
+        print("errore: task", tasks["error"]);
+        return 1;
+    }
+    if (guasto != nil) {
+        print("errore:", guasto);
+        return 1;
+    }
+    print("tick", tasks["value"]["tick"]);
+    return ultimo_exit;
+}

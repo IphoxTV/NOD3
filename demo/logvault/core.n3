@@ -1,0 +1,201 @@
+# logvault core: scan / backup / verify logic shared by the CLI+web
+# app (logvault.n3) and the sandboxed agent variant
+# (logvault_agent.n3). Log line format:
+#   2026-12-12T10:00:00 LEVEL service message words...
+# LEVEL is one of DEBUG INFO WARN ERROR; anything else is malformed.
+import idiom;
+import json;
+import fs;
+import hash;
+
+fn lv_err(code: str) -> map {
+    return {"ok": false, "value": nil, "error": code};
+}
+fn lv_ok(value: any) -> map {
+    return {"ok": true, "value": value, "error": nil};
+}
+fn lv_join(dir: str, name: str) -> str {
+    if (dir == ".") { return name; }
+    return dir + "/" + name;
+}
+fn lv_log_files(dir: str) -> map {
+    let found = fs_files(dir, "*.log", false, 0);
+    if (not found["ok"]) { return found; }
+    var names = [];
+    for f in found["value"] { push(names, f["name"]); }
+    return lv_ok(sort_str(names));
+}
+
+fn lv_scan(dir: str, top: int) -> map {
+    let listed = lv_log_files(dir);
+    if (not listed["ok"]) { return listed; }
+    var levels = {"DEBUG": 0, "INFO": 0, "WARN": 0, "ERROR": 0};
+    var services = map();
+    var errors = map();
+    var lines_total = 0;
+    var malformed = 0;
+    var first = "";
+    var last = "";
+    for name in listed["value"] {
+        let read = try_read_text(lv_join(dir, name));
+        if (not read["ok"]) { return read; }
+        for line in lines(read["value"]) {
+            if (len(trim(line)) == 0) { continue; }
+            lines_total += 1;
+            let parts = words(line);
+            if (len(parts) < 4 or not has(levels, parts[1])) {
+                malformed += 1;
+                continue;
+            }
+            inc_key(levels, parts[1]);
+            inc_key(services, parts[2]);
+            if (len(first) == 0 or parts[0] < first) { first = parts[0]; }
+            if (parts[0] > last) { last = parts[0]; }
+            if (parts[1] == "ERROR") {
+                inc_key(errors, join(drop(parts, 3), " "));
+            }
+        }
+    }
+    var sorted_services = map();
+    for name in sorted_keys(services) {
+        sorted_services[name] = services[name];
+    }
+    var top_errors = [];
+    for message in keys(errors) {
+        push(top_errors, {"message": message, "count": errors[message]});
+    }
+    top_errors = sort_desc_by(
+        sort_by(top_errors, fn(x) { return x["message"]; }),
+        fn(x) { return x["count"]; });
+    top_errors = take(top_errors, top);
+    var permille = 0;
+    if (lines_total > 0) {
+        permille = floor(levels["ERROR"] * 1000 / lines_total);
+    }
+    return lv_ok({
+        "files": len(listed["value"]),
+        "lines": lines_total,
+        "malformed": malformed,
+        "levels": levels,
+        "services": sorted_services,
+        "first": first,
+        "last": last,
+        "error_rate_permille": permille,
+        "top_errors": top_errors
+    });
+}
+
+fn lv_summary(report: map) -> list {
+    var out = [];
+    push(out, "files=" + str(report["files"]) +
+              " lines=" + str(report["lines"]) +
+              " malformed=" + str(report["malformed"]));
+    let lv = report["levels"];
+    push(out, "levels DEBUG=" + str(lv["DEBUG"]) +
+              " INFO=" + str(lv["INFO"]) +
+              " WARN=" + str(lv["WARN"]) +
+              " ERROR=" + str(lv["ERROR"]));
+    var svc = [];
+    for name in keys(report["services"]) {
+        push(svc, name + "=" + str(report["services"][name]));
+    }
+    if (len(svc) == 0) { push(out, "services none"); }
+    else { push(out, "services " + join(svc, ",")); }
+    if (len(report["first"]) == 0) { push(out, "window none"); }
+    else {
+        push(out, "window " + report["first"] + ".." + report["last"]);
+    }
+    push(out, "error_rate_permille=" +
+              str(report["error_rate_permille"]));
+    push(out, "top_errors:");
+    if (len(report["top_errors"]) == 0) { push(out, "  none"); }
+    for entry in report["top_errors"] {
+        push(out, "  " + str(entry["count"]) + " " + entry["message"]);
+    }
+    return out;
+}
+
+fn lv_manifest_entries(dest: str) -> map {
+    let read = read_json_file(lv_join(dest, "manifest.json"));
+    if (not read["ok"]) { return lv_ok(map()); }
+    var by_name = map();
+    if (type(read["value"]) == "map" and
+        type(read["value"]["files"]) == "list") {
+        for entry in read["value"]["files"] {
+            by_name[entry["name"]] = entry;
+        }
+    }
+    return lv_ok(by_name);
+}
+
+fn lv_backup(dir: str, dest: str, dry_run: bool) -> map {
+    let listed = lv_log_files(dir);
+    if (not listed["ok"]) { return listed; }
+    if (not dry_run) {
+        let made = fs_mkdir_p(dest);
+        if (not made["ok"]) { return made; }
+    }
+    let previous = lv_manifest_entries(dest)["value"];
+    var entries = [];
+    var copied = 0;
+    var skipped = 0;
+    for name in listed["value"] {
+        let read = try_read_text(lv_join(dir, name));
+        if (not read["ok"]) { return read; }
+        let content = read["value"];
+        let hashed = fnv1a32(content);
+        if (not hashed["ok"]) { return hashed; }
+        let entry = {"name": name, "size": len(content),
+                     "fnv1a32": hashed["value"]};
+        push(entries, entry);
+        # Skip when the manifest already records this exact source
+        # (size+hash) and the .bak exists. Re-hashing every .bak on
+        # each backup doubled the checksum cost; detecting a
+        # tampered .bak is verify's job, and it hashes in full.
+        var unchanged = false;
+        if (has(previous, name)) {
+            let old = previous[name];
+            if (old["size"] == entry["size"] and
+                old["fnv1a32"] == entry["fnv1a32"] and
+                file_exists(lv_join(dest, name + ".bak"))) {
+                unchanged = true;
+            }
+        }
+        if (unchanged) {
+            skipped += 1;
+        } else {
+            copied += 1;
+            if (not dry_run) {
+                let written = try_write_text_atomic(
+                    lv_join(dest, name + ".bak"), content);
+                if (not written["ok"]) { return written; }
+            }
+        }
+    }
+    if (not dry_run) {
+        let manifest = write_json_atomic(
+            lv_join(dest, "manifest.json"), {"files": entries});
+        if (not manifest["ok"]) { return manifest; }
+    }
+    return lv_ok({"copied": copied, "skipped": skipped,
+                  "files": entries});
+}
+
+fn lv_verify(dest: str) -> map {
+    let read = read_json_file(lv_join(dest, "manifest.json"));
+    if (not read["ok"]) { return read; }
+    var ok_count = 0;
+    var bad = [];
+    for entry in read["value"]["files"] {
+        let bak = try_read_text(lv_join(dest, entry["name"] + ".bak"));
+        var good = false;
+        if (bak["ok"] and len(bak["value"]) == entry["size"]) {
+            let hashed = fnv1a32(bak["value"]);
+            good = hashed["ok"] and
+                hashed["value"] == entry["fnv1a32"];
+        }
+        if (good) { ok_count += 1; }
+        else { push(bad, entry["name"]); }
+    }
+    return lv_ok({"ok": ok_count, "bad": bad});
+}

@@ -1,26 +1,18 @@
 # NOD3 as a text-processing language: functions, dictionaries and files.
+import idiom;
 fn count_words(words: list) -> map {
-    let counts: map = map();
-    var i: int = 0;
-    while (i < len(words)) {
-        let word: str = lower(words[i]);
-        if (has(counts, word)) {
-            set(counts, word, get(counts, word) + 1);
-        } else {
-            set(counts, word, 1);
-        }
-        i = i + 1;
-    }
+    let counts = map();
+    for word in words { inc_key(counts, lower(word)); }
     return counts;
 }
 fn main() -> int {
-    let source: str = read_text("sample.txt");
-    let words: list = split(source, " ");
-    let counts: map = count_words(words);
-    assert(get(counts, "red") == 3);
-    assert(get(counts, "blue") == 2);
-    assert(get(counts, "green") == 1);
-    let report: str = "red=" + str(get(counts, "red")) + ", blue=" + str(get(counts, "blue"));
+    let source = read_text("sample.txt");
+    let words = split(source, " ");
+    let counts = count_words(words);
+    assert(counts["red"] == 3);
+    assert(counts["blue"] == 2);
+    assert(counts["green"] == 1);
+    let report = "red=" + str(counts["red"]) + ", blue=" + str(counts["blue"]);
     write_text("result.txt", report);
     print(report);
     return 0;

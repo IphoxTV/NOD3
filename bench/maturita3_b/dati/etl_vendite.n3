@@ -1,0 +1,157 @@
+import idiom;
+import csv;
+import json;
+import regex;
+import datetime;
+import format;
+import sqlite;
+import data;
+
+capabilities file_read, file_write;
+
+fn leggi(path) {
+    let r = try_read_text(path);
+    if (not r["ok"]) { return r; }
+    return r;
+}
+
+fn main() {
+    let argv = args();
+    if (len(argv) < 4) {
+        print("uso: etl_vendite vendite.csv tassi.json log.txt out.db [export.json]");
+        return 2;
+    }
+    let csv_r = leggi(argv[0]);
+    let tassi_r = leggi(argv[1]);
+    let log_r = leggi(argv[2]);
+    if (not csv_r["ok"] or not tassi_r["ok"] or not log_r["ok"]) {
+        print("errore: input illeggibile");
+        return 2;
+    }
+    let tassi_p = parse_json(tassi_r["value"]);
+    if (not tassi_p["ok"]) {
+        print("errore: tassi.json", tassi_p["error"]);
+        return 2;
+    }
+    let tassi = tassi_p["value"];
+    let righe_p = parse_csv(csv_r["value"]);
+    if (not righe_p["ok"]) {
+        print("errore: vendite.csv", righe_p["error"]);
+        return 2;
+    }
+    let righe = righe_p["value"];
+    if (len(righe) == 0) {
+        print("errore: vendite.csv vuoto");
+        return 2;
+    }
+    let intestazioni = righe[0];
+    let dati = rows_to_maps(intestazioni, drop(righe, 1));
+
+    var valide = 0;
+    var invalide = 0;
+    let aggregati = {};
+    for riga in dati {
+        let data_p = parse_iso(get_or(riga, "data", ""));
+        let qta = parse_int_or(get_or(riga, "qta", ""), -1);
+        let prezzo_p = parse_num(get_or(riga, "prezzo", ""));
+        let regione = get_or(riga, "regione", "");
+        if (not data_p["ok"] or qta <= 0 or not prezzo_p["ok"]
+            or prezzo_p["value"] < 0 or not has(tassi, regione)) {
+            invalide += 1;
+            continue;
+        }
+        valide += 1;
+        let mese = slice(riga["data"], 0, 7);
+        let chiave = mese + "|" + regione;
+        if (not has(aggregati, chiave)) {
+            aggregati[chiave] = {"mese": mese, "regione": regione,
+                                 "ordini": 0, "qta": 0, "ricavo": 0};
+        }
+        let a = aggregati[chiave];
+        a["ordini"] += 1;
+        a["qta"] += qta;
+        a["ricavo"] += qta * prezzo_p["value"] * tassi[regione];
+    }
+
+    // log: ordini validi ed email uniche via regex
+    var log_validi = 0;
+    let email = {};
+    for linea in lines(log_r["value"]) {
+        let m = regex_search(
+            "^ORD-[0-9]+ email=([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+) totale=([0-9]+\\.[0-9][0-9])$",
+            linea);
+        if (m["ok"] and m["value"] != nil) {
+            log_validi += 1;
+            email[m["value"]["groups"][0]] = true;
+        }
+    }
+
+    // SQLite: ricrea tabella, inserisci, rileggi ordinato
+    let db_r = sqlite_open(argv[3]);
+    if (not db_r["ok"]) {
+        print("errore: sqlite", db_r["error"]);
+        return 1;
+    }
+    let db = db_r["value"];
+    sqlite_exec(db, "DROP TABLE IF EXISTS aggregati", []);
+    sqlite_exec(db,
+        "CREATE TABLE aggregati(mese TEXT, regione TEXT, ordini INTEGER, qta INTEGER, ricavo REAL)",
+        []);
+    let chiavi = sorted_keys(aggregati);
+    for k in chiavi {
+        let a = aggregati[k];
+        let ins = sqlite_exec(db,
+            "INSERT INTO aggregati VALUES (?,?,?,?,?)",
+            [a["mese"], a["regione"], a["ordini"], a["qta"], a["ricavo"]]);
+        if (not ins["ok"]) {
+            print("errore: insert", ins["error"]);
+            return 1;
+        }
+    }
+    let q = data_query(db, {
+        "from": "aggregati",
+        "select": [{"col": "mese"}, {"col": "regione"},
+                   {"col": "ordini"}, {"col": "qta"}, {"col": "ricavo"}],
+        "where": [],
+        "group_by": [],
+        "order_by": ["ricavo"],
+        "order_desc": true
+    });
+    if (not q["ok"]) {
+        print("errore: data_query", q["error"]);
+        return 1;
+    }
+    let rows = q["value"];
+    sqlite_close(db);
+
+    let ricavo_tot = sum_field(rows, "ricavo");
+
+    print("righe valide", valide, "invalide", invalide);
+    print("log validi", log_validi, "email uniche", len(keys(email)));
+    let tabella = [];
+    for r in rows {
+        var quota = 0;
+        if (ricavo_tot > 0) { quota = r["ricavo"] / ricavo_tot; }
+        push(tabella, [r["mese"], r["regione"], str(r["ordini"]),
+                       str(r["qta"]), format_num(r["ricavo"], 2),
+                       format_percent(quota, 1)]);
+    }
+    print(report_table(
+        ["mese", "regione", "ordini", "qta", "ricavo", "quota"],
+        tabella));
+    print("ricavo totale", format_grouped_dec(ricavo_tot, 2, ".", ","));
+
+    if (len(argv) >= 5) {
+        let export_json = to_json({"valide": valide, "invalide": invalide,
+                           "log_validi": log_validi,
+                           "email_uniche": len(keys(email)),
+                           "aggregati": rows});
+        let w = try_write_text_atomic(argv[4], export_json["value"] + "\n");
+        if (not w["ok"]) {
+            print("errore: export", w["error"]);
+            return 1;
+        }
+        print("export", argv[4]);
+    }
+    return 0;
+}

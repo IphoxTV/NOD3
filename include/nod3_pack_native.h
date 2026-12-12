@@ -16,9 +16,15 @@
  * FFI declarations; https_unavailable / sqlite_unavailable for the
  * packs), never a crash and never a silent fallback to other code.
  *
- * Portability: POSIX dlopen/dlsym (Linux, macOS), LoadLibraryA/
+ * Portability: POSIX dlopen/dlsym (Linux, macOS), LoadLibraryExA/
  * GetProcAddress (Windows). WASI has no dynamic loading: every pack
- * reports its defined unavailable error there.
+ * reports its defined unavailable error there. On Windows the
+ * search is restricted to System32 + the application directory
+ * (blocco C hostile audit): the default LoadLibrary order also
+ * searches the current directory and PATH, so a stray ssl.dll
+ * in the cwd a program happens to run from would shadow the
+ * declared library. A DLL bundled next to the executable (the
+ * application directory) stays loadable; cwd/PATH never are.
  */
 #ifndef NOD3_PACK_NATIVE_H
 #define NOD3_PACK_NATIVE_H
@@ -39,7 +45,15 @@ static int n3g_native_nlibs = 0;
 /* Open one candidate file name; NULL when absent. */
 N3G_COLD void* n3g_native_open_candidate(const char* file){
 #if defined(_WIN32)
-    return (void*)LoadLibraryA(file);
+#ifndef LOAD_LIBRARY_SEARCH_APPLICATION_DIR
+#define LOAD_LIBRARY_SEARCH_APPLICATION_DIR 0x00000200
+#endif
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
+#endif
+    return (void*)LoadLibraryExA(
+        file,NULL,LOAD_LIBRARY_SEARCH_SYSTEM32|
+                  LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
 #elif defined(__wasi__)
     (void)file; return NULL;
 #else

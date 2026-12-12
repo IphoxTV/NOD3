@@ -8,34 +8,34 @@
 capabilities;
 
 fn main() -> int {
-    let argv: list = args();
+    let argv = args();
     var steps: int = 100000;
     if (len(argv) >= 1) {
-        let parsed: map = try_parse_int(argv[0]);
+        let parsed = try_parse_int(argv[0]);
         if (parsed["ok"]) { steps = parsed["value"]; }
     }
     # Plant state: position, velocity; controller integral.
-    var pos: num = 0;
-    var vel: num = 0;
-    var integral: num = 0;
-    var prev_err: num = 0;
-    let target: num = 10;
-    var worst_ms: num = 0;
+    var pos = 0;
+    var vel = 0;
+    var integral = 0;
+    var prev_err = 0;
+    let target = 10;
+    var worst_ms = 0;
     var i: int = 0;
     while (i < steps) {
-        let started: num = monotonic();
-        let err: num = target - pos;
-        integral = integral + err * 0.001;
-        let deriv: num = (err - prev_err) / 0.001;
+        let started = monotonic();
+        let err = target - pos;
+        integral += err * 0.001;
+        let deriv = (err - prev_err) / 0.001;
         prev_err = err;
-        var force: num = 2.5 * err + 0.4 * integral + 0.05 * deriv;
+        var force = 2.5 * err + 0.4 * integral + 0.05 * deriv;
         if (force > 50) { force = 50; }
         if (force < -50) { force = -50; }
-        vel = vel + (force - 0.8 * vel) * 0.001;
-        pos = pos + vel * 0.001;
-        let elapsed: num = (monotonic() - started) * 1000;
+        vel += (force - 0.8 * vel) * 0.001;
+        pos += vel * 0.001;
+        let elapsed = (monotonic() - started) * 1000;
         if (elapsed > worst_ms) { worst_ms = elapsed; }
-        i = i + 1;
+        i += 1;
     }
     print("steps", steps, "pos", pos, "vel", vel,
           "worst_iter_ms", worst_ms,

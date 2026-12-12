@@ -21,46 +21,44 @@ fn main() -> int {
     print("strlen =", c_strlen("nod3 packs"));
 
     print("sqlite available:", sqlite_available(), sqlite_version());
-    let opened: map = sqlite_open(":memory:");
+    let opened = sqlite_open(":memory:");
     assert(opened["ok"], "sqlite_open failed");
     let db: int = opened["value"];
     sqlite_exec(db, "CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT)",
-                list());
+                []);
     sqlite_begin(db);
     sqlite_exec(db, "INSERT INTO notes(body) VALUES (?)",
-                list("first; DROP TABLE notes;--"));
-    sqlite_exec(db, "INSERT INTO notes(body) VALUES (?)", list("second"));
+                ["first; DROP TABLE notes;--"]);
+    sqlite_exec(db, "INSERT INTO notes(body) VALUES (?)", ["second"]);
     sqlite_rollback(db);
     sqlite_begin(db);
-    sqlite_exec(db, "INSERT INTO notes(body) VALUES (?)", list("kept"));
+    sqlite_exec(db, "INSERT INTO notes(body) VALUES (?)", ["kept"]);
     sqlite_commit(db);
-    let rows: map = sqlite_query(
-        db, "SELECT id, body FROM notes ORDER BY id", list());
+    let rows = sqlite_query(
+        db, "SELECT id, body FROM notes ORDER BY id", []);
     assert(rows["ok"], "sqlite_query failed");
-    var i: int = 0;
-    while (i < len(rows["value"])) {
-        print("note", rows["value"][i]["id"], rows["value"][i]["body"]);
-        i = i + 1;
+    for row in rows["value"] {
+        print("note", row["id"], row["body"]);
     }
     sqlite_close(db);
 
-    var events_log: list = list();
-    var timers: list = list();
-    var slow: map = map();
-    set(slow, "delay_ms", 40);
-    set(slow, "fn", fn(e: map) -> nil {
+    var events_log = [];
+    var timers = [];
+    var slow = map();
+    slow["delay_ms"] = 40;
+    slow["fn"] = fn(e: map) -> nil {
         push(events_log, "timer-40");
         return nil;
-    });
-    var fast: map = map();
-    set(fast, "delay_ms", 10);
-    set(fast, "fn", fn(e: map) -> nil {
+    };
+    var fast = map();
+    fast["delay_ms"] = 10;
+    fast["fn"] = fn(e: map) -> nil {
         push(events_log, "timer-10");
         return nil;
-    });
+    };
     push(timers, slow);
     push(timers, fast);
-    let looped: map = event_loop(timers, list(), 1000);
+    let looped = event_loop(timers, [], 1000);
     assert(looped["ok"], "event_loop failed");
     print("events:", join(events_log, ","),
           "fired", looped["value"]["fired"]);

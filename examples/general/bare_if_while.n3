@@ -1,0 +1,18 @@
+type P { hp: int; }
+fn main() {
+    var i = 0;
+    var s = 0;
+    while i < 5 {
+        i += 1;
+        if i % 2 == 0 { s += i; }
+        else if i == 3 { s += 100; }
+        else { s += 1; }
+    }
+    print(s);
+    if (s > 100) or (i == 5) { print("paren-first"); }
+    if {"k": true}["k"] { print("map-cond"); }
+    let p = P(7);
+    if p.hp > 5 { print("record"); }
+    while (i > 0) and true { i -= 1; }
+    print(i);
+}

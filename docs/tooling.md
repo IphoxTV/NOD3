@@ -65,3 +65,64 @@ due volte e confronta le trace (tempo virtuale = determinismo).
 Limiti: step cooperativi, non righe sorgente; niente ispezione
 variabili oltre `ctx/state`; realtime non deterministico per
 definizione. Dettagli in `docs/task.md`.
+
+## Runner quotidiano: `tools/nod3.py` (maturità blocco 2, 2026-12-12)
+
+```sh
+python3 tools/nod3.py --version | --help [comando]
+python3 tools/nod3.py check prog.n3            # un solo file
+python3 tools/nod3.py build prog.n3 [-o out] [--debug] [--no-cache]
+python3 tools/nod3.py run [--debug] prog.n3 [--] [args...]
+python3 tools/nod3.py test [file-o-dir ...] [-k substr] [--timeout sec] [-v]
+python3 tools/nod3.py fmt prog.n3 [--check|--diff|--write|--docs]   # '-' = stdin
+python3 tools/nod3.py wasm prog.n3 [-o out.wasm]
+```
+
+Regole: argomenti extra e flag sconosciuti sono errori d'uso (rc 2),
+mai ignorati in silenzio — `check a.n3 b.n3` prima usciva rc 0 senza
+controllare `b.n3` (falso verde in CI). `--help`/`-h`/`help [comando]`
+e `<comando> --help` stampano su stdout con rc 0; comando sconosciuto
+suggerisce il più vicino (`chek` → `check`). Errori del wrapper: una
+riga su stderr, niente traceback Python.
+
+**Cache build/run/test**: il C generato (che include sorgente e
+import) + header runtime + compilatore C + flag danno la chiave in
+`build_general/.cache/<stem>-<hash>`; programma invariato = niente
+ricompilazione C (misurato: `run` hello 0,79 s → 0,08 s; in
+`test_b2.py` cached 0,10 s vs fresh 0,71 s). `nod3c` rigira sempre
+(millisecondi) ed è ciò che rende la chiave affidabile: modificare
+sorgente o un import cambia il C generato e quindi la chiave.
+`--no-cache` forza, `--debug` compila `-g -O0` (MSVC `/Od /Zi`) per
+gdb/lldb. Senza `-o`, output e C generato restano in
+`build_general/<stem>[.exe]`/`<stem>.c` come prima (compatibilità
+con `nod3_agent.py`); due stem uguali con contenuto diverso non si
+pestano più in cache, ma il default senza `-o` resta condiviso.
+Lo stdout di `run` è solo quello del programma: il chatter del
+compilatore è catturato e riemerge su stderr solo in caso di errore.
+
+**Test runner**: ogni file gira in un processo separato — crash
+(exit ≥2), FAIL (exit 1, convenzione `std/test.n3`), timeout
+(default 60 s, ucciso) e BUILD-FAIL sono riportati per file e non
+abortano gli altri; riepilogo finale con conteggi, rc 0/1/2 =
+tutti passati / qualche fallimento / uso o nessun test. Le directory
+sono scandite ricorsivamente per `*_test.n3`, `test_*.n3`,
+`*_tests.n3`; senza argomenti si scandisce `./tests` se esiste.
+L'output dei file falliti è mostrato indentato (tutti con `-v`).
+Isolamento = processo, non filesystem: cwd e file scritti dai test
+restano quelli dell'invocazione. `--jobs N` (blocco C, opt-in):
+build/run concorrenti, risultati in ordine file, conteggi ed
+exit invariati; solo per suite che non condividono file in cwd.
+
+**Formatter** (`tools/nod3fmt.py`, anche `nod3.py fmt`): `--check`
+rc 1 se il file non è canonico (gate CI), `--diff` aggiunge il diff
+unificato, `-` legge stdin (anche con `--check`/`--docs`), modi
+mutuamente esclusivi, errori puliti con `linea:colonna`
+per caratteri non formattabili. Blocco C: più file con un modo
+esplicito (`--check/--diff/--write/--docs`, tutti processati, rc
+aggregato; stampa su stdout resta un file solo) e formattazione
+lineare su statement lunghissimi (lista da 50k elementi su una
+riga: 1,57 s → 0,14 s). Algoritmo invariato: output byte a byte
+identico su corpus di 344 file `.n3` (e quindi col self-hosted
+`nod3fmt.n3`, che però non ha ancora `--check`/stdin/multi-file:
+delta dichiarato). Verifica: `bench/maturita/test_b2.py` (60 casi),
+`bench/maturita3_c/test_c.py`.

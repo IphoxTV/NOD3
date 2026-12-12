@@ -22,7 +22,14 @@ runtime by declared base name** through one loader
 `sqlite3.dll`. Nothing is linked at build time, so the same binary
 runs with or without the library; absent library = the pack's defined
 unavailable error (`https_unavailable`, `sqlite_unavailable`), never a
-crash and never a silent fallback. On Linux with glibc < 2.34 the
+crash and never a silent fallback. On Windows the search is
+restricted to System32 + the application directory
+(`LoadLibraryExA` with `LOAD_LIBRARY_SEARCH_SYSTEM32 |
+LOAD_LIBRARY_SEARCH_APPLICATION_DIR`, blocco C): the default
+order also searches the current directory and PATH, so a stray
+`ssl.dll` in the cwd would shadow the declared library; a DLL
+bundled next to the executable stays loadable. POSIX `dlopen`
+by base name never searches the cwd. On Linux with glibc < 2.34 the
 generated C carries a `NOD3-LINK: dl` marker and `tools/nod3.py` adds
 `-ldl`; manual builds add `-ldl` themselves on such systems.
 

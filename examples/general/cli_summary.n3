@@ -1,17 +1,17 @@
 # A standalone command-line program written in NOD3 General.
 fn main() -> int {
-    let arguments: list = args();
+    let arguments = args();
     if (len(arguments) != 1) {
         print("usage: summary <file>");
         return 2;
     }
-    let name: str = arguments[0];
+    let name = arguments[0];
     if (not file_exists(name)) {
         print("file not found:", name);
         return 3;
     }
-    let content: str = read_text(name);
-    let lines: list = split(content, "\n");
+    let content = read_text(name);
+    let lines = split(content, "\n");
     print("file:", name);
     print("lines:", len(lines));
     print("bytes:", len(content));

@@ -46,7 +46,15 @@ API (same result shape and limits as `std/http.n3`):
 
 Builtin underneath: `try_https_request(method, host, port, path,
 body, timeout_ms, ca_file)` → raw response `str`; `std/https.n3`
-parses it with the `std/http.n3` framing rules.
+parses it with the `std/http.n3` framing rules. Capability
+(blocco C): a non-empty `ca_file` is a file read — under a
+capability declaration it must lie under a `file_read` root
+(`capability_denied` otherwise, so `capabilities network;`
+alone cannot load an arbitrary PEM or probe its existence);
+`""` (system store) is always allowed, rootless `file_read`
+keeps its any-path meaning (the way to name an absolute CA
+path, which a rooted check always denies), and legacy programs
+without a declaration are unchanged.
 
 Measured locally (this machine, `bench/m14_packs_bench.py`, median of
 3, process startup included): 30 GETs against a local TLS server with

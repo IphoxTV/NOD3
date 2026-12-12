@@ -5,6 +5,7 @@
 # X11 window when available and steers with the arrow keys / WASD;
 # the same on_frame receives present() input events either way.
 # Writes snake.png (own PNG encoder) in the working directory.
+import idiom;
 import "std/graphics.n3";
 capabilities graphics, file_write ".";
 
@@ -15,16 +16,13 @@ fn snake_food(state: map) -> nil {
         let fx: int = seed % 32;
         seed = (seed * 1103515245 + 12345) % 2147483648;
         let fy: int = seed % 24;
-        var clash: bool = false;
-        let body: list = state["body"];
-        var i: int = 0;
-        while (i < len(body)) {
-            if (body[i][0] == fx and body[i][1] == fy) { clash = true; }
-            i = i + 1;
-        }
+        let body = state["body"];
+        let clash = find_by(body, fn(seg) {
+            return seg[0] == fx and seg[1] == fy;
+        }) != nil;
         if (not clash) {
-            set(state, "seed", seed);
-            set(state, "food", list(fx, fy));
+            state["seed"] = seed;
+            state["food"] = [fx, fy];
             return nil;
         }
     }
@@ -38,129 +36,117 @@ fn snake_turn(state: map, key: str) -> nil {
     if ((key == "Down" or key == "s") and dy != -1) { dx = 0; dy = 1; }
     if ((key == "Left" or key == "a") and dx != 1) { dx = -1; dy = 0; }
     if ((key == "Right" or key == "d") and dx != -1) { dx = 1; dy = 0; }
-    set(state, "dx", dx);
-    set(state, "dy", dy);
+    state["dx"] = dx;
+    state["dy"] = dy;
     return nil;
 }
 
 fn snake_step(state: map) -> nil {
-    let body: list = state["body"];
+    let body = state["body"];
     let head_x: int = body[0][0] + state["dx"];
     let head_y: int = body[0][1] + state["dy"];
     if (head_x < 0 or head_x >= 32 or head_y < 0 or head_y >= 24) {
-        set(state, "alive", false);
+        state["alive"] = false;
         return nil;
     }
-    let food: list = state["food"];
-    let eats: bool = head_x == food[0] and head_y == food[1];
+    let food = state["food"];
+    let eats = head_x == food[0] and head_y == food[1];
     var limit: int = len(body);
     if (not eats) { limit = limit - 1; }
     var i: int = 0;
     while (i < limit) {
         if (body[i][0] == head_x and body[i][1] == head_y) {
-            set(state, "alive", false);
+            state["alive"] = false;
             return nil;
         }
-        i = i + 1;
+        i += 1;
     }
-    var next_body: list = list(list(head_x, head_y));
+    var next_body = [list(head_x, head_y)];
     i = 0;
     while (i < limit) {
         push(next_body, body[i]);
-        i = i + 1;
+        i += 1;
     }
-    set(state, "body", next_body);
+    state["body"] = next_body;
     if (eats) {
-        set(state, "score", state["score"] + 10);
+        state["score"] = state["score"] + 10;
         snake_food(state);
     }
     return nil;
 }
 
 fn snake_render(state: map) -> list {
-    var commands: list = list();
-    push(commands, list("clear", 16, 24, 16));
-    push(commands, list("box", 0, 0, 640, 480, 4, 90, 160, 90));
-    let food: list = state["food"];
-    push(commands, list("circle", food[0] * 20 + 10, food[1] * 20 + 10,
-                        8, 1, 230, 60, 60));
-    let body: list = state["body"];
+    var commands = [];
+    push(commands, ["clear", 16, 24, 16]);
+    push(commands, ["box", 0, 0, 640, 480, 4, 90, 160, 90]);
+    let food = state["food"];
+    push(commands, ["circle", food[0] * 20 + 10, food[1] * 20 + 10, 8, 1, 230, 60, 60]);
+    let body = state["body"];
     var i: int = len(body) - 1;
     while (i >= 0) {
         var red: int = 60;
         var green: int = 200;
         if (i == 0) { red = 240; green = 220; }
-        push(commands, list("rect", body[i][0] * 20 + 2,
-                            body[i][1] * 20 + 2, 16, 16,
-                            red, green, 80));
+        push(commands, ["rect", body[i][0] * 20 + 2, body[i][1] * 20 + 2, 16, 16, red, green, 80]);
         i = i - 1;
     }
-    push(commands, list("text", 12, 10, 2, 255, 255, 255,
-                        "SCORE " + str(state["score"])));
+    push(commands, ["text", 12, 10, 2, 255, 255, 255, "SCORE " + str(state["score"])]);
     if (not state["alive"]) {
-        push(commands, list("text", 240, 220, 4, 255, 80, 80,
-                            "GAME OVER"));
+        push(commands, ["text", 240, 220, 4, 255, 80, 80, "GAME OVER"]);
     }
     return commands;
 }
 
 fn main() -> int {
-    let argv: list = args();
-    var mode: str = "headless";
+    let argv = args();
+    var mode = "headless";
     var frames: int = 240;
     if (len(argv) >= 1) { mode = argv[0]; }
     if (len(argv) >= 2) {
-        let parsed: map = try_parse_int(argv[1]);
+        let parsed = try_parse_int(argv[1]);
         if (parsed["ok"]) { frames = parsed["value"]; }
     }
-    let opened: map = gfx_open(640, 480, "NOD3 Snake", mode);
+    let opened = gfx_open(640, 480, "NOD3 Snake", mode);
     if (not opened["ok"]) {
         print("open failed:", opened["error"]);
         return 1;
     }
     let handle: int = opened["value"]["handle"];
     print("backend", opened["value"]["backend"]);
-    var state: map = map();
-    set(state, "body", list(list(8, 12), list(7, 12), list(6, 12)));
-    set(state, "dx", 1);
-    set(state, "dy", 0);
-    set(state, "score", 0);
-    set(state, "alive", true);
-    set(state, "seed", 1234567);
-    set(state, "food", list(20, 12));
-    set(state, "moves", 0);
-    set(state, "over_frames", 0);
+    var state = map();
+    state["body"] = [list(8, 12), list(7, 12), list(6, 12)];
+    state["dx"] = 1;
+    state["dy"] = 0;
+    state["score"] = 0;
+    state["alive"] = true;
+    state["seed"] = 1234567;
+    state["food"] = [20, 12];
+    state["moves"] = 0;
+    state["over_frames"] = 0;
     # Scripted turns for the deterministic headless run, applied at
     # these move numbers; window keys override in real time.
-    let script: list = list("Up", "Right", "Down", "Right",
-                            "Up", "Left", "Down", "Right");
-    let script_at: list = list(6, 12, 18, 26, 34, 42, 50, 58);
-    let result: map = gfx_run(handle,
+    let script = ["Up", "Right", "Down", "Right", "Up", "Left", "Down", "Right"];
+    let script_at = [6, 12, 18, 26, 34, 42, 50, 58];
+    let result = gfx_run(handle,
         fn(frame: int, events: list) -> any {
-            var e: int = 0;
-            while (e < len(events)) {
-                if (events[e]["kind"] == "key" and
-                    events[e]["down"]) {
-                    snake_turn(state, events[e]["key"]);
+            for event in events {
+                if (event["kind"] == "key" and event["down"]) {
+                    snake_turn(state, event["key"]);
                 }
-                e = e + 1;
             }
             if (not state["alive"]) {
-                set(state, "over_frames", state["over_frames"] + 1);
+                state["over_frames"] = state["over_frames"] + 1;
                 if (state["over_frames"] > 30) { return nil; }
                 return snake_render(state);
             }
             if (frame % 4 == 0) {
-                var s: int = 0;
-                while (s < len(script_at)) {
-                    if (script_at[s] == state["moves"] and
-                        mode == "headless") {
+                for s, at in script_at {
+                    if (at == state["moves"] and mode == "headless") {
                         snake_turn(state, script[s]);
                     }
-                    s = s + 1;
                 }
                 snake_step(state);
-                set(state, "moves", state["moves"] + 1);
+                state["moves"] = state["moves"] + 1;
             }
             return snake_render(state);
         }, 60, frames);
@@ -169,7 +155,7 @@ fn main() -> int {
         gfx_close(handle);
         return 1;
     }
-    let saved: map = try_gfx_save(handle, "snake.png", "png");
+    let saved = try_gfx_save(handle, "snake.png", "png");
     print("frames", result["value"]["frames"],
           "score", state["score"],
           "length", len(state["body"]),

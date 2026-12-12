@@ -1,11 +1,11 @@
 graph "graphs/native_r2d_safe_div.n3" as safe;
 
 fn main() -> int {
-  let zero: map = safe(4, 0);
-  let tiny: map = safe(4, 0.0000000000001);
-  let threshold: map = safe(4, 0.000000000001);
-  let normal: map = safe(12, 3);
-  let negative: map = safe(-8, -2);
+  let zero = safe(4, 0);
+  let tiny = safe(4, 0.0000000000001);
+  let threshold = safe(4, 0.000000000001);
+  let normal = safe(12, 3);
+  let negative = safe(-8, -2);
   print("zero", zero["guarded"], zero["doubled"], zero["proofs_ok"]);
   print("tiny", tiny["guarded"], tiny["doubled"]);
   print("threshold", threshold["guarded"], threshold["doubled"]);

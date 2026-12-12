@@ -15,7 +15,12 @@ spec map and runs it through the SQLite pack (`docs/sqlite.md`):
 may be `a.b` or `a.b * c.d`), `order_by`, `order_desc`, `limit`.
 Identifiers are validated `[A-Za-z_][A-Za-z0-9_]*` (optionally
 alias-qualified); anything else returns `invalid_identifier` and
-executes nothing. Injection is impossible through values (bound)
+executes nothing. Spec shape is validated too: `order_by` and
+`group_by` are **lists** of columns, `order_desc` is a bool,
+`limit` an int, `where`/`select` lists of maps, `join` a map
+(absent, not nil, when unused); unknown keys (a typo'd `oder_by`)
+and wrong-typed values return `invalid_spec` and execute nothing
+— never a runtime crash, never silently ignored. Injection is impossible through values (bound)
 and through identifiers (validated). Indexes are plain SQL DDL
 through `sqlite_exec` (the bench creates `idx_sales_k` /
 `idx_sales_amount`). Requires `file_read`+`file_write`

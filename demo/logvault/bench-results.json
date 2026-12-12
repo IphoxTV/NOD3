@@ -1,0 +1,44 @@
+{
+  "runs": 5,
+  "build_s": 16.826,
+  "check_s": 0.817,
+  "corpus_bytes": 1877670,
+  "corpus_lines": 40000,
+  "nod3": {
+    "scan_median_s": 0.3884,
+    "backup_first_s": 0.0086,
+    "backup_unchanged_median_s": 0.0082,
+    "startup_report_median_s": 0.0014,
+    "startup_help_median_s": 0.0013,
+    "rebackup_stdout": "copied=0 skipped=20 files=20"
+  },
+  "python": {
+    "scan_median_s": 0.1313,
+    "backup_first_s": 0.4315,
+    "backup_unchanged_median_s": 0.3943,
+    "startup_report_median_s": 0.0873,
+    "startup_help_median_s": 0.0904,
+    "rebackup_stdout": "copied=0 skipped=20 files=20"
+  },
+  "report_and_manifest_byte_identical": true,
+  "scan_stdout_identical": true,
+  "traversal_probe": {
+    "nod3": {
+      "exit": 1,
+      "stdout": "error scan_failed:capability_denied"
+    },
+    "python": {
+      "exit": 1,
+      "stdout": "error scan_failed:capability_denied"
+    }
+  },
+  "exe_bytes": 585400,
+  "python_interpreter_bytes": 8020928,
+  "source_bytes": {
+    "nod3_cli_web_core": 11895,
+    "nod3_agent_variant_extra": 1150,
+    "python_equivalent": 14142,
+    "nod3_tokens_est": 2974,
+    "python_tokens_est": 3536
+  }
+}

@@ -1,0 +1,7 @@
+2026-12-12T09:00:00 INFO api started
+2026-12-12T09:01:00 WARN api slow query
+2026-12-12T09:02:00 ERROR api db timeout
+2026-12-12T09:03:00 ERROR worker disk full
+2026-12-12T09:04:00 ERROR api db timeout
+not a log line
+2026-12-12T09:05:00 DEBUG api cache hit

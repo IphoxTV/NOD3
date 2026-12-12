@@ -6,7 +6,7 @@ fn heal(p: Player, amount: num)->num {
 }
 fn main()->int {
     let p: Player = Player("Astra",90,true);
-    let b: Battle = Battle(p,list(12,14));
+    let b: Battle = Battle(p,[12, 14]);
     print(type(p), b.player.name, heal(p, 10), p.hp);
     assert(b.player == p);
     return 0;

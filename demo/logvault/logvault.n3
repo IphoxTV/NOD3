@@ -1,0 +1,139 @@
+# logvault: log scan / backup / verify / report / serve.
+# CLI parsing is declarative (std/cli cli_main + cli_spec tables),
+# data is native JSON (std/json), the web view is std/web, and the
+# capability declaration below is the whole sandbox contract:
+# read/write under the working directory only, network for serve.
+# A path escaping the working directory is capability_denied at
+# runtime, with no hand-rolled path checks in this file.
+import "core.n3";
+import cli;
+import web;
+capabilities file_read ".", file_write ".", network;
+
+fn print_lines(xs: list) -> nil {
+    for line in xs { print(line); }
+    return nil;
+}
+fn ensure_parent(path: str) -> map {
+    let parent = path_dirname(path);
+    if (len(parent) == 0 or parent == ".") {
+        return {"ok": true, "value": nil, "error": nil};
+    }
+    return fs_mkdir_p(parent);
+}
+
+fn cmd_scan(opts: map) -> int {
+    let scanned = lv_scan(opts["dir"], opts["top"]);
+    if (not scanned["ok"]) {
+        print("error scan_failed:" + scanned["error"]);
+        return 1;
+    }
+    let parent = ensure_parent(opts["out"]);
+    if (not parent["ok"]) {
+        print("error write_failed:" + parent["error"]);
+        return 1;
+    }
+    let written = write_json_atomic(opts["out"], scanned["value"]);
+    if (not written["ok"]) {
+        print("error write_failed:" + written["error"]);
+        return 1;
+    }
+    print_lines(lv_summary(scanned["value"]));
+    print("report " + opts["out"]);
+    return 0;
+}
+fn cmd_backup(opts: map) -> int {
+    let done = lv_backup(opts["dir"], opts["dest"], opts["dry-run"]);
+    if (not done["ok"]) {
+        print("error backup_failed:" + done["error"]);
+        return 1;
+    }
+    var verb = "copied";
+    if (opts["dry-run"]) { verb = "would_copy"; }
+    print(verb + "=" + str(done["value"]["copied"]) +
+          " skipped=" + str(done["value"]["skipped"]) +
+          " files=" + str(len(done["value"]["files"])));
+    return 0;
+}
+fn cmd_verify(opts: map) -> int {
+    let done = lv_verify(opts["dest"]);
+    if (not done["ok"]) {
+        print("error verify_failed:" + done["error"]);
+        return 1;
+    }
+    print("ok=" + str(done["value"]["ok"]) +
+          " bad=" + str(len(done["value"]["bad"])));
+    for name in done["value"]["bad"] { print("bad " + name); }
+    if (len(done["value"]["bad"]) > 0) { return 1; }
+    return 0;
+}
+fn cmd_report(opts: map) -> int {
+    let read = read_json_file(opts["in"]);
+    if (not read["ok"]) {
+        print("error report_failed:" + read["error"]);
+        return 1;
+    }
+    print_lines(lv_summary(read["value"]));
+    return 0;
+}
+fn cmd_serve(opts: map) -> int {
+    let read = read_json_file(opts["report"]);
+    if (not read["ok"]) {
+        print("error report_failed:" + read["error"]);
+        return 1;
+    }
+    let report = read["value"];
+    let summary = join(lv_summary(report), "\n");
+    let webapp = web_app();
+    web_route(webapp, "GET", "/", fn(req: map) -> map {
+        return web_html(200, "<h1>logvault</h1><pre>" +
+                        web_escape_html(summary) + "</pre>");
+    });
+    web_route(webapp, "GET", "/api/report", fn(req: map) -> map {
+        return web_json(200, report);
+    });
+    web_route(webapp, "GET", "/health", fn(req: map) -> map {
+        return web_text(200, "ok");
+    });
+    print("listening " + str(opts["port"]));
+    let served = web_serve(webapp, "127.0.0.1", opts["port"],
+                           opts["max"], 30000);
+    if (not served["ok"]) {
+        print("error serve_failed:" + served["error"]);
+        return 1;
+    }
+    print("served=" + str(served["value"]["served"]) +
+          " errors=" + str(served["value"]["errors"]));
+    return 0;
+}
+
+fn scan_spec() -> list {
+    return [["dir", "str", "logs", "directory with .log files"],
+            ["out", "str", "out/report.json", "JSON report path"],
+            ["top", "int", 5, "top error messages to keep", 1]];
+}
+fn backup_spec() -> list {
+    return [["dir", "str", "logs", "directory with .log files"],
+            ["dest", "str", "backup", "backup directory"],
+            ["dry-run", "flag", false, "report only, write nothing"]];
+}
+fn verify_spec() -> list {
+    return [["dest", "str", "backup", "backup directory"]];
+}
+fn report_spec() -> list {
+    return [["in", "str", "out/report.json", "JSON report path"]];
+}
+fn serve_spec() -> list {
+    return [["port", "int", 8765, "port to listen on", 1],
+            ["max", "int", 0, "requests to serve, 0 = forever", 0],
+            ["report", "str", "out/report.json", "JSON report path"]];
+}
+fn main() -> int {
+    var commands = [];
+    push(commands, ["scan", scan_spec, cmd_scan]);
+    push(commands, ["backup", backup_spec, cmd_backup]);
+    push(commands, ["verify", verify_spec, cmd_verify]);
+    push(commands, ["report", report_spec, cmd_report]);
+    push(commands, ["serve", serve_spec, cmd_serve]);
+    return cli_main(args(), "logvault", commands, nil);
+}

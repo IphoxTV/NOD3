@@ -3,7 +3,7 @@ fn record(xs: list, token: str) -> str {
   return token;
 }
 fn main() -> int {
-  let xs: list = list();
+  let xs = [];
   print(record(xs, "first"), record(xs, "second"), record(xs, "third"));
   assert(xs[0] == "first");
   assert(xs[1] == "second");

@@ -25,7 +25,10 @@
  * (nil/num/str, BLOB as list of bytes), at most 10000 rows and 64
  * columns per query. exec with parameters runs exactly one statement;
  * exec without parameters may run several (DDL, BEGIN/COMMIT/
- * ROLLBACK: transactions are plain SQL through exec). SQL text at
+ * ROLLBACK: transactions are plain SQL through exec). In both paths
+ * the parameter count must match the placeholder count exactly:
+ * a mismatch either way is invalid_params, never a silent NULL bind.
+ * SQL text at
  * most 65536 bytes, at most 128 parameters. "file:" URIs are
  * rejected (invalid_path); ":memory:" is allowed. Errors:
  * sqlite_unavailable, invalid_path, sqlite_open_failed,
@@ -33,7 +36,15 @@
  * sqlite_multiple_statements, sqlite_too_many_rows,
  * sqlite_too_many_columns, sqlite_binary_text, and
  * "sqlite_error: <sqlite message>" for engine errors (constraint
- * violations, no such table, ...). Requires file_read + file_write
+ * violations, no such table, ...), and "sqlite_not_authorized"
+ * for SQL that would leave the one opened database file: an
+ * authorizer installed at open denies ATTACH, DETACH,
+ * VACUUM INTO <file> (it authorizes as ATTACH with the target
+ * name; plain VACUUM stays allowed) and load_extension, so SQL
+ * text cannot reach files outside the capability roots that
+ * governed sqlite_open (blocco C hostile audit: ATTACH and
+ * VACUUM INTO wrote arbitrary paths before this). Requires
+ * file_read + file_write
  * when capabilities are declared (a database file is read and
  * written; ":memory:" included, declared).
  */
@@ -75,6 +86,9 @@ typedef struct {
     void (*free_fn)(void*);
     const char* (*errmsg)(n3g_sqlite3*);
     int (*busy_timeout)(n3g_sqlite3*,int);
+    int (*set_authorizer)(n3g_sqlite3*,
+        int (*)(void*,int,const char*,const char*,const char*,
+                const char*),void*);
     int (*changes)(n3g_sqlite3*);
     long long (*last_insert_rowid)(n3g_sqlite3*);
     int (*bind_parameter_count)(n3g_sqlite3_stmt*);
@@ -128,6 +142,10 @@ N3G_COLD int n3g_sqlite_load(void){
     N3G_SQLITE_SYM(free_fn,"sqlite3_free");
     N3G_SQLITE_SYM(errmsg,"sqlite3_errmsg");
     N3G_SQLITE_SYM(busy_timeout,"sqlite3_busy_timeout");
+    /* Required, not optional: without the authorizer the pack
+     * cannot confine SQL to the opened file, so a library
+     * missing it is sqlite_unavailable (fail closed). */
+    N3G_SQLITE_SYM(set_authorizer,"sqlite3_set_authorizer");
     N3G_SQLITE_SYM(changes,"sqlite3_changes");
     N3G_SQLITE_SYM(last_insert_rowid,"sqlite3_last_insert_rowid");
     N3G_SQLITE_SYM(bind_parameter_count,"sqlite3_bind_parameter_count");
@@ -160,9 +178,27 @@ N3G_COLD int n3g_sqlite_load(void){
     return 1;
 }
 
+/* Authorizer action codes (sqlite3.h, stable ABI):
+ * SQLITE_ATTACH=24, SQLITE_DETACH=25, SQLITE_FUNCTION=31;
+ * return SQLITE_DENY=1. ATTACH's first argument is the file
+ * name (empty for plain VACUUM's internal attach). */
+static int n3g_sqlite_authorizer(void* unused,int action,
+                                 const char* arg1,const char* arg2,
+                                 const char* db_name,
+                                 const char* trigger){
+    (void)unused;(void)db_name;(void)trigger;
+    if(action==24&&arg1&&arg1[0])return 1;      /* ATTACH/VACUUM INTO */
+    if(action==25)return 1;                     /* DETACH */
+    if(action==31&&arg2&&!strcmp(arg2,"load_extension"))return 1;
+    return 0;                                   /* SQLITE_OK */
+}
+
 N3G_COLD N3GValue n3g_sqlite_error(n3g_sqlite3* db,const char* fallback){
     const char* message=(db&&n3g_sqlite_api.errmsg)
         ?n3g_sqlite_api.errmsg(db):NULL;
+    if(message&&(strstr(message,"not authorized")||
+                 strstr(message,"authorization denied")))
+        return n3g_io_result(0,n3g_nil(),"sqlite_not_authorized");
     if(!message||!message[0])message=fallback;
     size_t n=strlen(message);
     if(n>400)n=400;
@@ -206,6 +242,11 @@ N3G_COLD N3GValue n3g_try_sqlite_open(const char* path){
             :n3g_io_result(0,n3g_nil(),"sqlite_open_failed");
         if(db)n3g_sqlite_api.close(db);
         return result;
+    }
+    if(n3g_sqlite_api.set_authorizer(db,n3g_sqlite_authorizer,NULL)
+           !=N3G_SQLITE_OK){
+        n3g_sqlite_api.close(db);
+        return n3g_io_result(0,n3g_nil(),"sqlite_unavailable");
     }
     n3g_sqlite_api.busy_timeout(db,5000);
     n3g_sqlite_table[slot].db=db;
@@ -319,15 +360,45 @@ N3G_COLD N3GValue n3g_try_sqlite_exec(N3GValue handle_v,const char* sql,
     n3g_sqlite3* db=n3g_sqlite_table[slot].db;
     if(params.as.list->len==0){
         n3g_sqlite_cache_clear(slot);
-        /* No values to bind: sqlite3_exec runs the whole script
-         * (DDL, BEGIN/COMMIT/ROLLBACK, several statements). */
-        char* message=NULL;
-        int rc=n3g_sqlite_api.exec(db,sql,NULL,NULL,&message);
-        if(rc!=N3G_SQLITE_OK){
-            N3GValue result=n3g_sqlite_error(db,
-                message?message:"exec failed");
-            if(message)n3g_sqlite_api.free_fn(message);
-            return result;
+        /* No values to bind: run the whole script (DDL,
+         * BEGIN/COMMIT/ROLLBACK, several statements) one prepared
+         * statement at a time, NOT via sqlite3_exec. sqlite3_exec
+         * binds NULL to every placeholder it finds, so a parameter
+         * list that is short by mistake (the common misalignment)
+         * silently inserted NULL rows and reported ok. Preparing
+         * each statement lets bind_parameter_count reject any
+         * placeholder as invalid_params before that statement runs,
+         * exactly like the parameterized path and sqlite_query.
+         * Statements run in order, so a script may create a table
+         * and then use it; if a later statement is rejected or
+         * fails, earlier ones have already run (same partial-script
+         * semantics sqlite3_exec had on error). */
+        const char* rest=sql;
+        for(;;){
+            while(*rest==' '||*rest=='\t'||*rest=='\n'||*rest=='\r'||
+                  *rest==';')
+                rest++;
+            if(!*rest)break;
+            n3g_sqlite3_stmt* stmt=NULL;
+            const char* tail=NULL;
+            int rc=n3g_sqlite_api.prepare_v2(db,rest,-1,&stmt,&tail);
+            if(rc!=N3G_SQLITE_OK){
+                if(stmt)n3g_sqlite_api.finalize(stmt);
+                return n3g_sqlite_error(db,"exec failed");
+            }
+            if(stmt){
+                if(n3g_sqlite_api.bind_parameter_count(stmt)!=0){
+                    n3g_sqlite_api.finalize(stmt);
+                    return n3g_io_result(0,n3g_nil(),"invalid_params");
+                }
+                do{ rc=n3g_sqlite_api.step(stmt); }
+                while(rc==N3G_SQLITE_ROW);
+                n3g_sqlite_api.finalize(stmt);
+                if(rc!=N3G_SQLITE_DONE)
+                    return n3g_sqlite_error(db,"exec failed");
+            }
+            if(!tail||tail<=rest)break;
+            rest=tail;
         }
     }else{
         n3g_sqlite3_stmt* stmt=NULL;

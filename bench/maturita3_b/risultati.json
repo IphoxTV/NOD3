@@ -1,0 +1,739 @@
+{
+  "scenari": [
+    {
+      "nome": "cli scan",
+      "ok": true,
+      "nod3": [
+        0,
+        "a.log 4 2026-12-01T10:00:00Z\nb.log 9 2026-12-10T10:00:00Z\ntotale 2 file 13 byte\n"
+      ],
+      "python": [
+        0,
+        "a.log 4 2026-12-01T10:00:00Z\nb.log 9 2026-12-10T10:00:00Z\ntotale 2 file 13 byte\n"
+      ]
+    },
+    {
+      "nome": "cli scan json",
+      "ok": true,
+      "nod3": [
+        0,
+        "[{\"name\":\"a.log\",\"size\":4,\"mtime\":1796119200},{\"name\":\"b.log\",\"size\":9,\"mtime\":1796896800},{\"name\":\"c.txt\",\"size\":2,\"mtime\":1797099774}]\n"
+      ],
+      "python": [
+        0,
+        "[{\"name\":\"a.log\",\"size\":4,\"mtime\":1796119200},{\"name\":\"b.log\",\"size\":9,\"mtime\":1796896800},{\"name\":\"c.txt\",\"size\":2,\"mtime\":1797099774}]\n"
+      ]
+    },
+    {
+      "nome": "cli scan min-size",
+      "ok": true,
+      "nod3": [
+        0,
+        "b.log 9 2026-12-10T10:00:00Z\ntotale 1 file 9 byte\n"
+      ],
+      "python": [
+        0,
+        "b.log 9 2026-12-10T10:00:00Z\ntotale 1 file 9 byte\n"
+      ]
+    },
+    {
+      "nome": "cli prune dry",
+      "ok": true,
+      "nod3": [
+        0,
+        "cancella a.log\ntenuti 1 cancellati 1\n"
+      ],
+      "python": [
+        0,
+        "cancella a.log\ntenuti 1 cancellati 1\n"
+      ]
+    },
+    {
+      "nome": "cli scan recursive",
+      "ok": true,
+      "nod3": [
+        0,
+        "a.log 4 2026-12-01T10:00:00Z\nb.log 9 2026-12-10T10:00:00Z\ntotale 2 file 13 byte\n"
+      ],
+      "python": [
+        0,
+        "a.log 4 2026-12-01T10:00:00Z\nb.log 9 2026-12-10T10:00:00Z\ntotale 2 file 13 byte\n"
+      ]
+    },
+    {
+      "nome": "cli run echo",
+      "ok": true,
+      "nod3": [
+        0,
+        "ciao mondo\ntentativo 1 exit 0\n"
+      ],
+      "python": [
+        0,
+        "ciao mondo\ntentativo 1 exit 0\n"
+      ]
+    },
+    {
+      "nome": "cli run fail retry",
+      "ok": true,
+      "nod3": [
+        1,
+        "tentativo 1 exit 1\ntentativo 2 exit 1\n"
+      ],
+      "python": [
+        1,
+        "tentativo 1 exit 1\ntentativo 2 exit 1\n"
+      ]
+    },
+    {
+      "nome": "cli comando ignoto exit",
+      "ok": true,
+      "nod3": [
+        2
+      ],
+      "python": [
+        2
+      ]
+    },
+    {
+      "nome": "cli scan dir mancante exit",
+      "ok": true,
+      "nod3": [
+        2
+      ],
+      "python": [
+        2
+      ]
+    },
+    {
+      "nome": "cli opzione ignota exit",
+      "ok": true,
+      "nod3": [
+        2
+      ],
+      "python": [
+        2
+      ]
+    },
+    {
+      "nome": "cli prune yes",
+      "ok": true,
+      "nod3": [
+        0,
+        "cancellato a.log\ntenuti 1 cancellati 1\n",
+        [
+          "b.log",
+          "c.txt"
+        ]
+      ],
+      "python": [
+        0,
+        "cancellato a.log\ntenuti 1 cancellati 1\n",
+        [
+          "b.log",
+          "c.txt"
+        ]
+      ]
+    },
+    {
+      "nome": "cli env dir",
+      "ok": true,
+      "nod3": [
+        0,
+        "a.log 4 2026-12-01T10:00:00Z\nb.log 9 2026-12-10T10:00:00Z\ntotale 2 file 13 byte\n"
+      ],
+      "python": [
+        0,
+        "a.log 4 2026-12-01T10:00:00Z\nb.log 9 2026-12-10T10:00:00Z\ntotale 2 file 13 byte\n"
+      ]
+    },
+    {
+      "nome": "etl completo",
+      "ok": true,
+      "nod3": [
+        0,
+        "righe valide 6 invalide 4\nlog validi 3 email uniche 2\nmese    regione   ordini qta ricavo quota\n2026-11 piemonte  2      3   31.50  38.0%\n2026-11 lombardia 1      4   23.10  27.8%\n2026-12 lombardia 1      2   11.55  13.9%\n2026-12 sicilia   1      10  10.80  13.0%\n2026-12 piemonte  1      3   6.00   7.2%\nricavo totale 82,95\nexport bench/maturita3_b/lavoro/export.json\n",
+        {
+          "valide": 6,
+          "invalide": 4,
+          "log_validi": 3,
+          "email_uniche": 2,
+          "aggregati": [
+            {
+              "mese": "2026-11",
+              "regione": "piemonte",
+              "ordini": 2,
+              "qta": 3,
+              "ricavo": 31.5
+            },
+            {
+              "mese": "2026-11",
+              "regione": "lombardia",
+              "ordini": 1,
+              "qta": 4,
+              "ricavo": 23.1
+            },
+            {
+              "mese": "2026-12",
+              "regione": "lombardia",
+              "ordini": 1,
+              "qta": 2,
+              "ricavo": 11.55
+            },
+            {
+              "mese": "2026-12",
+              "regione": "sicilia",
+              "ordini": 1,
+              "qta": 10,
+              "ricavo": 10.8
+            },
+            {
+              "mese": "2026-12",
+              "regione": "piemonte",
+              "ordini": 1,
+              "qta": 3,
+              "ricavo": 6
+            }
+          ]
+        }
+      ],
+      "python": [
+        0,
+        "righe valide 6 invalide 4\nlog validi 3 email uniche 2\nmese    regione   ordini qta ricavo quota\n2026-11 piemonte  2      3   31.50  38.0%\n2026-11 lombardia 1      4   23.10  27.8%\n2026-12 lombardia 1      2   11.55  13.9%\n2026-12 sicilia   1      10  10.80  13.0%\n2026-12 piemonte  1      3   6.00   7.2%\nricavo totale 82,95\nexport bench/maturita3_b/lavoro/export.json\n",
+        {
+          "valide": 6,
+          "invalide": 4,
+          "log_validi": 3,
+          "email_uniche": 2,
+          "aggregati": [
+            {
+              "mese": "2026-11",
+              "regione": "piemonte",
+              "ordini": 2,
+              "qta": 3,
+              "ricavo": 31.5
+            },
+            {
+              "mese": "2026-11",
+              "regione": "lombardia",
+              "ordini": 1,
+              "qta": 4,
+              "ricavo": 23.1
+            },
+            {
+              "mese": "2026-12",
+              "regione": "lombardia",
+              "ordini": 1,
+              "qta": 2,
+              "ricavo": 11.55
+            },
+            {
+              "mese": "2026-12",
+              "regione": "sicilia",
+              "ordini": 1,
+              "qta": 10,
+              "ricavo": 10.8
+            },
+            {
+              "mese": "2026-12",
+              "regione": "piemonte",
+              "ordini": 1,
+              "qta": 3,
+              "ricavo": 6.0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "nome": "etl input mancante exit",
+      "ok": true,
+      "nod3": [
+        2
+      ],
+      "python": [
+        2
+      ]
+    },
+    {
+      "nome": "guardiano giro 1",
+      "ok": true,
+      "nod3": [
+        0,
+        "ricostruito\nciclo 1 cambiati x.txt exit 0\nciclo 2 invariato\nciclo 3 invariato\ntick N\n",
+        {
+          "snapshot": {
+            "x.txt": 1797102045
+          },
+          "ultimo_ciclo": 1,
+          "ultimo_exit": 0
+        }
+      ],
+      "python": [
+        0,
+        "ricostruito\nciclo 1 cambiati x.txt exit 0\nciclo 2 invariato\nciclo 3 invariato\ntick N\n",
+        {
+          "snapshot": {
+            "x.txt": 1797102045
+          },
+          "ultimo_ciclo": 1,
+          "ultimo_exit": 0
+        }
+      ]
+    },
+    {
+      "nome": "guardiano giro 2",
+      "ok": true,
+      "nod3": [
+        0,
+        "ciclo 1 invariato\nciclo 2 invariato\nciclo 3 invariato\ntick N\n",
+        {
+          "snapshot": {
+            "x.txt": 1797102045
+          },
+          "ultimo_ciclo": 1,
+          "ultimo_exit": 0
+        }
+      ],
+      "python": [
+        0,
+        "ciclo 1 invariato\nciclo 2 invariato\nciclo 3 invariato\ntick N\n",
+        {
+          "snapshot": {
+            "x.txt": 1797102045
+          },
+          "ultimo_ciclo": 1,
+          "ultimo_exit": 0
+        }
+      ]
+    },
+    {
+      "nome": "web 19 richieste",
+      "ok": true,
+      "nod3": [
+        0,
+        [
+          [
+            "GET",
+            "/health",
+            200,
+            "application/json",
+            "{\"ok\":true}",
+            false,
+            null
+          ],
+          [
+            "POST",
+            "/todos",
+            201,
+            "application/json",
+            "{\"id\":1,\"title\":\"comprare latte\",\"done\":false}",
+            false,
+            null
+          ],
+          [
+            "POST",
+            "/todos",
+            400,
+            "application/json",
+            "{\"error\":\"invalid_title\"}",
+            false,
+            null
+          ],
+          [
+            "POST",
+            "/todos",
+            400,
+            "application/json",
+            "{\"error\":\"invalid_json\"}",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/todos",
+            200,
+            "application/json",
+            "[{\"id\":1,\"title\":\"comprare latte\",\"done\":false}]",
+            false,
+            null
+          ],
+          [
+            "PUT",
+            "/todos/1",
+            200,
+            "application/json",
+            "{\"id\":1,\"title\":\"comprare latte\",\"done\":true}",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/todos?done=true",
+            200,
+            "application/json",
+            "[{\"id\":1,\"title\":\"comprare latte\",\"done\":true}]",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/todos/99",
+            404,
+            "application/json",
+            "{\"error\":\"not_found\"}",
+            false,
+            null
+          ],
+          [
+            "POST",
+            "/login",
+            200,
+            "application/json",
+            "{\"user\":\"dario\"}",
+            true,
+            null
+          ],
+          [
+            "GET",
+            "/me",
+            200,
+            "application/json",
+            "{\"user\":\"dario\"}",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/me",
+            200,
+            "application/json",
+            "{\"user\":null}",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/pagina/%3Cscript%3E",
+            200,
+            "text/html; charset=utf-8",
+            "<h1>Ciao &lt;script&gt;</h1>",
+            false,
+            null
+          ],
+          [
+            "DELETE",
+            "/todos/1",
+            200,
+            "application/json",
+            "{\"deleted\":1}",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/todos",
+            200,
+            "application/json",
+            "[]",
+            false,
+            null
+          ],
+          [
+            "POST",
+            "/health",
+            405,
+            "text/plain; charset=utf-8",
+            "method not allowed",
+            false,
+            "GET"
+          ],
+          [
+            "GET",
+            "/inesistente",
+            404,
+            "text/plain; charset=utf-8",
+            "not found",
+            false,
+            null
+          ],
+          [
+            "HEAD",
+            "/health",
+            200,
+            "application/json",
+            "",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/admin",
+            401,
+            "application/json",
+            "{\"error\":\"unauthorized\"}",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/admin",
+            200,
+            "application/json",
+            "{\"admin\":true,\"todos\":0}",
+            false,
+            null
+          ]
+        ],
+        "served true nil\nrichieste 19 errori 6 porta PORTA\n"
+      ],
+      "python": [
+        0,
+        [
+          [
+            "GET",
+            "/health",
+            200,
+            "application/json",
+            "{\"ok\":true}",
+            false,
+            null
+          ],
+          [
+            "POST",
+            "/todos",
+            201,
+            "application/json",
+            "{\"id\":1,\"title\":\"comprare latte\",\"done\":false}",
+            false,
+            null
+          ],
+          [
+            "POST",
+            "/todos",
+            400,
+            "application/json",
+            "{\"error\":\"invalid_title\"}",
+            false,
+            null
+          ],
+          [
+            "POST",
+            "/todos",
+            400,
+            "application/json",
+            "{\"error\":\"invalid_json\"}",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/todos",
+            200,
+            "application/json",
+            "[{\"id\":1,\"title\":\"comprare latte\",\"done\":false}]",
+            false,
+            null
+          ],
+          [
+            "PUT",
+            "/todos/1",
+            200,
+            "application/json",
+            "{\"id\":1,\"title\":\"comprare latte\",\"done\":true}",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/todos?done=true",
+            200,
+            "application/json",
+            "[{\"id\":1,\"title\":\"comprare latte\",\"done\":true}]",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/todos/99",
+            404,
+            "application/json",
+            "{\"error\":\"not_found\"}",
+            false,
+            null
+          ],
+          [
+            "POST",
+            "/login",
+            200,
+            "application/json",
+            "{\"user\":\"dario\"}",
+            true,
+            null
+          ],
+          [
+            "GET",
+            "/me",
+            200,
+            "application/json",
+            "{\"user\":\"dario\"}",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/me",
+            200,
+            "application/json",
+            "{\"user\":null}",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/pagina/%3Cscript%3E",
+            200,
+            "text/html; charset=utf-8",
+            "<h1>Ciao &lt;script&gt;</h1>",
+            false,
+            null
+          ],
+          [
+            "DELETE",
+            "/todos/1",
+            200,
+            "application/json",
+            "{\"deleted\":1}",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/todos",
+            200,
+            "application/json",
+            "[]",
+            false,
+            null
+          ],
+          [
+            "POST",
+            "/health",
+            405,
+            "text/plain; charset=utf-8",
+            "method not allowed",
+            false,
+            "GET"
+          ],
+          [
+            "GET",
+            "/inesistente",
+            404,
+            "text/plain; charset=utf-8",
+            "not found",
+            false,
+            null
+          ],
+          [
+            "HEAD",
+            "/health",
+            200,
+            "application/json",
+            "",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/admin",
+            401,
+            "application/json",
+            "{\"error\":\"unauthorized\"}",
+            false,
+            null
+          ],
+          [
+            "GET",
+            "/admin",
+            200,
+            "application/json",
+            "{\"admin\":true,\"todos\":0}",
+            false,
+            null
+          ]
+        ],
+        "served true nil\nrichieste 19 errori 6 porta PORTA\n"
+      ]
+    }
+  ],
+  "codice": {
+    "rotatore": {
+      "nod3": {
+        "righe": 180,
+        "byte": 6079,
+        "token": 1958
+      },
+      "python": {
+        "righe": 142,
+        "byte": 4399,
+        "token": 1235
+      },
+      "build_s": 0.81,
+      "check_s": 0.61,
+      "check": "[NOD3 General] OK bench/maturita3_b/cli/rotatore.n3 (167 functions, 11 modules)",
+      "exe_byte": 220312
+    },
+    "api_todo": {
+      "nod3": {
+        "righe": 122,
+        "byte": 3963,
+        "token": 1252
+      },
+      "python": {
+        "righe": 190,
+        "byte": 7161,
+        "token": 1878
+      },
+      "build_s": 1.59,
+      "check_s": 0.99,
+      "check": "[NOD3 General] OK bench/maturita3_b/web/api_todo.n3 (260 functions, 13 modules)",
+      "exe_byte": 534760
+    },
+    "etl_vendite": {
+      "nod3": {
+        "righe": 157,
+        "byte": 5038,
+        "token": 1488
+      },
+      "python": {
+        "righe": 116,
+        "byte": 4035,
+        "token": 1201
+      },
+      "build_s": 0.61,
+      "check_s": 0.69,
+      "check": "[NOD3 General] OK bench/maturita3_b/dati/etl_vendite.n3 (200 functions, 13 modules)",
+      "exe_byte": 441808
+    },
+    "guardiano": {
+      "nod3": {
+        "righe": 139,
+        "byte": 4696,
+        "token": 1326
+      },
+      "python": {
+        "righe": 94,
+        "byte": 2843,
+        "token": 697
+      },
+      "build_s": 0.54,
+      "check_s": 0.47,
+      "check": "[NOD3 General] OK bench/maturita3_b/auto/guardiano.n3 (161 functions, 10 modules)",
+      "exe_byte": 298624
+    }
+  },
+  "token_totali": {
+    "nod3": 6024,
+    "python": 5011,
+    "rapporto": 1.202
+  }
+}

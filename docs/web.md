@@ -9,7 +9,7 @@ also runs `std/task.n3` background tasks. Example:
 
 ```nod3
 import "std/web.n3";
-capabilities network, file_read "examples", file_write "examples";
+capabilities network, file_read "examples";
 fn main() -> int {
     let webapp: map = web_app();
     web_secret(webapp, "a-long-random-secret");
@@ -24,10 +24,11 @@ fn main() -> int {
 }
 ```
 
-(`file_write` is required only because the import chain reaches
-`std/bytes.n3`, whose file helpers are category-checked over
-imported modules; root it narrowly as above. The server itself
-writes nothing.)
+(`file_read` is required because the static-file handler is
+reachable from `web_serve` even when no static route is
+registered; root it narrowly as above. `file_write` is not
+required unless a handler writes. The server itself writes
+nothing.)
 
 ## Surface
 
@@ -38,7 +39,16 @@ writes nothing.)
   `web_secret(app, secret) -> bool` (at least 16 chars),
   `web_max_body(app, bytes) -> bool` (default 65536, max 262144).
 - Handler request: `{method, path, query, headers, body, form,
-  json, json_error, params, cookies, session}`. Query and form are
+  json, json_error, params, cookies, session}`. Header names are
+  lowercased; `web_header(req, name)` is case-insensitive and
+  `web_bearer(req)` extracts a Bearer token (or nil).
+  `web_error(status, msg)` is the JSON `{"error": msg}` response.
+  Registering a duplicate method+pattern returns false (the first
+  route is never silently shadowed); check the bool returns.
+  A runtime error inside a handler kills the whole server process
+  (exit 2, connection dropped): there is no 500 recovery, so
+  validate before indexing. `web_serve` value `errors` counts
+  responses with status >= 400. Query and form are
   percent-decoded maps (repeated keys keep the last value);
   malformed encoding is a 400 before the handler runs. A JSON body
   (`Content-Type: application/json`) is parsed into `req["json"]`;

@@ -3,42 +3,42 @@
 import "std/canon.n3";
 
 fn main() -> int {
-    var manifest: map = map();
-    set(manifest, "name", "demo");
-    set(manifest, "version", "1.0.0");
-    set(manifest, "entry", "main.n3");
-    var deps: map = map();
-    set(deps, "util", "^1.2.0");
-    set(manifest, "dependencies", deps);
+    var manifest = map();
+    manifest["name"] = "demo";
+    manifest["version"] = "1.0.0";
+    manifest["entry"] = "main.n3";
+    var deps = map();
+    deps["util"] = "^1.2.0";
+    manifest["dependencies"] = deps;
 
-    var shuffled: map = map();
-    set(shuffled, "dependencies", deps);
-    set(shuffled, "entry", "main.n3");
-    set(shuffled, "version", "1.0.0");
-    set(shuffled, "name", "demo");
+    var shuffled = map();
+    shuffled["dependencies"] = deps;
+    shuffled["entry"] = "main.n3";
+    shuffled["version"] = "1.0.0";
+    shuffled["name"] = "demo";
 
-    let enc: map = canon_encode(manifest);
+    let enc = canon_encode(manifest);
     assert(enc["ok"]);
-    let hex: map = canon_hex(enc["value"]);
+    let hex = canon_hex(enc["value"]);
     print("canon hex:", hex["value"]);
     print("canon bytes:", len(enc["value"]));
 
-    let hash_a: map = canon_hash(manifest);
-    let hash_b: map = canon_hash(shuffled);
+    let hash_a = canon_hash(manifest);
+    let hash_b = canon_hash(shuffled);
     print("sha256:", hash_a["value"]);
     assert(hash_a["value"] == hash_b["value"]);
     print("insertion order does not matter: ok");
 
-    let dec: map = canon_decode(enc["value"]);
+    let dec = canon_decode(enc["value"]);
     assert(dec["ok"]);
-    let back: map = dec["value"];
+    let back = dec["value"];
     print("round-trip:", back["name"], back["version"],
           back["dependencies"]["util"]);
 
-    let rec: map = canon_encode_record("Player",
+    let rec = canon_encode_record("Player",
                                        map_of_player());
     assert(rec["ok"]);
-    let rec_dec: map = canon_decode(rec["value"]);
+    let rec_dec = canon_decode(rec["value"]);
     print("record:", rec_dec["value"]["record"],
           rec_dec["value"]["fields"]["name"],
           rec_dec["value"]["fields"]["hp"]);
@@ -46,9 +46,9 @@ fn main() -> int {
 }
 
 fn map_of_player() -> map {
-    var fields: map = map();
-    set(fields, "name", "Astra");
-    set(fields, "hp", 90);
-    set(fields, "active", true);
+    var fields = map();
+    fields["name"] = "Astra";
+    fields["hp"] = 90;
+    fields["active"] = true;
     return fields;
 }

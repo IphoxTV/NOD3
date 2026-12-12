@@ -5,7 +5,7 @@ fn evaluate(x: num) -> Candidate {
     return Candidate(v["x"],v["y"],v["proofs_ok"]);
 }
 fn temporary_cycle() {
-    let items = list();
+    let items = [];
     push(items,items);
 }
 fn main() -> int {
@@ -15,7 +15,7 @@ fn main() -> int {
     assert(opt["x"] > 4.9 and opt["x"] < 5.1);
     assert(opt["y"] == 25 and opt["seek_found"]);
     temporary_cycle();
-    let reclaimed: num = gc();
+    let reclaimed = gc();
     assert(reclaimed > 0);
     print("NOD3 hybrid",c.score,opt["y"],opt["seek_found"],reclaimed>0);
     return 0;

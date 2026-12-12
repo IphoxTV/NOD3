@@ -1,0 +1,406 @@
+{
+  "elif": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:27: undefined function 'elif' repair:{\"action\":\"hint\",\"text\":\"use else if\"} near 'elif'"
+  },
+  "def": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:5: expected ';' repair:{\"action\":\"insert_before\",\"text\":\";\"} near 'f'"
+  },
+  "None": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:9: unknown variable 'None', did you mean 'nil'? repair:{\"action\":\"replace_token\",\"find\":\"None\",\"text\":\"nil\"} near 'None'"
+  },
+  "True": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:9: unknown variable 'True', did you mean 'true'? repair:{\"action\":\"replace_token\",\"find\":\"True\",\"text\":\"true\"} near 'True'"
+  },
+  "fstring": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (1 functions, 1 modules)"
+  },
+  "single_quote": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:9: unexpected character near ''"
+  },
+  "ternary": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:14: '?' propagates a result only as a whole statement right-hand side repair:{\"action\":\"hint\",\"text\":\"let x = expr?; or return expr?;\"} near '?'"
+  },
+  "plusplus": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:3: expected expression near '+'"
+  },
+  "append_method": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (2 functions, 1 modules)"
+  },
+  "upper_method": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (2 functions, 1 modules)"
+  },
+  "strip_method": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (2 functions, 1 modules)"
+  },
+  "split_method": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (2 functions, 1 modules)"
+  },
+  "dict_get": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:9: field access '.get' on map 'm': use m[\"get\"] repair:{\"action\":\"replace_token\",\"find\":\".get\",\"text\":\"[\\\"get\\\"]\"} near 'get'"
+  },
+  "keys_method": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:9: field access '.keys' on map 'm': use m[\"keys\"] repair:{\"action\":\"replace_token\",\"find\":\".keys\",\"text\":\"[\\\"keys\\\"]\"} near 'keys'"
+  },
+  "int_conv": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:9: undefined function 'int' repair:{\"action\":\"hint\",\"text\":\"parse with try_parse_int(s) (result) or parse_int_or(s, fallback) (import idiom); truncate with floor(x)\"} near 'int'"
+  },
+  "float_conv": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:9: undefined function 'float' repair:{\"action\":\"hint\",\"text\":\"parse with parse_num(s) (import format) or parse_num_or(s, fallback) (import idiom)\"} near 'float'"
+  },
+  "str_method_len": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (2 functions, 1 modules)"
+  },
+  "range_1arg": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:10: builtin arity: range expects 2 argument(s), received 1 repair:{\"action\":\"hint\",\"text\":\"use range(0, n); there is no step form\"} near 'range'"
+  },
+  "range_3arg": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:10: builtin arity: range expects 2 argument(s), received 3 repair:{\"action\":\"hint\",\"text\":\"no step form: iterate range(a, b) and skip, or scale the index\"} near 'range'"
+  },
+  "print_no_parens": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:7: expected ';' repair:{\"action\":\"insert_before\",\"text\":\";\"} near '\"ciao\"'"
+  },
+  "missing_semi": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:1: expected ';' repair:{\"action\":\"insert_before\",\"text\":\";\"} near 'print'"
+  },
+  "missing_braces": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:11: expected '{' near 'print'"
+  },
+  "lambda_python": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:16: expected ';' repair:{\"action\":\"insert_before\",\"text\":\";\"} near 'x'"
+  },
+  "arrow_fn": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:13: expected ';' repair:{\"action\":\"insert_before\",\"text\":\";\"} near '='"
+  },
+  "switch": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:1: undefined function 'switch' repair:{\"action\":\"hint\",\"text\":\"no switch: use if / else if / else\"} near 'switch'"
+  },
+  "const": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:7: expected ';' repair:{\"action\":\"insert_before\",\"text\":\";\"} near 'x'"
+  },
+  "var_no_init": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:6: expected '=' near ';'"
+  },
+  "tuple": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:11: expected ')' near ','"
+  },
+  "set_literal": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:10: map literal entry expects \"key\": value near '1'"
+  },
+  "slice_syntax": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:11: expected ']' near ':'"
+  },
+  "str_times": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: static type mismatch: incompatible binary operands near ')'"
+  },
+  "list_plus": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: static type mismatch: incompatible binary operands near ')'"
+  },
+  "unquoted_keys": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:10: map literal entry expects \"key\": value near 'a'"
+  },
+  "trailing_comma_list": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (1 functions, 1 modules)"
+  },
+  "trailing_comma_map": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (2 functions, 1 modules)"
+  },
+  "multiline_string": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:9: newline in string near '\"riga1'"
+  },
+  "unicode_escape": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:9: unsupported string escape near '\"'"
+  },
+  "interpolation": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (1 functions, 1 modules)"
+  },
+  "chained_cmp": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:1: static type mismatch: incompatible binary operands near ')'"
+  },
+  "assign_expr": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:8: expected ')' near '='"
+  },
+  "default_param": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:8: expected ')' near '='"
+  },
+  "varargs": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:7: expected ')' near '.'"
+  },
+  "class": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:7: expected ';' repair:{\"action\":\"insert_before\",\"text\":\";\"} near 'Foo'"
+  },
+  "try_catch": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:5: expected ';' repair:{\"action\":\"insert_before\",\"text\":\";\"} near '{'"
+  },
+  "import_os": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: cannot import source: /tmp/std/os.n3 near ''"
+  },
+  "from_import": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:6: expected ';' repair:{\"action\":\"insert_before\",\"text\":\";\"} near 'idiom'"
+  },
+  "import_std_dot": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: expected import \"file.n3\" [as Alias]; or import stdname; near 'import'"
+  },
+  "shadow_builtin": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: reserved identifier near 'print'"
+  },
+  "redeclare": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:3:1: duplicate local variable repair:{\"action\":\"hint\",\"text\":\"rename it or shadow in a nested block\"} near 'print'"
+  },
+  "use_before": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:7: unknown variable 'x' near 'x'"
+  },
+  "typo_var": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:7: unknown variable 'total', did you mean 'totale'? repair:{\"action\":\"replace_token\",\"find\":\"total\",\"text\":\"totale\"} near 'total'"
+  },
+  "typo_fn": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: undefined function 'prnt', did you mean 'print'? repair:{\"action\":\"replace_call\",\"find\":\"prnt(\",\"text\":\"print(\"} near 'prnt'"
+  },
+  "wrong_arity_builtin": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:7: builtin arity: len expects 1..1 argument(s), received 2 near 'len'"
+  },
+  "wrong_arity_user": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:7: wrong function arity: 'f' expects 2 argument(s), received 1 near 'f'"
+  },
+  "record_field_typo": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:3:9: unknown record field 'nme' on P, did you mean 'name'? repair:{\"action\":\"replace_token\",\"find\":\"nme\",\"text\":\"name\"} near 'nme'"
+  },
+  "map_key_typo": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:9: unknown map key 'nomee' on 'm', did you mean 'nome'? (absent key reads as nil; use has(m,\"nomee\") to probe) repair:{\"action\":\"replace_token\",\"find\":\"\\\"nomee\\\"\",\"text\":\"\\\"nome\\\"\"} near '\"nomee\"'"
+  },
+  "break_outside": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: break outside loop near ';'"
+  },
+  "main_params": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: required: fn main() with zero parameters near '<eof>'"
+  },
+  "duplicate_fn": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:1: duplicate function, graph or record type near '('"
+  },
+  "reserved_app": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:7: reserved name 'app': rename it (app/port/clock/in/void/seek/prove are reserved) repair:{\"action\":\"hint\",\"text\":\"rename 'app'\"} near 'app'"
+  },
+  "reserved_port": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:7: reserved name 'port': rename it (app/port/clock/in/void/seek/prove are reserved) repair:{\"action\":\"hint\",\"text\":\"rename 'port'\"} near 'port'"
+  },
+  "reserved_clock": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:7: reserved name 'clock': rename it (app/port/clock/in/void/seek/prove are reserved) repair:{\"action\":\"hint\",\"text\":\"rename 'clock'\"} near 'clock'"
+  },
+  "reserved_in": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:3:7: reserved name 'in': rename it (app/port/clock/in/void/seek/prove are reserved) repair:{\"action\":\"hint\",\"text\":\"rename 'in'\"} near 'in'"
+  },
+  "builtin_var_exp": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: reserved identifier near 'exp'"
+  },
+  "builtin_var_len": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: reserved identifier near 'len'"
+  },
+  "hex_literal": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (1 functions, 1 modules)"
+  },
+  "underscore_num": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:8: expected ')' near '_000'"
+  },
+  "leading_zero": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (1 functions, 1 modules)"
+  },
+  "long_string": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:9: string too long near '\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"
+  },
+  "long_ident": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:5: identifier too long near 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"
+  },
+  "let_reassign": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:1: assignment to immutable let 'x' repair:{\"action\":\"make_mutable\",\"name\":\"x\"} near 'x'"
+  },
+  "param_reassign_ok": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (2 functions, 1 modules)"
+  },
+  "if_int_cond": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: static type mismatch: expected bool, got int near ')'"
+  },
+  "for_map": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (2 functions, 1 modules)"
+  },
+  "for_string": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (1 functions, 1 modules)"
+  },
+  "neg_index": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (1 functions, 1 modules)"
+  },
+  "div_zero": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (1 functions, 1 modules)"
+  },
+  "mod_zero": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (1 functions, 1 modules)"
+  },
+  "sqrt_neg": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (1 functions, 1 modules)"
+  },
+  "index_oob": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (1 functions, 1 modules)"
+  },
+  "plus_type": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: static type mismatch: incompatible binary operands near ')'"
+  },
+  "str_plus_num": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: static type mismatch: incompatible binary operands near ')'"
+  },
+  "eq_list": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (1 functions, 1 modules)"
+  },
+  "eq_int_bool": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (1 functions, 1 modules)"
+  },
+  "sort_no_import": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:7: undefined function 'sort_num', did you mean 'sort_num'? repair:{\"action\":\"replace_call\",\"find\":\"sort_num(\",\"text\":\"sort_num(\",\"import\":\"std/sort.n3\"} near 'sort_num'"
+  },
+  "upper_no_import": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:7: undefined function 'upper', did you mean 'upper'? repair:{\"action\":\"replace_call\",\"find\":\"upper(\",\"text\":\"upper(\",\"import\":\"std/text.n3\"} near 'upper'"
+  },
+  "json_no_import": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:7: undefined function 'parse_json', did you mean 'parse_json'? repair:{\"action\":\"replace_call\",\"find\":\"parse_json(\",\"text\":\"parse_json(\",\"import\":\"std/json.n3\"} near 'parse_json'"
+  },
+  "idiom_result_ok": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:7: undefined function 'result_ok', did you mean 'result_ok'? repair:{\"action\":\"replace_call\",\"find\":\"result_ok(\",\"text\":\"result_ok(\",\"import\":\"std/bytes.n3\"} near 'result_ok'"
+  },
+  "web_names_from_spec": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (161 functions, 9 modules)"
+  },
+  "capability_web_network_only": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (160 functions, 9 modules)"
+  },
+  "capability_json_none": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (29 functions, 3 modules)"
+  },
+  "capability_dead_import": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (18 functions, 3 modules)"
+  },
+  "import_alias_and_plain": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (162 functions, 9 modules)"
+  },
+  "import_same_twice": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (82 functions, 5 modules)"
+  },
+  "transitive_names": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (160 functions, 9 modules)"
+  },
+  "fn_value_arity": {
+    "rc": 0,
+    "msg": "[NOD3 General] OK /tmp/maturita3_b_probe.n3 (3 functions, 1 modules)"
+  },
+  "record_ctor_arity": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:9: wrong record constructor arity: 'P' expects 2 argument(s), received 1 near 'P'"
+  },
+  "record_ctor_type": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:2:1: static type mismatch: expected num, got str near ';'"
+  },
+  "annotation_mismatch": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: static type mismatch: expected str, got int near ';'"
+  },
+  "int_annotation_float": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:1: static type mismatch: expected int, got num_nonint_literal near ';'"
+  },
+  "return_type_mismatch": {
+    "rc": 1,
+    "msg": "[NOD3 General] ERROR /tmp/maturita3_b_probe.n3:1:17: static type mismatch: expected str, got int near ';'"
+  }
+}

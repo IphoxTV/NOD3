@@ -1,0 +1,29 @@
+# logvault, unsupervised-agent variant: same core, declared intent.
+# It can only read data/, write out/, inside hard budgets, with a
+# seeded virtual clock; every effect lands in the supervisor audit
+# log (tools/nod3_agent.py). No network, no process, no native code:
+# those are refused at compile time in agent mode, not by policy.
+# Run: python3 tools/nod3_agent.py run --workdir WORK \
+#        demo/logvault/logvault_agent.n3
+# WORK must contain data/*.log and an out/ directory.
+import "core.n3";
+intent agent, time_ms 10000, ops 5000000, memory_kb 32768,
+       output_bytes 8192, seed 42;
+capabilities file_read "data", file_write "out";
+
+fn main() -> int {
+    let scanned = lv_scan("data", 5);
+    if (not scanned["ok"]) {
+        print("error scan_failed:" + scanned["error"]);
+        return 1;
+    }
+    let written = write_json_atomic("out/report.json",
+                                    scanned["value"]);
+    if (not written["ok"]) {
+        print("error write_failed:" + written["error"]);
+        return 1;
+    }
+    for line in lv_summary(scanned["value"]) { print(line); }
+    print("report out/report.json");
+    return 0;
+}

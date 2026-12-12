@@ -1,0 +1,122 @@
+import web;
+import idiom;
+import schema;
+
+capabilities network, file_read "bench";
+
+fn main() {
+    let argv = args();
+    var porta = 18080;
+    var max_req = 0;
+    if (len(argv) >= 1) { porta = parse_int_or(argv[0], 18080); }
+    if (len(argv) >= 2) { max_req = parse_int_or(argv[1], 0); }
+
+    let stato = {"todos": [], "next_id": 1};
+
+    let webapp = web_app();
+    web_secret(webapp, "segreto-di-test-lungo-abbastanza");
+
+    web_route(webapp, "GET", "/health", fn(req) {
+        return web_json(200, {"ok": true});
+    });
+
+    web_route(webapp, "GET", "/todos", fn(req) {
+        let filtro = req["query"]["done"];
+        var out = [];
+        for t in stato["todos"] {
+            if (filtro == nil
+                or (filtro == "true" and t["done"])
+                or (filtro == "false" and not t["done"])) {
+                push(out, t);
+            }
+        }
+        return web_json(200, out);
+    });
+
+    web_route(webapp, "POST", "/todos", fn(req) {
+        let body = req["json"];
+        if (type(body) != "map") {
+            return web_error(400, "invalid_body");
+        }
+        let v = schema_validate(
+            {"title": {"type": "str", "required": true}}, body);
+        if (not v["ok"] or trim(body["title"]) == "") {
+            return web_error(400, "invalid_title");
+        }
+        let todo = {"id": stato["next_id"], "title": body["title"], "done": false};
+        stato["next_id"] += 1;
+        push(stato["todos"], todo);
+        return web_json(201, todo);
+    });
+
+    web_route(webapp, "GET", "/todos/:id", fn(req) {
+        let id = parse_int_or(req["params"]["id"], -1);
+        let t = find_by(stato["todos"], fn(x) { return x["id"] == id; });
+        if (t == nil) { return web_error(404, "not_found"); }
+        return web_json(200, t);
+    });
+
+    web_route(webapp, "PUT", "/todos/:id", fn(req) {
+        let id = parse_int_or(req["params"]["id"], -1);
+        let t = find_by(stato["todos"], fn(x) { return x["id"] == id; });
+        if (t == nil) { return web_error(404, "not_found"); }
+        if (type(req["json"]) != "map"
+            or type(req["json"]["done"]) != "bool") {
+            return web_error(400, "invalid_done");
+        }
+        t["done"] = req["json"]["done"];
+        return web_json(200, t);
+    });
+
+    web_route(webapp, "DELETE", "/todos/:id", fn(req) {
+        let id = parse_int_or(req["params"]["id"], -1);
+        var restanti = [];
+        var trovato = false;
+        for t in stato["todos"] {
+            if (t["id"] == id) { trovato = true; }
+            else { push(restanti, t); }
+        }
+        if (not trovato) {
+            return web_error(404, "not_found");
+        }
+stato["todos"] = restanti;
+        return web_json(200, {"deleted": id});
+    });
+
+    web_route(webapp, "POST", "/login", fn(req) {
+        let user = req["form"]["user"];
+        if (user == nil or user == "") {
+            return web_error(400, "invalid_user");
+        }
+        let resp = web_json(200, {"user": user});
+        resp["session"] = {"user": user};
+        return resp;
+    });
+
+    web_route(webapp, "GET", "/me", fn(req) {
+        return web_json(200, {"user": req["session"]["user"]});
+    });
+
+    web_route(webapp, "GET", "/admin", fn(req) {
+        if (web_bearer(req) != "segreto-admin") {
+            return web_error(401, "unauthorized");
+        }
+        return web_json(200, {"admin": true,
+                              "todos": len(stato["todos"])});
+    });
+
+    web_route(webapp, "GET", "/pagina/:nome", fn(req) {
+        return web_html(200, web_template(
+            "<h1>Ciao {{nome}}</h1>", req["params"]));
+    });
+
+    let served = web_serve(webapp, "127.0.0.1", porta, max_req, 5000);
+    print("served", served["ok"], served["error"]);
+    if (served["ok"]) {
+        print("richieste", served["value"]["served"],
+              "errori", served["value"]["errors"],
+              "porta", served["value"]["port"]);
+        return 0;
+    }
+    return 1;
+}

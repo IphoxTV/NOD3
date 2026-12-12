@@ -125,6 +125,136 @@ static void gp_cap_validate_root(GPParser* p,const char* lit,char* out){
     }
 }
 
+
+/* ---- local-call marking (builtin shadowing) -------------------------
+ * Capability/agent enforcement below is name-based. A local variable
+ * or parameter may shadow a builtin name; a call through that binding
+ * is not the builtin and must not be denied, root-wrapped or
+ * host/path-checked as if it were. One scope-aware token pass marks
+ * such call-name tokens (local_call) before enforcement; every scan
+ * skips marked tokens. The pass is deliberately conservative
+ * (fail-closed: an unmarked shadowed call is still checked by name,
+ * never the reverse):
+ * - bindings: fn/lambda parameters and let/var declarations. A
+ *   declaration binds after its initializer (`var read_text =
+ *   read_text("x");` calls the builtin on the right), except inside
+ *   a lambda in the initializer, which captures the declaration
+ *   itself (self-recursion).
+ * - for-loop variables are NOT marked: distinguishing the body brace
+ *   from a map-literal iterable brace here could mark a builtin call
+ *   in the iterable, so a shadowed effect builtin used as a for
+ *   variable stays capability-checked by name.
+ * - a top-level fn body does not inherit script-mode top-level
+ *   bindings (they are main locals); a lambda inherits enclosing
+ *   function/script bindings.
+ * - on any capacity overflow marking simply stops (over-deny). */
+typedef struct { char name[64]; int frame; } GPCapBind;
+typedef struct { int kind; int bind_base; } GPCapFrame; /* 0 block 1 top fn 2 lambda */
+typedef struct { char names[GP_MAXARGS][64]; int n, kind; } GPCapPending;
+typedef struct { char name[64]; int depth; } GPCapDecl;
+static void gp_mark_local_calls(GPParser* p){
+    enum { MAXBIND=8192, MAXFRAME=512, MAXPEND=64, MAXDECL=512 };
+    GPCapBind* binds=(GPCapBind*)gp_temp(p,(size_t)MAXBIND*sizeof(GPCapBind));
+    GPCapFrame* frames=(GPCapFrame*)gp_temp(p,(size_t)MAXFRAME*sizeof(GPCapFrame));
+    GPCapPending* pend=(GPCapPending*)gp_temp(p,(size_t)MAXPEND*sizeof(GPCapPending));
+    GPCapDecl* decls=(GPCapDecl*)gp_temp(p,(size_t)MAXDECL*sizeof(GPCapDecl));
+    int nb=0,nf=1,np=0,nd=0,depth=0,overflow=0;
+    frames[0].kind=0;frames[0].bind_base=0;
+    for(int i=0;i<p->size&&!overflow;++i){
+        GPToken* t=&p->ts[i];
+        const char* s=t->s;
+        if(t->kind==GP_IDENT&&depth==0&&
+           (!strcmp(s,"native")||!strcmp(s,"capabilities")||
+            !strcmp(s,"intent"))){
+            /* declarations, not code: no bindings, no calls; native
+             * parameters in particular must not leak as bindings */
+            while(i<p->size&&strcmp(p->ts[i].s,";"))i++;
+            continue;
+        }
+        if(!strcmp(s,"{")){
+            if(nf>=MAXFRAME){overflow=1;break;}
+            frames[nf].kind=0;frames[nf].bind_base=nb;
+            if(np>0){
+                GPCapPending* q=&pend[--np];
+                frames[nf].kind=q->kind;
+                for(int k=0;k<q->n;++k){
+                    if(nb>=MAXBIND){overflow=1;break;}
+                    gp_copy_checked(p,binds[nb].name,64,q->names[k]);
+                    binds[nb++].frame=nf;
+                }
+                if(frames[nf].kind==2)
+                    for(int k=0;k<nd;++k){ /* self-capture */
+                        if(nb>=MAXBIND){overflow=1;break;}
+                        gp_copy_checked(p,binds[nb].name,64,decls[k].name);
+                        binds[nb++].frame=nf;
+                    }
+            }
+            nf++;depth++;continue;
+        }
+        if(!strcmp(s,"}")){
+            if(nf>1){nf--;nb=frames[nf].bind_base;}
+            if(depth>0)depth--;
+            continue;
+        }
+        if(!strcmp(s,"(")||!strcmp(s,"[")){depth++;continue;}
+        if(!strcmp(s,")")||!strcmp(s,"]")){if(depth>0)depth--;continue;}
+        if(!strcmp(s,";")){
+            for(int k=nd-1;k>=0;--k)if(decls[k].depth==depth){
+                if(nb>=MAXBIND){overflow=1;break;}
+                gp_copy_checked(p,binds[nb].name,64,decls[k].name);
+                binds[nb++].frame=nf-1;
+                decls[k]=decls[--nd];
+            }
+            continue;
+        }
+        if(t->kind!=GP_IDENT)continue;
+        if(!strcmp(s,"fn")&&i+1<p->size){
+            int lambda=!strcmp(p->ts[i+1].s,"(");
+            int topfn=!lambda&&p->ts[i+1].kind==GP_IDENT&&
+                      i+2<p->size&&!strcmp(p->ts[i+2].s,"(");
+            if(lambda||topfn){
+                if(np>=MAXPEND){overflow=1;break;}
+                GPCapPending* q=&pend[np++];
+                q->n=0;q->kind=lambda?2:1;
+                int open=lambda?i+1:i+2,d=0,expect=1;
+                for(int k=open;k<p->size;++k){
+                    const char* u=p->ts[k].s;
+                    if(!strcmp(u,"("))d++;
+                    else if(!strcmp(u,")")){d--;if(!d)break;}
+                    else if(d==1&&!strcmp(u,","))expect=1;
+                    else if(d==1&&expect&&p->ts[k].kind==GP_IDENT){
+                        if(q->n<GP_MAXARGS)
+                            gp_copy_checked(p,q->names[q->n++],64,u);
+                        expect=0;
+                    }
+                }
+                continue;
+            }
+        }
+        if((!strcmp(s,"let")||!strcmp(s,"var"))&&i+1<p->size&&
+           p->ts[i+1].kind==GP_IDENT){
+            if(nd>=MAXDECL){overflow=1;break;}
+            gp_copy_checked(p,decls[nd].name,64,p->ts[i+1].s);
+            decls[nd++].depth=depth;
+            continue;
+        }
+        if(i+1<p->size&&!strcmp(p->ts[i+1].s,"(")&&
+           !(i>0&&!strcmp(p->ts[i-1].s,"."))){
+            for(int k=nb-1;k>=0;--k){
+                if(strcmp(binds[k].name,s))continue;
+                /* visible unless a top-fn frame sits between the
+                 * binding frame and here (script locals are not
+                 * captured by top-level functions) */
+                int visible=1;
+                for(int f=binds[k].frame+1;f<nf;++f)
+                    if(frames[f].kind==1)visible=0;
+                if(visible)t->local_call=1;
+                break;
+            }
+        }
+    }
+}
+
 /* ---- Agent intent: unsupervised LLM-generated programs --------------
  *   intent agent, time_ms 5000, ops 5000000, memory_kb 16384,
  *          output_bytes 65536, seed 42, host "127.0.0.1";
@@ -254,7 +384,8 @@ static void gp_agent_validate(GPParser* p){
     }
     for(int i=0;i+2<p->size;++i){
         GPToken* t=&p->ts[i];
-        if(t->kind!=GP_IDENT||strcmp(p->ts[i+1].s,"("))continue;
+        if(t->kind!=GP_IDENT||t->local_call||
+           strcmp(p->ts[i+1].s,"("))continue;
         if(i>0&&!strcmp(p->ts[i-1].s,"."))continue;
         int kind=gp_cap_path_kind(t->s);
         int path_arg=!strcmp(t->s,"try_gfx_save")?1:0;
@@ -404,7 +535,8 @@ static void gp_capabilities_process_inner(GPParser* p){
     if(!(p->cap_mask&GP_CAP_GRAPHICS)){
         for(int i=0;i+1<p->size;++i){
             GPToken* t=&p->ts[i];
-            if(t->kind==GP_IDENT&&!strncmp(t->s,"try_gfx_",8)&&
+            if(t->kind==GP_IDENT&&!t->local_call&&
+               !strncmp(t->s,"try_gfx_",8)&&
                !strcmp(p->ts[i+1].s,"(")&&
                !(i>0&&!strcmp(p->ts[i-1].s,"."))){
                 p->pos=i;
@@ -416,7 +548,8 @@ static void gp_capabilities_process_inner(GPParser* p){
     /* ---- compile-time category enforcement over the whole program ---- */
     for(int i=0;i+1<p->size;++i){
         GPToken* t=&p->ts[i];
-        if(t->kind!=GP_IDENT||strcmp(p->ts[i+1].s,"("))continue;
+        if(t->kind!=GP_IDENT||t->local_call||
+           strcmp(p->ts[i+1].s,"("))continue;
         if(i>0&&!strcmp(p->ts[i-1].s,"."))continue; /* field/qualified */
         int req=gp_cap_required(t->s);
         if(req&&(p->cap_mask&req)!=req){
@@ -432,23 +565,39 @@ static void gp_capabilities_process_inner(GPParser* p){
         }
     }
     /* ---- root wrapping of path arguments ---- */
-    if(!p->cap_nroots[0]&&!p->cap_nroots[1])return;
+    /* No early return when there are no roots: try_https_request's
+     * ca_file argument (kind 2, below) must still be wrapped so a
+     * network-only declaration cannot read an arbitrary CA file. */
     GPCapInsert* ins=NULL;int nins=0,capins=0;
     for(int i=0;i+1<p->size;++i){
         GPToken* t=&p->ts[i];
-        if(t->kind!=GP_IDENT||strcmp(p->ts[i+1].s,"("))continue;
+        if(t->kind!=GP_IDENT||t->local_call||
+           strcmp(p->ts[i+1].s,"("))continue;
         if(i>0&&!strcmp(p->ts[i-1].s,"."))continue;
         int kind=gp_cap_path_kind(t->s);
-        if(kind<0||!p->cap_nroots[kind])continue;
         int path_first=!strcmp(t->s,"try_gfx_save")?1:0;
         int want_args=!strcmp(t->s,"try_rename")?2:1;
+        if(!strcmp(t->s,"try_https_request")&&
+           !(p->cap_rootless_mask&GP_CAP_FILE_READ)){
+            /* Blocco C hostile audit: ca_file (arg 6) is a file
+             * read the network category alone used to grant:
+             * capabilities network; could load any PEM on disk
+             * (error oracle included). Kind 2 = file_read roots,
+             * empty string allowed ("" = system trust store).
+             * Rootless file_read keeps its any-path meaning and
+             * legacy (no declaration) never reaches this pass. */
+            kind=2;path_first=6;want_args=1;
+        }else if(kind<0||!p->cap_nroots[kind])continue;
         /* locate argument ranges of this call */
         int arg_begin[2]={-1,-1},arg_end[2]={-1,-1};
         int d=0,arg=0,start=i+2;
         for(int j=i+1;j<p->size;++j){
             const char* s=p->ts[j].s;
-            if(!strcmp(s,"(")||!strcmp(s,"[")){d++;continue;}
-            if(!strcmp(s,")")||!strcmp(s,"]")){
+            /* Braces count too: a map literal / lambda body in an
+             * earlier argument contains commas that are not
+             * argument separators (path_first>0 builtins). */
+            if(!strcmp(s,"(")||!strcmp(s,"[")||!strcmp(s,"{")){d++;continue;}
+            if(!strcmp(s,")")||!strcmp(s,"]")||!strcmp(s,"}")){
                 d--;
                 if(d==0){
                     if(arg>=path_first&&arg<path_first+want_args&&start<j){
@@ -499,7 +648,7 @@ static void gp_capabilities_process_inner(GPParser* p){
     int w=0,k=0;
     for(int i=0;i<=p->size;++i){
         while(k<nins&&ins[k].at==i){
-            GPToken tok=ins[k].tmpl;
+            GPToken tok=ins[k].tmpl;tok.synthetic=1;tok.local_call=0;
             if(ins[k].open){
                 tok.kind=GP_IDENT;
                 gp_copy_checked(p,tok.s,sizeof(tok.s),"__cap_check");
@@ -513,6 +662,7 @@ static void gp_capabilities_process_inner(GPParser* p){
                 out[w++]=tok;
                 tok.kind=GP_NUMBER;
                 gp_copy_checked(p,tok.s,sizeof(tok.s),
+                                ins[k].kind==2?"2":
                                 ins[k].kind?"1":"0");
                 out[w++]=tok;
                 tok.kind=GP_PUNCT;

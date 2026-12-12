@@ -1,13 +1,13 @@
 import "common.n3";
 fn tally(input: str) -> map {
-  let words: list = split(normalize(input), " ");
-  let counts: map = map();
+  let words = split(normalize(input), " ");
+  let counts = map();
   var i: int = 0;
   while(i < len(words)) {
-    let word: str = words[i];
-    if(has(counts,word)){set(counts,word,get(counts,word)+1);}
-    else{set(counts,word,1);}
-    i = i + 1;
+    let word = words[i];
+    if(has(counts,word)){counts[word] = get(counts,word)+1;}
+    else{counts[word] = 1;}
+    i += 1;
   }
   return counts;
 }

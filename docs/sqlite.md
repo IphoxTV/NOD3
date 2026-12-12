@@ -61,8 +61,17 @@ API:
 - Errors: `sqlite_unavailable`, `invalid_path`, `invalid_handle`,
   `invalid_sql`, `invalid_params`, `sqlite_multiple_statements`,
   `sqlite_too_many_rows`, `sqlite_too_many_columns`,
-  `sqlite_binary_text`, and `sqlite_error: <message>` for engine
-  errors (constraints, missing table, …). Busy timeout 5 s.
+  `sqlite_binary_text`, `sqlite_not_authorized`, and
+  `sqlite_error: <message>` for engine errors (constraints,
+  missing table, …). Busy timeout 5 s.
+- **One database file, confined** (blocco C hostile audit): an
+  authorizer installed at open denies `ATTACH`, `DETACH`,
+  `VACUUM INTO <file>` and `load_extension`
+  (`sqlite_not_authorized`), so SQL text cannot read or write
+  files outside the capability roots that governed the open.
+  Plain `VACUUM` stays allowed. A library without
+  `sqlite3_set_authorizer` is `sqlite_unavailable` (fail
+  closed).
 
 Measured locally (`bench/m14_packs_bench.py`, median of 3, startup
 included): 10000 parameterized inserts in one transaction + aggregate
