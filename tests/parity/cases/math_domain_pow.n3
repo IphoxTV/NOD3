@@ -1,0 +1,8 @@
+# Negative base with non-integer exponent is a runtime error on
+# both backends (never nan). Expected exit 2 after the first line.
+fn main() -> int {
+    print("before");
+    print(pow(-2, 0.5));
+    print("after");
+    return 0;
+}

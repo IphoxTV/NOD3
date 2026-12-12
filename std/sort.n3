@@ -1,30 +1,62 @@
 # std/sort.n3 - sorting for lists of num or str.
 # All functions return a NEW list; the input list is never modified.
-# Insertion sort: O(n^2), stable, fine for small/medium lists.
+# Bottom-up merge sort: O(n log n) time, O(n) extra space, stable
+# (equal elements keep their input order; with plain num/str elements
+# equal values are indistinguishable, so stability is a construction
+# property, not separately observable through this API).
+# sort_num_desc is the exact reverse of sort_num, as before.
+# Element type errors: with 2+ elements every element is validated
+# (non-num in sort_num / non-str in sort_str is a runtime error);
+# empty and singleton lists are returned as copies unchecked, which
+# preserves the previous insertion-sort behaviour exactly.
 # Import: import "std/sort.n3";  (path relative to the importing file)
 
 # Ascending copy of a list of num. Non-num elements are a runtime error.
 fn sort_num(xs: list) -> list {
-    let out: list = list();
+    let n: int = len(xs);
+    var src: list = list();
     var i: int = 0;
-    while (i < len(xs)) { push(out, xs[i]); i = i + 1; }
-    var a: int = 1;
-    while (a < len(out)) {
-        let key: num = out[a];
-        var b: int = a - 1;
-        while (b >= 0) {
-            let cur: num = out[b];
-            if (cur <= key) { break; }
-            set(out, b + 1, cur);
-            b = b - 1;
+    while (i < n) { push(src, xs[i]); i = i + 1; }
+    if (n < 2) { return src; }
+    var dst: list = list();
+    i = 0;
+    while (i < n) { let v: num = src[i]; push(dst, v); i = i + 1; }
+    var width: int = 1;
+    while (width < n) {
+        var lo: int = 0;
+        while (lo < n) {
+            var mid: int = lo + width;
+            if (mid > n) { mid = n; }
+            var hi: int = lo + 2 * width;
+            if (hi > n) { hi = n; }
+            var a: int = lo;
+            var b: int = mid;
+            var k: int = lo;
+            while (k < hi) {
+                var take_left: bool = false;
+                if (a < mid) {
+                    if (b >= hi) { take_left = true; }
+                    else {
+                        let lv: num = src[a];
+                        let rv: num = src[b];
+                        if (lv <= rv) { take_left = true; }
+                    }
+                }
+                if (take_left) { set(dst, k, src[a]); a = a + 1; }
+                else { set(dst, k, src[b]); b = b + 1; }
+                k = k + 1;
+            }
+            lo = lo + 2 * width;
         }
-        set(out, b + 1, key);
-        a = a + 1;
+        let tmp: list = src;
+        src = dst;
+        dst = tmp;
+        width = width * 2;
     }
-    return out;
+    return src;
 }
 
-# Descending copy of a list of num.
+# Descending copy of a list of num (exact reverse of sort_num).
 fn sort_num_desc(xs: list) -> list {
     let out: list = sort_num(xs);
     let rev: list = list();
@@ -35,23 +67,47 @@ fn sort_num_desc(xs: list) -> list {
 
 # Ascending copy of a list of str (byte order, like < on str).
 fn sort_str(xs: list) -> list {
-    let out: list = list();
+    let n: int = len(xs);
+    var src: list = list();
     var i: int = 0;
-    while (i < len(xs)) { push(out, xs[i]); i = i + 1; }
-    var a: int = 1;
-    while (a < len(out)) {
-        let key: str = out[a];
-        var b: int = a - 1;
-        while (b >= 0) {
-            let cur: str = out[b];
-            if (cur <= key) { break; }
-            set(out, b + 1, cur);
-            b = b - 1;
+    while (i < n) { push(src, xs[i]); i = i + 1; }
+    if (n < 2) { return src; }
+    var dst: list = list();
+    i = 0;
+    while (i < n) { let v: str = src[i]; push(dst, v); i = i + 1; }
+    var width: int = 1;
+    while (width < n) {
+        var lo: int = 0;
+        while (lo < n) {
+            var mid: int = lo + width;
+            if (mid > n) { mid = n; }
+            var hi: int = lo + 2 * width;
+            if (hi > n) { hi = n; }
+            var a: int = lo;
+            var b: int = mid;
+            var k: int = lo;
+            while (k < hi) {
+                var take_left: bool = false;
+                if (a < mid) {
+                    if (b >= hi) { take_left = true; }
+                    else {
+                        let lv: str = src[a];
+                        let rv: str = src[b];
+                        if (lv <= rv) { take_left = true; }
+                    }
+                }
+                if (take_left) { set(dst, k, src[a]); a = a + 1; }
+                else { set(dst, k, src[b]); b = b + 1; }
+                k = k + 1;
+            }
+            lo = lo + 2 * width;
         }
-        set(out, b + 1, key);
-        a = a + 1;
+        let tmp: list = src;
+        src = dst;
+        dst = tmp;
+        width = width * 2;
     }
-    return out;
+    return src;
 }
 
 # True when every element is <= the next (empty/singleton: true).
@@ -60,6 +116,18 @@ fn is_sorted_num(xs: list) -> bool {
     while (i < len(xs)) {
         let prev: num = xs[i - 1];
         let cur: num = xs[i];
+        if (cur < prev) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+# True when every element is <= the next in byte order.
+fn is_sorted_str(xs: list) -> bool {
+    var i: int = 1;
+    while (i < len(xs)) {
+        let prev: str = xs[i - 1];
+        let cur: str = xs[i];
         if (cur < prev) { return false; }
         i = i + 1;
     }

@@ -1,0 +1,41 @@
+# M13 parity: binary file I/O. All 256 byte values round-trip
+# through try_write_bytes/try_read_bytes (list of num 0..255),
+# invalid elements are the defined error invalid_byte and never
+# truncate the file, capability roots deny paths outside them.
+capabilities file_read ".", file_write ".";
+
+fn main() -> int {
+    var data: list = list();
+    var i: int = 0;
+    while (i < 256) { data = push(data, i); i = i + 1; }
+    let w: map = try_write_bytes("bin.dat", data);
+    print(w["ok"], w["value"]);
+    let r: map = try_read_bytes("bin.dat");
+    let back: list = r["value"];
+    var sum: int = 0;
+    var exact: bool = len(back) == 256;
+    i = 0;
+    while (i < len(back)) {
+        sum = sum + back[i];
+        if (back[i] != i) { exact = false; }
+        i = i + 1;
+    }
+    print(r["ok"], len(back), sum, exact);
+    print(try_read_text("bin.dat")["error"]);
+    print(try_write_bytes("bin.dat", list(0, 256))["error"]);
+    print(try_write_bytes("bin.dat", list(-1))["error"]);
+    print(try_write_bytes("bin.dat", list(1.5))["error"]);
+    print(try_write_bytes("bin.dat", list("x"))["error"]);
+    print(try_write_bytes("bin.dat", list(true))["error"]);
+    let after: map = try_read_bytes("bin.dat");
+    print(len(after["value"]), after["value"][255]);
+    print(try_write_bytes("empty.dat", list())["value"]);
+    print(len(try_read_bytes("empty.dat")["value"]));
+    print(try_read_bytes("missing.dat")["error"]);
+    print(try_read_bytes("../bin.dat")["error"]);
+    print(try_write_bytes("../bin.dat", list(1))["error"]);
+    print(try_write_bytes("bin.dat", list(0, 0, 255))["value"]);
+    let small: list = try_read_bytes("bin.dat")["value"];
+    print(len(small), small[0], small[1], small[2]);
+    return 0;
+}

@@ -6,7 +6,9 @@ Verifies, with file:line diagnostics, that the three builtin lists
 limits declared in TARGETS.md match the code constants they cite, that
 current-facing docs/help do not claim a wrong builtin count
 (recounted M6: 36 names; M9 system builtins bring it to 50;
-M10 network builtins bring it to 54), and that
+M10 network builtins bring it to 54; M13 binary-I/O and
+TCP-server builtins bring it to 58; M13 blocco 3 numeric builtins
+bring it to 72), and that
 source files cited in README/ROADMAP/TARGETS/BUILDING exist.
 
 Historical reports (MACRO_A_*, PROJECT_CURRENT_STATUS, release gates)
@@ -98,8 +100,8 @@ def check_builtins() -> None:
         ("LLM_SPEC builtins", spec, f"LLM_SPEC.md:{s_line}"),
         ("General arity rules", arity, "src/nod3_general_frontend.h (arity table)"),
     ):
-        if len(names) != 54:
-            errors.append(f"{where}: {label} has {len(names)} names, expected 54")
+        if len(names) != 72:
+            errors.append(f"{where}: {label} has {len(names)} names, expected 72")
     for label, names, where in (
         ("IR37", ir37, f"src/nod3_ir37_control_core.h:{i_line}"),
         ("LLM_SPEC", spec, f"LLM_SPEC.md:{s_line}"),
@@ -110,8 +112,16 @@ def check_builtins() -> None:
                 f"{where}: {label} != General builtins; "
                 f"missing={sorted(general - names)} extra={sorted(names - general)}"
             )
+    grammar = set(re.findall(r'"([a-z_][a-z0-9_]*)"',
+                             read("grammar/nod3_general.gbnf").split(
+                                 "builtin-name ::=")[1].split("\n\n")[0]))
+    if grammar != general:
+        errors.append(
+            f"grammar/nod3_general.gbnf: builtin-name != General builtins; "
+            f"missing={sorted(general - grammar)} extra={sorted(grammar - general)}")
     print(f"builtins: General={len(general)} IR37={len(ir37)} "
-          f"LLM_SPEC={len(spec)} arity={len(arity)} (expected 54 each, identical sets)")
+          f"LLM_SPEC={len(spec)} arity={len(arity)} grammar={len(grammar)} "
+          f"(expected 72 each, identical sets)")
 
 
 # ------------------------------------------------------------------- limits
@@ -124,21 +134,21 @@ def check_limits() -> None:
     targets = read("TARGETS.md")
     checks: list[tuple[str, int | None, str]] = [
         ("GP_MAXFUNC", define_int("src/nod3_general_frontend.h", "GP_MAXFUNC"),
-         r"\| Functions \| 1024 \| 32"),
+         r"\| Functions \| 1024 \| 256"),
         ("GP_MAXARGS", define_int("src/nod3_general_frontend.h", "GP_MAXARGS"),
-         r"\| Parameters per function \| 24 \| 4 \|"),
+         r"\| Parameters per function \| 24 \| 24"),
         ("GP_MAXVAR", define_int("src/nod3_general_frontend.h", "GP_MAXVAR"),
          r"\| Locals per function \| 2048 slots \| 64 \|"),
         ("GP_MAXTYPE", define_int("src/nod3_general_frontend.h", "GP_MAXTYPE"),
          r"\| Record types × fields \| 256 × 24 \|"),
         ("GP_MAXGRAPH", define_int("src/nod3_general_frontend.h", "GP_MAXGRAPH"),
-         r"\| Graph modules / nodes / inputs \| 12 modules \| 4 modules"),
+         r"\| Graph modules / nodes / inputs \| 12 modules \| 12 modules"),
         ("N3IR31_MAX_FUNCTIONS",
          define_int("src/nod3_ir37_control_core.h", "N3IR31_MAX_FUNCTIONS"),
-         r"\| Functions \| 1024 \| 32"),
+         r"\| Functions \| 1024 \| 256"),
     ]
     expected = {"GP_MAXFUNC": 1024, "GP_MAXARGS": 24, "GP_MAXVAR": 2048,
-                "GP_MAXTYPE": 256, "GP_MAXGRAPH": 12, "N3IR31_MAX_FUNCTIONS": 32}
+                "GP_MAXTYPE": 256, "GP_MAXGRAPH": 12, "N3IR31_MAX_FUNCTIONS": 256}
     for name, value, row in checks:
         if value != expected[name]:
             errors.append(f"code: {name}={value}, TARGETS.md declares {expected[name]}")
@@ -147,13 +157,16 @@ def check_limits() -> None:
                           f"limits row for {name} missing/changed (pattern {row!r})")
     # Native ceilings that live in strings/constants, not #defines.
     evidence = [
-        ("src/nod3_ir43_tagged_emit.h", "max 4 arguments, 64 locals",
-         "native params/locals ceiling"),
-        ("src/nod3_ir43_tagged_emit.h",
-         "literal slots 32(default)/48(try)/512(atomic or lock or system or network)",
-         "native literal slots"),
-        ("src/nod3_native_pe64_gp29.c", "#define N36_TEXT_CAPACITY 32768u",
-         "native 32 KiB text/file cap"),
+        ("src/nod3_ir43_tagged_emit.h", "max 24 arguments, 64 locals",
+         "native params/locals ceiling (M13)"),
+        ("src/nod3_ir43_tagged_emit.h", "literal slots 2048",
+         "native literal slots (M13)"),
+        ("src/nod3_native_pe64_gp29.c", "#define N35_TEXT_LITERALS 2048",
+         "native literal slot table (M13)"),
+        ("src/nod3_ir73_native_graph.h", "graph_count>GP_MAXGRAPH",
+         "native graph module ceiling (M13)"),
+        ("src/nod3_native_pe64_gp29.c", "#define N43_TEXT_CAPACITY 4194304u",
+         "native 4 MiB text/file cap (M13)"),
         ("include/nod3_general_runtime.h", "n3g_call_depth>=256",
          "General recursion cap 256"),
         ("include/nod3_general_runtime.h", "#define N3G_MAX_ALLOC (64u * 1024u * 1024u)",
@@ -165,10 +178,10 @@ def check_limits() -> None:
         if needle not in read(rel):
             errors.append(f"{rel}:1: evidence for {label} not found ({needle!r}); "
                           "TARGETS.md may be stale")
-    for row in (r"\| File read / text ops \| 4 MiB \| \*\*32 KiB\*\*",
+    for row in (r"\| File read / text ops \| 4 MiB \| 4 MiB",
                 r"\| Recursion \| explicit cap 256",
                 r"\| Heap budget \| 64 MiB \| 64 MiB \|",
-                r"\| Builtins \| 54 \| same 54 names"):
+                r"\| Builtins \| 72 \| same 72 names"):
         if not re.search(row, targets):
             errors.append(f"TARGETS.md: limits row missing/changed (pattern {row!r})")
     print(f"limits: {len(checks)} #define checks + {len(evidence)} code-evidence "
@@ -186,7 +199,7 @@ def check_stale_counts() -> None:
     for rel in current:
         for n, line in enumerate(read(rel).splitlines(), 1):
             if stale.search(line):
-                errors.append(f"{rel}:{n}: stale builtin count (real: 54): {line.strip()}")
+                errors.append(f"{rel}:{n}: stale builtin count (real: 72): {line.strip()}")
     print(f"stale-count scan: {len(current)} current-facing files, "
           "historical reports exempt")
 
@@ -198,6 +211,7 @@ GENERATED_PREFIXES = ("build_general/", "build/")
 EXEMPT_CITATIONS = {
     "windows.h": "system header, not a repo file",
     "sqlite3.h": "system header, not a repo file (its absence is the M10 evidence)",
+    "sqlite3.c": "SQLite amalgamation source, not vendored (M13 blocco 3 evidence)",
     "nod3-package.json": "package manifest name, not a repo file",
     "nod3.lock.json": "generated lockfile name, not a repo file",
     "main.n3": "package entry-module example name, not a repo file",
@@ -244,7 +258,7 @@ def check_coverage_and_bench() -> None:
     coverage = read("COVERAGE.md")
     for needle in ("| TLS / HTTPS / crypto | **not covered**",
                    "| SQLite | **blocked**",
-                   "| WebAssembly | **blocked**",
+                   "| WebAssembly | partial",
                    "| ML / data science | **not covered**",
                    "| GUI / desktop apps | **not covered**",
                    "| Mobile (iOS/Android) | **not covered**"):

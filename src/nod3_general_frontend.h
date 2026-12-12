@@ -171,7 +171,11 @@ static const char* gp_builtins[]={"print","str","type","list","map","push","get"
  /* M9 system (14): filesystem, environment, time, process. */
  "try_list_dir","try_mkdir","try_remove_dir","try_remove_file","try_rename","try_stat","try_set_env","try_cwd","now_epoch","monotonic","sleep_ms","getpid","try_run","exit",
  /* M10 network (4): TCP client, capability network. */
- "try_tcp_connect","try_tcp_send","try_tcp_recv","try_tcp_close",NULL};
+ "try_tcp_connect","try_tcp_send","try_tcp_recv","try_tcp_close",
+ /* M13 binary file I/O (2) + TCP server (2). */
+ "try_read_bytes","try_write_bytes","try_tcp_listen","try_tcp_accept",
+ /* M13 numeric (14): trig/hyperbolic/log/exp/pow, both backends. */
+ "sin","cos","tan","asin","acos","atan","atan2","sinh","cosh","tanh","log","log10","exp","pow",NULL};
 static int gp_builtin(const char* s){for(int i=0;gp_builtins[i];++i)if(!strcmp(s,gp_builtins[i]))return 1;return 0;}
 /* GP04: reject builtin argument-count errors before emitting any C.
  * Keep runtime checks as a separate defense for generated code. */
@@ -194,7 +198,12 @@ static void gp_check_builtin_arity(GPParser* p,const char* name,int argc) {
         {"monotonic",0,0},{"sleep_ms",1,1},{"getpid",0,0},
         {"try_run",2,2},{"exit",1,1},
         {"try_tcp_connect",3,3},{"try_tcp_send",3,3},
-        {"try_tcp_recv",3,3},{"try_tcp_close",1,1}
+        {"try_tcp_recv",3,3},{"try_tcp_close",1,1},
+        {"try_read_bytes",1,1},{"try_write_bytes",2,2},
+        {"try_tcp_listen",2,2},{"try_tcp_accept",2,2},
+        {"sin",1,1},{"cos",1,1},{"tan",1,1},{"asin",1,1},{"acos",1,1},
+        {"atan",1,1},{"atan2",2,2},{"sinh",1,1},{"cosh",1,1},{"tanh",1,1},
+        {"log",1,1},{"log10",1,1},{"exp",1,1},{"pow",2,2}
     };
     for(size_t i=0;i<sizeof(rules)/sizeof(rules[0]);++i) {
         if(!strcmp(name,rules[i].name)) {
@@ -365,7 +374,7 @@ static int gp_all_numeric(GPParser* p,int begin,int end){
             if(i+1<end&&!strcmp(p->ts[i+1].s,"(")){
                 GPFunc* f=gp_findfunc(p,t->s);
                 if(f&&(!strcmp(f->ret,"int")||!strcmp(f->ret,"num"))){saw_value=1;continue;}
-                const char* num[]={"len","gc","memory_used","sqrt","abs","floor","ceil","write_text","append_text","now_epoch","monotonic","getpid",NULL};
+                const char* num[]={"len","gc","memory_used","sqrt","abs","floor","ceil","sin","cos","tan","asin","acos","atan","atan2","sinh","cosh","tanh","log","log10","exp","pow","write_text","append_text","now_epoch","monotonic","getpid",NULL};
                 int ok=0;for(int j=0;num[j];++j)if(!strcmp(t->s,num[j]))ok=1;
                 if(!ok)return 0;
                 saw_value=1;continue;
@@ -420,7 +429,7 @@ static const char* gp_known_type(GPParser* p,int begin,int end){
             if(gp_findgraph(p,name,NULL))return "map";
             const char* str[]={"str","type","read_text","read_stdin","lower","join",NULL};
             const char* list[]={"list","split","keys","range","args",NULL};
-            const char* num[]={"len","gc","memory_used","sqrt","abs","floor","ceil","write_text","append_text","now_epoch","monotonic","getpid",NULL};
+            const char* num[]={"len","gc","memory_used","sqrt","abs","floor","ceil","sin","cos","tan","asin","acos","atan","atan2","sinh","cosh","tanh","log","log10","exp","pow","write_text","append_text","now_epoch","monotonic","getpid",NULL};
             const char* boolean[]={"has","contains","file_exists",NULL};
             for(int i=0;str[i];++i)if(!strcmp(name,str[i]))return "str";
             for(int i=0;list[i];++i)if(!strcmp(name,list[i]))return "list";
@@ -432,7 +441,9 @@ static const char* gp_known_type(GPParser* p,int begin,int end){
                !strcmp(name,"try_remove_file")||!strcmp(name,"try_rename")||!strcmp(name,"try_stat")||
                !strcmp(name,"try_set_env")||!strcmp(name,"try_cwd")||!strcmp(name,"try_run")||
                !strcmp(name,"try_tcp_connect")||!strcmp(name,"try_tcp_send")||
-               !strcmp(name,"try_tcp_recv")||!strcmp(name,"try_tcp_close"))return "map";
+               !strcmp(name,"try_tcp_recv")||!strcmp(name,"try_tcp_close")||
+               !strcmp(name,"try_read_bytes")||!strcmp(name,"try_write_bytes")||
+               !strcmp(name,"try_tcp_listen")||!strcmp(name,"try_tcp_accept"))return "map";
             if(!strcmp(name,"print")||!strcmp(name,"assert")||
                !strcmp(name,"sleep_ms")||!strcmp(name,"exit"))return "nil";
             if(!strcmp(name,"__fn_new"))return "fn";

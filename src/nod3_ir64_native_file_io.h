@@ -5,8 +5,8 @@
  * Contract: byte-preserving, NUL-free strings; copies exactly len bytes
  * to an explicitly NUL-terminated Win64 stack buffer; max path <=259
  * bytes (CreateFileA, same ACP semantics as legacy C11 fopen on Windows).
- * read_text accepts <=32768 bytes, and rejects embedded NUL and errors.
- * write/append accept <=32768 bytes, return IEEE754 byte count.
+ * read_text accepts <=4MiB (M13, General parity), rejects embedded NUL/errors.
+ * write/append accept <=4MiB strings, return IEEE754 byte count.
  * file_exists returns false on any open failure.
  *
  * No additional import, CRT, data allocation, or external dependency.
@@ -209,8 +209,8 @@ static void n64_emit_write(Compiler*c,int append){
 }
 static void n64_emit_read(Compiler*c){
  /* Physical stack: [path(str)]; R13 saved around operation.
-  * File size is deliberately bounded to native 32KiB text capacity,
-  * unlike General C11's 4MiB read_text() ceiling.
+  * File size is bounded to the native 4MiB text capacity (M13),
+  * matching General C11's read_text() ceiling.
   */
  emit8(c,0x58);n43_untag_string(c);n64_validate_path(c);
  const unsigned char preserve[]={0x41,0x55};seq(c,preserve,sizeof(preserve)); /* push r13 */
@@ -221,7 +221,7 @@ static void n64_emit_read(Compiler*c){
  seq(c,size_args,sizeof(size_args)); /* rcx=handle; edx=NULL */
  n3ir34_call(c,F34_SIZE);
  const unsigned char max[]={0x3D};seq(c,max,sizeof(max));
- u32(c,N36_TEXT_CAPACITY);failure(c,0x87); /* JA: >32768, error sentinel too */
+ u32(c,N43_TEXT_CAPACITY);failure(c,0x87); /* JA: >4MiB, error sentinel too */
  const unsigned char saved_size[]={0x49,0x89,0xC5};seq(c,saved_size,sizeof(saved_size));
  n35_io_frame_leave(c);
  const unsigned char allocsize[]={

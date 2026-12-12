@@ -72,7 +72,7 @@ static int n3ir35_literal(N3IR31Parser*x){
    if(!ch)gp_fail(p,"GP35 invalid text escape");
   }
   if(count>=sizeof(x->mod->text_literal[index].bytes))
-   gp_fail(p,"GP35 literal exceeds 512 bytes");
+   gp_fail(p,"GP35 literal exceeds 1023 bytes");
   x->mod->text_literal[index].bytes[count++]=ch;
  }
  x->mod->text_literal[index].len=count;

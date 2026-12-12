@@ -33,23 +33,31 @@
 #define N_DATA 4096u
 #ifdef N3IR35_FEATURE
 #undef N_DATA
+#ifdef N3IR43_FEATURE
+#define N_DATA 1048576u /* M13: literal pool bound; buffer lives in heap Compiler, PE .data trimmed to used bytes */
+#else
 #define N_DATA 65536u
+#endif
 #define N35_TEXT_FILES 12
 #ifdef N3IR43_FEATURE
-#define N35_TEXT_LITERALS 512 /* tagged default32, try 48, atomic/lock/system/network 512 (raised M10 from 64: std modules repeat key literals per occurrence) */
+#define N35_TEXT_LITERALS 2048 /* M13: total literal slots incl. private/record/try/graph/cap-root labels (M10: 512) */
 #else
 #define N35_TEXT_LITERALS 16 /* historical compiler bound */
 #endif
 #define N35_TEXT_BUFFERS 8
 #define N35_TEXT_CAPACITY 2048u
-/* Relocation symbol ranges must never overlap: tagged PE64 reserves
- * up to 64 literal IDs (240..303). Buffer and newline are disjoint.
+/* Relocation symbol ranges must never overlap. M13: literal IDs moved
+ * to 4096.. so 2048 slots cannot alias the F36/F43/F82/F83 import and
+ * scratch IDs at 760..834 or the buffer/newline IDs at 900..920.
  * Symbol IDs are compiler-private; resolved PE bytes remain unchanged.
  */
-enum {F35_FILE_BASE=200,F35_TEMP_BASE=220,F35_LITERAL_BASE=240,
+enum {F35_FILE_BASE=200,F35_TEMP_BASE=220,F35_LITERAL_BASE=4096,
  F35_BUFFER_BASE=900,F35_NEWLINE=920};
 #ifdef N3IR36_FEATURE
-#define N36_TEXT_CAPACITY 32768u
+#define N36_TEXT_CAPACITY 32768u /* GP36/GP35 historical text bound */
+#ifdef N3IR43_FEATURE
+#define N43_TEXT_CAPACITY 4194304u /* M13: tagged file/text bound, General parity (was 32 KiB) */
+#endif
 #define N36_TOTAL_BUDGET (64u*1024u*1024u)
 enum {F36_GETHEAP=760,F36_ALLOC=761,F36_USED=762};
 #ifdef N3IR43_FEATURE
@@ -66,6 +74,8 @@ enum {F43_FREE=770,F43_HEAD=771,F43_STACK_TOP=772,
  F83_WSA_STARTUP=820,F83_GETADDRINFO,F83_FREEADDRINFO,F83_SOCKET,
  F83_CONNECT,F83_SEND,F83_RECV,F83_CLOSESOCKET,F83_SETSOCKOPT,
  F83_GETSOCKOPT,F83_IOCTLSOCKET,F83_SELECT,F83_WSA_LAST_ERROR,
+ /* M13 TCP server imports. */
+ F83_BIND,F83_LISTEN,F83_ACCEPT,F83_GETSOCKNAME,
  F83_SCRATCH,F83_LAST};
 enum {N82_IMPORT_MKDIR=1,N82_IMPORT_RMDIR=2,N82_IMPORT_FIND=4,
  N82_IMPORT_ATTRS=8,N82_IMPORT_SET_ENV=16,N82_IMPORT_CWD=32,
@@ -78,18 +88,19 @@ enum {N83_IMPORT_NETWORK=1};
  */
 typedef char N35RelocRangesDoNotOverlap[
  (F35_FILE_BASE+N35_TEXT_FILES<F35_TEMP_BASE&&
-  F35_TEMP_BASE+N35_TEXT_FILES<F35_LITERAL_BASE&&
-  F35_LITERAL_BASE+N35_TEXT_LITERALS<=F36_GETHEAP&&
-  F35_BUFFER_BASE+N35_TEXT_BUFFERS<F35_NEWLINE
+  F35_TEMP_BASE+N35_TEXT_FILES<F35_BUFFER_BASE&&
+  F35_BUFFER_BASE+N35_TEXT_BUFFERS<F35_NEWLINE&&
+  F35_NEWLINE<F35_LITERAL_BASE
 #ifdef N3IR43_FEATURE
   &&(int)F83_LAST<(int)F35_BUFFER_BASE
+  &&(int)F36_GETHEAP<(int)F35_BUFFER_BASE
 #endif
  )?1:-1];
 #endif
 #endif
 #define N_VARS 64
 #define N_FUNCS 32
-#define N75_MAX_FRAMES 96 /* bounded tracking; not a PE .pdata section-size cap */
+#define N75_MAX_FRAMES 320 /* M13: 256 functions + 24 graph thunks + GC + args; not a PE .pdata section-size cap */
 #define N75_MAX_ENTRIES (N75_MAX_FRAMES + 19u) /* formatter COFF record budget */
 #define N75_GC_FRAME 0xFFFFFFFFu /* IR75+ conservative collector unwind marker */
 #ifdef N3IR43_FEATURE
@@ -98,6 +109,7 @@ typedef char N35RelocRangesDoNotOverlap[
 #define N_ARGS 4
 #ifdef N3IR43_FEATURE
 #define N_FIX 32768 /* M8: stdlib-scale programs exceed 4096 relocations/checks */
+#define N43_PATCH_CAP 32768 /* M13: call/branch/GC/formatter patch tables, aligned with N_FIX */
 #else
 #define N_FIX 4096
 #endif
@@ -128,7 +140,7 @@ typedef struct {
 #ifdef N3IR35_FEATURE
  int text_enabled,text_files,text_literals,text_buffers;
  char text_file[N35_TEXT_FILES][64];
- struct {uint32_t len;unsigned char bytes[512];} text_literal[N35_TEXT_LITERALS];
+ struct {uint32_t len;unsigned char bytes[1024];} text_literal[N35_TEXT_LITERALS]; /* M13: literal length matches General token bound */
 #endif
 #ifdef N3IR43_FEATURE
  int file_try_enabled; /* GetLastError for try-file/stdin/env */
@@ -148,6 +160,7 @@ typedef struct {
  char msg[200];Token tok;
  Var vars[N_VARS];int nvars;
  unsigned char code[N_CODE];size_t n;
+ unsigned char data[N_DATA]; /* M13: image .data scratch, heap with Compiler (was stack array) */
  Fix fix[N_FIX];int nfix;
  size_t fail[N_FIX];int nfail;
 } Compiler;
@@ -754,11 +767,11 @@ static int image_pe(Compiler*c,const char*destination){
   return 0;
  }
 #endif
- unsigned char data[N_DATA]={0};
+ unsigned char*data=c->data; /* zeroed by Compiler calloc; image_pe runs once per compile */
  size_t used=0;
 #ifdef N3IR43_FEATURE
  const int ws_imports=(n3ir43_active&&
-   (c->m10_imports&N83_IMPORT_NETWORK))?13:0;
+   (c->m10_imports&N83_IMPORT_NETWORK))?17:0;
 #else
  const int ws_imports=0;
 #endif
@@ -795,10 +808,10 @@ static int image_pe(Compiler*c,const char*destination){
  size_t ws_iat=used;if(ws_imports)used+=(size_t)(ws_imports+1)*8u;
  size_t dll=data_name(data,&used,"KERNEL32.dll",0);
  size_t ws_dll=ws_imports?data_name(data,&used,"WS2_32.dll",0):0;
- static const char*const ws_names[13]={
+ static const char*const ws_names[17]={
   "WSAStartup","getaddrinfo","freeaddrinfo","socket","connect","send",
   "recv","closesocket","setsockopt","getsockopt","ioctlsocket",
-  "select","WSAGetLastError"};
+  "select","WSAGetLastError","bind","listen","accept","getsockname"};
  const char*names[40]={"GetStdHandle","WriteFile","ExitProcess",
   "CreateFileA","ReadFile","CloseHandle","MoveFileExA","DeleteFileA",
   "GetFileSize","GetProcessHeap","HeapAlloc","HeapFree"};
@@ -860,7 +873,7 @@ static int image_pe(Compiler*c,const char*destination){
 #endif
  size_t hints[40];
  for(int i=0;i<imports;i++)hints[i]=data_name(data,&used,names[i],1);
- size_t ws_hints[13];
+ size_t ws_hints[17];
  for(int i=0;i<ws_imports;i++)
   ws_hints[i]=data_name(data,&used,ws_names[i],1);
  used=align_to((uint32_t)used,8);

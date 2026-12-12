@@ -27,7 +27,7 @@ static void n68_emit_env(Compiler*c){
  const unsigned char available[]={0x85,0xC0};seq(c,available,sizeof(available));
  size_t maybe_empty=jcc(c,0x84);
  const unsigned char length_cap[]={0x3D};
- seq(c,length_cap,sizeof(length_cap));u32(c,N36_TEXT_CAPACITY+1u);
+ seq(c,length_cap,sizeof(length_cap));u32(c,N43_TEXT_CAPACITY+1u);
  failure(c,0x87); /* value too large for native Text */
  const unsigned char hold[]={0x41,0x89,0xC5};seq(c,hold,sizeof(hold));
  const unsigned char allocsize[]={

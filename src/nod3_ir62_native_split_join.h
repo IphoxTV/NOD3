@@ -1,6 +1,6 @@
 /* N3TIR62: native General split/join on the tagged PE64 heap.
  * split: byte-exact nonempty delimiter, preserves empty fields.
- * join: all elements must be strings; total result <=32768 bytes.
+ * join: all elements must be strings; total result <=4MiB (M13).
  * Existing segmented lists and n44 tracked strings are reused.
  * No GC or native external calls occur at intermediate allocation.
  * R13/R14/R15 are preserved explicitly around the builtins.
@@ -8,7 +8,7 @@
 #ifndef NOD3_IR62_NATIVE_SPLIT_JOIN_H
 #define NOD3_IR62_NATIVE_SPLIT_JOIN_H
 static void n62_push_index_as_num(Compiler*c){
- /* RAX nonnegative integer <=32768 -> IEEE754 double bits on stack. */
+ /* RAX nonnegative integer (join length) -> IEEE754 double bits on stack. */
  const unsigned char code[]={
   0xF2,0x48,0x0F,0x2A,0xC0,  /* cvtsi2sd xmm0,rax */
   0x66,0x48,0x0F,0x7E,0xC0,  /* movq rax,xmm0 */
@@ -65,7 +65,7 @@ static void n62_emit_join(Compiler*c){
  rel(c,first,c->n);
  const unsigned char plus_elem[]={0x48,0x03,0x08};seq(c,plus_elem,sizeof(plus_elem));
  const unsigned char cap[]={0x48,0x81,0xF9};seq(c,cap,sizeof(cap));
- u32(c,N36_TEXT_CAPACITY);failure(c,0x87);
+ u32(c,N43_TEXT_CAPACITY);failure(c,0x87);
  const unsigned char inc[]={0x49,0xFF,0xC1,0x49,0xFF,0xC5};seq(c,inc,sizeof(inc));
  jmp(c,count_seg);
  rel(c,count_next,c->n);

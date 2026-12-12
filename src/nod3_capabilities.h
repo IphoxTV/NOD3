@@ -48,10 +48,10 @@ static const char* gp_cap_name(int bit){
  * working directory); getpid/try_run are process. */
 static int gp_cap_required(const char* name){
     static const char* read_names[]={"read_text","try_read_text",
-        "file_exists","try_list_dir","try_stat","try_cwd",NULL};
+        "try_read_bytes","file_exists","try_list_dir","try_stat","try_cwd",NULL};
     static const char* write_names[]={"write_text","append_text",
         "try_write_text","try_write_text_atomic","try_claim_file_lock",
-        "try_mkdir","try_remove_dir","try_remove_file","try_rename",NULL};
+        "try_write_bytes","try_mkdir","try_remove_dir","try_remove_file","try_rename",NULL};
     for(int i=0;read_names[i];++i)if(!strcmp(name,read_names[i]))
         return GP_CAP_FILE_READ;
     for(int i=0;write_names[i];++i)if(!strcmp(name,write_names[i]))
@@ -60,7 +60,8 @@ static int gp_cap_required(const char* name){
     if(!strcmp(name,"try_run")||!strcmp(name,"getpid"))return GP_CAP_PROCESS;
     if(!strcmp(name,"read_stdin"))return GP_CAP_STDIN;
     if(!strcmp(name,"try_tcp_connect")||!strcmp(name,"try_tcp_send")||
-       !strcmp(name,"try_tcp_recv")||!strcmp(name,"try_tcp_close"))
+       !strcmp(name,"try_tcp_recv")||!strcmp(name,"try_tcp_close")||
+       !strcmp(name,"try_tcp_listen")||!strcmp(name,"try_tcp_accept"))
         return GP_CAP_NETWORK;
     return 0;
 }

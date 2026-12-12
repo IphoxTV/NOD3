@@ -16,7 +16,7 @@ static int n69_uses_args(const N3IR31Module*m){
  return 0;
 }
 static void n69_emit_args(Compiler*c,size_t*call_sites,int*call_count){
- if(*call_count+2>N3IR31_MAX){
+ if(*call_count+2>N43_PATCH_CAP){
   bad(c,"args native parser call patch capacity");return;
  }
  const unsigned char save[]={

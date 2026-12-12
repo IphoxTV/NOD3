@@ -15,7 +15,7 @@ static void n63_clone_text(Compiler*c){
  const unsigned char src[]={0x49,0x89,0xC4};seq(c,src,sizeof(src)); /* mov r12,rax */
  const unsigned char length[]={0x49,0x8B,0x04,0x24};seq(c,length,sizeof(length));
  const unsigned char bound[]={0x48,0x3D};seq(c,bound,sizeof(bound));
- u32(c,N36_TEXT_CAPACITY);failure(c,0x87);
+ u32(c,N43_TEXT_CAPACITY);failure(c,0x87);
  const unsigned char size[]={0x48,0x83,0xC0,0x08};seq(c,size,sizeof(size));
  n35_io_frame_enter(c);n44_allocate(c);n35_io_frame_leave(c);
  const unsigned char save[]={

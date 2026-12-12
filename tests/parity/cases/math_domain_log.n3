@@ -1,0 +1,8 @@
+# log of a non-positive number is a runtime error on both backends
+# (never -inf/nan). Expected exit 2 after the first line.
+fn main() -> int {
+    print("before");
+    print(log(0));
+    print("after");
+    return 0;
+}

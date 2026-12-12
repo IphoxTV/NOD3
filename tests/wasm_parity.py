@@ -38,6 +38,9 @@ EXCLUDED = {
     "network_errors": "WASI preview 1 has no sockets (network_unsupported)",
     "network_tcp": "WASI preview 1 has no sockets (network_unsupported)",
     "std_http": "WASI preview 1 has no sockets (network_unsupported)",
+    "network_server": "WASI preview 1 has no sockets (network_unsupported)",
+    "network_server_errors": "WASI preview 1 has no sockets (network_unsupported)",
+    "std_http_server": "WASI preview 1 has no sockets (network_unsupported)",
     "system_run": "WASI preview 1 has no processes (process_unsupported)",
     "unicode_filename": "host filesystem filename-encoding case",
 }

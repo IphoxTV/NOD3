@@ -15,7 +15,33 @@ fn main() -> int {
     }
     print(line);
     print("original-first", nums[0], "is_sorted", is_sorted_num(sorted));
-    let words: list = sort_str(list("pear", "apple", "kiwi"));
-    print("words", words[0], words[1], words[2]);
+    let words: list = sort_str(list("pear", "apple", "kiwi", "apple"));
+    print("words", words[0], words[1], words[2], words[3], is_sorted_str(words));
+    let desc: list = sort_num_desc(nums);
+    print("desc", desc[0], desc[1], desc[7], "input-kept", nums[0], nums[1]);
+    print("empty", len(sort_num(list())), len(sort_str(list())));
+    # Deterministic large case: 5000 LCG values in [0,1000), many
+    # duplicates; checksum pins the exact sorted multiset/order.
+    var big: list = list();
+    var state: int = 123456789;
+    i = 0;
+    while (i < 5000) {
+        # Park-Miller: product stays exact in a double (< 2^53).
+        state = (state * 48271) % 2147483647;
+        push(big, state % 1000);
+        i = i + 1;
+    }
+    let first_before: int = big[0];
+    let big_sorted: list = sort_num(big);
+    var checksum: int = 0;
+    i = 0;
+    while (i < len(big_sorted)) {
+        let v: int = big_sorted[i];
+        checksum = (checksum + v * (i + 1)) % 1000000007;
+        i = i + 1;
+    }
+    print("big", len(big_sorted), is_sorted_num(big_sorted),
+          big_sorted[0], big_sorted[4999], checksum,
+          "input-kept", big[0] == first_before);
     return 0;
 }

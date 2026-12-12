@@ -1,0 +1,5 @@
+app "M13 graph 5"
+in! x : num[0..10] = 0
+v! y = x * 5 + 5
+prove y >= 0
+seek max(y) by x

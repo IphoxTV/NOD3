@@ -24,7 +24,7 @@ With Make:
 
 ```sh
 make                # or: make CC=clang
-make test           # build + tests/general_regression.py (76 checks)
+make test           # build + tests/general_regression.py (90 checks)
 ```
 
 With CMake:
@@ -99,10 +99,13 @@ Or with Emscripten: `emcc -sSTANDALONE_WASM=1 -O2 -std=c11 -Iinclude
 prog.c -o prog.wasm`. Detection order and the probe evidence printed
 when no toolchain is present live in `tools/wasm_target.py`; the
 declared WASI surface limits (no sockets/processes/file lock, defined
-`*_unsupported` errors) are in `TARGETS.md`. In the current
-development environment there is clang + wasm-ld + Node but no emcc
-and no wasi sysroot, so WASM parity is SKIPPED with evidence, not
-PASS, until a sysroot is installed.
+`*_unsupported` errors) are in `TARGETS.md`. The build links an
+8 MiB stack (wasi-libc's 64 KiB default traps deep recursion).
+Verified locally at M13 blocco 3 with wasi-sdk 25.0 downloaded
+outside the repo: `WASI_SDK_PATH=<sdk> python3 tests/wasm_parity.py
+--require` → 60 PASS / 0 FAIL / 8 declared SKIPPED under Node WASI.
+Without a toolchain installed it is SKIPPED with evidence, not
+PASS; WASM is not a CI job yet.
 
 ## Packages (M11)
 
@@ -120,16 +123,20 @@ Offline, hash-verified packages: see `PACKAGES.md`.
   General (`TARGETS.md`); coverage by zone is in `COVERAGE.md`, the
   1.0 evidence checklist in `RELEASE_GATE.md`.
 - General limits include: source ≤ 8 MiB/module, ≤ 1024 functions,
-  recursion depth ≤ 256, file reads ≤ 4 MiB, client TCP/HTTP only
-  (no server sockets, no TLS), no async/generics, offline packages
+  recursion depth ≤ 256, file reads ≤ 4 MiB, TCP client+server and
+  HTTP client + one-request server (no TLS), no async/generics,
+  offline packages
   only (no registry, `PACKAGES.md`), and a standard library in
   `std/`. General
   programs using sockets need Winsock on Windows (MSVC: runtime
   pragma; MinGW/Clang: `-lws2_32`, wired in tools/harness).
 - Verified so far: CI matrix green at M7 (Linux GCC/Clang, macOS,
   Windows MSVC; parity General 32/32, IR79 31 PASS + 1 declared
-  divergence). The M8-M12 batch is verified locally (regression
-  76/76, parity General 53/53, native compile ASan/UBSan 53/53) and
-  owes one milestone CI run, including Windows native runtime parity
-  for the new cases. WASM parity is SKIPPED with evidence (no wasi
-  sysroot/emcc), not PASS. ARM is covered by CI configuration only.
+  divergence; M8-M12 green in CI run #20). The M13 batch (native
+  ceilings, binary I/O, TCP server, numeric builtins, merge sort,
+  test framework) is verified locally (regression 90/90, parity
+  General 68/68, native compile ASan/UBSan 68/68, new native cases
+  in the Unicorn PE emulator with dirty 0xAA stack, WASM corpus
+  60 PASS / 0 FAIL / 8 SKIPPED with a downloaded wasi-sdk) and owes
+  one milestone CI run, including Windows native runtime parity
+  for the new cases. ARM is covered by CI configuration only.

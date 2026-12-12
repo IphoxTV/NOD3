@@ -1,0 +1,83 @@
+# std/test.n3 - minimal unit-test framework for NOD3 programs.
+#
+# Mini-spec:
+#   import "std/test.n3";
+#   fn main() -> int {
+#       let t: map = test_suite("my suite");
+#       test_assert(t, "one plus one", 1 + 1 == 2);
+#       test_assert_eq(t, "greeting", "hi", "hi");
+#       test_assert_near(t, "sqrt2", sqrt(2), 1.414213562373, 0.000000001);
+#       test_exit(t);          # prints summary, exits 0 or 1
+#       return 0;              # unreachable
+#   }
+# A suite is a plain map {name, passed, failed, failures}; there is
+# no global state, so suites are independent and can be interleaved.
+# Every assertion prints one line ("ok <name>" or "FAIL <name>") and
+# returns its bool, so a caller can branch on it. test_summary(t)
+# prints "<suite>: P passed, F failed" plus one "failed: <name>"
+# line per failure and returns F (the failure count). test_exit(t)
+# is test_summary + exit(0) when F == 0, exit(1) otherwise, via the
+# exit() builtin; it never returns. Assertions do not catch runtime
+# errors: a crashing expression aborts the program (exit 2) before
+# the assertion records anything -- that is the declared limit.
+# test_assert_eq uses == (scalars by value, collections by identity,
+# like the language). test_assert_near checks abs(got-want) <= tol.
+
+fn test_suite(name: str) -> map {
+    let t: map = map();
+    set(t, "name", name);
+    set(t, "passed", 0);
+    set(t, "failed", 0);
+    set(t, "failures", list());
+    return t;
+}
+
+fn test_assert(t: map, name: str, cond: bool) -> bool {
+    if (cond) {
+        let p: int = t["passed"];
+        set(t, "passed", p + 1);
+        print("ok", name);
+        return true;
+    }
+    let f: int = t["failed"];
+    set(t, "failed", f + 1);
+    let failures: list = t["failures"];
+    push(failures, name);
+    print("FAIL", name);
+    return false;
+}
+
+fn test_assert_eq(t: map, name: str, got: any, want: any) -> bool {
+    if (got == want) { return test_assert(t, name, true); }
+    print("  got", got, "want", want);
+    return test_assert(t, name, false);
+}
+
+fn test_assert_near(t: map, name: str, got: num, want: num, tol: num) -> bool {
+    if (abs(got - want) <= tol) { return test_assert(t, name, true); }
+    print("  got", got, "want", want, "tol", tol);
+    return test_assert(t, name, false);
+}
+
+# Prints the summary; returns the failure count.
+fn test_summary(t: map) -> int {
+    let p: int = t["passed"];
+    let f: int = t["failed"];
+    let name: str = t["name"];
+    print(name + ":", p, "passed,", f, "failed");
+    let failures: list = t["failures"];
+    var i: int = 0;
+    while (i < len(failures)) {
+        print("failed:", failures[i]);
+        i = i + 1;
+    }
+    return f;
+}
+
+# Prints the summary and exits 0 (all passed) or 1 (any failure).
+fn test_exit(t: map) -> nil {
+    let f: int = test_summary(t);
+    if (f == 0) { exit(0); }
+    exit(1);
+    return nil;
+}

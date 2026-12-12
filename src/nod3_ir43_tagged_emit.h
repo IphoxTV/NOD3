@@ -32,6 +32,7 @@
 #include "nod3_ir73_native_graph.h"
 #include "nod3_ir82_system.h"
 #include "nod3_ir83_network.h"
+#include "nod3_ir84_bytes.h"
 
 static int n43_supported_value_type(int t){
  return t==T_INT||t==T_BOOL||t==T_STR||t==N3T_NUM||
@@ -46,7 +47,9 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
   for(int fn=0;fn<m->count;fn++)
    for(int i=0;i<m->functions[fn].count;i++){
     const N3IR31Op o=m->functions[fn].ops[i];
-    if(o.op==I38_BUILTIN&&o.arg>=N3B_TRY_LIST_DIR&&o.arg<=N3B_TRY_TCP_CLOSE){
+    if(o.op==I38_BUILTIN&&((o.arg>=N3B_TRY_LIST_DIR&&
+       o.arg<=N3B_TRY_TCP_CLOSE)||o.arg==N3B_TRY_TCP_LISTEN||
+       o.arg==N3B_TRY_TCP_ACCEPT)){
      snprintf(error,capacity,
       "native IR80: system/network builtin %s unsupported (use IR79)",
       n3ir38_builtin_name(o.arg));return 0;
@@ -63,9 +66,12 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
        (m->text_literals+N43_PRIVATE_LITERALS+2*m->record_count+
         n65_literal_budget(m))+1:0)+
      n82_cap_roots(m,0)+n82_cap_roots(m,1)>
-       (m->graph_count||n65_uses_b4(m)||n65_uses_m9_try(m)||
+       /* M13: unwind profiles (IR79/IR80) get the full 2048-slot pool
+        * regardless of feature tier; legacy tagged keeps its tiers. */
+       (n3ir75_unwind_active?N35_TEXT_LITERALS:
+        m->graph_count||n65_uses_b4(m)||n65_uses_m9_try(m)||
         n65_uses_network(m)||
-        n82_cap_roots(m,0)||n82_cap_roots(m,1)?N35_TEXT_LITERALS:
+        n82_cap_roots(m,0)||n82_cap_roots(m,1)?512:
         n65_uses_try(m)?48:32)||
     m->count<1||
     m->count>(n3ir75_unwind_active?N3IR31_MAX_FUNCTIONS:16)||
@@ -73,7 +79,7 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
     m->return_types[m->main_index]!=T_INT){
   snprintf(error,capacity,
    n3ir75_unwind_active?
-   "native-unwind: 1..32 funcs, literal slots 32(default)/48(try)/512(atomic or lock or system or network); legacy GP35 fixed-file IR not supported":
+   "native-unwind: 1..256 funcs, literal slots 2048; legacy GP35 fixed-file IR not supported":
    "native-tagged: 1..16 funcs, literal slots 32(default)/48(try)/512(atomic or lock or system or network); legacy GP35 fixed-file IR not supported");
   return 0;
  }
@@ -91,8 +97,10 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
  }
  for(int fn=0;fn<m->count;fn++){
   const N3IR31*b=&m->functions[fn];
-  if(m->argc[fn]>4||b->vars>64){
-   snprintf(error,capacity,"native-tagged v1 max 4 arguments, 64 locals");
+  if(m->argc[fn]>(n3ir75_unwind_active?GP_MAXARGS:4)||b->vars>64){
+   snprintf(error,capacity,n3ir75_unwind_active?
+    "native-unwind max 24 arguments, 64 locals":
+    "native-tagged v1 max 4 arguments, 64 locals");
    return 0;
   }
   if(!n43_supported_value_type(m->return_types[fn])){
@@ -139,6 +147,8 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
           (o.arg==N3B_KEYS&&o.value==1)||
           (o.arg==N3B_RANGE&&o.value==2)||
           (o.arg>=N3B_SQRT&&o.arg<=N3B_CEIL&&o.value==1)||
+          (o.arg>=N3B_SIN&&o.arg<=N3B_EXP&&o.arg!=N3B_ATAN2&&o.value==1)||
+          ((o.arg==N3B_ATAN2||o.arg==N3B_POW)&&o.value==2)||
           (o.arg==N3B_LOWER&&o.value==1)||
           (o.arg==N3B_CONTAINS&&o.value==2)||
           (o.arg==N3B_SLICE&&o.value==3)||
@@ -166,6 +176,9 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
           ((o.arg==N3B_TRY_TCP_CONNECT||o.arg==N3B_TRY_TCP_SEND||
             o.arg==N3B_TRY_TCP_RECV)&&o.value==3)||
           (o.arg==N3B_TRY_TCP_CLOSE&&o.value==1)||
+          (o.arg==N3B_TRY_READ_BYTES&&o.value==1)||
+          ((o.arg==N3B_TRY_WRITE_BYTES||o.arg==N3B_TRY_TCP_LISTEN||
+            o.arg==N3B_TRY_TCP_ACCEPT)&&o.value==2)||
           (o.arg==N3B_CAP_CHECK&&(o.value==0||o.value==1))||
           (o.arg==N3B_CHECK&&n43_supported_value_type((int)o.value)))){
       snprintf(error,capacity,
@@ -192,7 +205,8 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
    if(o.op==I38_UNARY&&(o.arg!=1&&o.arg!=2)){
     snprintf(error,capacity,"native-tagged invalid unary operation");return 0;
    }
-   if(o.op==I31_CALL&&(o.value<0||o.value>4||
+   if(o.op==I31_CALL&&(o.value<0||
+       o.value>(n3ir75_unwind_active?GP_MAXARGS:4)||
        o.arg<0||o.arg>=m->count)){
     snprintf(error,capacity,"native-tagged invalid call ABI");return 0;
    }
@@ -357,6 +371,9 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  case N3B_KEYS:n52_map_enumerate(c);break;
  case N3B_RANGE:n54_range(c);break;
  case N3B_SQRT:case N3B_ABS:case N3B_FLOOR:case N3B_CEIL:
+ case N3B_SIN:case N3B_COS:case N3B_TAN:case N3B_ASIN:case N3B_ACOS:
+ case N3B_ATAN:case N3B_ATAN2:case N3B_SINH:case N3B_COSH:
+ case N3B_TANH:case N3B_LOG:case N3B_LOG10:case N3B_EXP:case N3B_POW:
   n60_emit_math(c,o.arg);break;
  case N3B_LOWER:n61_emit_lower(c);break;
  case N3B_CONTAINS:n61_emit_contains(c);break;
@@ -394,8 +411,12 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  case N3B_TRY_TCP_SEND:n83_emit_try_tcp_send(c,m);break;
  case N3B_TRY_TCP_RECV:n83_emit_try_tcp_recv(c,m);break;
  case N3B_TRY_TCP_CLOSE:n83_emit_try_tcp_close(c,m);break;
+ case N3B_TRY_READ_BYTES:n84_emit_try_read_bytes(c,m);break;
+ case N3B_TRY_WRITE_BYTES:n84_emit_try_write_bytes(c,m);break;
+ case N3B_TRY_TCP_LISTEN:n83_emit_try_tcp_listen(c,m);break;
+ case N3B_TRY_TCP_ACCEPT:n83_emit_try_tcp_accept(c,m);break;
  case N3B_STR:{
-  if(*formatter_count>=N3IR31_MAX){bad(c,"native formatter call capacity");break;}
+  if(*formatter_count>=N43_PATCH_CAP){bad(c,"native formatter call capacity");break;}
   size_t at=0;n63_emit_str(c,m,&at);
   formatter_calls[(*formatter_count)++]=at;break;
  }
@@ -433,6 +454,19 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  default:bad(c,"invalid tagged scalar builtin");break;
  }
 }
+/* M13: drop stack-passed call arguments. imm8 is signed, so counts
+ * above 15 (120 bytes) need the imm32 encoding; 16..24 params would
+ * otherwise encode a negative adjustment. */
+static void n43_drop_stack_args(Compiler*c,int count){
+ if(count<=0)return;
+ if(count*8<=120){
+  const unsigned char adjust[]={0x48,0x83,0xC4,(unsigned char)(count*8)};
+  seq(c,adjust,sizeof(adjust));
+ }else{
+  const unsigned char adjust[]={0x48,0x81,0xC4}; /* add rsp,imm32 */
+  seq(c,adjust,sizeof(adjust));u32(c,(uint32_t)(count*8));
+ }
+}
 static int n43_emit_pe(const N3IR31Module*m,const char*destination){
  char error[220]={0};
  if(!n43_validate(m,error,sizeof(error))){
@@ -466,14 +500,32 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
  if(!c)return 0;
  c->line=1;c->src="";c->hot_a=-1;c->hot_b=-1;
  n43_init_static_literals(c,m);
- struct {size_t at;int fn,label;} patches[N3IR31_MAX];
- struct {size_t at;int target;} calls[N3IR31_MAX];
- size_t positions[N3IR31_MAX_FUNCTIONS][N3IR31_LABELS]={{0}};
+ /* M13: patch tables and label positions on the heap. At 256
+  * functions positions alone would be 1 MiB of compiler stack, and
+  * the 4096-entry patch caps bound whole-program call/branch counts
+  * well below the 1 MiB code buffer / 32768 relocation budget. */
+ struct N43BranchPatch {size_t at;int fn,label;};
+ struct N43CallPatch {size_t at;int target;};
+ struct N43GraphPatch {size_t at;int graph,seeking,argc;};
+ struct N43BranchPatch*patches=(struct N43BranchPatch*)
+  calloc(N43_PATCH_CAP,sizeof(*patches));
+ struct N43CallPatch*calls=(struct N43CallPatch*)
+  calloc(N43_PATCH_CAP,sizeof(*calls));
+ size_t*positions=(size_t*)calloc(
+  (size_t)N3IR31_MAX_FUNCTIONS*N3IR31_LABELS,sizeof(size_t));
  size_t entries[N3IR31_MAX_FUNCTIONS]={0};
- size_t gc_calls[N3IR31_MAX]={0};
- size_t formatter_calls[N3IR31_MAX]={0};
- size_t args_calls[N3IR31_MAX]={0};
- struct {size_t at;int graph,seeking,argc;} graph_calls[N3IR31_MAX];
+ size_t*gc_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
+ size_t*formatter_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
+ size_t*args_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
+ struct N43GraphPatch*graph_calls=(struct N43GraphPatch*)
+  calloc(N43_PATCH_CAP,sizeof(*graph_calls));
+ if(!patches||!calls||!positions||!gc_calls||!formatter_calls||
+    !args_calls||!graph_calls){
+  free(patches);free(calls);free(positions);free(gc_calls);
+  free(formatter_calls);free(args_calls);free(graph_calls);free(c);
+  fprintf(stderr,"[NOD3 native-tagged] patch table allocation failed\n");
+  return 0;
+ }
  int nb=0,nc=0,ngc=0,nformatter=0,nargs=0,ngraph=0,n59_safepoints=0;
  for(int fn=0;fn<m->count&&!c->err;fn++){
   const N3IR31*b=&m->functions[fn];
@@ -523,10 +575,10 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
    const N3IR31Op o=b->ops[i];
    switch(o.op){
    case I31_LABEL:
-    positions[fn][o.arg]=c->n;
+    positions[(size_t)fn*N3IR31_LABELS+o.arg]=c->n;
     if(n3ir59_auto_gc_active){
      if(o.value==1){
-      if(ngc>=N3IR31_MAX){bad(c,"auto-GC safepoint patch capacity exceeded");break;}
+      if(ngc>=N43_PATCH_CAP){bad(c,"auto-GC safepoint patch capacity exceeded");break;}
       size_t at=0;n59_emit_auto_gc_safepoint(c,&at);
       gc_calls[ngc++]=at;n59_safepoints++;
      }else if(o.value!=0)bad(c,"uncertified IR safepoint marker");
@@ -605,17 +657,14 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
     n43_checked_value(c,b->local[o.arg].type);
     store(c,o.arg);break;
    case I31_CALL:{
-    if(nc>=N3IR31_MAX){bad(c,"native-tagged call patch overflow");break;}
+    if(nc>=N43_PATCH_CAP){bad(c,"native-tagged call patch overflow");break;}
     size_t at=0;n43_emit_call_with_patch(c,&at);
     calls[nc].at=at;calls[nc].target=o.arg;nc++;
-    if(o.value){
-     const unsigned char adjust[]={0x48,0x83,0xC4,(unsigned char)(o.value*8)};
-     seq(c,adjust,sizeof(adjust));
-    }
+    n43_drop_stack_args(c,(int)o.value);
     emit8(c,0x50);break;
    }
    case I31_JUMP:case I31_JZERO:{
-    if(nb>=N3IR31_MAX){bad(c,"native-tagged branch patch overflow");break;}
+    if(nb>=N43_PATCH_CAP){bad(c,"native-tagged branch patch overflow");break;}
     if(o.op==I31_JZERO){
      emit8(c,0x58);n43_checked_boolean(c);
      const unsigned char test[]={0xA8,0x01};seq(c,test,sizeof(test));
@@ -639,7 +688,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
     emit8(c,0x58);break;
    case I38_BUILTIN:
     if(o.arg==N3B_GC){
-     if(ngc>=N3IR31_MAX){bad(c,"native GC call patch overflow");break;}
+     if(ngc>=N43_PATCH_CAP){bad(c,"native GC call patch overflow");break;}
      size_t at=0;n43_emit_call_with_patch(c,&at);
      gc_calls[ngc++]=at;emit8(c,0x50);
     }else n43_emit_builtin(c,m,o,formatter_calls,&nformatter,
@@ -647,17 +696,14 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
     break;
    case I38_INDEX:n46_dispatch_get(c);break;
    case I41_GRAPH:{
-    if(ngraph>=N3IR31_MAX){bad(c,"native graph call capacity exceeded");break;}
+    if(ngraph>=N43_PATCH_CAP){bad(c,"native graph call capacity exceeded");break;}
     const int count=(int)(o.value&65535);
     size_t at=0;n43_emit_call_with_patch(c,&at);
     graph_calls[ngraph].at=at;
     graph_calls[ngraph].graph=o.arg;
     graph_calls[ngraph].seeking=(int)((o.value>>16)&1);
     graph_calls[ngraph].argc=count;ngraph++;
-    if(count){
-     const unsigned char drop[]={0x48,0x83,0xC4,(unsigned char)(count*8)};
-     seq(c,drop,sizeof(drop));
-    }
+    n43_drop_stack_args(c,count);
     emit8(c,0x50); /* graph thunk returns map in RAX */
     break;
    }
@@ -701,7 +747,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
   if(n3ir75_unwind_active)c->n75_end[fn]=c->n;
  }
  for(int i=0;i<nb&&!c->err;i++)
-  rel(c,patches[i].at,positions[patches[i].fn][patches[i].label]);
+  rel(c,patches[i].at,positions[(size_t)patches[i].fn*N3IR31_LABELS+patches[i].label]);
  for(int i=0;i<nc&&!c->err;i++)
   rel(c,calls[i].at,entries[calls[i].target]);
  /* One out-of-line graph thunk per imported module and per operation
@@ -815,6 +861,8 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
    n59_verified,n59_joins,
    (unsigned)N59_AUTO_INITIAL,(unsigned)N59_AUTO_MARGIN);
  if(c->err)fprintf(stderr,"[NOD3 native-tagged] %s\n",c->msg);
+ free(patches);free(calls);free(positions);free(gc_calls);
+ free(formatter_calls);free(args_calls);free(graph_calls);
  free(c);return ok;
 }
 #endif

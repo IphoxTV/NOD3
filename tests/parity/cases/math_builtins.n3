@@ -1,0 +1,23 @@
+# Parity corpus case (tests/parity/manifest.json: math_builtins).
+# Transcendental results are rounded to 12 decimal digits in the
+# program: General uses the C library, IR79 uses x87 instructions,
+# and last-ulp differences between libm implementations are a
+# declared divergence (TARGETS.md). Known values: sin(pi/2)=1,
+# cos(pi)=-1, asin(0.5)=pi/6, log(e)=1, log10(1000)=3, pow exact
+# for integer exponents within the squaring path.
+fn r12(x: num) -> num { return floor(x * 1000000000000 + 0.5) / 1000000000000; }
+fn main() -> int {
+    let pi: num = 3.141592653589793;
+    print(r12(sin(pi / 2)), r12(cos(pi)), r12(tan(pi / 4)));
+    print(r12(sin(1)), r12(cos(1)), r12(tan(1)));
+    print(r12(asin(0.5)), r12(acos(0.5)), r12(atan(1)));
+    print(r12(atan2(1, 1)), r12(atan2(1, -1)), r12(atan2(-1, -1)), r12(atan2(0, 0)));
+    print(r12(sinh(1)), r12(cosh(1)), r12(tanh(1)), r12(sinh(0.001)));
+    print(r12(tanh(100)), r12(tanh(-100)), r12(cosh(0)), r12(sinh(0)));
+    print(r12(log(2.718281828459045)), r12(log10(1000)), r12(exp(1)), exp(0), exp(-1000));
+    print(pow(2, 10), pow(3, 4), pow(-2, 3), pow(-2, 4), pow(0, 0), pow(2, -3));
+    print(r12(pow(9, 0.5)), r12(pow(2, 0.5)), r12(pow(10, -2)), pow(0, 5));
+    print(r12(sin(100)), r12(cos(-50)), r12(log(0.001)), r12(exp(-5)));
+    print(r12(asin(1)), r12(acos(-1)), r12(atan(1000000)));
+    return 0;
+}

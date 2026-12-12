@@ -340,7 +340,7 @@ static int n42_emit_pe(const N3IR31Module*m,const char*dest){
  c->line=1;c->src="";c->hot_a=-1;c->hot_b=-1;
  struct {size_t at;int fn,label;} patches[N3IR31_MAX];
  struct {size_t at;int target;} calls[N3IR31_MAX];
- size_t labels[N3IR31_MAX_FUNCTIONS][N3IR31_LABELS]={{0}};
+ size_t labels[16][N3IR31_LABELS]={{0}}; /* n42_validate caps count at 16; M13 MAX_FUNCTIONS=256 would be 1 MiB stack */
  size_t entries[N3IR31_MAX_FUNCTIONS]={0};
  int nbranches=0,ncalls=0;
  for(int fn=0;fn<m->count&&!c->err;fn++){

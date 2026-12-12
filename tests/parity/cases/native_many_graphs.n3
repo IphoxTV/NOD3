@@ -1,0 +1,30 @@
+graph "m13_graphs/g01.n3" as g1;
+graph "m13_graphs/g02.n3" as g2;
+graph "m13_graphs/g03.n3" as g3;
+graph "m13_graphs/g04.n3" as g4;
+graph "m13_graphs/g05.n3" as g5;
+graph "m13_graphs/g06.n3" as g6;
+graph "m13_graphs/g07.n3" as g7;
+graph "m13_graphs/g08.n3" as g8;
+graph "m13_graphs/g09.n3" as g9;
+graph "m13_graphs/g10.n3" as g10;
+graph "m13_graphs/g11.n3" as g11;
+graph "m13_graphs/g12.n3" as g12;
+fn main() -> int {
+    var total: num = 0;
+    total = total + get(g1(1), "y");
+    total = total + get(g2(2), "y");
+    total = total + get(g3(3), "y");
+    total = total + get(g4(4), "y");
+    total = total + get(g5(5), "y");
+    total = total + get(g6(6), "y");
+    total = total + get(g7(7), "y");
+    total = total + get(g8(8), "y");
+    total = total + get(g9(9), "y");
+    total = total + get(g10(10), "y");
+    total = total + get(g11(11), "y");
+    total = total + get(g12(12), "y");
+    let best: map = g12_seek(0);
+    print(total, get(best, "x"), get(best, "y"), get(best, "seek_found"));
+    return 0;
+}

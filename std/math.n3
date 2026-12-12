@@ -15,14 +15,15 @@ fn sign(x: num) -> int {
     return 0;
 }
 
-# base^exp for integer exp (negative exp gives the reciprocal).
-fn pow_int(base: num, exp: int) -> num {
+# base^exponent for integer exponent (negative gives the reciprocal).
+# (Parameter renamed from `exp` in M13 blocco 3: exp is a builtin now.)
+fn pow_int(base: num, exponent: int) -> num {
     var result: num = 1;
-    var n: int = exp;
+    var n: int = exponent;
     if (n < 0) { n = 0 - n; }
     var i: int = 0;
     while (i < n) { result = result * base; i = i + 1; }
-    if (exp < 0) { return 1 / result; }
+    if (exponent < 0) { return 1 / result; }
     return result;
 }
 

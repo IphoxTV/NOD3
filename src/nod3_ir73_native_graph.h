@@ -4,7 +4,7 @@
  * compiler. This emitter consumes its graph AST and RPN, not source name
  * patterns or a hard-coded parabola kernel.
  *
- * Supported native graph profile (initial): <=4 graph imports, <=16 nodes,
+ * Supported native graph profile: <=12 graph imports (M13, General parity), <=16 nodes,
  * <=4 numeric inputs, <=4 seek axes, add/subtract/multiply/divide, literal or
  * variable >=/<= proofs, deterministic 5x101 coordinate seek.
  * Arithmetic includes safe divide /? and NaN-fallback ?:, following the
@@ -40,8 +40,8 @@ static int n73_graph_node_slot(const N3IR31Module*m,int gi,int ni){
 }
 static int n73_validate_graphs(const N3IR31Module*m,char*error,size_t capacity){
  if(!m->graph_count)return 1;
- if(!m->graph_parser||m->graph_count>4){
-  snprintf(error,capacity,"native graph metadata missing or >4 graph modules");return 0;
+ if(!m->graph_parser||m->graph_count>GP_MAXGRAPH){
+  snprintf(error,capacity,"native graph metadata missing or >12 graph modules");return 0;
  }
  /* Graphs are opt-in and may need many node-key literals. The image
   * writer already reserves 64 literal slots; using them does not alter

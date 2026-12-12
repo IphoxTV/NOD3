@@ -1,0 +1,21 @@
+# M13 parity: deterministic listen/accept error results.
+capabilities network;
+
+fn main() -> int {
+    print(try_tcp_listen("bad host!", 0)["error"]);
+    print(try_tcp_listen("-bad-.example", 0)["error"]);
+    print(try_tcp_listen("127.0.0.1", -1)["error"]);
+    print(try_tcp_listen("127.0.0.1", 65536)["error"]);
+    print(try_tcp_listen("127.0.0.1", 1.5)["error"]);
+    print(try_tcp_accept(999999, 100)["error"]);
+    print(try_tcp_accept(0, 100)["error"]);
+    let l: map = try_tcp_listen("127.0.0.1", 0);
+    let lh: int = l["value"]["handle"];
+    print(l["ok"], l["value"]["port"] > 0);
+    print(try_tcp_accept(lh, 0)["error"]);
+    print(try_tcp_accept(lh, 600001)["error"]);
+    print(try_tcp_accept(lh, 200)["error"]);
+    print(try_tcp_close(lh)["ok"]);
+    print(try_tcp_accept(lh, 100)["error"]);
+    return 0;
+}

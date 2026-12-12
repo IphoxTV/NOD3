@@ -17,7 +17,7 @@
 #include <inttypes.h>
 
 #define N3IR31_MAX 4096
-#define N3IR40_TEXT_LITERALS 512 /* M10: matches N35_TEXT_LITERALS */
+#define N3IR40_TEXT_LITERALS 2048 /* M13: matches N35_TEXT_LITERALS */
 static int n3ir40_general_extended=0;
 static int n3ir45_tagged_frontend=0; /* keep historical PE64 literal cap */
 static int n3ir59_auto_gc_frontend=0; /* opt-in, certified empty-stack labels only */
@@ -62,6 +62,9 @@ enum {N3B_LIST=1,N3B_MAP,N3B_PUSH,N3B_GET,N3B_SET,
  N3B_TRY_RENAME,N3B_TRY_STAT,N3B_TRY_SET_ENV,N3B_TRY_CWD,N3B_NOW_EPOCH,
  N3B_MONOTONIC,N3B_SLEEP_MS,N3B_GETPID,N3B_TRY_RUN,N3B_EXIT,
  N3B_TRY_TCP_CONNECT,N3B_TRY_TCP_SEND,N3B_TRY_TCP_RECV,N3B_TRY_TCP_CLOSE,
+ N3B_TRY_READ_BYTES,N3B_TRY_WRITE_BYTES,N3B_TRY_TCP_LISTEN,N3B_TRY_TCP_ACCEPT,
+ N3B_SIN,N3B_COS,N3B_TAN,N3B_ASIN,N3B_ACOS,N3B_ATAN,N3B_ATAN2,
+ N3B_SINH,N3B_COSH,N3B_TANH,N3B_LOG,N3B_LOG10,N3B_EXP,N3B_POW,
  N3B_FN_NEW,N3B_FN_ID,N3B_FN_ENV,N3B_CHECK,N3B_CAP_CHECK};
 static const char*n3ir38_builtin_name(int id){
  /* Internal closure primitives: not public builtins, not in the
@@ -80,8 +83,11 @@ static const char*n3ir38_builtin_name(int id){
   "try_claim_file_lock","try_list_dir","try_mkdir","try_remove_dir",
   "try_remove_file","try_rename","try_stat","try_set_env","try_cwd",
   "now_epoch","monotonic","sleep_ms","getpid","try_run","exit",
-  "try_tcp_connect","try_tcp_send","try_tcp_recv","try_tcp_close"};
- return id>=N3B_LIST&&id<=N3B_TRY_TCP_CLOSE?names[id]:NULL;
+  "try_tcp_connect","try_tcp_send","try_tcp_recv","try_tcp_close",
+  "try_read_bytes","try_write_bytes","try_tcp_listen","try_tcp_accept",
+  "sin","cos","tan","asin","acos","atan","atan2",
+  "sinh","cosh","tanh","log","log10","exp","pow"};
+ return id>=N3B_LIST&&id<=N3B_POW?names[id]:NULL;
 }
 static int n3ir38_builtin_id(const char*name){
  for(int i=N3B_LIST;i<=N3B_CAP_CHECK;i++)
@@ -117,7 +123,7 @@ typedef struct {
  int nargs;char function_name[64];
  int types[N3IR31_STACK],depth;
 } N3IR31;
-#define N3IR31_MAX_FUNCTIONS 32
+#define N3IR31_MAX_FUNCTIONS 256 /* M13: was 32; unwind profiles use all 256, legacy tagged/num keep 16 in their validators */
 typedef struct{
  N3IR31 functions[N3IR31_MAX_FUNCTIONS];
  char names[N3IR31_MAX_FUNCTIONS][64];
@@ -136,7 +142,7 @@ typedef struct{
 #ifdef N3IR35_FEATURE
  int text_files,text_literals,text_buffers;
  char text_file[N35_TEXT_FILES][64];
- struct {uint32_t len;unsigned char bytes[512];} text_literal[N3IR40_TEXT_LITERALS];
+ struct {uint32_t len;unsigned char bytes[1024];} text_literal[N3IR40_TEXT_LITERALS]; /* M13: literal length matches General token bound */
 #endif
 } N3IR31Module;
 typedef struct{
@@ -315,8 +321,12 @@ static void n3ir40_builtin_validate(GPParser*p,int id,int argc,const int*types){
   if(id==N3B_TRY_CLAIM_FILE_LOCK&&!N3B_STRLIKE(types[0]))
    gp_fail(p,"file lock path must be str");
  }
- if(id==N3B_SQRT||id==N3B_ABS||id==N3B_FLOOR||id==N3B_CEIL)
+ if(id==N3B_SQRT||id==N3B_ABS||id==N3B_FLOOR||id==N3B_CEIL||
+    (id>=N3B_SIN&&id<=N3B_EXP&&id!=N3B_ATAN2))
   if(!N3B_NUMBERLIKE(types[0]))gp_fail(p,"math builtin requires number");
+ if(id==N3B_ATAN2||id==N3B_POW)
+  if(!N3B_NUMBERLIKE(types[0])||!N3B_NUMBERLIKE(types[1]))
+   gp_fail(p,"math builtin requires two numbers");
  if(id==N3B_LOWER||id==N3B_READ_TEXT||id==N3B_TRY_READ_TEXT||
     id==N3B_TRY_PARSE_INT||id==N3B_FILE_EXISTS||id==N3B_ENV||
     id==N3B_TRY_LIST_DIR||id==N3B_TRY_MKDIR||id==N3B_TRY_REMOVE_DIR||
@@ -346,6 +356,21 @@ static void n3ir40_builtin_validate(GPParser*p,int id,int argc,const int*types){
  if(id==N3B_TRY_TCP_CLOSE){
   if(!N3B_NUMBERLIKE(types[0]))gp_fail(p,"try_tcp_close expects handle number");
  }
+ if(id==N3B_TRY_READ_BYTES){
+  if(!N3B_STRLIKE(types[0]))gp_fail(p,"try_read_bytes requires path str");
+ }
+ if(id==N3B_TRY_WRITE_BYTES){
+  if(!N3B_STRLIKE(types[0]))gp_fail(p,"try_write_bytes requires path str");
+  if(!N3B_LISTLIKE(types[1]))gp_fail(p,"try_write_bytes requires byte list");
+ }
+ if(id==N3B_TRY_TCP_LISTEN){
+  if(!N3B_STRLIKE(types[0]))gp_fail(p,"try_tcp_listen requires host str");
+  if(!N3B_NUMBERLIKE(types[1]))gp_fail(p,"try_tcp_listen expects port number");
+ }
+ if(id==N3B_TRY_TCP_ACCEPT){
+  if(!N3B_NUMBERLIKE(types[0])||!N3B_NUMBERLIKE(types[1]))
+   gp_fail(p,"try_tcp_accept expects handle/timeout numbers");
+ }
  #undef N3B_STRLIKE
  #undef N3B_NUMBERLIKE
  #undef N3B_LISTLIKE
@@ -363,7 +388,9 @@ static int n3ir40_builtin_result(int id,int argc,const int*types){
  case N3B_TRY_REMOVE_DIR:case N3B_TRY_REMOVE_FILE:case N3B_TRY_RENAME:
  case N3B_TRY_STAT:case N3B_TRY_SET_ENV:case N3B_TRY_CWD:
  case N3B_TRY_RUN:case N3B_TRY_TCP_CONNECT:case N3B_TRY_TCP_SEND:
- case N3B_TRY_TCP_RECV:case N3B_TRY_TCP_CLOSE:return N3T_MAP;
+ case N3B_TRY_TCP_RECV:case N3B_TRY_TCP_CLOSE:
+ case N3B_TRY_READ_BYTES:case N3B_TRY_WRITE_BYTES:
+ case N3B_TRY_TCP_LISTEN:case N3B_TRY_TCP_ACCEPT:return N3T_MAP;
  case N3B_SET:return types[0];
  case N3B_HAS:case N3B_CONTAINS:case N3B_FILE_EXISTS:return T_BOOL;
  case N3B_STR:case N3B_TYPE:case N3B_LOWER:case N3B_JOIN:
@@ -371,7 +398,10 @@ static int n3ir40_builtin_result(int id,int argc,const int*types){
  case N3B_PRINT:case N3B_ASSERT:case N3B_SLEEP_MS:
  case N3B_EXIT:return N3T_NIL;
  case N3B_GC:case N3B_MEMORY_USED:case N3B_SQRT:case N3B_ABS:
- case N3B_FLOOR:case N3B_CEIL:case N3B_WRITE_TEXT:
+ case N3B_FLOOR:case N3B_CEIL:case N3B_SIN:case N3B_COS:case N3B_TAN:
+ case N3B_ASIN:case N3B_ACOS:case N3B_ATAN:case N3B_ATAN2:
+ case N3B_SINH:case N3B_COSH:case N3B_TANH:case N3B_LOG:
+ case N3B_LOG10:case N3B_EXP:case N3B_POW:case N3B_WRITE_TEXT:
  case N3B_APPEND_TEXT:case N3B_NOW_EPOCH:case N3B_MONOTONIC:return N3T_NUM;
  case N3B_LEN:case N3B_GETPID:return T_INT;
  case N3B_ENV:case N3B_GET:return N3T_ANY;
@@ -1033,7 +1063,7 @@ static int n3ir31_parse(GPParser*p,N3IR31Module*m){
  if(p->nt)memcpy(m->record_defs,p->types,(size_t)p->nt*sizeof(GPType));
  m->graph_count=p->ng;m->graph_parser=p;
  if(p->nf<1||p->nf>N3IR31_MAX_FUNCTIONS)
-  gp_fail(p,"unified typed IR requires 1..32 functions");
+  gp_fail(p,"unified typed IR requires 1..256 functions");
  m->count=p->nf;m->main_index=-1;
  for(int i=0;i<p->nf;i++){
   const GPFunc*def=&p->funcs[i];

@@ -67,8 +67,8 @@ static void n44_heap_concat(Compiler*c){
  const unsigned char args[]={0x49,0x89,0xC4,0x5B};seq(c,args,sizeof(args));
  const unsigned char lens[]={0x8B,0x03,0x41,0x03,0x04,0x24};
  seq(c,lens,sizeof(lens));
- emit8(c,0x3D);u32(c,N36_TEXT_CAPACITY);
- failure(c,0x83);
+ emit8(c,0x3D);u32(c,N43_TEXT_CAPACITY);
+ failure(c,0x87); /* JA: exactly-capacity result is allowed (M13 audit) */
  const unsigned char stash[]={0x89,0x05};seq(c,stash,sizeof(stash));
  fix(c,F34_COUNT,0);
  const unsigned char header[]={0x83,0xC0,0x08};seq(c,header,sizeof(header));

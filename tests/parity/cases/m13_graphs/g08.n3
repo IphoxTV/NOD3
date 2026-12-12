@@ -1,0 +1,5 @@
+app "M13 graph 8"
+in! x : num[0..10] = 0
+v! y = x * 8 + 8
+prove y >= 0
+seek max(y) by x

@@ -111,8 +111,16 @@ def build_wasm(toolchain: dict, c_source: Path, out_wasm: Path) -> list[str]:
                               "-o", str(out_wasm)]
     if toolchain["kind"] == "emcc":
         cmd.insert(1, "-sSTANDALONE_WASM=1")
+        cmd.append("-sSTACK_SIZE=8388608")
     else:
         cmd.append("-lm")
+        # wasi-libc defaults to a 64 KiB stack; generated frames carry
+        # boxed slot arrays, so declared recursion (<=256) and deep
+        # call chains trap with memory OOB. 8 MiB matches a typical
+        # native main-thread stack (found M13 blocco 3 running the
+        # corpus for real: recursion_depth/std_regex/
+        # native_many_functions trapped at 64 KiB).
+        cmd.append("-Wl,-z,stack-size=8388608")
     return cmd
 
 

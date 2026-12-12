@@ -3,7 +3,7 @@
  * try_read_text(path), try_write_text(path,data) never terminate the process
  * for expected open/read/write/close, path, length or binary-file failures.
  *
- * Limits: native read <=32768 bytes, ANSI CreateFileA filenames <=259 bytes.
+ * Limits: native read <=4MiB (M13), ANSI CreateFileA filenames <=259 bytes.
  * Other NOD3 resource exhaustion (including failure to allocate the result
  * map) and invalid dynamic argument types still fail closed with exit 2.
  *
@@ -29,11 +29,15 @@ enum {N65_OK=0,N65_VALUE,N65_ERROR,N65_NOT_FOUND,N65_OPEN_FAILED,
  N65_INVALID_HOST,N65_INVALID_PORT,N65_DNS_FAILED,N65_CONNECT_FAILED,
  N65_INVALID_HANDLE,N65_CLOSED,N65_SEND_FAILED,N65_RECV_FAILED,
  N65_TOO_MANY_CONNECTIONS,N65_NETWORK_FAILED,N65_INVALID_SIZE,
+ /* M13 binary I/O + TCP server errors and listen value keys (52..58). */
+ N65_INVALID_BYTE,N65_BIND_FAILED,N65_ADDRESS_IN_USE,N65_LISTEN_FAILED,
+ N65_ACCEPT_FAILED,N65_HANDLE_KEY,N65_PORT_KEY,
  /* Every try tier emits capability_denied (index 19) for a nil
   * capability-checked path, so all budgets cover it (CI #18 fix). */
  N65_BASE_LITERAL_COUNT=20,N65_STRICT_LITERAL_COUNT=20,
  N65_B4_LITERAL_COUNT=20,N65_LITERAL_COUNT=41,
- N65_NET_LITERAL_COUNT=52};
+ N65_BYTES_LITERAL_COUNT=53, /* through invalid_byte */
+ N65_NET_LITERAL_COUNT=59};
 static const char*const n65_text[N65_NET_LITERAL_COUNT]={
  "ok","value","error","not_found","open_failed","too_large",
  "memory_budget","read_failed","binary_unsupported","write_failed",
@@ -47,14 +51,17 @@ static const char*const n65_text[N65_NET_LITERAL_COUNT]={
  "output_too_large","exit","stdout","binary_unsupported",
  "invalid_host","invalid_port","dns_failed","connect_failed",
  "invalid_handle","closed","send_failed","recv_failed",
- "too_many_connections","network_failed","invalid_size"
+ "too_many_connections","network_failed","invalid_size",
+ "invalid_byte","bind_failed","address_in_use","listen_failed",
+ "accept_failed","handle","port"
 };
 static int n65_uses_file_try(const N3IR31Module*m){
  for(int f=0;f<m->count;f++)
   for(int i=0;i<m->functions[f].count;i++){
    const N3IR31Op op=m->functions[f].ops[i];
    if(op.op==I38_BUILTIN&&
-      (op.arg==N3B_TRY_READ_TEXT||op.arg==N3B_TRY_WRITE_TEXT))return 1;
+      (op.arg==N3B_TRY_READ_TEXT||op.arg==N3B_TRY_WRITE_TEXT||
+       op.arg==N3B_TRY_READ_BYTES||op.arg==N3B_TRY_WRITE_BYTES))return 1;
    if(op.op==I38_BUILTIN&&op.arg>=N3B_TRY_LIST_DIR&&
       op.arg<=N3B_TRY_CWD)return 1;
    if(op.op==I38_BUILTIN&&op.arg==N3B_TRY_RUN)return 1;
@@ -75,8 +82,17 @@ static int n65_uses_m9_try(const N3IR31Module*m){
 static int n65_uses_network(const N3IR31Module*m){
  for(int f=0;f<m->count;f++)for(int i=0;i<m->functions[f].count;i++){
   const N3IR31Op op=m->functions[f].ops[i];
-  if(op.op==I38_BUILTIN&&op.arg>=N3B_TRY_TCP_CONNECT&&
-     op.arg<=N3B_TRY_TCP_CLOSE)return 1;
+  if(op.op==I38_BUILTIN&&((op.arg>=N3B_TRY_TCP_CONNECT&&
+     op.arg<=N3B_TRY_TCP_CLOSE)||op.arg==N3B_TRY_TCP_LISTEN||
+     op.arg==N3B_TRY_TCP_ACCEPT))return 1;
+ }
+ return 0;
+}
+static int n65_uses_bytes(const N3IR31Module*m){
+ for(int f=0;f<m->count;f++)for(int i=0;i<m->functions[f].count;i++){
+  const N3IR31Op op=m->functions[f].ops[i];
+  if(op.op==I38_BUILTIN&&(op.arg==N3B_TRY_READ_BYTES||
+     op.arg==N3B_TRY_WRITE_BYTES))return 1;
  }
  return 0;
 }
@@ -100,11 +116,17 @@ static int n65_uses_try(const N3IR31Module*m){
  return 0;
 }
 static int n65_literal_budget(const N3IR31Module*m){
- return !n65_uses_try(m)?0:
-  n65_uses_network(m)?N65_NET_LITERAL_COUNT:
-  n65_uses_m9_try(m)?N65_LITERAL_COUNT:
-  n65_uses_b4(m)?N65_B4_LITERAL_COUNT:
-  n64_checked_path_mode()?N65_STRICT_LITERAL_COUNT:N65_BASE_LITERAL_COUNT;
+ if(!n65_uses_try(m))return 0;
+ int budget=n64_checked_path_mode()?N65_STRICT_LITERAL_COUNT:
+            N65_BASE_LITERAL_COUNT;
+ if(n65_uses_b4(m)&&budget<N65_B4_LITERAL_COUNT)
+  budget=N65_B4_LITERAL_COUNT;
+ if(n65_uses_m9_try(m)&&budget<N65_LITERAL_COUNT)
+  budget=N65_LITERAL_COUNT;
+ if(n65_uses_bytes(m)&&budget<N65_BYTES_LITERAL_COUNT)
+  budget=N65_BYTES_LITERAL_COUNT;
+ if(n65_uses_network(m))budget=N65_NET_LITERAL_COUNT;
+ return budget;
 }
 static int n65_static_id(const N3IR31Module*m,int which){
  return n43_static_id(m,N43_PRIVATE_LITERALS+2*m->record_count+which);
@@ -300,7 +322,7 @@ static void n65_emit_try_read(Compiler*c,const N3IR31Module*m){
  seq(c,size_args,sizeof(size_args));
  n3ir34_call(c,F34_SIZE);
  const unsigned char max[]={0x3D};seq(c,max,sizeof(max));
- u32(c,N36_TEXT_CAPACITY);
+ u32(c,N43_TEXT_CAPACITY);
  size_t too_large=jcc(c,0x87);
  const unsigned char setsize[]={0x49,0x89,0xC5};
  seq(c,setsize,sizeof(setsize));       /* R13=file size */

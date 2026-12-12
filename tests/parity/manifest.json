@@ -202,7 +202,7 @@
     {
       "id": "std_sort",
       "file": "std/parity_sort_case.n3",
-      "expected_stdout": "sorted -2 0 1 3 3 7 8 9\noriginal-first 7 is_sorted true\nwords apple kiwi pear\n",
+      "expected_stdout": "sorted -2 0 1 3 3 7 8 9\noriginal-first 7 is_sorted true\nwords apple apple kiwi pear true\ndesc 9 8 -2 input-kept 7 3\nempty 0 0\nbig 5000 true 0 999 281616686 input-kept true\n",
       "expected_exit": 0,
       "parity": "identical"
     },
@@ -419,6 +419,121 @@
       "file": "tests/parity/cases/package_import.n3",
       "expected_stdout": "hello nod3!\nhi pkg, hi pkg\n",
       "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "native_many_functions",
+      "file": "tests/parity/cases/native_many_functions.n3",
+      "expected_stdout": "200 100 42\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "native_many_params",
+      "file": "tests/parity/cases/native_many_params.n3",
+      "expected_stdout": "300 1023024\n204 360\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "native_many_literals",
+      "file": "tests/parity/cases/native_many_literals.n3",
+      "expected_stdout": "4000 literal-000 literal-299\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "native_big_file",
+      "file": "tests/parity/cases/native_big_file.n3",
+      "expected_stdout": "262144 262144 0123456789ABCDEF\ntrue 262144 524288 0123456789abcdef\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "native_closure_dispatch",
+      "file": "tests/parity/cases/native_closure_dispatch.n3",
+      "expected_stdout": "203680 102 165\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "native_many_graphs",
+      "file": "tests/parity/cases/native_many_graphs.n3",
+      "expected_stdout": "693 10 132 true\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "binary_bytes",
+      "file": "tests/parity/cases/binary_bytes.n3",
+      "expected_stdout": "true 256\ntrue 256 32640 true\nbinary_unsupported\ninvalid_byte\ninvalid_byte\ninvalid_byte\ninvalid_byte\ninvalid_byte\n256 255\n0\n0\nnot_found\ncapability_denied\ncapability_denied\n3\n3 0 0 255\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "network_server",
+      "file": "tests/parity/cases/network_server.n3",
+      "expected_stdout": "listen true true\naddress_in_use\ntimeout\ninvalid_handle\ninvalid_handle\naccept true\ninvalid_handle\nrecv ping\nsend 5\nclose true true\ninvalid_handle\ninvalid_handle\ninvalid_handle\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "fixture_client": {
+        "port_file": "port.txt",
+        "send": "ping\n"
+      },
+      "expected_client_received": "pong\n"
+    },
+    {
+      "id": "network_server_errors",
+      "file": "tests/parity/cases/network_server_errors.n3",
+      "expected_stdout": "invalid_host\ninvalid_host\ninvalid_port\ninvalid_port\ninvalid_port\ninvalid_handle\ninvalid_handle\ntrue true\ninvalid_timeout\ninvalid_timeout\ntimeout\ntrue\ninvalid_handle\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "std_http_server",
+      "file": "std/parity_http_server_case.n3",
+      "expected_stdout": "true GET /hello 200\ntrue\n",
+      "expected_exit": 0,
+      "parity": "identical",
+      "fixture_client": {
+        "port_file": "port.txt",
+        "send": "GET /hello HTTP/1.1\r\nHost: x\r\n\r\n"
+      },
+      "expected_client_received": "HTTP/1.1 200 OK\nContent-Type: text/plain\nContent-Length: 9\nConnection: close\n\nhello GET"
+    },
+    {
+      "id": "math_builtins",
+      "file": "tests/parity/cases/math_builtins.n3",
+      "expected_stdout": "1 -1 1\n0.841470984808 0.540302305868 1.557407724655\n0.523598775598 1.047197551197 0.785398163397\n0.785398163397 2.356194490192 -2.356194490192 0\n1.175201193644 1.543080634815 0.761594155956 0.001000000167\n1 -1 1 0\n1 3 2.718281828459 1 0\n1024 81 -8 16 1 0.125\n3 1.414213562373 0.01 0\n-0.50636564111 0.964966028492 -6.907755278982 0.006737946999\n1.570796326795 3.14159265359 1.570795326795\n",
+      "expected_exit": 0,
+      "parity": "identical"
+    },
+    {
+      "id": "math_domain_log",
+      "file": "tests/parity/cases/math_domain_log.n3",
+      "expected_stdout": "before\n",
+      "expected_exit": 2,
+      "parity": "identical"
+    },
+    {
+      "id": "math_domain_pow",
+      "file": "tests/parity/cases/math_domain_pow.n3",
+      "expected_stdout": "before\n",
+      "expected_exit": 2,
+      "parity": "identical"
+    },
+    {
+      "id": "math_overflow_exp",
+      "file": "tests/parity/cases/math_overflow_exp.n3",
+      "expected_stdout": "before\n",
+      "expected_exit": 2,
+      "parity": "identical"
+    },
+    {
+      "id": "std_test_framework",
+      "file": "std/parity_test_case.n3",
+      "expected_stdout": "ok one plus one\nok greeting\nok sqrt2\n  got 4 want 5\nFAIL deliberate failure\ndemo: 3 passed, 1 failed\nfailed: deliberate failure\n",
+      "expected_exit": 1,
       "parity": "identical"
     }
   ]

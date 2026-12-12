@@ -1,0 +1,11 @@
+fn main() -> int {
+    var s: str = "0123456789ABCDEF";
+    var i: int = 0;
+    while (i < 14) { s = s + s; i = i + 1; }
+    let written: num = write_text("big.txt", s);
+    let back: str = read_text("big.txt");
+    let r: map = try_read_text("big.txt");
+    print(written, len(back), slice(back, 262128, 262144));
+    print(r["ok"], len(r["value"]), len(s + s), lower(slice(back, 0, 16)));
+    return 0;
+}

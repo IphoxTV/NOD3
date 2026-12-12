@@ -23,21 +23,17 @@ import "std/text.n3" as Text;      // qualified: Text.trim(...)
 
 Demo (repo root): `python3 tools/nod3.py run std_demo.n3`
 
-Note the native ceilings when importing several modules at once: IR79
-allows 32 functions total (including `main`) and 32 string-literal slots
-by default (10 are private runtime names, so 22 user literal
-occurrences; literals are not deduplicated). The four original modules
-together define 26 functions, so a program importing all four plus a
-small `main` still fits. The M8 data modules below each import the
-shared `bytes.n3` foundation (9 functions); every M8 module fits IR79
-on its own with a small `main` (that is how their parity cases are
-built), but importing several M8 modules at once exceeds the function
-ceiling: import only the modules you need. `std_demo.n3` imports
-everything and is therefore a General-only program.
+Note the native ceilings when importing several modules at once: since
+M13 IR79 allows 256 functions total (including `main`) and 2048
+string-literal slots (10 are private runtime names; literals are not
+deduplicated), so importing several modules at once normally fits.
+The M8 data modules below each import the shared `bytes.n3`
+foundation (12 functions). `std_demo.n3` imports everything and is
+therefore a General-only program.
 
 ## Modules
 
-### `sort.n3` — sorting (insertion sort, O(n²), stable, returns a copy)
+### `sort.n3` — sorting (merge sort, O(n log n), stable, returns a copy)
 
 | Function | Signature | Notes |
 |---|---|---|
@@ -45,6 +41,14 @@ everything and is therefore a General-only program.
 | `sort_num_desc` | `(list) -> list` | descending |
 | `sort_str` | `(list) -> list` | ascending byte order, elements must be `str` |
 | `is_sorted_num` | `(list) -> bool` | empty/singleton: `true` |
+| `is_sorted_str` | `(list) -> bool` | byte order; empty/singleton: `true` |
+
+Bottom-up merge sort, O(n) extra space; the input is never mutated
+and `sort_num_desc` is the exact reverse of `sort_num`. With 2+
+elements every element is type-validated (runtime error on a wrong
+type); empty/singleton lists are copied unchecked, preserving the
+old insertion-sort behaviour. Stability is by construction (equal
+plain `num`/`str` values are indistinguishable through this API).
 
 ### `text.n3` — strings (bytes; ASCII structure, UTF-8 passes through)
 
@@ -73,6 +77,20 @@ everything and is therefore a General-only program.
 | `map_list` | `(list, fn) -> list` | new list of `f(element)` |
 | `filter_list` | `(list, fn) -> list` | elements where `f(element)` is true |
 
+### `test.n3` — minimal unit-test framework
+
+| Function | Signature | Notes |
+|---|---|---|
+| `test_suite` | `(str) -> map` | suite state `{name, passed, failed, failures}`; no globals |
+| `test_assert` | `(map, str, bool) -> bool` | prints `ok <name>` / `FAIL <name>`, returns the bool |
+| `test_assert_eq` | `(map, str, any, any) -> bool` | `==` (scalars by value, collections by identity); prints got/want on failure |
+| `test_assert_near` | `(map, str, num, num, num) -> bool` | `abs(got-want) <= tol` |
+| `test_summary` | `(map) -> int` | prints `name: P passed, F failed` + failed names; returns F |
+| `test_exit` | `(map) -> nil` | summary, then `exit(0)` if F=0 else `exit(1)`; never returns |
+
+Assertions do not catch runtime errors: a crashing expression
+aborts the program (exit 2) before recording anything.
+
 ### `math.n3` — numeric helpers
 
 | Function | Signature | Notes |
@@ -91,7 +109,7 @@ functions return a result map `{"ok": bool, "value": any,
 below are the exact `error` strings. Strings are bytes: UTF-8 text is
 processed as its UTF-8 bytes everywhere.
 
-### `bytes.n3` — byte foundation (9 functions, imported by the others)
+### `bytes.n3` — byte foundation (12 functions, imported by the others)
 
 No ord/chr builtin exists, so this maps a 1-byte string to its byte
 value and back for every byte that occurs in valid UTF-8 plus tab/LF/CR
@@ -99,7 +117,10 @@ and printable ASCII: supported 9, 10, 13, 32..126, 128..191, 194..244.
 Unsupported bytes (0..8, 11, 12, 14..31, 127, 192, 193, 245..255: NUL
 and other controls cannot be written in a literal, the rest never
 occur in valid UTF-8) give `-1` / `""`, and the data modules turn them
-into a defined `"unsupported_byte"` error instead of guessing.
+into a defined `"unsupported_byte"` error instead of guessing. For
+arbitrary bytes including NUL, the M13 `try_read_bytes` /
+`try_write_bytes` builtins (list of num 0..255, cap 1,000,000) are
+the exact path; `read_bytes_file` / `write_bytes_file` wrap them.
 
 | Function | Signature | Notes |
 |---|---|---|
@@ -110,6 +131,9 @@ into a defined `"unsupported_byte"` error instead of guessing.
 | `result_ok` / `result_err` | `(any) -> map` / `(str) -> map` | result-map constructors |
 | `type_code` | `(any) -> int` | 0 nil, 1 num, 2 bool, 3 str, 4 list, 5 map, 6 fn, 7 record |
 | `empty_str` | `() -> str` | `""` without spending a literal slot |
+| `is_byte_list` | `(list) -> bool` | every element int 0..255 |
+| `read_bytes_file` | `(str) -> map` | M13: whole file as byte list, NUL included (`try_read_bytes`) |
+| `write_bytes_file` | `(str, list) -> map` | M13: byte list to file (`try_write_bytes`) |
 
 ### `json.n3` — JSON (18 functions)
 
@@ -269,12 +293,13 @@ only when given, last option value wins). Errors are result maps with
 
 ## Network and database modules (M10)
 
-### `http.n3` — HTTP/1.1 client over `try_tcp_*`
+### `http.n3` — HTTP/1.1 client and one-request server over `try_tcp_*`
 
 | Function | Signature | Notes |
 |---|---|---|
 | `http_get` | `(str, int) -> map` | url, timeout_ms |
 | `http_post` | `(str, str, int) -> map` | url, body, timeout_ms |
+| `http_serve_once` | `(int, fn, int) -> map` | M13 server: listener handle, handler, timeout_ms |
 
 Success value is `{"status": int, "headers": map, "body": str}` with
 header names lowercased (last value wins); any status, including 404,
@@ -288,7 +313,13 @@ timeout per socket operation (not an overall deadline). Errors:
 `invalid_url`, `malformed_response`, `too_many_redirects`, plus
 transport errors passed through (`dns_failed`, `connect_failed`,
 `timeout`, `closed`, ...). Needs the `network` capability when the
-program declares capabilities.
+program declares capabilities. `http_serve_once` (M13) accepts one
+connection on a `try_tcp_listen` handle, passes
+`{method, path, headers, body}` to the handler fn, which returns a
+str body (200) or `{status, body}`; success value is
+`{method, path, status}`. Head cap 32,768 bytes, body cap 262,144,
+no chunked requests, connection closed after the reply; protocol
+errors `malformed_request`, `request_too_large`, `invalid_response`.
 
 ### `db.n3` — embedded tabular database (not SQLite)
 
@@ -361,6 +392,21 @@ module header and TARGETS.md; use `db.n3` meanwhile.
   localhost port passed via `NOD3_TEST_PORT`/`NOD3_CLOSED_PORT`).
   `tests/network_integration.py` adds hostile-response, corruption
   and SQLite-evidence checks on the General backend.
+- M13 parity cases: `tests/parity/cases/binary_bytes.n3`,
+  `tests/parity/cases/network_server.n3`,
+  `tests/parity/cases/network_server_errors.n3`,
+  `std/parity_http_server_case.n3` (ids `binary_bytes`,
+  `network_server`, `network_server_errors`, `std_http_server`).
+  Server cases listen on an ephemeral port, write it to a port file,
+  and the harness `fixture_client` connects and checks the reply.
+- M13 blocco 3 parity cases: `tests/parity/cases/math_builtins.n3`
+  (trig/hyperbolic/log/exp/pow rounded to 12 decimal digits in the
+  program, the declared libm/x87 tolerance), `tests/parity/cases/math_domain_log.n3`,
+  `tests/parity/cases/math_domain_pow.n3`,
+  `tests/parity/cases/math_overflow_exp.n3` (domain/overflow
+  runtime errors, exit 2), `std/parity_test_case.n3` (one deliberate
+  failure, `test_exit` exits 1); `std_sort` also covers duplicates,
+  descending, empty lists and a 5,000-element deterministic checksum.
 - M11 package case: `tests/parity/cases/package_import.n3` imports
   `pkg:demo-greet` (fixture packages in `tests/parity/vendor/`,
   including a transitive `pkg:demo-shout` import inside the package);

@@ -1,0 +1,8 @@
+# exp overflow is a runtime error on both backends (never inf).
+# Expected exit 2 after the first line.
+fn main() -> int {
+    print("before");
+    print(exp(1000));
+    print("after");
+    return 0;
+}

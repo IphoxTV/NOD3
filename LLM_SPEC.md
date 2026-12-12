@@ -22,7 +22,7 @@ and one optional `capabilities` declaration (root file only, see below).
 Exactly one `fn main() -> int` (0 params; return `int`/`num`/`nil`/`any`, exit code 0..255
 or `nil`=0). No global variables, classes, exceptions, async,
 generics, default/vararg params. Networking is
-client TCP only (try_tcp_* below, std/http.n3); no server sockets, no TLS.
+TCP client and server (try_tcp_* below, std/http.n3); no TLS.
 Comments: `#...` or `//...`. Semicolons required. Braces required for blocks.
 Identifiers: `[A-Za-z_][A-Za-z0-9_]*`, max 63 chars. Reserved (never declare):
 `fn let var if else while return true false nil and or not break continue for type capabilities
@@ -91,7 +91,8 @@ expr;                   // call for effect, e.g. print(...); push(xs, 1);
 No `for`, `do`, `switch`, ternary `?:`, `+=`/`++`/`--`, list/map literals `[]`/`{}`,
 index assignment, string interpolation, single-quoted strings, `null`/`None`.
 Use `while` + counter, `list(...)`, `map()`, `set(...)`, `nil`, `+`/`str(...)`.
-No `sort` builtin: sort manually with nested `while` + `get`/`set`.
+No `sort` builtin: import `std/sort.n3` (merge sort, O(n log n)) instead of
+sorting manually with nested `while` + `get`/`set`.
 Loop idiom: `var i: int = 0; while (i < len(xs)) { ...; i = i + 1; }`
 Precedence (low->high, left-assoc): `or`/`||`, `and`/`&&` (both short-circuit, bool
 only), `==` `!=`, `<` `>` `<=` `>=`, `+` `-`, `*` `/` `%`, unary `-` `!` `not`,
@@ -120,6 +121,17 @@ join(list, str) -> str      // every element must already be str: join needs str
 lower(str) -> str           contains(str, str) -> bool
 slice(str, int, int) -> str // bytes [from, end), 0<=from<=end<=len
 sqrt(num) abs(num) floor(num) ceil(num) -> num   // sqrt(x<0) = runtime error
+sin(num) cos(num) tan(num) -> num      // radians; |x|>1e7 = runtime error (declared bound)
+asin(num) acos(num) atan(num) -> num   // asin/acos |x|>1 = runtime error
+atan2(num, num) -> num                 // atan2(y, x); atan2(0, 0) = 0
+sinh(num) cosh(num) tanh(num) -> num   // overflow = runtime error; tanh saturates to +-1
+log(num) log10(num) -> num             // natural / base-10; x<=0 = runtime error
+exp(num) -> num                        // overflow = runtime error; underflow = 0
+pow(num, num) -> num                   // 0^0=1; 0^negative, negative^non-integer,
+                                       // overflow = runtime error; underflow = 0
+                                       // domain errors are never silent inf/nan (like
+                                       // division by zero); last-ulp results may differ
+                                       // between backends/libm: round before comparing
 args() -> list of str       // CLI args, excluding program name
 env(str) -> str|nil         file_exists(str) -> bool
 read_text(str) -> str       // path relative to process cwd; fatal on error; max 4 MiB; NUL rejected
@@ -176,9 +188,35 @@ try_tcp_recv(int, int, int) -> map   // handle, max_bytes 1..32768, timeout_ms; 
                                      // recv_failed|invalid_size|too_large|
                                      // binary_unsupported (NUL byte)|invalid_timeout
 try_tcp_close(int) -> map            // value nil; invalid_handle (incl. double close)
+try_read_bytes(str) -> map           // value = list of num 0..255 (NUL included);
+                                     // max 1000000 bytes (list entry cap);
+                                     // not_found|open_failed|too_large|read_failed|
+                                     // seek_failed|memory_budget|invalid_path|
+                                     // capability_denied
+try_write_bytes(str, list) -> map    // value = bytes written; every element must be
+                                     // int 0..255, validated BEFORE opening the
+                                     // file (invalid never truncates);
+                                     // invalid_byte|too_large|open_failed|
+                                     // write_failed|invalid_path|capability_denied
+try_tcp_listen(str, int) -> map      // host, port 0..65535 (0 = ephemeral);
+                                     // value = {handle: int, port: int} bound port;
+                                     // backlog 16, no SO_REUSEADDR;
+                                     // invalid_host|invalid_port|dns_failed|
+                                     // bind_failed|address_in_use|listen_failed|
+                                     // too_many_connections|network_failed
+try_tcp_accept(int, int) -> map      // listener handle, timeout_ms 1..600000;
+                                     // value = client handle for send/recv/close;
+                                     // invalid_handle|invalid_timeout|timeout|
+                                     // accept_failed|too_many_connections
 ```
-TCP handles are generation-tagged: use after close is `invalid_handle`, never
-a crash. Hostnames are `[A-Za-z0-9._-]` (no IPv6 literals; names resolving to
+TCP handles are generation-tagged and kind-tagged (client vs listener):
+use after close, a forged handle, or the wrong kind (send/recv on a
+listener, accept on a client) is `invalid_handle`, never a crash.
+Client and listener handles share the 16-slot table; accept checks for a
+free slot before waiting, so `too_many_connections` never blocks.
+Binary files are lists of num 0..255 because `str` cannot hold NUL; the
+1,000,000-byte cap is the list entry cap, identical on both backends
+(text reads still allow 4 MiB). Hostnames are `[A-Za-z0-9._-]` (no IPv6 literals; names resolving to
 IPv6 work). DNS resolution time is bounded by the OS resolver, not timeout_ms.
 Sockets left open at exit are closed by the OS.
 Empty path to a `try_*` filesystem builtin is `invalid_path` on both backends.
@@ -189,16 +227,17 @@ One optional top-level declaration in the root file, after imports:
 capabilities file_read "data", file_write "out", env, process, stdin;
 ```
 Categories: `file_read`, `file_write`, `env`, `process`, `stdin`, and
-`network` (the four `try_tcp_*` builtins). With a
+`network` (the six `try_tcp_*` builtins). With a
 declaration present, using a builtin whose category is not declared is a
 compile-time error (`file:line:col`, both backends), including uses
-inside imported modules: `read_text`/`try_read_text`/`file_exists`/
+inside imported modules: `read_text`/`try_read_text`/`try_read_bytes`/`file_exists`/
 `try_list_dir`/`try_stat`/`try_cwd` need `file_read`; `write_text`/
-`append_text`/`try_write_text`/`try_write_text_atomic`/
+`append_text`/`try_write_text`/`try_write_text_atomic`/`try_write_bytes`/
 `try_claim_file_lock`/`try_mkdir`/`try_remove_dir`/`try_remove_file`/
 `try_rename` need `file_write`; `env`/`try_set_env` need `env`;
 `try_run`/`getpid` need `process`; `read_stdin` needs `stdin`;
-`try_tcp_connect`/`try_tcp_send`/`try_tcp_recv`/`try_tcp_close` need
+`try_tcp_connect`/`try_tcp_send`/`try_tcp_recv`/`try_tcp_close`/
+`try_tcp_listen`/`try_tcp_accept` need
 `network` (so `std/http.n3` needs it too; `std/db.n3` needs `file_read`
 for `db_open` and `file_write` for `db_save`/`db_commit`).
 `args`, `now_epoch`, `monotonic`, `sleep_ms`, `exit` need none.
@@ -223,6 +262,14 @@ lists are never mutated (sort/reverse return new lists).
 ```text
 std/sort.n3  sort_num(list)->list  sort_num_desc(list)->list
              sort_str(list)->list  is_sorted_num(list)->bool
+             is_sorted_str(list)->bool
+             // bottom-up merge sort O(n log n), stable, input never mutated
+std/test.n3  test_suite(str)->map  test_assert(map,str,bool)->bool
+             test_assert_eq(map,str,any,any)->bool
+             test_assert_near(map,str,num,num,num)->bool
+             test_summary(map)->int  test_exit(map)->nil
+             // prints ok/FAIL per assertion + summary; test_exit exits
+             // 0 when all pass, 1 on any failure (never returns)
 std/text.n3  trim(str)->str  starts_with(str,str)->bool  ends_with(str,str)->bool
              replace(str,str,str)->str  repeat_str(str,int)->str
              pad_left(str,int,str)->str  pad_right(str,int,str)->str
@@ -242,6 +289,9 @@ once can exceed the IR79 32-function ceiling (General has no problem).
 ```text
 std/bytes.n3    byte_value(str)->int (-1 unsupported)  byte_char(int)->str ("" unsupported)
                 bytes_of(str)->list|nil  string_of_bytes(list)->str|nil
+                is_byte_list(list)->bool
+                read_bytes_file(str)->map  write_bytes_file(str,list)->map
+                // arbitrary bytes incl. NUL via try_read/write_bytes
                 result_ok(any)->map  result_err(str)->map
                 type_code(any)->int  // 0 nil 1 num 2 bool 3 str 4 list 5 map 6 fn 7 record
 std/json.n3     parse_json(str)->map   // strict; dup keys last wins; \uXXXX+surrogates;
@@ -295,6 +345,13 @@ std/http.n3     http_get(str,int)->map   // url, timeout_ms; value {status, head
                                          // invalid_url|malformed_response|
                                          // too_many_redirects|request_too_large +
                                          // transport errors passed through
+                http_serve_once(int,fn,int)->map // listener handle, handler, timeout_ms;
+                                         // one request, handler({method,path,
+                                         // headers,body}) -> str body (200) or
+                                         // {status,body}; value {method,path,
+                                         // status}; head <=32768, body <=262144,
+                                         // no chunked requests; malformed_request|
+                                         // request_too_large|invalid_response
 std/db.n3       db_open(str)->map        // value db; missing file = empty db
                 db_create_table(map,str,list)->map  // db, name, columns
                 db_insert(map,str,list)->map        // value rowid
@@ -319,7 +376,12 @@ Source <=8 MiB/module, <=32 MiB total imported, <=256 modules, import depth <=12
 <=262144 tokens total, <=1024 functions, <=256 record types, <=24 fields/type,
 <=24 params/args, <=2048 locals, nesting depth <=80, string literal <1024 bytes,
 recursion depth <=256, managed allocation <=64 MiB, list/map <=1,000,000 entries,
-index <=10,000,000. Generated C <=32 MiB. Sandbox: only the declared
+index <=10,000,000. Generated C <=32 MiB.
+Native PE64 IR79 ceilings (M13): <=256 functions, <=24 params, <=64 locals
+(<=24 unwind frame vars), <=2048 literal slots of <=1023 bytes, <=12 graph
+modules (<=16 nodes, <=4 inputs/seek axes), file read/text ops <=4 MiB,
+code buffer 1 MiB. Legacy native profiles keep their smaller historical
+ceilings; see `TARGETS.md`. Sandbox: only the declared
 capabilities above; without a declaration the program runs with full
 process permissions (legacy).
 

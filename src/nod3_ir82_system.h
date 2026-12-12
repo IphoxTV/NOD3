@@ -66,7 +66,8 @@ static void n82_enable_imports(Compiler*c,const N3IR31Module*m){
  if(n82_uses(m,N3B_GETPID))c->native_atomic_enabled=1; /* PID import */
  if(n65_uses_file_try(m))c->file_try_enabled=1; /* GetLastError */
  if(n82_uses(m,N3B_TRY_TCP_CONNECT)||n82_uses(m,N3B_TRY_TCP_SEND)||
-    n82_uses(m,N3B_TRY_TCP_RECV)||n82_uses(m,N3B_TRY_TCP_CLOSE))
+    n82_uses(m,N3B_TRY_TCP_RECV)||n82_uses(m,N3B_TRY_TCP_CLOSE)||
+    n82_uses(m,N3B_TRY_TCP_LISTEN)||n82_uses(m,N3B_TRY_TCP_ACCEPT))
   c->m10_imports|=N83_IMPORT_NETWORK;
  if(n82_uses(m,N3B_TRY_TCP_CONNECT))
   c->m9_imports|=N82_IMPORT_QPC; /* connect deadline */

@@ -194,7 +194,11 @@ static int n3ir31_emit_pe(const N3IR31Module*module,const char*destination){
  c->line=1;c->src="";c->hot_a=-1;c->hot_b=-1;
  struct BranchPatch {size_t at;int fn,label;} patches[N3IR31_PATCH_CAP];
  struct CallPatch {size_t at;int target;} calls[N3IR31_PATCH_CAP];
- size_t positions[N3IR31_MAX_FUNCTIONS][N3IR31_LABELS]={{0}};
+ /* M13: heap positions; 256 functions x 512 labels would be 1 MiB
+  * of compiler stack in the unified TU. */
+ size_t*positions=(size_t*)calloc(
+  (size_t)N3IR31_MAX_FUNCTIONS*N3IR31_LABELS,sizeof(size_t));
+ if(!positions){free(c);return 0;}
  size_t entries[N3IR31_MAX_FUNCTIONS]={0};
  int npatch=0,ncall=0;
  for(int fn=0;fn<module->count&&!c->err;fn++){
@@ -287,7 +291,7 @@ static int n3ir31_emit_pe(const N3IR31Module*module,const char*destination){
 #ifdef N3IR33_FEATURE
     if(n3ir33_active&&gp33_top){bad(c,"GP33 cached value across CFG label");break;}
 #endif
-    positions[fn][op.arg]=c->n;break;
+    positions[(size_t)fn*N3IR31_LABELS+op.arg]=c->n;break;
    case I31_CONST:movimm(c,op.value);emit8(c,0x50);break;
    case I31_LOCAL:load(c,op.arg);emit8(c,0x50);break;
    case I31_SET:emit8(c,0x58);store(c,op.arg);break;
@@ -454,7 +458,7 @@ static int n3ir31_emit_pe(const N3IR31Module*module,const char*destination){
  }
  /* Resolve CFG edges and calls including forward and self-recursive edges. */
  for(int i=0;i<npatch&&!c->err;i++)
-  rel(c,patches[i].at,positions[patches[i].fn][patches[i].label]);
+  rel(c,patches[i].at,positions[(size_t)patches[i].fn*N3IR31_LABELS+patches[i].label]);
  for(int i=0;i<ncall&&!c->err;i++)
   rel(c,calls[i].at,entries[calls[i].target]);
  const size_t fail_target=c->n;
@@ -471,7 +475,7 @@ static int n3ir31_emit_pe(const N3IR31Module*module,const char*destination){
    n3ir33_stats.spills_at_calls,n3ir33_stats.branch_fusions);
 #endif
  if(c->err)fprintf(stderr,"[GP31 PE emitter] %s\n",c->msg);
- free(c);return ok;
+ free(positions);free(c);return ok;
 }
 static int n3ir31_cli(int argc,char**argv){
  if(argc<3||argc>4)return 2;

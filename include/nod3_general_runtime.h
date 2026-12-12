@@ -11,9 +11,14 @@
 #define _DEFAULT_SOURCE 1 /* ignored on Darwin; keeps strict-libc syntax
                              checks of the Apple branch complete */
 #endif
-#elif !defined(_WIN32) && !defined(__wasi__) && !defined(_POSIX_C_SOURCE)
-#define _POSIX_C_SOURCE 200809L /* clock_gettime, setenv, nanosleep, kill */
-#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#elif !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L /* clock_gettime, setenv, nanosleep, kill;
+                                   wasi-libc also hides setenv/unsetenv
+                                   without it (found M13 blocco 3 by
+                                   actually running tests/wasm_parity.py
+                                   with wasi-sdk: every case failed to
+                                   build before this fix) */
+#if (defined(__linux__) || defined(__wasi__)) && !defined(_DEFAULT_SOURCE)
 #define _DEFAULT_SOURCE 1
 #endif
 #endif
@@ -64,6 +69,7 @@
 #include <sys/select.h>
 #include <sys/time.h>
 #include <netdb.h>
+#include <arpa/inet.h>
 #include <time.h>
 #endif
 
@@ -1228,6 +1234,88 @@ static inline N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
     return result;
 }
 #endif
+
+/* ---- M13 binary file I/O ------------------------------------------------
+ * try_read_bytes / try_write_bytes move arbitrary bytes (including NUL)
+ * as a list of num in 0..255: the only byte-exact representation the
+ * language has (str cannot hold NUL). The size cap is therefore the
+ * list entry cap, 1,000,000 bytes, identical on both backends; a
+ * larger file is "too_large" even though try_read_text allows 4 MiB.
+ * try_write_bytes validates every element before opening the file, so
+ * an invalid byte never truncates an existing file. Wrong argument
+ * types (non-str path, non-list bytes) are runtime errors, like the
+ * other try_* builtins; invalid elements are the defined error
+ * "invalid_byte". Empty path is "invalid_path". Capabilities:
+ * file_read / file_write, with root checks via the nil-path protocol. */
+#define N3G_BYTES_MAX 1000000u
+static inline N3GValue n3g_try_read_bytes(const char* path){
+    if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
+    FILE* f=n3g_fopen(path,"rb");
+    if(!f)return n3g_io_result(0,n3g_nil(),
+                               errno==ENOENT?"not_found":"open_failed");
+    if(fseek(f,0,SEEK_END)!=0){fclose(f);
+        return n3g_io_result(0,n3g_nil(),"seek_failed");}
+    long len=ftell(f);
+    if(len<0){fclose(f);return n3g_io_result(0,n3g_nil(),"seek_failed");}
+    if((unsigned long)len>N3G_BYTES_MAX){fclose(f);
+        return n3g_io_result(0,n3g_nil(),"too_large");}
+    /* List storage is 16 bytes per element; reserve result-map space. */
+    const size_t available=n3g_total_allocation<=N3G_MAX_ALLOC?
+        N3G_MAX_ALLOC-n3g_total_allocation:0u;
+    const size_t need=(size_t)len*sizeof(N3GValue)+2048u;
+    if(need>available){fclose(f);
+        return n3g_io_result(0,n3g_nil(),"memory_budget");}
+    if(fseek(f,0,SEEK_SET)!=0){fclose(f);
+        return n3g_io_result(0,n3g_nil(),"seek_failed");}
+    unsigned char* buffer=(unsigned char*)malloc(len?(size_t)len:1u);
+    if(!buffer){fclose(f);n3g_error("out of memory");}
+    size_t got=fread(buffer,1,(size_t)len,f);
+    int read_error=ferror(f);
+    int closed=fclose(f);
+    if(got!=(size_t)len||read_error||closed){free(buffer);
+        return n3g_io_result(0,n3g_nil(),"read_failed");}
+    N3GValue result=n3g_list();
+    if(len){
+        result.as.list->data=(N3GValue*)n3g_malloc(
+            (size_t)len*sizeof(N3GValue));
+        result.as.list->cap=(size_t)len;
+        for(long i=0;i<len;++i)
+            result.as.list->data[i]=n3g_num((double)buffer[i]);
+        result.as.list->len=(size_t)len;
+    }
+    free(buffer);
+    return n3g_io_result(1,result,NULL);
+}
+static inline N3GValue n3g_try_write_bytes(const char* path,
+                                           N3GValue bytes){
+    if(bytes.kind!=N3G_LIST)n3g_error("try_write_bytes requires list");
+    if(!*path)return n3g_io_result(0,n3g_nil(),"invalid_path");
+    N3GList* list=bytes.as.list;
+    if(list->len>N3G_BYTES_MAX)
+        return n3g_io_result(0,n3g_nil(),"too_large");
+    for(size_t i=0;i<list->len;++i){
+        N3GValue v=list->data[i];
+        if(v.kind!=N3G_NUMBER||floor(v.as.number)!=v.as.number||
+           v.as.number<0||v.as.number>255)
+            return n3g_io_result(0,n3g_nil(),"invalid_byte");
+    }
+    FILE* f=n3g_fopen(path,"wb");
+    if(!f)return n3g_io_result(0,n3g_nil(),"open_failed");
+    unsigned char chunk[8192];
+    size_t done=0;
+    int failed=0;
+    while(done<list->len&&!failed){
+        size_t n=list->len-done;
+        if(n>sizeof(chunk))n=sizeof(chunk);
+        for(size_t i=0;i<n;++i)
+            chunk[i]=(unsigned char)list->data[done+i].as.number;
+        if(fwrite(chunk,1,n,f)!=n)failed=1;
+        done+=n;
+    }
+    if(fclose(f)!=0)failed=1;
+    if(failed)return n3g_io_result(0,n3g_nil(),"write_failed");
+    return n3g_io_result(1,n3g_num((double)list->len),NULL);
+}
 /* ---- M10 network builtins ----------------------------------------------
  * TCP client only (no listen/accept, no TLS: std/http.n3 declares
  * https unsupported). Handles are opaque integers from a fixed table
@@ -1253,7 +1341,7 @@ typedef SOCKET n3g_socket_t;
 typedef int n3g_socket_t;
 #define N3G_INVALID_SOCKET (-1)
 #endif
-static struct { n3g_socket_t sock; double gen; int used; }
+static struct { n3g_socket_t sock; double gen; int used; int kind; }
     n3g_tcp_table[N3G_TCP_MAX_CONN];
 static int n3g_tcp_started = 0;
 static inline int n3g_tcp_ensure_started(void){
@@ -1326,6 +1414,8 @@ static inline int n3g_tcp_host_valid(const char* host){
     }
     return 1;
 }
+/* kind: 0 = connected client, 1 = listening server socket. Using a
+ * handle with the wrong kind is invalid_handle, like a stale one. */
 static inline int n3g_tcp_handle_slot(N3GValue v){
     double h;
     if(!n3g_tcp_int_param(v,1,9007199254740991.0,&h))return -1;
@@ -1334,6 +1424,11 @@ static inline int n3g_tcp_handle_slot(N3GValue v){
     int slot=(int)slot_d;
     if(!n3g_tcp_table[slot].used||n3g_tcp_table[slot].gen!=gen)
         return -1;
+    return slot;
+}
+static inline int n3g_tcp_handle_slot_kind(N3GValue v,int kind){
+    int slot=n3g_tcp_handle_slot(v);
+    if(slot<0||n3g_tcp_table[slot].kind!=kind)return -1;
     return slot;
 }
 static inline int n3g_tcp_set_timeouts(n3g_socket_t sock,double ms){
@@ -1465,6 +1560,7 @@ static inline N3GValue n3g_try_tcp_connect(const char* host,
                              saw_timeout?"timeout":"connect_failed");
     n3g_tcp_table[slot].sock=connected;
     n3g_tcp_table[slot].used=1;
+    n3g_tcp_table[slot].kind=0;
     double handle=n3g_tcp_table[slot].gen*N3G_TCP_MAX_CONN+slot+1;
     return n3g_io_result(1,n3g_num(handle),NULL);
 #endif
@@ -1472,7 +1568,7 @@ static inline N3GValue n3g_try_tcp_connect(const char* host,
 static inline N3GValue n3g_try_tcp_send(N3GValue handle_v,
                                          const char* data,
                                          N3GValue timeout_v){
-    int slot=n3g_tcp_handle_slot(handle_v);
+    int slot=n3g_tcp_handle_slot_kind(handle_v,0);
     if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
     double timeout_ms;
     if(!n3g_tcp_int_param(timeout_v,1,600000,&timeout_ms))
@@ -1511,7 +1607,7 @@ static inline N3GValue n3g_try_tcp_send(N3GValue handle_v,
 static inline N3GValue n3g_try_tcp_recv(N3GValue handle_v,
                                          N3GValue max_v,
                                          N3GValue timeout_v){
-    int slot=n3g_tcp_handle_slot(handle_v);
+    int slot=n3g_tcp_handle_slot_kind(handle_v,0);
     if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
     double max_bytes,timeout_ms;
     if(max_v.kind==N3G_NUMBER&&floor(max_v.as.number)==max_v.as.number&&
@@ -1567,6 +1663,145 @@ static inline N3GValue n3g_try_tcp_close(N3GValue handle_v){
     n3g_tcp_table[slot].gen+=1;
     return n3g_io_result(1,n3g_nil(),NULL);
 }
+
+/* ---- M13 TCP server ------------------------------------------------------
+ * try_tcp_listen(host, port) binds and listens (backlog 16); port 0
+ * asks the OS for an ephemeral port. Success value is a map
+ * {"handle": int, "port": int} so the bound port is always known.
+ * try_tcp_accept(handle, timeout_ms) waits at most timeout_ms for one
+ * connection and returns its client handle (usable with
+ * try_tcp_send/recv/close). Listener and client handles share the
+ * 16-slot generation-tagged table; wrong-kind use is invalid_handle.
+ * No SO_REUSEADDR: a second bind of a live port is the defined error
+ * "address_in_use" on every platform. Accept checks for a free slot
+ * before waiting, so "too_many_connections" never blocks. */
+static inline N3GValue n3g_try_tcp_listen(const char* host,
+                                          N3GValue port_v){
+    if(!n3g_tcp_host_valid(host))
+        return n3g_io_result(0,n3g_nil(),"invalid_host");
+    double port;
+    if(!n3g_tcp_int_param(port_v,0,65535,&port))
+        return n3g_io_result(0,n3g_nil(),"invalid_port");
+#if defined(__wasi__)
+    (void)port;
+    return n3g_io_result(0,n3g_nil(),"network_unsupported");
+#else
+    int slot=-1;
+    for(int i=0;i<N3G_TCP_MAX_CONN;++i)
+        if(!n3g_tcp_table[i].used){slot=i;break;}
+    if(slot<0)return n3g_io_result(0,n3g_nil(),"too_many_connections");
+    if(!n3g_tcp_ensure_started())
+        return n3g_io_result(0,n3g_nil(),"network_failed");
+    char service[8];
+    snprintf(service,sizeof(service),"%d",(int)port);
+    struct addrinfo hints;
+    memset(&hints,0,sizeof(hints));
+    hints.ai_family=AF_UNSPEC;
+    hints.ai_socktype=SOCK_STREAM;
+    hints.ai_protocol=IPPROTO_TCP;
+    hints.ai_flags=AI_PASSIVE;
+    struct addrinfo* addresses=NULL;
+    if(getaddrinfo(host,service,&hints,&addresses)!=0||!addresses)
+        return n3g_io_result(0,n3g_nil(),"dns_failed");
+    n3g_socket_t listener=N3G_INVALID_SOCKET;
+    int saw_in_use=0,saw_listen_failed=0;
+    for(struct addrinfo* ai=addresses;ai;ai=ai->ai_next){
+        n3g_socket_t sock=socket(ai->ai_family,ai->ai_socktype,
+                                 ai->ai_protocol);
+        if(sock==N3G_INVALID_SOCKET)continue;
+        if(bind(sock,ai->ai_addr,(int)ai->ai_addrlen)!=0){
+            int err=n3g_tcp_last_error();
+#if defined(_WIN32)
+            if(err==WSAEADDRINUSE)saw_in_use=1;
+#else
+            if(err==EADDRINUSE)saw_in_use=1;
+#endif
+            n3g_tcp_close_raw(sock);
+            continue;
+        }
+        if(listen(sock,16)!=0){
+            saw_listen_failed=1;
+            n3g_tcp_close_raw(sock);
+            continue;
+        }
+        listener=sock;
+        break;
+    }
+    freeaddrinfo(addresses);
+    if(listener==N3G_INVALID_SOCKET)
+        return n3g_io_result(0,n3g_nil(),
+            saw_in_use?"address_in_use":
+            saw_listen_failed?"listen_failed":"bind_failed");
+    struct sockaddr_storage bound;
+#if defined(_WIN32)
+    int bound_len=(int)sizeof(bound);
+#else
+    socklen_t bound_len=sizeof(bound);
+#endif
+    if(getsockname(listener,(struct sockaddr*)&bound,&bound_len)!=0){
+        n3g_tcp_close_raw(listener);
+        return n3g_io_result(0,n3g_nil(),"network_failed");
+    }
+    unsigned bound_port=0;
+    if(bound.ss_family==AF_INET)
+        bound_port=ntohs(((struct sockaddr_in*)&bound)->sin_port);
+    else if(bound.ss_family==AF_INET6)
+        bound_port=ntohs(((struct sockaddr_in6*)&bound)->sin6_port);
+    n3g_tcp_table[slot].sock=listener;
+    n3g_tcp_table[slot].used=1;
+    n3g_tcp_table[slot].kind=1;
+    double handle=n3g_tcp_table[slot].gen*N3G_TCP_MAX_CONN+slot+1;
+    N3GValue value=n3g_map();
+    n3g_set(value,n3g_str("handle"),n3g_num(handle));
+    n3g_set(value,n3g_str("port"),n3g_num((double)bound_port));
+    return n3g_io_result(1,value,NULL);
+#endif
+}
+static inline N3GValue n3g_try_tcp_accept(N3GValue handle_v,
+                                          N3GValue timeout_v){
+    int slot=n3g_tcp_handle_slot_kind(handle_v,1);
+    if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
+    double timeout_ms;
+    if(!n3g_tcp_int_param(timeout_v,1,600000,&timeout_ms))
+        return n3g_io_result(0,n3g_nil(),"invalid_timeout");
+#if defined(__wasi__)
+    (void)timeout_ms;
+    return n3g_io_result(0,n3g_nil(),"network_unsupported");
+#else
+    int free_slot=-1;
+    for(int i=0;i<N3G_TCP_MAX_CONN;++i)
+        if(!n3g_tcp_table[i].used){free_slot=i;break;}
+    if(free_slot<0)
+        return n3g_io_result(0,n3g_nil(),"too_many_connections");
+    n3g_socket_t listener=n3g_tcp_table[slot].sock;
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(listener,&readable);
+    struct timeval wait;
+    wait.tv_sec=(long)(timeout_ms/1000);
+    wait.tv_usec=(long)((int64_t)timeout_ms%1000)*1000;
+#if defined(_WIN32)
+    int ready=select(0,&readable,NULL,NULL,&wait);
+#else
+    int ready=select((int)listener+1,&readable,NULL,NULL,&wait);
+#endif
+    if(ready==0)return n3g_io_result(0,n3g_nil(),"timeout");
+    if(ready<0)return n3g_io_result(0,n3g_nil(),"accept_failed");
+    n3g_socket_t client=accept(listener,NULL,NULL);
+    if(client==N3G_INVALID_SOCKET){
+        int err=n3g_tcp_last_error();
+        if(n3g_tcp_is_timeout_err(err))
+            return n3g_io_result(0,n3g_nil(),"timeout");
+        return n3g_io_result(0,n3g_nil(),"accept_failed");
+    }
+    n3g_tcp_table[free_slot].sock=client;
+    n3g_tcp_table[free_slot].used=1;
+    n3g_tcp_table[free_slot].kind=0;
+    double handle=n3g_tcp_table[free_slot].gen*N3G_TCP_MAX_CONN+
+                  free_slot+1;
+    return n3g_io_result(1,n3g_num(handle),NULL);
+#endif
+}
 static inline N3GValue n3g_builtin(const char* name,int argc,...) {
     if(argc<0||argc>128)n3g_error("invalid builtin arity");
     N3GValue args[128];va_list va;va_start(va,argc);for(int i=0;i<argc;++i)args[i]=va_arg(va,N3GValue);va_end(va);
@@ -1600,6 +1835,10 @@ static inline N3GValue n3g_builtin(const char* name,int argc,...) {
     if(!strcmp(name,"try_tcp_send")) {if(argc!=3)n3g_error("try_tcp_send arity");return n3g_try_tcp_send(args[0],n3g_string(args[1]),args[2]);}
     if(!strcmp(name,"try_tcp_recv")) {if(argc!=3)n3g_error("try_tcp_recv arity");return n3g_try_tcp_recv(args[0],args[1],args[2]);}
     if(!strcmp(name,"try_tcp_close")) {if(argc!=1)n3g_error("try_tcp_close arity");return n3g_try_tcp_close(args[0]);}
+    if(!strcmp(name,"try_read_bytes")) {if(argc!=1)n3g_error("try_read_bytes arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_read_bytes(n3g_string(args[0]));}
+    if(!strcmp(name,"try_write_bytes")) {if(argc!=2)n3g_error("try_write_bytes arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_write_bytes(n3g_string(args[0]),args[1]);}
+    if(!strcmp(name,"try_tcp_listen")) {if(argc!=2)n3g_error("try_tcp_listen arity");return n3g_try_tcp_listen(n3g_string(args[0]),args[1]);}
+    if(!strcmp(name,"try_tcp_accept")) {if(argc!=2)n3g_error("try_tcp_accept arity");return n3g_try_tcp_accept(args[0],args[1]);}
     if(!strcmp(name,"exit")) {if(argc!=1)n3g_error("exit arity");double code=n3g_number(args[0]);if(floor(code)!=code||code<0||code>255)n3g_error("exit expects an integer in 0..255");fflush(stdout);exit((int)code);}
     if(!strcmp(name,"try_claim_file_lock")) {if(argc!=2)n3g_error("try_claim_file_lock arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");double ms=n3g_number(args[1]);if(floor(ms)!=ms||ms<0||ms>5000)return n3g_io_result(0,n3g_nil(),"invalid_timeout");return n3g_try_claim_file_lock(n3g_string(args[0]),(int)ms);}
     if(!strcmp(name,"try_parse_int")) {if(argc!=1)n3g_error("try_parse_int arity");return n3g_try_parse_int(n3g_string(args[0]));}
@@ -1703,6 +1942,60 @@ static inline N3GValue n3g_builtin(const char* name,int argc,...) {
     if(!strcmp(name,"abs")) {if(argc!=1)n3g_error("abs arity");return n3g_num(fabs(n3g_number(args[0])));}
     if(!strcmp(name,"floor")) {if(argc!=1)n3g_error("floor arity");return n3g_num(floor(n3g_number(args[0])));}
     if(!strcmp(name,"ceil")) {if(argc!=1)n3g_error("ceil arity");return n3g_num(ceil(n3g_number(args[0])));}
+    /* M13 numeric builtins. Domain contract, identical on IR79 (x87
+       emit in nod3_ir60_native_math.h): out-of-domain is a runtime
+       error (exit 2), never a silent inf/nan -- same rule as
+       division by zero and n3g_num's non-finite rejection.
+       sin/cos/tan |x|<=1e7 (native x87 argument reduction accuracy
+       bound, declared); asin/acos |x|<=1; log/log10 x>0; exp/sinh/
+       cosh overflow is an error, underflow is 0; tanh saturates to
+       +-1; pow: 0^0=1, 0^negative and negative^non-integer are
+       errors, overflow is an error, underflow is 0. Last-ulp
+       results may differ from the native x87 path (declared
+       divergence in TARGETS.md); round before comparing. */
+    if(!strcmp(name,"sin")||!strcmp(name,"cos")||!strcmp(name,"tan")) {
+        if(argc!=1)n3g_error("trig arity");
+        double x=n3g_number(args[0]);
+        if(fabs(x)>1e7)n3g_error("trig argument too large");
+        return n3g_num(!strcmp(name,"sin")?sin(x):!strcmp(name,"cos")?cos(x):tan(x));
+    }
+    if(!strcmp(name,"asin")||!strcmp(name,"acos")) {
+        if(argc!=1)n3g_error("inverse trig arity");
+        double x=n3g_number(args[0]);
+        if(x<-1||x>1)n3g_error("asin/acos domain: |x|<=1");
+        return n3g_num(!strcmp(name,"asin")?asin(x):acos(x));
+    }
+    if(!strcmp(name,"atan")) {if(argc!=1)n3g_error("atan arity");return n3g_num(atan(n3g_number(args[0])));}
+    if(!strcmp(name,"atan2")) {if(argc!=2)n3g_error("atan2 arity");return n3g_num(atan2(n3g_number(args[0]),n3g_number(args[1])));}
+    if(!strcmp(name,"sinh")||!strcmp(name,"cosh")||!strcmp(name,"tanh")) {
+        if(argc!=1)n3g_error("hyperbolic arity");
+        double x=n3g_number(args[0]);
+        double r=!strcmp(name,"sinh")?sinh(x):!strcmp(name,"cosh")?cosh(x):tanh(x);
+        if(!isfinite(r))n3g_error("hyperbolic overflow");
+        return n3g_num(r);
+    }
+    if(!strcmp(name,"log")||!strcmp(name,"log10")) {
+        if(argc!=1)n3g_error("log arity");
+        double x=n3g_number(args[0]);
+        if(x<=0)n3g_error("log of non-positive");
+        return n3g_num(!strcmp(name,"log")?log(x):log10(x));
+    }
+    if(!strcmp(name,"exp")) {
+        if(argc!=1)n3g_error("exp arity");
+        double r=exp(n3g_number(args[0]));
+        if(!isfinite(r))n3g_error("exp overflow");
+        return n3g_num(r);
+    }
+    if(!strcmp(name,"pow")) {
+        if(argc!=2)n3g_error("pow arity");
+        double x=n3g_number(args[0]),y=n3g_number(args[1]);
+        if(y==0)return n3g_num(1);
+        if(x==0){if(y<0)n3g_error("pow: zero to negative power");return n3g_num(0);}
+        if(x<0&&floor(y)!=y)n3g_error("pow: negative base, non-integer exponent");
+        double r=pow(x,y);
+        if(!isfinite(r))n3g_error("pow overflow");
+        return n3g_num(r);
+    }
     n3g_error("unknown builtin");
 }
 #endif

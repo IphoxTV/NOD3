@@ -9,7 +9,10 @@
 # (NUL and the other control bytes cannot be written in a string literal,
 # and 192/193/245..255 never occur in valid UTF-8.) The M8 modules turn
 # an unsupported byte into a defined "unsupported_byte" result error
-# instead of guessing.
+# instead of guessing. M13: for arbitrary bytes including NUL use the
+# try_read_bytes/try_write_bytes builtins (list of num 0..255); the
+# wrappers at the end of this module expose them with byte-list
+# validation.
 #
 # The table literal below is plain valid UTF-8 text whose encoded bytes
 # contain every supported byte value exactly at a computable position:
@@ -120,4 +123,31 @@ fn string_of_bytes(bytes: list) -> any {
 # only 22 user literal slots by default; see TARGETS.md).
 fn empty_str() -> str {
     return slice(bytes_table(), 0, 0);
+}
+
+# True when every element of bytes is an int in 0..255 (the shape
+# try_write_bytes requires; it re-validates and reports
+# "invalid_byte" itself, this is for pre-checks).
+fn is_byte_list(bytes: list) -> bool {
+    var i: int = 0;
+    while (i < len(bytes)) {
+        let v: any = bytes[i];
+        if (type(v) != "num" or v != floor(v) or v < 0 or v > 255) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+# Read a whole file as a list of byte values 0..255 (NUL included).
+# Result map like try_read_bytes; needs file_read capability.
+fn read_bytes_file(path: str) -> map {
+    return try_read_bytes(path);
+}
+
+# Write a list of byte values 0..255 to a file, replacing it.
+# Result map like try_write_bytes; needs file_write capability.
+fn write_bytes_file(path: str, bytes: list) -> map {
+    return try_write_bytes(path, bytes);
 }

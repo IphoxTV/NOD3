@@ -1,0 +1,27 @@
+# M13 parity: std/http.n3 http_serve_once against the harness
+# fixture_client, which sends one raw HTTP request.
+import "http.n3";
+capabilities network, file_write ".";
+
+fn handler(req: map) -> map {
+    var r: map = map();
+    if (req["path"] == "/hello") {
+        set(r, "status", 200);
+        set(r, "body", "hello " + req["method"]);
+    } else {
+        set(r, "status", 404);
+        set(r, "body", "nope");
+    }
+    return r;
+}
+
+fn main() -> int {
+    let l: map = try_tcp_listen("127.0.0.1", 0);
+    let lh: int = l["value"]["handle"];
+    write_text("port.txt", str(l["value"]["port"]));
+    let served: map = http_serve_once(lh, handler, 10000);
+    print(served["ok"], served["value"]["method"],
+          served["value"]["path"], served["value"]["status"]);
+    print(try_tcp_close(lh)["ok"]);
+    return 0;
+}

@@ -1,0 +1,27 @@
+# M13 parity: TCP server. Ephemeral listen, address_in_use on a
+# second bind, accept timeout, wrong-kind handle use, then one real
+# client from the harness fixture_client (port via port.txt).
+capabilities network, file_write ".";
+
+fn main() -> int {
+    let l: map = try_tcp_listen("127.0.0.1", 0);
+    print("listen", l["ok"], l["value"]["port"] > 0);
+    let lh: int = l["value"]["handle"];
+    print(try_tcp_listen("127.0.0.1", l["value"]["port"])["error"]);
+    print(try_tcp_accept(lh, 200)["error"]);
+    print(try_tcp_send(lh, "x", 100)["error"]);
+    print(try_tcp_recv(lh, 16, 100)["error"]);
+    write_text("port.txt", str(l["value"]["port"]));
+    let a: map = try_tcp_accept(lh, 10000);
+    print("accept", a["ok"]);
+    let ch: int = a["value"];
+    print(try_tcp_accept(ch, 100)["error"]);
+    let r: map = try_tcp_recv(ch, 64, 5000);
+    print("recv", slice(r["value"], 0, len(r["value"]) - 1));
+    print("send", try_tcp_send(ch, "pong\n", 5000)["value"]);
+    print("close", try_tcp_close(ch)["ok"], try_tcp_close(lh)["ok"]);
+    print(try_tcp_accept(lh, 100)["error"]);
+    print(try_tcp_close(ch)["error"]);
+    print(try_tcp_close(lh)["error"]);
+    return 0;
+}

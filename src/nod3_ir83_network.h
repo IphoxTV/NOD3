@@ -1,16 +1,20 @@
-/* M10 network builtins for direct PE64 IR79: TCP client over Winsock
- * (WS2_32.dll, second import descriptor, opt-in only when a try_tcp_*
- * builtin is used). Same contract as the General runtime:
- * result maps {"ok","value","error"}, opaque integer handles from a
- * 16-slot table in .data scratch (slot+generation, use after close =
- * "invalid_handle"), mandatory timeouts, 32768-byte send/recv cap,
- * identical host validation. No listen/accept, no TLS. IR80 rejects
- * these builtins (declared limit, like the M9 system builtins).
+/* M10/M13 network builtins for direct PE64 IR79: TCP client and
+ * server over Winsock (WS2_32.dll, second import descriptor, opt-in
+ * only when a try_tcp_* builtin is used). Same contract as the
+ * General runtime: result maps {"ok","value","error"}, opaque
+ * integer handles from a 16-slot table in .data scratch
+ * (slot+generation, use after close = "invalid_handle"), mandatory
+ * timeouts, 32768-byte send/recv cap, identical host validation.
+ * No TLS. IR80 rejects these builtins (declared limit, like the M9
+ * system builtins).
  *
  * Scratch layout (F83_SCRATCH, 1024 bytes, zero-initialized):
- *   [0..383]   handle table: 16 entries x {socket u64, gen i64, used u64}
- *   [384]      WSAStartup-done flag u64
- *   [392..799] WSADATA
+ *   [0..511]   handle table: 16 entries x
+ *              {socket u64, gen i64, used u64, kind u64}
+ *              kind 0 = client, 1 = listener (M13); wrong-kind use
+ *              is invalid_handle, exactly like a stale handle
+ *   [512]      WSAStartup-done flag u64
+ *   [520..927] WSADATA
  * Register contract follows nod3_ir82_system.h: RBX/R12 scratch,
  * R13 saved on the evaluation stack at entry and used as scratch,
  * RDI holds the evaluation-stack pointer while an io frame is active.
@@ -30,6 +34,34 @@ static void n83_scratch_lea(Compiler*c,int reg,uint32_t off){
  else if(reg==2){N82_BYTES(c,0x48,0x8D,0x15);}  /* rdx */
  else{N82_BYTES(c,0x4C,0x8D,0x1D);}             /* r11 */
  fix(c,F83_SCRATCH,(int32_t)off);
+}
+/* RAX = &table[RBX] (32-byte entries); RDX = table base on entry.
+ * Clobbers R10. */
+static void n83_entry_rax_from_rbx(Compiler*c){
+ N82_BYTES(c,0x49,0x89,0xDA,                /* mov r10,rbx */
+             0x49,0xC1,0xE2,0x05,           /* shl r10,5 */
+             0x4A,0x8D,0x04,0x12);          /* lea rax,[rdx+r10] */
+}
+/* RDX = &table[RCX]; RDX = table base on entry. Clobbers R10. */
+static void n83_entry_rdx_from_rcx(Compiler*c){
+ N82_BYTES(c,0x49,0x89,0xCA,                /* mov r10,rcx */
+             0x49,0xC1,0xE2,0x05,           /* shl r10,5 */
+             0x4A,0x8D,0x14,0x12);          /* lea rdx,[rdx+r10] */
+}
+/* WSAStartup once (frame active); failed site recorded for the
+ * caller to map to network_failed. Clobbers RAX/RCX/RDX. */
+static void n83_wsa_startup(Compiler*c,size_t*failed){
+ n83_scratch_lea(c,0,512);
+ N82_BYTES(c,0x48,0x83,0x38,0x00);          /* cmp qword[rax],0 */
+ size_t started=jcc(c,0x85);
+ emit8(c,0xB9);u32(c,0x0202);               /* ecx=MAKEWORD(2,2) */
+ n83_scratch_lea(c,2,520);                  /* rdx=&WSADATA */
+ n3ir34_call(c,F83_WSA_STARTUP);
+ N82_BYTES(c,0x85,0xC0);
+ *failed=jcc(c,0x85);
+ n83_scratch_lea(c,0,512);
+ N82_BYTES(c,0x48,0xC7,0x00,0x01,0,0,0);    /* mov qword[rax],1 */
+ rel(c,started,c->n);
 }
 /* Error block, no io frame active. Stack: [args..., saved r13] with
  * saved on top. Restore r13, drop args, push error payload. */
@@ -164,21 +196,25 @@ static void n83_host_valid(Compiler*c,size_t*bad,int*nbad){
  jmp(c,scan);
  rel(c,done,c->n);
 }
-/* Validate RAX as a handle; on success RBX=slot, RAX=socket.
- * Clobbers RCX/RDX/R10. */
-static void n83_handle_slot(Compiler*c,size_t*bad,int*nbad){
+/* Validate RAX as a handle of the given kind (-1 = any); on success
+ * RBX=slot, RAX=socket. Clobbers RCX/RDX/R10. */
+static void n83_handle_slot_kind(Compiler*c,int kind,size_t*bad,
+                                 int*nbad){
  n83_int_param(c,1,9007199254740991LL,bad,nbad);
  N82_BYTES(c,0x48,0xFF,0xC8,                /* dec rax (h-1) */
              0x48,0x89,0xC1,                /* mov rcx,rax */
              0x48,0x83,0xE1,0x0F,           /* and rcx,15 slot */
              0x48,0xC1,0xE8,0x04);          /* shr rax,4 gen */
  n83_scratch_lea(c,2,0);                    /* rdx=table */
- N82_BYTES(c,0x4C,0x8D,0x14,0x49,           /* lea r10,[rcx+rcx*2] */
-             0x4A,0x8D,0x14,0xD2);          /* lea rdx,[rdx+r10*8] entry */
+ n83_entry_rdx_from_rcx(c);                 /* rdx=entry */
  N82_BYTES(c,0x48,0x83,0x7A,0x10,0x00);     /* cmp qword[rdx+16],0 used */
  bad[(*nbad)++]=jcc(c,0x84);                /* je: free slot */
  N82_BYTES(c,0x48,0x39,0x42,0x08);          /* cmp [rdx+8],rax gen */
  bad[(*nbad)++]=jcc(c,0x85);                /* jne: stale */
+ if(kind>=0){
+  N82_BYTES(c,0x48,0x83,0x7A,0x18,(unsigned char)kind);
+  bad[(*nbad)++]=jcc(c,0x85);               /* jne: wrong kind */
+ }
  N82_BYTES(c,0x48,0x89,0xCB,                /* mov rbx,rcx slot */
              0x48,0x8B,0x02);               /* mov rax,[rdx] socket */
 }
@@ -254,9 +290,8 @@ static void n83_emit_try_tcp_connect(Compiler*c,const N3IR31Module*m){
  const size_t slot_scan=c->n;
  N82_BYTES(c,0x48,0x83,0xFB,0x10);          /* cmp rbx,16 */
  size_t no_slot=jcc(c,0x83);                /* jae */
- N82_BYTES(c,0x4C,0x8D,0x14,0x5B,           /* lea r10,[rbx+rbx*2] */
-             0x4A,0x8D,0x04,0xD2,           /* lea rax,[rdx+r10*8] */
-             0x48,0x83,0x78,0x10,0x00);     /* cmp qword[rax+16],0 */
+ n83_entry_rax_from_rbx(c);
+ N82_BYTES(c,0x48,0x83,0x78,0x10,0x00);     /* cmp qword[rax+16],0 */
  size_t slot_free=jcc(c,0x84);
  N82_BYTES(c,0x48,0xFF,0xC3);               /* inc rbx */
  jmp(c,slot_scan);
@@ -297,18 +332,8 @@ static void n83_emit_try_tcp_connect(Compiler*c,const N3IR31Module*m){
  size_t digit_more=jcc(c,0x85);rel(c,digit_more,digit_loop);
  N82_BYTES(c,0x4C,0x89,0xC0);               /* rax=r8 service ptr */
  n82_mov_rsp_rax(c,992);
- /* WSAStartup once */
- n83_scratch_lea(c,0,384);
- N82_BYTES(c,0x48,0x83,0x38,0x00);          /* cmp qword[rax],0 */
- size_t started=jcc(c,0x85);
- emit8(c,0xB9);u32(c,0x0202);               /* ecx=MAKEWORD(2,2) */
- n83_scratch_lea(c,2,392);                  /* rdx=&WSADATA */
- n3ir34_call(c,F83_WSA_STARTUP);
- N82_BYTES(c,0x85,0xC0);
- size_t startup_failed=jcc(c,0x85);
- n83_scratch_lea(c,0,384);
- N82_BYTES(c,0x48,0xC7,0x00,0x01,0,0,0);    /* mov qword[rax],1 */
- rel(c,started,c->n);
+ size_t startup_failed=0;
+ n83_wsa_startup(c,&startup_failed);
  /* hints: family AF_UNSPEC=0, socktype SOCK_STREAM=1, protocol 6 */
  n82_lea_rax_rsp(c,328);
  N82_BYTES(c,0x31,0xC9);                    /* xor ecx,ecx */
@@ -447,11 +472,11 @@ static void n83_emit_try_tcp_connect(Compiler*c,const N3IR31Module*m){
  n82_mov_rcx_rsp(c,376);
  n3ir34_call(c,F83_FREEADDRINFO);
  n83_scratch_lea(c,2,0);
- N82_BYTES(c,0x4C,0x8D,0x14,0x5B,           /* lea r10,[rbx+rbx*2] */
-             0x4A,0x8D,0x04,0xD2);          /* lea rax,[rdx+r10*8] */
+ n83_entry_rax_from_rbx(c);
  n82_mov_rcx_rsp(c,392);
  N82_BYTES(c,0x48,0x89,0x08,                /* [rax]=socket */
              0x48,0xC7,0x40,0x10,0x01,0,0,0,/* [rax+16]=used */
+             0x48,0xC7,0x40,0x18,0,0,0,0,   /* [rax+24]=kind client */
              0x48,0x8B,0x48,0x08);          /* rcx=[rax+8] gen */
  N82_BYTES(c,0x48,0xC1,0xE1,0x04,           /* shl rcx,4 */
              0x48,0x01,0xD9,                /* rcx+=rbx slot */
@@ -514,7 +539,7 @@ static void n83_emit_try_tcp_send(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0x41,0x55);                    /* push r13 */
  /* handle [rsp+24] -> socket stored back, slot in RBX */
  N82_BYTES(c,0x48,0x8B,0x44,0x24,0x18);
- n83_handle_slot(c,bad_handle,&nbad_handle);
+ n83_handle_slot_kind(c,0,bad_handle,&nbad_handle);
  N82_BYTES(c,0x48,0x89,0x44,0x24,0x18);
  /* data [rsp+16]: untag (fatal if not str), length cap */
  N82_BYTES(c,0x48,0x8B,0x44,0x24,0x10);
@@ -597,7 +622,7 @@ static void n83_emit_try_tcp_recv(Compiler*c,const N3IR31Module*m){
  size_t bad_timeout[8];int nbad_timeout=0;
  N82_BYTES(c,0x41,0x55);
  N82_BYTES(c,0x48,0x8B,0x44,0x24,0x18);     /* handle */
- n83_handle_slot(c,bad_handle,&nbad_handle);
+ n83_handle_slot_kind(c,0,bad_handle,&nbad_handle);
  N82_BYTES(c,0x48,0x89,0x44,0x24,0x18);     /* socket */
  /* max_bytes [rsp+16]: >32768 too_large, else 1..32768 invalid_size.
   * General checks too_large first for integral numbers. */
@@ -682,7 +707,7 @@ static void n83_emit_try_tcp_close(Compiler*c,const N3IR31Module*m){
  size_t bad_handle[16];int nbad_handle=0;
  N82_BYTES(c,0x41,0x55);                    /* push r13 */
  N82_BYTES(c,0x48,0x8B,0x44,0x24,0x08);     /* handle [rsp+8] */
- n83_handle_slot(c,bad_handle,&nbad_handle);/* RBX=slot, RAX=socket */
+ n83_handle_slot_kind(c,-1,bad_handle,&nbad_handle);/* RBX=slot, RAX=socket */
  N82_BYTES(c,0x48,0x89,0x44,0x24,0x08);     /* store socket */
  size_t ok=0;n82_jump(c,&ok);
  n83_error_block(c,m,1,N65_INVALID_HANDLE,bad_handle,nbad_handle,
@@ -693,13 +718,315 @@ static void n83_emit_try_tcp_close(Compiler*c,const N3IR31Module*m){
  n3ir34_call(c,F83_CLOSESOCKET);
  /* mark free, generation++ */
  n83_scratch_lea(c,2,0);
- N82_BYTES(c,0x4C,0x8D,0x14,0x5B,
-             0x4A,0x8D,0x04,0xD2,           /* rax=entry */
-             0x48,0xC7,0x40,0x10,0,0,0,0,   /* used=0 */
+ n83_entry_rax_from_rbx(c);
+ N82_BYTES(c,0x48,0xC7,0x40,0x10,0,0,0,0,   /* used=0 */
              0x48,0xFF,0x40,0x08);          /* gen++ */
  n43_emit_u64(c,N43_NIL);
  size_t success=0;
  n83_frame_success(c,1,&success);
+ n82_finish(c,m,success,jumps,nj);
+}
+
+/* Find a free handle slot into RBX (no frame active); records the
+ * no-slot jump site. Clobbers RAX/RDX/R10. */
+static void n83_find_free_slot(Compiler*c,size_t*no_slot){
+ n83_scratch_lea(c,2,0);                    /* rdx=table */
+ N82_BYTES(c,0x48,0x31,0xDB);               /* xor rbx,rbx */
+ const size_t scan=c->n;
+ N82_BYTES(c,0x48,0x83,0xFB,0x10);          /* cmp rbx,16 */
+ *no_slot=jcc(c,0x83);                      /* jae: table full */
+ n83_entry_rax_from_rbx(c);
+ N82_BYTES(c,0x48,0x83,0x78,0x10,0x00);     /* cmp qword[rax+16],0 */
+ size_t free_slot=jcc(c,0x84);
+ N82_BYTES(c,0x48,0xFF,0xC3);               /* inc rbx */
+ jmp(c,scan);
+ rel(c,free_slot,c->n);
+}
+
+/* ---- try_tcp_listen(host, port) ---- M13 server.
+ * Value is {"handle":int,"port":int}; port 0 = ephemeral. */
+static void n83_emit_try_tcp_listen(Compiler*c,const N3IR31Module*m){
+ size_t jumps[24];int nj=0;
+ size_t bad_host[16];int nbad_host=0;
+ size_t bad_port[8];int nbad_port=0;
+ N82_BYTES(c,0x41,0x55);                    /* push r13 */
+ N82_BYTES(c,0x48,0x8B,0x44,0x24,0x10);     /* host [rsp+16] */
+ n43_untag_string(c);
+ n83_host_valid(c,bad_host,&nbad_host);
+ N82_BYTES(c,0x48,0x89,0x44,0x24,0x10);
+ N82_BYTES(c,0x48,0x8B,0x44,0x24,0x08);     /* port [rsp+8] */
+ n83_int_param(c,0,65535,bad_port,&nbad_port);
+ N82_BYTES(c,0x48,0x89,0x44,0x24,0x08);
+ size_t no_slot=0;
+ n83_find_free_slot(c,&no_slot);            /* RBX=slot */
+ size_t ok=0;n82_jump(c,&ok);
+ n83_error_block(c,m,2,N65_INVALID_HOST,bad_host,nbad_host,jumps,&nj);
+ n83_error_block(c,m,2,N65_INVALID_PORT,bad_port,nbad_port,jumps,&nj);
+ {size_t s[1]={no_slot};
+  n83_error_block(c,m,2,N65_TOO_MANY_CONNECTIONS,s,1,jumps,&nj);}
+ rel(c,ok,c->n);
+ /* frame: host 64..319, service 320..327, hints 328..375,
+  * result 376, ai 384, sock 392, saw_in_use 400, saw_listen 408,
+  * sockaddr 416..543, addrlen 544, bound_port 552, handle_val 560,
+  * port_val 568. Eval via rdi: [rdi]=saved,[rdi+8]=port,
+  * [rdi+16]=raw host. */
+ n35_io_frame_enter(c);n82_sub_rsp(c,1024);
+ N82_BYTES(c,0x48,0x8B,0x47,0x10);          /* raw host */
+ n82_copy_str_to_rsp(c,64);
+ n82_mov_rsp_imm32(c,400,0);n82_mov_rsp_imm32(c,404,0);
+ n82_mov_rsp_imm32(c,408,0);n82_mov_rsp_imm32(c,412,0);
+ /* format port decimal into service buf (end at rsp+328) */
+ N82_BYTES(c,0x48,0x8B,0x47,0x08);          /* rax=port */
+ N82_BYTES(c,0x41,0xB9,0x0A,0,0,0);         /* mov r9d,10 */
+ n82_lea_r8_rsp(c,328);
+ N82_BYTES(c,0x49,0xFF,0xC8,                /* dec r8 */
+             0x41,0xC6,0x00,0x00);          /* mov byte[r8],0 */
+ const size_t digit_loop=c->n;
+ N82_BYTES(c,0x48,0x31,0xD2,                /* xor rdx,rdx */
+             0x49,0xF7,0xF1,                /* div r9 */
+             0x80,0xC2,0x30,                /* add dl,'0' */
+             0x49,0xFF,0xC8,                /* dec r8 */
+             0x41,0x88,0x10,                /* mov [r8],dl */
+             0x48,0x85,0xC0);               /* test rax,rax */
+ size_t digit_more=jcc(c,0x85);rel(c,digit_more,digit_loop);
+ N82_BYTES(c,0x4C,0x89,0xC0);               /* rax=r8 service ptr */
+ n82_mov_rsp_rax(c,576);
+ size_t startup_failed=0;
+ n83_wsa_startup(c,&startup_failed);
+ /* hints: flags AI_PASSIVE=1, family AF_UNSPEC=0, socktype 1, proto 6 */
+ n82_lea_rax_rsp(c,328);
+ N82_BYTES(c,0x31,0xC9);                    /* xor ecx,ecx */
+ const size_t zero_hints=c->n;
+ N82_BYTES(c,0xC6,0x04,0x08,0x00,0x48,0xFF,0xC1,
+             0x48,0x83,0xF9,0x30);
+ size_t zero_more=jcc(c,0x82);rel(c,zero_more,zero_hints);
+ n82_mov_rsp_imm32(c,328,1);                /* ai_flags=AI_PASSIVE */
+ n82_mov_rsp_imm32(c,328+8,1);              /* ai_socktype */
+ n82_mov_rsp_imm32(c,328+12,6);             /* ai_protocol */
+ n82_mov_rax_rsp(c,576);
+ N82_BYTES(c,0x48,0x89,0xC2);               /* rdx=service */
+ n82_lea_r8_rsp(c,328);
+ n82_lea_r9_rsp(c,376);
+ n82_mov_rsp_imm32(c,376,0);
+ n82_mov_rsp_imm32(c,380,0);
+ n82_lea_rcx_rsp(c,64);
+ n3ir34_call(c,F83_GETADDRINFO);
+ N82_BYTES(c,0x85,0xC0);
+ size_t dns_failed=jcc(c,0x85);
+ n82_mov_rax_rsp(c,376);
+ N82_BYTES(c,0x48,0x85,0xC0);
+ size_t dns_null=jcc(c,0x84);
+ n82_mov_rsp_rax(c,384);                    /* ai=result */
+ const size_t ai_loop=c->n;
+ n82_mov_rax_rsp(c,384);
+ N82_BYTES(c,0x8B,0x48,0x04,                /* ecx=[rax+4] family */
+             0x8B,0x50,0x08,                /* edx=[rax+8] socktype */
+             0x44,0x8B,0x40,0x0C);          /* r8d=[rax+12] protocol */
+ n3ir34_call(c,F83_SOCKET);
+ N82_BYTES(c,0x48,0x83,0xF8,0xFF);          /* cmp rax,-1 */
+ size_t socket_failed=jcc(c,0x84);
+ n82_mov_rsp_rax(c,392);                    /* sock */
+ /* bind(sock, ai_addr, ai_addrlen) */
+ n82_mov_rcx_rsp(c,392);
+ n82_mov_rax_rsp(c,384);
+ N82_BYTES(c,0x48,0x8B,0x50,0x20,           /* rdx=[rax+32] addr */
+             0x44,0x8B,0x40,0x10);          /* r8d=[rax+16] addrlen */
+ n3ir34_call(c,F83_BIND);
+ N82_BYTES(c,0x85,0xC0);
+ size_t bound=jcc(c,0x84);
+ n3ir34_call(c,F83_WSA_LAST_ERROR);
+ emit8(c,0x3D);u32(c,10048);                /* WSAEADDRINUSE */
+ size_t not_in_use=jcc(c,0x85);
+ n82_mov_rsp_imm32(c,400,1);                /* saw_in_use=1 */
+ rel(c,not_in_use,c->n);
+ n82_mov_rcx_rsp(c,392);
+ n3ir34_call(c,F83_CLOSESOCKET);
+ size_t advance1=0;n82_jump(c,&advance1);
+ rel(c,bound,c->n);
+ /* listen(sock, 16) */
+ n82_mov_rcx_rsp(c,392);
+ emit8(c,0xBA);u32(c,16);                   /* edx=backlog */
+ n3ir34_call(c,F83_LISTEN);
+ N82_BYTES(c,0x85,0xC0);
+ size_t listening=jcc(c,0x84);
+ n82_mov_rsp_imm32(c,408,1);                /* saw_listen_failed=1 */
+ n82_mov_rcx_rsp(c,392);
+ n3ir34_call(c,F83_CLOSESOCKET);
+ size_t advance2=0;n82_jump(c,&advance2);
+ rel(c,advance1,c->n);rel(c,advance2,c->n);
+ rel(c,socket_failed,c->n);
+ n82_mov_rax_rsp(c,384);
+ N82_BYTES(c,0x48,0x8B,0x40,0x28);          /* rax=[rax+40] next */
+ n82_mov_rsp_rax(c,384);
+ N82_BYTES(c,0x48,0x85,0xC0);
+ size_t more_ai=jcc(c,0x85);rel(c,more_ai,ai_loop);
+ /* exhausted: freeaddrinfo, then address_in_use / listen_failed /
+  * bind_failed in that precedence (General parity) */
+ n82_mov_rcx_rsp(c,376);
+ n3ir34_call(c,F83_FREEADDRINFO);
+ n82_mov_eax_rsp(c,400);
+ N82_BYTES(c,0x85,0xC0);
+ size_t was_in_use=jcc(c,0x85);
+ n82_mov_eax_rsp(c,408);
+ N82_BYTES(c,0x85,0xC0);
+ size_t was_listen=jcc(c,0x85);
+ size_t fail_bind=0;n82_jump(c,&fail_bind);
+ rel(c,listening,c->n);
+ /* getsockname(sock, sockaddr, &addrlen) for the bound port */
+ n82_mov_rsp_imm32(c,544,128);
+ n82_mov_rcx_rsp(c,392);
+ n82_lea_rdx_rsp(c,416);
+ n82_lea_r8_rsp(c,544);
+ n3ir34_call(c,F83_GETSOCKNAME);
+ N82_BYTES(c,0x85,0xC0);
+ size_t gs_failed=jcc(c,0x85);
+ /* port is the big-endian u16 at sockaddr+2 (v4 and v6 alike) */
+ N82_BYTES(c,0x0F,0xB7,0x84,0x24);u32(c,418);/* movzx eax,word[rsp+418] */
+ N82_BYTES(c,0x86,0xE0);                    /* xchg ah,al */
+ n82_mov_rsp_rax(c,552);                    /* bound_port */
+ n82_mov_rcx_rsp(c,376);
+ n3ir34_call(c,F83_FREEADDRINFO);
+ /* store table entry: kind=1 listener */
+ n83_scratch_lea(c,2,0);
+ n83_entry_rax_from_rbx(c);
+ n82_mov_rcx_rsp(c,392);
+ N82_BYTES(c,0x48,0x89,0x08,                /* [rax]=socket */
+             0x48,0xC7,0x40,0x10,0x01,0,0,0,/* used=1 */
+             0x48,0xC7,0x40,0x18,0x01,0,0,0,/* kind=1 listener */
+             0x48,0x8B,0x48,0x08);          /* rcx=gen */
+ N82_BYTES(c,0x48,0xC1,0xE1,0x04,           /* shl rcx,4 */
+             0x48,0x01,0xD9,                /* rcx+=slot */
+             0x48,0xFF,0xC1,                /* inc rcx handle */
+             0xF2,0x48,0x0F,0x2A,0xC1,      /* cvtsi2sd xmm0,rcx */
+             0x66,0x48,0x0F,0x7E,0xC0);     /* movq rax,xmm0 */
+ n82_mov_rsp_rax(c,560);                    /* handle_val */
+ n82_mov_rax_rsp(c,552);
+ N82_BYTES(c,0xF2,0x48,0x0F,0x2A,0xC0,
+             0x66,0x48,0x0F,0x7E,0xC0);
+ n82_mov_rsp_rax(c,568);                    /* port_val */
+ /* carry values out in RBX/R13, restore original R13 from stack */
+ N82_BYTES(c,0x48,0x8B,0x9C,0x24);u32(c,560);/* mov rbx,[rsp+560] */
+ N82_BYTES(c,0x4C,0x8B,0xAC,0x24);u32(c,568);/* mov r13,[rsp+568] */
+ n35_io_frame_leave(c);
+ /* stack [host,port,saved] */
+ N82_BYTES(c,0x48,0x8B,0x04,0x24);          /* rax=saved r13 */
+ emit8(c,0x53);                             /* push handle_val */
+ N82_BYTES(c,0x41,0x55);                    /* push port_val */
+ N82_BYTES(c,0x49,0x89,0xC5);               /* mov r13,rax (restore) */
+ /* stack [host,port,saved,handle,port]; build {handle,port} map */
+ n46_new_map(c);
+ n65_push_literal(c,m,N65_HANDLE_KEY);
+ N82_BYTES(c,0x48,0x8B,0x44,0x24,0x18);     /* rax=[rsp+24] handle */
+ emit8(c,0x50);
+ n46_map_set(c);
+ n65_push_literal(c,m,N65_PORT_KEY);
+ N82_BYTES(c,0x48,0x8B,0x44,0x24,0x10);     /* rax=[rsp+16] port */
+ emit8(c,0x50);
+ n46_map_set(c);
+ emit8(c,0x58);                             /* pop map */
+ N82_BYTES(c,0x48,0x83,0xC4,0x28);          /* drop 5 slots */
+ emit8(c,0x50);                             /* push payload map */
+ size_t success=0;n82_jump(c,&success);
+ rel(c,gs_failed,c->n);
+ n82_mov_rcx_rsp(c,392);
+ n3ir34_call(c,F83_CLOSESOCKET);
+ n82_mov_rcx_rsp(c,376);
+ n3ir34_call(c,F83_FREEADDRINFO);
+ size_t gs_jump=0;n82_jump(c,&gs_jump);
+ {size_t s[2]={startup_failed,gs_jump};
+  n83_frame_error_block(c,m,2,N65_NETWORK_FAILED,s,2,jumps,&nj);}
+ {size_t s[2]={dns_failed,dns_null};
+  n83_frame_error_block(c,m,2,N65_DNS_FAILED,s,2,jumps,&nj);}
+ {size_t s[1]={was_in_use};
+  n83_frame_error_block(c,m,2,N65_ADDRESS_IN_USE,s,1,jumps,&nj);}
+ {size_t s[1]={was_listen};
+  n83_frame_error_block(c,m,2,N65_LISTEN_FAILED,s,1,jumps,&nj);}
+ {size_t s[1]={fail_bind};
+  n83_frame_error_block(c,m,2,N65_BIND_FAILED,s,1,jumps,&nj);}
+ n82_finish(c,m,success,jumps,nj);
+}
+
+/* ---- try_tcp_accept(handle, timeout_ms) ---- M13 server. */
+static void n83_emit_try_tcp_accept(Compiler*c,const N3IR31Module*m){
+ size_t jumps[24];int nj=0;
+ size_t bad_handle[16];int nbad_handle=0;
+ size_t bad_timeout[8];int nbad_timeout=0;
+ N82_BYTES(c,0x41,0x55);                    /* push r13 */
+ N82_BYTES(c,0x48,0x8B,0x44,0x24,0x10);     /* handle [rsp+16] */
+ n83_handle_slot_kind(c,1,bad_handle,&nbad_handle);
+ N82_BYTES(c,0x48,0x89,0x44,0x24,0x10);     /* listener socket */
+ N82_BYTES(c,0x48,0x8B,0x44,0x24,0x08);     /* timeout [rsp+8] */
+ n83_int_param(c,1,600000,bad_timeout,&nbad_timeout);
+ N82_BYTES(c,0x48,0x89,0x44,0x24,0x08);
+ size_t no_slot=0;
+ n83_find_free_slot(c,&no_slot);            /* RBX=client slot */
+ size_t ok=0;n82_jump(c,&ok);
+ n83_error_block(c,m,2,N65_INVALID_HANDLE,bad_handle,nbad_handle,
+                 jumps,&nj);
+ n83_error_block(c,m,2,N65_INVALID_TIMEOUT,bad_timeout,nbad_timeout,
+                 jumps,&nj);
+ {size_t s[1]={no_slot};
+  n83_error_block(c,m,2,N65_TOO_MANY_CONNECTIONS,s,1,jumps,&nj);}
+ rel(c,ok,c->n);
+ /* frame: sock 64, timeout 72, fd_set 128..647, timeval 656,
+  * client 664. Eval via rdi: [rdi]=saved,[rdi+8]=timeout,
+  * [rdi+16]=listener socket. */
+ n35_io_frame_enter(c);n82_sub_rsp(c,1024);
+ N82_BYTES(c,0x48,0x8B,0x47,0x10);n82_mov_rsp_rax(c,64);
+ N82_BYTES(c,0x48,0x8B,0x47,0x08);n82_mov_rsp_rax(c,72);
+ /* select(0,&readfds,NULL,NULL,&timeval) */
+ n82_mov_rsp_imm32(c,128,1);                /* fd_count=1 */
+ n82_mov_rax_rsp(c,64);
+ n82_mov_rsp_rax(c,136);                    /* fd_array[0]=sock */
+ n82_mov_rax_rsp(c,72);                     /* timeout ms */
+ N82_BYTES(c,0x48,0x31,0xD2,0xB9);u32(c,1000);
+ N82_BYTES(c,0x48,0xF7,0xF1);               /* rax=sec, rdx=ms rem */
+ n82_mov_rsp_rax(c,656);                    /* timeval sec */
+ N82_BYTES(c,0x48,0x89,0xD0,                /* rax=rdx */
+             0x48,0x69,0xC0);u32(c,1000);   /* imul rax,rax,1000 usec */
+ N82_BYTES(c,0x89,0x84,0x24);u32(c,660);    /* mov [rsp+660],eax */
+ N82_BYTES(c,0x31,0xC9);                    /* ecx=0 */
+ n82_lea_rdx_rsp(c,128);                    /* rdx=&readfds */
+ N82_BYTES(c,0x45,0x31,0xC0,                /* xor r8d,r8d */
+             0x45,0x31,0xC9);               /* xor r9d,r9d */
+ n82_lea_rcx_rsp(c,656);
+ n82_mov_rsp_rcx(c,32);                     /* arg5=&timeval */
+ N82_BYTES(c,0x31,0xC9);                    /* ecx=0 */
+ n3ir34_call(c,F83_SELECT);
+ N82_BYTES(c,0x85,0xC0);
+ size_t select_timeout=jcc(c,0x84);
+ size_t select_failed=jcc(c,0x88);          /* js */
+ /* accept(sock, NULL, NULL) */
+ n82_mov_rcx_rsp(c,64);
+ N82_BYTES(c,0x31,0xD2,                    /* edx=0 */
+             0x45,0x31,0xC0);               /* r8d=0 */
+ n3ir34_call(c,F83_ACCEPT);
+ N82_BYTES(c,0x48,0x83,0xF8,0xFF);          /* cmp rax,-1 */
+ size_t accept_bad=jcc(c,0x84);
+ n82_mov_rsp_rax(c,664);                    /* client socket */
+ n83_scratch_lea(c,2,0);
+ n83_entry_rax_from_rbx(c);
+ n82_mov_rcx_rsp(c,664);
+ N82_BYTES(c,0x48,0x89,0x08,                /* [rax]=socket */
+             0x48,0xC7,0x40,0x10,0x01,0,0,0,/* used=1 */
+             0x48,0xC7,0x40,0x18,0,0,0,0,   /* kind=0 client */
+             0x48,0x8B,0x48,0x08);          /* rcx=gen */
+ N82_BYTES(c,0x48,0xC1,0xE1,0x04,
+             0x48,0x01,0xD9,
+             0x48,0xFF,0xC1,
+             0xF2,0x48,0x0F,0x2A,0xC1,
+             0x66,0x48,0x0F,0x7E,0xC0);
+ size_t success=0;
+ n83_frame_success(c,2,&success);
+ rel(c,accept_bad,c->n);
+ n3ir34_call(c,F83_WSA_LAST_ERROR);
+ emit8(c,0x3D);u32(c,10035);                /* WSAEWOULDBLOCK */
+ size_t would_block=jcc(c,0x84);
+ size_t fail_accept=0;n82_jump(c,&fail_accept);
+ {size_t s[2]={select_timeout,would_block};
+  n83_frame_error_block(c,m,2,N65_TIMEOUT,s,2,jumps,&nj);}
+ {size_t s[2]={select_failed,fail_accept};
+  n83_frame_error_block(c,m,2,N65_ACCEPT_FAILED,s,2,jumps,&nj);}
  n82_finish(c,m,success,jumps,nj);
 }
 #endif

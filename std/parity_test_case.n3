@@ -1,0 +1,16 @@
+# Parity corpus case (tests/parity/manifest.json: std_test_framework).
+# Lives in std/ because imports cannot use ../ to reach std/test.n3
+# from tests/parity/cases/. One deliberate failure: test_exit must
+# print the summary and exit 1 on both backends.
+import "test.n3";
+
+fn main() -> int {
+    let t: map = test_suite("demo");
+    test_assert(t, "one plus one", 1 + 1 == 2);
+    test_assert_eq(t, "greeting", "hi", "hi");
+    test_assert_near(t, "sqrt2", sqrt(2), 1.414213562373, 0.000000001);
+    test_assert_eq(t, "deliberate failure", 2 + 2, 5);
+    test_exit(t);
+    print("unreachable");
+    return 0;
+}

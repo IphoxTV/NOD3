@@ -21,9 +21,12 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PARITY_DIR = pathlib.Path(__file__).resolve().parent
@@ -109,14 +112,63 @@ def collect_files(case: dict, work: pathlib.Path) -> dict:
     return out
 
 
+def fixture_client(case: dict, work: pathlib.Path, result: dict) -> None:
+    """M13 server cases: the program listens on an ephemeral port and
+    writes it to fixture_client.port_file in its working directory;
+    this thread connects, sends fixture_client.send, and reads until
+    the program closes. Deterministic (no fixed port, no race with
+    the bind), and identical for the General and native runs."""
+    spec = case["fixture_client"]
+    port_file = work / spec.get("port_file", "port.txt")
+    deadline = time.time() + TIMEOUT
+    port = None
+    while time.time() < deadline:
+        try:
+            port = int(port_file.read_text(encoding="utf-8").strip())
+            break
+        except (OSError, ValueError):
+            time.sleep(0.05)
+    if port is None:
+        result["client_received"] = None
+        result["client_error"] = "port file never appeared"
+        return
+    try:
+        with socket.create_connection(("127.0.0.1", port),
+                                      timeout=TIMEOUT) as sock:
+            sock.sendall(spec.get("send", "").encode("utf-8"))
+            data = b""
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+        result["client_received"] = normalize(
+            data.decode("utf-8", errors="replace"))
+    except OSError as exc:
+        result["client_received"] = None
+        result["client_error"] = str(exc)
+
+
 def execute(case: dict, exe: pathlib.Path, work: pathlib.Path) -> dict:
     prepare_workdir(case, work)
     env = dict(os.environ)
     env.update(case.get("env") or {})
+    client_result: dict = {}
+    client_thread = None
+    if case.get("fixture_client"):
+        client_thread = threading.Thread(
+            target=fixture_client, args=(case, work, client_result),
+            daemon=True)
+        client_thread.start()
     p = run([exe, *(case.get("args") or [])], cwd=work,
             stdin=case.get("stdin"), env=env)
-    return {"stdout": normalize(p.stdout), "exit": p.returncode,
-            "stderr": normalize(p.stderr), "files": collect_files(case, work)}
+    if client_thread is not None:
+        client_thread.join(timeout=TIMEOUT)
+    result = {"stdout": normalize(p.stdout), "exit": p.returncode,
+              "stderr": normalize(p.stderr),
+              "files": collect_files(case, work)}
+    result.update(client_result)
+    return result
 
 
 def matches(case: dict, result: dict, side: str = "general") -> bool:
@@ -131,6 +183,9 @@ def matches(case: dict, result: dict, side: str = "general") -> bool:
         return False
     for name, content in (case.get("expected_files") or {}).items():
         if result["files"].get(name) != content:
+            return False
+    if "expected_client_received" in case:
+        if result.get("client_received") != case["expected_client_received"]:
             return False
     return True
 

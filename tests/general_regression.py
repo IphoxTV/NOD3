@@ -112,6 +112,13 @@ def main():
             # M10 network: deterministic validation errors, no peer.
             ('network_errors','capabilities network;fn main(){print(try_tcp_connect("bad host!",80,1000)["error"]);print(try_tcp_connect("127.0.0.1",0,1000)["error"]);print(try_tcp_connect("127.0.0.1",80,0)["error"]);print(try_tcp_send(999999,"x",1000)["error"]);print(try_tcp_recv(999999,16,1000)["error"]);print(try_tcp_close(999999)["error"]);}', 'invalid_host\ninvalid_port\ninvalid_timeout\ninvalid_handle\ninvalid_handle\ninvalid_handle\n'),
             ('network_legacy_validation','fn main(){print(try_tcp_connect("",80,1000)["error"]);}', 'invalid_host\n'),
+            # M13 binary I/O + TCP server deterministic surface.
+            ('binary_bytes_caps','capabilities file_read ".", file_write ".";fn main(){print(try_write_bytes("b.dat",list(0,255,10))["value"]);let r:map=try_read_bytes("b.dat");print(r["ok"],r["value"][0],r["value"][1],r["value"][2]);print(try_write_bytes("b.dat",list(256))["error"]);print(try_read_bytes("b.dat")["value"][1]);print(try_read_bytes("../b.dat")["error"]);}', '3\ntrue 0 255 10\ninvalid_byte\n255\ncapability_denied\n'),
+            # M13 blocco 3: numeric builtins, merge sort, test framework.
+            ('math_builtins','fn r12(x:num)->num{return floor(x*1000000000000+0.5)/1000000000000;}fn main(){print(r12(sin(1.5707963267948966)),r12(cos(3.141592653589793)),r12(asin(0.5)),r12(atan2(1,-1)));print(r12(sinh(1)),r12(tanh(100)),r12(log(2.718281828459045)),r12(log10(1000)),r12(exp(1)));print(pow(2,10),pow(-2,3),pow(0,0),r12(pow(9,0.5)),exp(-1000));}', '1 -1 0.523598775598 2.356194490192\n1.175201193644 1 1 3 2.718281828459\n1024 -8 1 3 0\n'),
+            ('sort_merge','import "std/sort.n3";fn main(){let xs=list(7,3,9,3,1,8,-2,0);let s=sort_num(xs);print(s[0],s[3],s[7],xs[0],is_sorted_num(s));let d=sort_num_desc(xs);print(d[0],d[7]);let w=sort_str(list("pear","apple","kiwi","apple"));print(w[0],w[3],is_sorted_str(w));var big=list();var state=123456789;var i=0;while(i<5000){state=(state*48271)%2147483647;push(big,state%1000);i=i+1;}let bs=sort_num(big);var checksum=0;i=0;while(i<len(bs)){let v:int=bs[i];checksum=(checksum+v*(i+1))%1000000007;i=i+1;}print(len(bs),is_sorted_num(bs),checksum);}', '-2 3 9 7 true\n9 -2\napple pear true\n5000 true 281616686\n'),
+            ('test_framework','import "std/test.n3";fn main(){let t:map=test_suite("demo");test_assert(t,"one plus one",1+1==2);test_assert_eq(t,"greeting","hi","hi");test_assert_near(t,"sqrt2",sqrt(2),1.414213562373,0.000000001);print("failures",test_summary(t));}', 'ok one plus one\nok greeting\nok sqrt2\ndemo: 3 passed, 0 failed\nfailures 0\n'),
+            ('network_server_errors','capabilities network;fn main(){print(try_tcp_listen("bad host!",0)["error"]);print(try_tcp_listen("127.0.0.1",65536)["error"]);print(try_tcp_accept(999999,1000)["error"]);let l:map=try_tcp_listen("127.0.0.1",0);print(l["ok"],l["value"]["port"]>0);print(try_tcp_accept(l["value"]["handle"],200)["error"]);print(try_tcp_send(l["value"]["handle"],"x",1000)["error"]);print(try_tcp_close(l["value"]["handle"])["ok"]);print(try_tcp_close(l["value"]["handle"])["error"]);}', 'invalid_host\ninvalid_port\ninvalid_handle\ntrue true\ntimeout\ninvalid_handle\ntrue\ninvalid_handle\n'),
         ]
         for name,src,expect in success:
             test_compile(src,d,name,expect);tests+=1
@@ -145,6 +152,10 @@ def main():
             ('cap_process_denied','capabilities env;fn main(){print(try_run(list("hostname"),1000)["ok"]);}', 'capability not declared: process'),
             ('cap_stdin_denied','capabilities env;fn main(){print(read_stdin());}', 'capability not declared: stdin'),
             ('cap_network_denied','capabilities env;fn main(){print(try_tcp_connect("127.0.0.1",80,1000)["ok"]);}', 'capability not declared: network'),
+            ('cap_bytes_read_denied','capabilities env;fn main(){print(try_read_bytes("a.bin")["ok"]);}', 'capability not declared: file_read'),
+            ('cap_bytes_write_denied','capabilities env;fn main(){print(try_write_bytes("a.bin",list(1))["ok"]);}', 'capability not declared: file_write'),
+            ('cap_listen_denied','capabilities env;fn main(){print(try_tcp_listen("127.0.0.1",0)["ok"]);}', 'capability not declared: network'),
+            ('cap_accept_denied','capabilities env;fn main(){print(try_tcp_accept(1,1000)["ok"]);}', 'capability not declared: network'),
             ('cap_none','capabilities;fn main(){print(getpid());}', 'capability not declared: process'),
             ('cap_unknown','capabilities teleport;fn main(){print(1);}', 'unknown capability'),
             ('cap_duplicate','capabilities env;capabilities env;fn main(){print(1);}', 'duplicate capabilities'),
@@ -162,6 +173,12 @@ def main():
             ('modulo_type','fn main(){print(5.5 % 2);}', 'modulo needs integers'),
             ('closure_arity','fn main(){let f:fn=fn(x:int)->int{return x;};print(f(1,2));}', 'function arity mismatch'),
             ('closure_not_fn','fn main(){var x:any=42;print(x(1));}', 'expected fn'),
+            # M13 numeric domain contract: errors, never inf/nan.
+            ('log_zero','fn main(){print(log(0));}', 'log of non-positive'),
+            ('asin_domain','fn main(){print(asin(2));}', 'asin/acos domain'),
+            ('pow_domain','fn main(){print(pow(-2,0.5));}', 'negative base'),
+            ('exp_overflow','fn main(){print(exp(1000));}', 'exp overflow'),
+            ('trig_too_large','fn main(){print(sin(20000000));}', 'trig argument too large'),
         ]
         for name,src,msg in runtime_errors:
             test_compile(src,d,name,runtime_fail=msg);tests+=1

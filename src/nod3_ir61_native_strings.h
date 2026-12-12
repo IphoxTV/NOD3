@@ -1,5 +1,5 @@
 /* N3TIR61 — native General string builtin bridge, byte semantics.
- * Length-prefixed strings [u64 len][bytes], 32KiB per native result.
+ * Length-prefixed strings [u64 len][bytes], 4MiB per native result (M13).
  * lower: ASCII A-Z only, preserves other UTF-8 bytes.
  * contains: exact byte substring, including empty needle.
  * slice: strict 0<=from<=end<=byte_length, indices <=10,000,000.
@@ -21,7 +21,7 @@ static void n61_emit_lower(Compiler*c){
  const unsigned char source[]={0x49,0x89,0xC4};seq(c,source,sizeof(source)); /* R12 */
  const unsigned char len[]={0x49,0x8B,0x04,0x24};seq(c,len,sizeof(len));
  const unsigned char bound[]={0x48,0x3D};seq(c,bound,sizeof(bound));
- u32(c,N36_TEXT_CAPACITY);failure(c,0x87);
+ u32(c,N43_TEXT_CAPACITY);failure(c,0x87);
  const unsigned char header[]={0x48,0x83,0xC0,0x08};seq(c,header,sizeof(header));
  n35_io_frame_enter(c);n44_allocate(c);n35_io_frame_leave(c);
  const unsigned char prepare[]={
@@ -112,7 +112,7 @@ static void n61_emit_slice(Compiler*c){
  };seq(c,bound,sizeof(bound));failure(c,0x87);
  const unsigned char diff[]={0x49,0x29,0xD9};seq(c,diff,sizeof(diff)); /* sub r9,rbx */
  const unsigned char cap[]={0x49,0x81,0xF9};seq(c,cap,sizeof(cap));
- u32(c,N36_TEXT_CAPACITY);failure(c,0x87);
+ u32(c,N43_TEXT_CAPACITY);failure(c,0x87);
  const unsigned char preserve[]={
   0x53,          /* push from (rbx) */
   0x41,0x51,     /* push byte count (r9) */

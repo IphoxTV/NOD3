@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""M10 network/database integration gate (General backend, local only).
+"""M10+M13 network/database integration gate (General backend, local only).
+
+M13 adds binary byte I/O and TCP server (listen/accept) plus the
+std/http one-request server, exercised with a Python client thread
+against the NOD3 program's ephemeral port (read from its port file).
 
 Starts the parity fixture server on 127.0.0.1 with an ephemeral port
 and exercises real TCP/HTTP against it, including hostile responses
@@ -17,8 +21,11 @@ from __future__ import annotations
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import sys
+import threading
+import time
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -187,6 +194,121 @@ fn main() -> int {
 }
 """, work, env)
             expect("sqlite_probe", out, "false sqlite_unavailable\n")
+
+            # M13: NOD3 server + Python client (ephemeral port file).
+            def run_server_client(name, source_text, payload):
+                global CHECKS
+                source = work / (name + ".n3")
+                c_file = work / (name + ".c")
+                exe = work / (name + (".exe" if os.name == "nt" else ""))
+                source.write_text(source_text, encoding="utf-8")
+                p = subprocess.run([str(NOD3C), "--general", str(source),
+                                    str(c_file)], cwd=ROOT,
+                                   capture_output=True, text=True, timeout=60)
+                assert p.returncode == 0, (name, "nod3c", p.stderr)
+                p = subprocess.run(cc_command(c_file, exe), cwd=work,
+                                   capture_output=True, text=True, timeout=60)
+                assert p.returncode == 0, (name, "cc", p.stderr)
+                run_dir = work / (name + "_run"); run_dir.mkdir(exist_ok=True)
+                proc = subprocess.Popen([str(exe)], cwd=run_dir, env=env,
+                                        stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True)
+                received = {}
+                def client():
+                    port_file = run_dir / "port.txt"
+                    deadline = time.time() + 20
+                    while time.time() < deadline and not port_file.exists():
+                        if proc.poll() is not None:
+                            return
+                        time.sleep(0.02)
+                    port = int(port_file.read_text().strip())
+                    with socket.create_connection(("127.0.0.1", port),
+                                                  timeout=10) as s:
+                        s.sendall(payload)
+                        data = b""
+                        while True:
+                            chunk = s.recv(65536)
+                            if not chunk:
+                                break
+                            data += chunk
+                        received["data"] = data
+                t = threading.Thread(target=client, daemon=True)
+                t.start()
+                out, err = proc.communicate(timeout=30)
+                t.join(timeout=15)
+                assert proc.returncode == 0, (name, proc.returncode, out, err)
+                CHECKS += 1
+                return out.replace("\r\n", "\n"), received.get("data", b"")
+
+            out, data = run_server_client("tcp_server_m13", """
+capabilities network, file_write ".";
+fn main() -> int {
+    let l: map = try_tcp_listen("127.0.0.1", 0);
+    print(try_tcp_listen("127.0.0.1", l["value"]["port"])["error"]);
+    print(try_write_text("port.txt", str(l["value"]["port"]))["ok"]);
+    let c: map = try_tcp_accept(l["value"]["handle"], 10000);
+    print(c["ok"]);
+    print(try_tcp_recv(c["value"], 64, 5000)["value"]);
+    print(try_tcp_send(c["value"], "pong\\n", 5000)["value"]);
+    print(try_tcp_close(c["value"])["ok"],
+          try_tcp_close(l["value"]["handle"])["ok"]);
+    return 0;
+}
+""", b"ping\n")
+            expect("tcp_server_m13_out", out,
+                   "address_in_use\ntrue\ntrue\nping\n\n5\ntrue true\n")
+            expect("tcp_server_m13_client", data.decode(), "pong\n")
+
+            out, data = run_server_client("http_server_m13", """
+import "std/http.n3";
+capabilities network, file_write ".";
+fn handler(req: map) -> any {
+    if (req["path"] == "/echo") {
+        return req["body"];
+    }
+    var r: map = map();
+    set(r, "status", 404);
+    set(r, "body", "nope");
+    return r;
+}
+fn main() -> int {
+    let l: map = try_tcp_listen("127.0.0.1", 0);
+    print(try_write_text("port.txt", str(l["value"]["port"]))["ok"]);
+    let r: map = http_serve_once(l["value"]["handle"], handler, 10000);
+    print(r["ok"], r["value"]["method"], r["value"]["path"],
+          r["value"]["status"]);
+    print(try_tcp_close(l["value"]["handle"])["ok"]);
+    return 0;
+}
+""", b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello")
+            expect("http_server_m13_out", out,
+                   "true\ntrue POST /echo 200\ntrue\n")
+            expect("http_server_m13_client",
+                   data.decode().replace("\r\n", "\n"),
+                   "HTTP/1.1 200 OK\nContent-Type: text/plain\n"
+                   "Content-Length: 5\nConnection: close\n\nhello")
+
+            out = run_program("bytes_m13", """
+capabilities file_read ".", file_write ".";
+fn main() -> int {
+    var all: list = list();
+    var i: int = 0;
+    while (i < 256) { push(all, i); i = i + 1; }
+    print(try_write_bytes("all.bin", all)["value"]);
+    let back: list = try_read_bytes("all.bin")["value"];
+    var sum: int = 0;
+    i = 0;
+    while (i < len(back)) { sum = sum + back[i]; i = i + 1; }
+    print(len(back), sum, back[0], back[255]);
+    print(try_write_bytes("all.bin", list(0, 300))["error"]);
+    print(len(try_read_bytes("all.bin")["value"]));
+    print(try_read_text("all.bin")["error"]);
+    return 0;
+}
+""", work, env)
+            expect("bytes_m13", out,
+                   "256\n256 32640 0 255\ninvalid_byte\n256\n"
+                   "binary_unsupported\n")
     finally:
         server.stop()
 
@@ -195,7 +317,7 @@ fn main() -> int {
     amalgamation = any(ROOT.rglob("*sqlite3*"))
     print(f"sqlite evidence: /usr/include/sqlite3.h present={header}, "
           f"repo sqlite3 files={amalgamation}")
-    print(f"[PASS] M10 network/db integration: {CHECKS} checks "
+    print(f"[PASS] M10+M13 network/db integration: {CHECKS} checks "
           f"(fixture server 127.0.0.1:{server.port})")
     return 0
 

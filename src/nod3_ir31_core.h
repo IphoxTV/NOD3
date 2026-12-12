@@ -46,7 +46,7 @@ typedef struct{
 #ifdef N3IR35_FEATURE
  int text_files,text_literals,text_buffers;
  char text_file[N35_TEXT_FILES][64];
- struct {uint32_t len;unsigned char bytes[512];} text_literal[N35_TEXT_LITERALS];
+ struct {uint32_t len;unsigned char bytes[1024];} text_literal[N35_TEXT_LITERALS]; /* M13: must match Compiler literal slot layout */
 #endif
 } N3IR31Module;
 typedef struct{

@@ -63,7 +63,7 @@ static void n72_print_multi(Compiler*c,const N3IR31Module*m,int argc,
    * Exact numeric formatter patches are tracked by the parent emitter.
    */
   emit8(c,0x50); /* preserve as str() operand */
-  if(*formatter_count>=N3IR31_MAX){
+  if(*formatter_count>=N43_PATCH_CAP){
    bad(c,"native print formatter patch capacity");return;
   }
   size_t fmt=0;n63_emit_str(c,m,&fmt);
