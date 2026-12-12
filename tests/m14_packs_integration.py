@@ -349,7 +349,7 @@ def test_https(tmp: pathlib.Path) -> None:
     port = server.port
     rc, out, err = run_program(tmp, "https_ok", f"""
 import "std/https.n3";
-capabilities network;
+capabilities network, file_read;
 fn main() -> int {{
     let base: str = "https://localhost:{port}";
     let no_ca: map = https_get(base + "/", 5000);

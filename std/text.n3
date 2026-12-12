@@ -61,14 +61,38 @@ fn repeat_str(s: str, n: int) -> str {
 
 # Left-pad with ch (use a 1-byte string) until len >= width.
 fn pad_left(s: str, width: int, ch: str) -> str {
-    var out: str = s;
-    while (len(out) < width) { out = ch + out; }
-    return out;
+    var parts: list = list();
+    var total: int = len(s);
+    while (total < width) {
+        push(parts, ch);
+        total = total + len(ch);
+    }
+    push(parts, s);
+    return join(parts, "");
 }
 
 # Right-pad with ch (use a 1-byte string) until len >= width.
 fn pad_right(s: str, width: int, ch: str) -> str {
+    var parts: list = list(s);
+    var total: int = len(s);
+    while (total < width) {
+        push(parts, ch);
+        total = total + len(ch);
+    }
+    return join(parts, "");
+}
+
+# ASCII upper-case (mirror of the lower() builtin, which had no
+# counterpart); non-ASCII bytes pass through, like lower().
+# 26 replace passes (split/join in C); A-Z never re-matches a-z.
+fn upper(s: str) -> str {
+    let lo: str = "abcdefghijklmnopqrstuvwxyz";
+    let hi: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     var out: str = s;
-    while (len(out) < width) { out = out + ch; }
+    var j: int = 0;
+    while (j < 26) {
+        out = replace(out, slice(lo, j, j + 1), slice(hi, j, j + 1));
+        j = j + 1;
+    }
     return out;
 }

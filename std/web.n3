@@ -112,6 +112,16 @@ fn web_route(webapp: map, method: str, pattern: str, handler: fn) -> bool {
         contains(pattern, "#")) {
         return false;
     }
+    # A duplicate method+pattern is refused (false), never silently
+    # shadowed by the first registration.
+    var r: int = 0;
+    while (r < len(webapp["routes"])) {
+        let existing: list = webapp["routes"][r];
+        if (existing[0] == method and existing[1] == pattern) {
+            return false;
+        }
+        r = r + 1;
+    }
     # Route list: [method, pattern, handler, exact, segments,
     # param_names]. Segments/params are split once here, not per
     # request; exact routes match by string equality.
@@ -189,6 +199,34 @@ fn web_json(status: int, value: any) -> map {
     return web_response(status, encoded["value"], "application/json");
 }
 
+# JSON error response {"error": msg} with the given status: the
+# REST boilerplate every handler otherwise rewrites by hand.
+fn web_error(status: int, msg: str) -> map {
+    var body: map = map();
+    set(body, "error", msg);
+    return web_json(status, body);
+}
+
+# Request header by name, case-insensitive (req headers are stored
+# lowercased); nil when absent.
+fn web_header(req: map, name: str) -> any {
+    if (type(req) != "map" or type(req["headers"]) != "map") {
+        return nil;
+    }
+    return req["headers"][lower(name)];
+}
+
+# Bearer token from the Authorization header, or nil. Scheme
+# match is case-insensitive; the token is returned verbatim.
+fn web_bearer(req: map) -> any {
+    let auth: any = web_header(req, "authorization");
+    if (type(auth) != "str" or len(auth) < 8) { return nil; }
+    if (lower(slice(auth, 0, 7)) != "bearer ") { return nil; }
+    let token: str = slice(auth, 7, len(auth));
+    if (len(token) == 0) { return nil; }
+    return token;
+}
+
 fn web_redirect(location: str) -> map {
     var r: map = web_response(302, "", "text/plain; charset=utf-8");
     set(r["headers"], "Location", location);
@@ -228,37 +266,37 @@ fn web_escape_html(s: str) -> str {
         not contains(s, "'")) {
         return s;
     }
-    var out: str = "";
+    var parts: list = list();
     var i: int = 0;
     while (i < len(s)) {
         let ch: str = slice(s, i, i + 1);
-        if (ch == "&") { out = out + "&amp;"; }
-        else if (ch == "<") { out = out + "&lt;"; }
-        else if (ch == ">") { out = out + "&gt;"; }
-        else if (ch == "\"") { out = out + "&quot;"; }
-        else if (ch == "'") { out = out + "&#39;"; }
-        else { out = out + ch; }
+        if (ch == "&") { push(parts, "&amp;"); }
+        else if (ch == "<") { push(parts, "&lt;"); }
+        else if (ch == ">") { push(parts, "&gt;"); }
+        else if (ch == "\"") { push(parts, "&quot;"); }
+        else if (ch == "'") { push(parts, "&#39;"); }
+        else { push(parts, ch); }
         i = i + 1;
     }
-    return out;
+    return join(parts, "");
 }
 
 # {{key}} escaped, {{{key}}} raw; unknown keys render empty.
 fn web_template(template: str, values: map) -> str {
     if (not contains(template, "{{")) { return template; }
-    var out: str = "";
+    var parts: list = list();
     var i: int = 0;
     while (i < len(template)) {
         if (i + 3 <= len(template) and
             slice(template, i, i + 3) == "{{{") {
             let close_at: int = http_find(template, "}}}", i + 3);
             if (close_at < 0) {
-                out = out + slice(template, i, len(template));
+                push(parts, slice(template, i, len(template)));
                 i = len(template);
             } else {
                 let key: str = trim(slice(template, i + 3, close_at));
                 if (has(values, key)) {
-                    out = out + str(values[key]);
+                    push(parts, str(values[key]));
                 }
                 i = close_at + 3;
             }
@@ -266,21 +304,21 @@ fn web_template(template: str, values: map) -> str {
                    slice(template, i, i + 2) == "{{") {
             let close_at2: int = http_find(template, "}}", i + 2);
             if (close_at2 < 0) {
-                out = out + slice(template, i, len(template));
+                push(parts, slice(template, i, len(template)));
                 i = len(template);
             } else {
                 let key2: str = trim(slice(template, i + 2, close_at2));
                 if (has(values, key2)) {
-                    out = out + web_escape_html(str(values[key2]));
+                    push(parts, web_escape_html(str(values[key2])));
                 }
                 i = close_at2 + 2;
             }
         } else {
-            out = out + slice(template, i, i + 1);
+            push(parts, slice(template, i, i + 1));
             i = i + 1;
         }
     }
-    return out;
+    return join(parts, "");
 }
 
 fn web_hex_value(ch: str) -> int {
@@ -296,7 +334,7 @@ fn web_url_decode(s: str, plus_as_space: bool) -> map {
         (not plus_as_space or not contains(s, "+"))) {
         return web_ok(s);
     }
-    var out: str = "";
+    var parts: list = list();
     var i: int = 0;
     while (i < len(s)) {
         let ch: str = slice(s, i, i + 1);
@@ -313,17 +351,17 @@ fn web_url_decode(s: str, plus_as_space: bool) -> map {
             if (len(decoded) == 0) {
                 return web_err("malformed_encoding");
             }
-            out = out + decoded;
+            push(parts, decoded);
             i = i + 3;
         } else if (ch == "+" and plus_as_space) {
-            out = out + " ";
+            push(parts, " ");
             i = i + 1;
         } else {
-            out = out + ch;
+            push(parts, ch);
             i = i + 1;
         }
     }
-    return web_ok(out);
+    return web_ok(join(parts, ""));
 }
 
 # "a=1&b=two+words" -> map; repeated keys keep the last value.
@@ -1166,7 +1204,7 @@ fn web_client_progress(webapp: map, client: list,
 fn web_b64_of_bytes(bytes: list) -> str {
     let alphabet: str =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    var out: str = "";
+    var parts: list = list();
     var i: int = 0;
     while (i < len(bytes)) {
         var b0: int = bytes[i];
@@ -1178,24 +1216,24 @@ fn web_b64_of_bytes(bytes: list) -> str {
         if (i + 2 < len(bytes)) { b2 = bytes[i + 2]; }
         else { pad = pad + 1; }
         let n: int = b0 * 65536 + b1 * 256 + b2;
-        out = out + slice(alphabet, floor(n / 262144) % 64,
-                          floor(n / 262144) % 64 + 1);
-        out = out + slice(alphabet, floor(n / 4096) % 64,
-                          floor(n / 4096) % 64 + 1);
+        push(parts, slice(alphabet, floor(n / 262144) % 64,
+                          floor(n / 262144) % 64 + 1));
+        push(parts, slice(alphabet, floor(n / 4096) % 64,
+                          floor(n / 4096) % 64 + 1));
         if (pad < 2) {
-            out = out + slice(alphabet, floor(n / 64) % 64,
-                              floor(n / 64) % 64 + 1);
+            push(parts, slice(alphabet, floor(n / 64) % 64,
+                              floor(n / 64) % 64 + 1));
         } else {
-            out = out + "=";
+            push(parts, "=");
         }
         if (pad < 1) {
-            out = out + slice(alphabet, n % 64, n % 64 + 1);
+            push(parts, slice(alphabet, n % 64, n % 64 + 1));
         } else {
-            out = out + "=";
+            push(parts, "=");
         }
         i = i + 3;
     }
-    return out;
+    return join(parts, "");
 }
 
 fn web_ws_accept_key(key: str) -> str {

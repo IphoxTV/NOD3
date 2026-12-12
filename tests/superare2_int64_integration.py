@@ -8,7 +8,10 @@ counting-loop idiom must be semantics-identical, including
 intermediate crossing of +/-(2^53-1) with cancellation back
 into range, negative bounds, division/modulo signs and
 errors, idiom guard rejection falling back to the checked
-loop, recursion depth and error traces.
+loop, recursion depth and error traces. Maturita2 A: runtime
+traces gained (file:line) per frame plus a frames-total line
+past 12 frames; expected traces below are expanded with the
+case file path (every source is one line) in main().
 """
 import os, pathlib, subprocess, sys, tempfile
 
@@ -80,6 +83,11 @@ def main():
             p = subprocess.run([str(exe)], capture_output=True, text=True,
                                timeout=30)
             got = (p.returncode, p.stdout.strip(), p.stderr.strip())
+            # Maturita2 A trace format: at fn() (file:line), and
+            # a frames-total line when more than 12 frames print.
+            want_err = want_err.replace("()", f"() ({s}:1)")
+            if name == "recursion_depth":
+                want_err += "\n  ... (256 frames total)"
             want = (want_rc, want_out, want_err)
             assert got == want, (name, got, want)
             passed += 1

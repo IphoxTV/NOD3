@@ -1,547 +1,561 @@
 {
-  "version": 1,
-  "reference": "General C11 (nod3c --general)",
-  "native_profile": "IR79",
-  "native_flag": "--ir79-native-auto-gc-aslr-unwind",
-  "parity_definition": "stdout CRLF-normalized + exit code + expected_files; error text excluded",
-  "cases": [
-    {
-      "id": "print_single_multi",
-      "file": "tests/parity/cases/print_single_multi.n3",
-      "expected_stdout": "2.5\n0.333333333333333\nthird 0.333333333333333\n0.3\nsum 0.3\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "division_mod",
-      "file": "tests/parity/cases/division_mod.n3",
-      "expected_stdout": "3.5 -3.5 0.25\n1 -1 1\n5 14\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "recursion_depth",
-      "file": "tests/parity/cases/recursion_depth.n3",
-      "expected_stdout": "5050 610\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "collections_record",
-      "file": "tests/parity/cases/collections_record.n3",
-      "expected_stdout": "pen 2 5 2\ntrue false nil\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "strings_split_join",
-      "file": "tests/parity/cases/strings_split_join.n3",
-      "expected_stdout": "5 Alpha [] []\na-b-c\nabc true lang\n6\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "try_parse",
-      "file": "tests/parity/cases/try_parse.n3",
-      "expected_stdout": "42 42\n-7 -7\n4x error invalid_integer\n error invalid_integer\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "file_roundtrip",
-      "file": "tests/parity/cases/file_roundtrip.n3",
-      "expected_stdout": "true 16 true 19\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "fixtures": {
-        "input.txt": "alpha beta gamma"
-      },
-      "expected_files": {
-        "output.txt": "words=3 first=alpha"
-      }
-    },
-    {
-      "id": "stdin_echo",
-      "file": "tests/parity/cases/stdin_echo.n3",
-      "expected_stdout": "5 hello\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "stdin": "HELLO"
-    },
-    {
-      "id": "dynamic_any",
-      "file": "tests/parity/cases/dynamic_any.n3",
-      "expected_stdout": "num 3.5\nbool true\nnil nil true\nyes <list> <map>\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "short_circuit",
-      "file": "tests/parity/cases/short_circuit.n3",
-      "expected_stdout": "false\ntrue\ntrue\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "gc_cycle",
-      "file": "tests/parity/cases/gc_cycle.n3",
-      "expected_stdout": "3 3\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "env_lookup",
-      "file": "tests/parity/cases/env_lookup.n3",
-      "expected_stdout": "parity-value\nnil\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "env": {
-        "NOD3_PARITY_ENV": "parity-value"
-      }
-    },
-    {
-      "id": "unicode_filename",
-      "file": "tests/parity/cases/unicode_filename.n3",
-      "expected_stdout": "ok ciao\n",
-      "expected_exit": 0,
-      "parity": "declared_divergence",
-      "fixtures": {
-        "citt\u00e0.txt": "ciao"
-      },
-      "divergence_reason": "IR79 rejects non-ASCII paths (invalid_path). General opens UTF-8 paths on every platform (wide _wfopen on Windows); IR80 is the native fix."
-    },
-    {
-      "id": "assert_failure",
-      "file": "tests/parity/cases/assert_failure.n3",
-      "expected_stdout": "before\n",
-      "expected_exit": 2,
-      "parity": "identical"
-    },
-    {
-      "id": "growth_containers",
-      "file": "tests/parity/cases/growth_containers.n3",
-      "expected_stdout": "200 199 50 98\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "example_records",
-      "file": "examples/general/records.n3",
-      "expected_stdout": "Player Astra 100 100\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "example_recursion_collection",
-      "file": "examples/general/recursive_and_collection.n3",
-      "expected_stdout": "fib7=13\ncounts 3 5\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "example_mod_main",
-      "file": "examples/general/mod_main.n3",
-      "expected_stdout": "red 3 distinct 3\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "example_graph_bridge",
-      "file": "examples/general/graph_bridge.n3",
-      "expected_stdout": "2 16 true\n4.99999996 25 true\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "llm_fizzbuzz",
-      "file": "bench/llm/candidates/claude-baseline/02_fizzbuzz.n3",
-      "expected_stdout": "1\n2\nFizz\n4\nBuzz\nFizz\n7\n8\nFizz\nBuzz\n11\nFizz\n13\n14\nFizzBuzz\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "llm_file_io_try",
-      "file": "bench/llm/candidates/claude-baseline/07_file_io_try.n3",
-      "expected_stdout": "ok 11\nerror not_found\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "fixtures": {
-        "data.txt": "hello nod3!"
-      }
-    },
-    {
-      "id": "llm_cli_args",
-      "file": "bench/llm/candidates/claude-baseline/10_cli_args.n3",
-      "expected_stdout": "12\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "args": [
-        "3",
-        "4",
-        "5"
-      ]
-    },
-    {
-      "id": "llm_sort_list",
-      "file": "bench/llm/candidates/claude-baseline/08_sort_list.n3",
-      "expected_stdout": "1,2,3,5,7,9\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "native_env_example",
-      "file": "examples/general_ir/native_env_integration.n3",
-      "expected_stdout": "visible\nstr\n0\ntrue\ntrue\nvisible\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "env": {
-        "NOD3_R2B3_VISIBLE": "visible",
-        "NOD3_R2B3_EMPTY": ""
-      }
-    },
-    {
-      "id": "std_sort",
-      "file": "std/parity_sort_case.n3",
-      "expected_stdout": "sorted -2 0 1 3 3 7 8 9\noriginal-first 7 is_sorted true\nwords apple apple kiwi pear true\ndesc 9 8 -2 input-kept 7 3\nempty 0 0\nbig 5000 true 0 999 281616686 input-kept true\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "string_order",
-      "file": "tests/parity/cases/string_order.n3",
-      "expected_stdout": "true false true false\ntrue true true true\nfalse true true\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "closure_capture_let",
-      "file": "tests/parity/cases/closure_capture_let.n3",
-      "expected_stdout": "42\n6\n42\n12\nfn <fn> <fn>\ntrue false\ntrue\n120\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "closure_counter_var",
-      "file": "tests/parity/cases/closure_counter_var.n3",
-      "expected_stdout": "1\n2\n101 101\n11 12 101\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "closure_nested_loop",
-      "file": "tests/parity/cases/closure_nested_loop.n3",
-      "expected_stdout": "1 11 21 2\n6 8\n12\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "closure_arity_error",
-      "file": "tests/parity/cases/closure_arity_error.n3",
-      "expected_stdout": "before\n",
-      "expected_exit": 2,
-      "parity": "identical"
-    },
-    {
-      "id": "closure_not_function",
-      "file": "tests/parity/cases/closure_not_function.n3",
-      "expected_stdout": "before\n",
-      "expected_exit": 2,
-      "parity": "identical"
-    },
-    {
-      "id": "std_list_map_filter",
-      "file": "std/parity_list_case.n3",
-      "expected_stdout": "6 10 60\n4 30 40 50\n21 180\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "std_bytes",
-      "file": "std/parity_bytes_case.n3",
-      "expected_stdout": "65 122 48 -1\nA a 0 0\n3 72 105 33 Hi!\ntrue 42 nil\n0 1 3 4\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "std_encoding",
-      "file": "std/parity_encoding_case.n3",
-      "expected_stdout": "Zm9vYmFy Zg==\nfoobar f\ninvalid_base64 unsupported_byte\n666f6f foo\ninvalid_hex invalid_hex\nround trip 123\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "std_hash",
-      "file": "std/parity_hash_case.n3",
-      "expected_stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n2166136261 3214735720\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "std_format",
-      "file": "std/parity_format_case.n3",
-      "expected_stdout": "3.14 0.00 1235\n1,234,567.89 -1.234\n00042 -0042 12.3%\n-2500 42\ninvalid_number invalid_number\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "std_csv",
-      "file": "std/parity_csv_case.n3",
-      "expected_stdout": "3 name a,b q\"z true\nname,note\n\"a,b\",\"q\"\"z\"\nplain,\ninvalid_csv\nunsupported_value\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "std_datetime",
-      "file": "std/parity_datetime_case.n3",
-      "expected_stdout": "1970-01-01T00:00:00Z 1969-12-31T23:59:59Z 2000-02-29T00:00:00Z\n1709200800\ninvalid_date\ntrue false 3\n2025 1 1 0 0 0\n0\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "std_json",
-      "file": "std/parity_json_case.n3",
-      "expected_stdout": "nod3 42 true nil\n{\"name\":\"nod3\",\"n\":42,\"tags\":[\"a\",true,null]}\n[1,2.5,\"s\",false,null]\ninvalid_json invalid_json\n\u00e0\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "std_regex",
-      "file": "std/parity_regex_case.n3",
-      "expected_stdout": "user@host 5 14 user host\ntrue false\na#b#c\nnil\ninvalid_regex\nregex_limit\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "system_fs",
-      "file": "tests/parity/cases/system_fs.n3",
-      "expected_stdout": "true exists\ntrue\n1\n1 false true\ntrue\ntrue\nnot_empty\ntrue true\ncapability_denied\ncapability_denied\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "system_env_time",
-      "file": "tests/parity/cases/system_env_time.n3",
-      "expected_stdout": "true 42\ntrue nil\ninvalid_env\ntrue\ntrue true true\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "system_run",
-      "file": "tests/parity/cases/system_run.n3",
-      "expected_stdout": "true 0 true\nspawn_failed\ninvalid_argv\ninvalid_timeout\ninvalid_argv\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "system_exit",
-      "file": "tests/parity/cases/system_exit.n3",
-      "expected_stdout": "before\n",
-      "expected_exit": 3,
-      "parity": "identical"
-    },
-    {
-      "id": "std_path",
-      "file": "std/parity_path_case.n3",
-      "expected_stdout": "a/b/c.txt a/b b\n.gz a.tar .\ntrue true false false\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "std_fs_glob",
-      "file": "std/parity_fs_case.n3",
-      "expected_stdout": "true a.txt,b.txt\ncapability_denied\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "fixtures": {
-        "data/b.txt": "b",
-        "data/a.txt": "a",
-        "data/c.md": "c"
-      }
-    },
-    {
-      "id": "std_cli",
-      "file": "std/parity_cli_case.n3",
-      "expected_stdout": "true bob true in.txt,--x\nUsage: prog [options]\n  --name <value>\n  --fast\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "args": [
-        "--name",
-        "bob",
-        "--fast",
-        "in.txt",
-        "--",
-        "--x"
-      ]
-    },
-    {
-      "id": "network_errors",
-      "file": "tests/parity/cases/network_errors.n3",
-      "expected_stdout": "connect_failed\ninvalid_host\ninvalid_host\ninvalid_port\ninvalid_port\ninvalid_timeout\ninvalid_timeout\ninvalid_handle\ninvalid_handle\ninvalid_handle\ninvalid_handle\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "fixture_server": true
-    },
-    {
-      "id": "network_tcp",
-      "file": "tests/parity/cases/network_tcp.n3",
-      "expected_stdout": "true\n5\ntrue PONG\ntrue\ninvalid_handle\ninvalid_handle\ntrue\necho:hello tcp\ntrue\ntrue\ntimeout\ntrue\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "fixture_server": true
-    },
-    {
-      "id": "std_http",
-      "file": "std/parity_http_case.n3",
-      "expected_stdout": "true 200 hello nod3 yes\ntrue chunked-body\n200 hello nod3\ntrue 404 missing\ntrue payload-123\nmalformed_response\nresponse_too_large\ntimeout\nmalformed_response\ntoo_many_redirects\nhttps_unsupported\ninvalid_url\ninvalid_timeout\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "fixture_server": true
-    },
-    {
-      "id": "std_db",
-      "file": "std/parity_db_case.n3",
-      "expected_stdout": "true\ntable_exists\n1\n2\n3\ninvalid_row\n2 Bob Ada 3\n1 9 3\ntrue\n1\ntrue\n36\ntrue true\n3 users\n1 2\nunknown_table\nno_transaction\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "expected_files": {
-        "parity_db.txt": "NOD3DB1\nT\tusers\tname\tage\tadmin\nR\tusers\t1\ts:Ada\tn:36\tb:1\nR\tusers\t2\ts:'; DROP TABLE users; --\tn:9\tb:0\nR\tusers\t3\ts:Bob\tn:41\tb:0\n"
-      }
-    },
-    {
-      "id": "std_sqlite_pack",
-      "file": "std/parity_sqlite_case.n3",
-      "expected_stdout": "true\n1 o'reilly\ntrue invalid_handle\n",
-      "expected_exit": 0,
-      "parity": "declared_divergence"
-    },
-    {
-      "id": "std_ml_pack",
-      "file": "std/parity_ml_case.n3",
-      "expected_stdout": "19 22 43 50\n2.5 10\ndimension_mismatch\ntrue invalid_handle\n2 1 1\n",
-      "expected_exit": 0,
-      "parity": "declared_divergence"
-    },
-    {
-      "id": "package_import",
-      "file": "tests/parity/cases/package_import.n3",
-      "expected_stdout": "hello nod3!\nhi pkg, hi pkg\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "native_many_functions",
-      "file": "tests/parity/cases/native_many_functions.n3",
-      "expected_stdout": "200 100 42\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "native_many_params",
-      "file": "tests/parity/cases/native_many_params.n3",
-      "expected_stdout": "300 1023024\n204 360\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "native_many_literals",
-      "file": "tests/parity/cases/native_many_literals.n3",
-      "expected_stdout": "4000 literal-000 literal-299\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "native_big_file",
-      "file": "tests/parity/cases/native_big_file.n3",
-      "expected_stdout": "262144 262144 0123456789ABCDEF\ntrue 262144 524288 0123456789abcdef\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "native_closure_dispatch",
-      "file": "tests/parity/cases/native_closure_dispatch.n3",
-      "expected_stdout": "203680 102 165\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "native_many_graphs",
-      "file": "tests/parity/cases/native_many_graphs.n3",
-      "expected_stdout": "693 10 132 true\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "binary_bytes",
-      "file": "tests/parity/cases/binary_bytes.n3",
-      "expected_stdout": "true 256\ntrue 256 32640 true\nbinary_unsupported\ninvalid_byte\ninvalid_byte\ninvalid_byte\ninvalid_byte\ninvalid_byte\n256 255\n0\n0\nnot_found\ncapability_denied\ncapability_denied\n3\n3 0 0 255\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "network_server",
-      "file": "tests/parity/cases/network_server.n3",
-      "expected_stdout": "listen true true\naddress_in_use\ntimeout\ninvalid_handle\ninvalid_handle\naccept true\ninvalid_handle\nrecv ping\nsend 5\nclose true true\ninvalid_handle\ninvalid_handle\ninvalid_handle\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "fixture_client": {
-        "port_file": "port.txt",
-        "send": "ping\n"
-      },
-      "expected_client_received": "pong\n"
-    },
-    {
-      "id": "network_server_errors",
-      "file": "tests/parity/cases/network_server_errors.n3",
-      "expected_stdout": "invalid_host\ninvalid_host\ninvalid_port\ninvalid_port\ninvalid_port\ninvalid_handle\ninvalid_handle\ntrue true\ninvalid_timeout\ninvalid_timeout\ntimeout\ntrue\ninvalid_handle\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "std_http_server",
-      "file": "std/parity_http_server_case.n3",
-      "expected_stdout": "true GET /hello 200\ntrue\n",
-      "expected_exit": 0,
-      "parity": "identical",
-      "fixture_client": {
-        "port_file": "port.txt",
-        "send": "GET /hello HTTP/1.1\r\nHost: x\r\n\r\n"
-      },
-      "expected_client_received": "HTTP/1.1 200 OK\nContent-Type: text/plain\nContent-Length: 9\nConnection: close\n\nhello GET"
-    },
-    {
-      "id": "math_builtins",
-      "file": "tests/parity/cases/math_builtins.n3",
-      "expected_stdout": "1 -1 1\n0.841470984808 0.540302305868 1.557407724655\n0.523598775598 1.047197551197 0.785398163397\n0.785398163397 2.356194490192 -2.356194490192 0\n1.175201193644 1.543080634815 0.761594155956 0.001000000167\n1 -1 1 0\n1 3 2.718281828459 1 0\n1024 81 -8 16 1 0.125\n3 1.414213562373 0.01 0\n-0.50636564111 0.964966028492 -6.907755278982 0.006737946999\n1.570796326795 3.14159265359 1.570795326795\n",
-      "expected_exit": 0,
-      "parity": "identical"
-    },
-    {
-      "id": "math_domain_log",
-      "file": "tests/parity/cases/math_domain_log.n3",
-      "expected_stdout": "before\n",
-      "expected_exit": 2,
-      "parity": "identical"
-    },
-    {
-      "id": "math_domain_pow",
-      "file": "tests/parity/cases/math_domain_pow.n3",
-      "expected_stdout": "before\n",
-      "expected_exit": 2,
-      "parity": "identical"
-    },
-    {
-      "id": "math_overflow_exp",
-      "file": "tests/parity/cases/math_overflow_exp.n3",
-      "expected_stdout": "before\n",
-      "expected_exit": 2,
-      "parity": "identical"
-    },
-    {
-      "id": "std_test_framework",
-      "file": "std/parity_test_case.n3",
-      "expected_stdout": "ok one plus one\nok greeting\nok sqrt2\n  got 4 want 5\nFAIL deliberate failure\ndemo: 3 passed, 1 failed\nfailed: deliberate failure\n",
-      "expected_exit": 1,
-      "parity": "identical"
-    }
-  ]
+ "version": 1,
+ "reference": "General C11 (nod3c --general)",
+ "native_profile": "IR79",
+ "native_flag": "--ir79-native-auto-gc-aslr-unwind",
+ "parity_definition": "stdout CRLF-normalized + exit code + expected_files; error text excluded",
+ "cases": [
+  {
+   "id": "print_single_multi",
+   "file": "tests/parity/cases/print_single_multi.n3",
+   "expected_stdout": "2.5\n0.333333333333333\nthird 0.333333333333333\n0.3\nsum 0.3\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "division_mod",
+   "file": "tests/parity/cases/division_mod.n3",
+   "expected_stdout": "3.5 -3.5 0.25\n1 -1 1\n5 14\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "recursion_depth",
+   "file": "tests/parity/cases/recursion_depth.n3",
+   "expected_stdout": "5050 610\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "collections_record",
+   "file": "tests/parity/cases/collections_record.n3",
+   "expected_stdout": "pen 2 5 2\ntrue false nil\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "strings_split_join",
+   "file": "tests/parity/cases/strings_split_join.n3",
+   "expected_stdout": "5 Alpha [] []\na-b-c\nabc true lang\n6\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "try_parse",
+   "file": "tests/parity/cases/try_parse.n3",
+   "expected_stdout": "42 42\n-7 -7\n4x error invalid_integer\n error invalid_integer\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "file_roundtrip",
+   "file": "tests/parity/cases/file_roundtrip.n3",
+   "expected_stdout": "true 16 true 19\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "fixtures": {
+    "input.txt": "alpha beta gamma"
+   },
+   "expected_files": {
+    "output.txt": "words=3 first=alpha"
+   }
+  },
+  {
+   "id": "stdin_echo",
+   "file": "tests/parity/cases/stdin_echo.n3",
+   "expected_stdout": "5 hello\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "stdin": "HELLO"
+  },
+  {
+   "id": "dynamic_any",
+   "file": "tests/parity/cases/dynamic_any.n3",
+   "expected_stdout": "num 3.5\nbool true\nnil nil true\nyes <list> <map>\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "short_circuit",
+   "file": "tests/parity/cases/short_circuit.n3",
+   "expected_stdout": "false\ntrue\ntrue\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "gc_cycle",
+   "file": "tests/parity/cases/gc_cycle.n3",
+   "expected_stdout": "3 3\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "env_lookup",
+   "file": "tests/parity/cases/env_lookup.n3",
+   "expected_stdout": "parity-value\nnil\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "env": {
+    "NOD3_PARITY_ENV": "parity-value"
+   }
+  },
+  {
+   "id": "unicode_filename",
+   "file": "tests/parity/cases/unicode_filename.n3",
+   "expected_stdout": "ok ciao\n",
+   "expected_exit": 0,
+   "parity": "declared_divergence",
+   "fixtures": {
+    "citt\u00e0.txt": "ciao"
+   },
+   "divergence_reason": "IR79 rejects non-ASCII paths (invalid_path). General opens UTF-8 paths on every platform (wide _wfopen on Windows); IR80 is the native fix."
+  },
+  {
+   "id": "assert_failure",
+   "file": "tests/parity/cases/assert_failure.n3",
+   "expected_stdout": "before\n",
+   "expected_exit": 2,
+   "parity": "identical"
+  },
+  {
+   "id": "growth_containers",
+   "file": "tests/parity/cases/growth_containers.n3",
+   "expected_stdout": "200 199 50 98\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "example_records",
+   "file": "examples/general/records.n3",
+   "expected_stdout": "Player Astra 100 100\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "example_recursion_collection",
+   "file": "examples/general/recursive_and_collection.n3",
+   "expected_stdout": "fib7=13\ncounts 3 5\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "example_mod_main",
+   "file": "examples/general/mod_main.n3",
+   "expected_stdout": "red 3 distinct 3\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "example_graph_bridge",
+   "file": "examples/general/graph_bridge.n3",
+   "expected_stdout": "2 16 true\n4.99999996 25 true\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "llm_fizzbuzz",
+   "file": "bench/llm/candidates/claude-baseline/02_fizzbuzz.n3",
+   "expected_stdout": "1\n2\nFizz\n4\nBuzz\nFizz\n7\n8\nFizz\nBuzz\n11\nFizz\n13\n14\nFizzBuzz\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "llm_file_io_try",
+   "file": "bench/llm/candidates/claude-baseline/07_file_io_try.n3",
+   "expected_stdout": "ok 11\nerror not_found\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "fixtures": {
+    "data.txt": "hello nod3!"
+   }
+  },
+  {
+   "id": "llm_cli_args",
+   "file": "bench/llm/candidates/claude-baseline/10_cli_args.n3",
+   "expected_stdout": "12\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "args": [
+    "3",
+    "4",
+    "5"
+   ]
+  },
+  {
+   "id": "llm_sort_list",
+   "file": "bench/llm/candidates/claude-baseline/08_sort_list.n3",
+   "expected_stdout": "1,2,3,5,7,9\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "native_env_example",
+   "file": "examples/general_ir/native_env_integration.n3",
+   "expected_stdout": "visible\nstr\n0\ntrue\ntrue\nvisible\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "env": {
+    "NOD3_R2B3_VISIBLE": "visible",
+    "NOD3_R2B3_EMPTY": ""
+   }
+  },
+  {
+   "id": "std_sort",
+   "file": "std/parity_sort_case.n3",
+   "expected_stdout": "sorted -2 0 1 3 3 7 8 9\noriginal-first 7 is_sorted true\nwords apple apple kiwi pear true\ndesc 9 8 -2 input-kept 7 3\nempty 0 0\nbig 5000 true 0 999 281616686 input-kept true\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "string_order",
+   "file": "tests/parity/cases/string_order.n3",
+   "expected_stdout": "true false true false\ntrue true true true\nfalse true true\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "closure_capture_let",
+   "file": "tests/parity/cases/closure_capture_let.n3",
+   "expected_stdout": "42\n6\n42\n12\nfn <fn> <fn>\ntrue false\ntrue\n120\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "closure_counter_var",
+   "file": "tests/parity/cases/closure_counter_var.n3",
+   "expected_stdout": "1\n2\n101 101\n11 12 101\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "closure_nested_loop",
+   "file": "tests/parity/cases/closure_nested_loop.n3",
+   "expected_stdout": "1 11 21 2\n6 8\n12\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "closure_arity_error",
+   "file": "tests/parity/cases/closure_arity_error.n3",
+   "expected_stdout": "before\n",
+   "expected_exit": 2,
+   "parity": "identical"
+  },
+  {
+   "id": "closure_not_function",
+   "file": "tests/parity/cases/closure_not_function.n3",
+   "expected_stdout": "before\n",
+   "expected_exit": 2,
+   "parity": "identical"
+  },
+  {
+   "id": "std_list_map_filter",
+   "file": "std/parity_list_case.n3",
+   "expected_stdout": "6 10 60\n4 30 40 50\n21 180\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "std_bytes",
+   "file": "std/parity_bytes_case.n3",
+   "expected_stdout": "65 122 48 -1\nA a 0 0\n3 72 105 33 Hi!\ntrue 42 nil\n0 1 3 4\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "std_encoding",
+   "file": "std/parity_encoding_case.n3",
+   "expected_stdout": "Zm9vYmFy Zg==\nfoobar f\ninvalid_base64 unsupported_byte\n666f6f foo\ninvalid_hex invalid_hex\nround trip 123\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "std_hash",
+   "file": "std/parity_hash_case.n3",
+   "expected_stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n2166136261 3214735720\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "std_format",
+   "file": "std/parity_format_case.n3",
+   "expected_stdout": "3.14 0.00 1235\n1,234,567.89 -1.234\n00042 -0042 12.3%\n-2500 42\ninvalid_number invalid_number\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "std_csv",
+   "file": "std/parity_csv_case.n3",
+   "expected_stdout": "3 name a,b q\"z true\nname,note\n\"a,b\",\"q\"\"z\"\nplain,\ninvalid_csv\nunsupported_value\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "std_datetime",
+   "file": "std/parity_datetime_case.n3",
+   "expected_stdout": "1970-01-01T00:00:00Z 1969-12-31T23:59:59Z 2000-02-29T00:00:00Z\n1709200800\ninvalid_date\ntrue false 3\n2025 1 1 0 0 0\n0\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "std_json",
+   "file": "std/parity_json_case.n3",
+   "expected_stdout": "nod3 42 true nil\n{\"name\":\"nod3\",\"n\":42,\"tags\":[\"a\",true,null]}\n[1,2.5,\"s\",false,null]\ninvalid_json invalid_json\n\u00e0\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "std_regex",
+   "file": "std/parity_regex_case.n3",
+   "expected_stdout": "user@host 5 14 user host\ntrue false\na#b#c\nnil\ninvalid_regex\nregex_limit\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "system_fs",
+   "file": "tests/parity/cases/system_fs.n3",
+   "expected_stdout": "true exists\ntrue\n1\n1 false true\ntrue\ntrue\nnot_empty\ntrue true\ncapability_denied\ncapability_denied\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "system_env_time",
+   "file": "tests/parity/cases/system_env_time.n3",
+   "expected_stdout": "true 42\ntrue nil\ninvalid_env\ntrue\ntrue true true\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "system_run",
+   "file": "tests/parity/cases/system_run.n3",
+   "expected_stdout": "true 0 true\nspawn_failed\ninvalid_argv\ninvalid_timeout\ninvalid_argv\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "system_exit",
+   "file": "tests/parity/cases/system_exit.n3",
+   "expected_stdout": "before\n",
+   "expected_exit": 3,
+   "parity": "identical"
+  },
+  {
+   "id": "std_path",
+   "file": "std/parity_path_case.n3",
+   "expected_stdout": "a/b/c.txt a/b b\n.gz a.tar .\ntrue true false false\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "std_fs_glob",
+   "file": "std/parity_fs_case.n3",
+   "expected_stdout": "true a.txt,b.txt\ncapability_denied\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "fixtures": {
+    "data/b.txt": "b",
+    "data/a.txt": "a",
+    "data/c.md": "c"
+   }
+  },
+  {
+   "id": "std_cli",
+   "file": "std/parity_cli_case.n3",
+   "expected_stdout": "true bob true in.txt,--x\nUsage: prog [options]\n  --name <value>\n  --fast\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "args": [
+    "--name",
+    "bob",
+    "--fast",
+    "in.txt",
+    "--",
+    "--x"
+   ]
+  },
+  {
+   "id": "network_errors",
+   "file": "tests/parity/cases/network_errors.n3",
+   "expected_stdout": "connect_failed\ninvalid_host\ninvalid_host\ninvalid_port\ninvalid_port\ninvalid_timeout\ninvalid_timeout\ninvalid_handle\ninvalid_handle\ninvalid_handle\ninvalid_handle\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "fixture_server": true
+  },
+  {
+   "id": "network_tcp",
+   "file": "tests/parity/cases/network_tcp.n3",
+   "expected_stdout": "true\n5\ntrue PONG\ntrue\ninvalid_handle\ninvalid_handle\ntrue\necho:hello tcp\ntrue\ntrue\ntimeout\ntrue\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "fixture_server": true
+  },
+  {
+   "id": "std_http",
+   "file": "std/parity_http_case.n3",
+   "expected_stdout": "true 200 hello nod3 yes\ntrue chunked-body\n200 hello nod3\ntrue 404 missing\ntrue payload-123\nmalformed_response\nresponse_too_large\ntimeout\nmalformed_response\ntoo_many_redirects\nhttps_unsupported\ninvalid_url\ninvalid_timeout\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "fixture_server": true
+  },
+  {
+   "id": "std_db",
+   "file": "std/parity_db_case.n3",
+   "expected_stdout": "true\ntable_exists\n1\n2\n3\ninvalid_row\n2 Bob Ada 3\n1 9 3\ntrue\n1\ntrue\n36\ntrue true\n3 users\n1 2\nunknown_table\nno_transaction\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "expected_files": {
+    "parity_db.txt": "NOD3DB1\nT\tusers\tname\tage\tadmin\nR\tusers\t1\ts:Ada\tn:36\tb:1\nR\tusers\t2\ts:'; DROP TABLE users; --\tn:9\tb:0\nR\tusers\t3\ts:Bob\tn:41\tb:0\n"
+   }
+  },
+  {
+   "id": "std_sqlite_pack",
+   "file": "std/parity_sqlite_case.n3",
+   "expected_stdout": "true\n1 o'reilly\ntrue invalid_handle\n",
+   "expected_exit": 0,
+   "parity": "declared_divergence"
+  },
+  {
+   "id": "std_ml_pack",
+   "file": "std/parity_ml_case.n3",
+   "expected_stdout": "19 22 43 50\n2.5 10\ndimension_mismatch\ntrue invalid_handle\n2 1 1\n",
+   "expected_exit": 0,
+   "parity": "declared_divergence"
+  },
+  {
+   "id": "package_import",
+   "file": "tests/parity/cases/package_import.n3",
+   "expected_stdout": "hello nod3!\nhi pkg, hi pkg\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "native_many_functions",
+   "file": "tests/parity/cases/native_many_functions.n3",
+   "expected_stdout": "200 100 42\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "native_many_params",
+   "file": "tests/parity/cases/native_many_params.n3",
+   "expected_stdout": "300 1023024\n204 360\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "native_many_literals",
+   "file": "tests/parity/cases/native_many_literals.n3",
+   "expected_stdout": "4000 literal-000 literal-299\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "native_big_file",
+   "file": "tests/parity/cases/native_big_file.n3",
+   "expected_stdout": "262144 262144 0123456789ABCDEF\ntrue 262144 524288 0123456789abcdef\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "native_closure_dispatch",
+   "file": "tests/parity/cases/native_closure_dispatch.n3",
+   "expected_stdout": "203680 102 165\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "native_many_graphs",
+   "file": "tests/parity/cases/native_many_graphs.n3",
+   "expected_stdout": "693 10 132 true\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "binary_bytes",
+   "file": "tests/parity/cases/binary_bytes.n3",
+   "expected_stdout": "true 256\ntrue 256 32640 true\nbinary_unsupported\ninvalid_byte\ninvalid_byte\ninvalid_byte\ninvalid_byte\ninvalid_byte\n256 255\n0\n0\nnot_found\ncapability_denied\ncapability_denied\n3\n3 0 0 255\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "network_server",
+   "file": "tests/parity/cases/network_server.n3",
+   "expected_stdout": "listen true true\naddress_in_use\ntimeout\ninvalid_handle\ninvalid_handle\naccept true\ninvalid_handle\nrecv ping\nsend 5\nclose true true\ninvalid_handle\ninvalid_handle\ninvalid_handle\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "fixture_client": {
+    "port_file": "port.txt",
+    "send": "ping\n"
+   },
+   "expected_client_received": "pong\n"
+  },
+  {
+   "id": "network_server_errors",
+   "file": "tests/parity/cases/network_server_errors.n3",
+   "expected_stdout": "invalid_host\ninvalid_host\ninvalid_port\ninvalid_port\ninvalid_port\ninvalid_handle\ninvalid_handle\ntrue true\ninvalid_timeout\ninvalid_timeout\ntimeout\ntrue\ninvalid_handle\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "std_http_server",
+   "file": "std/parity_http_server_case.n3",
+   "expected_stdout": "true GET /hello 200\ntrue\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "fixture_client": {
+    "port_file": "port.txt",
+    "send": "GET /hello HTTP/1.1\r\nHost: x\r\n\r\n"
+   },
+   "expected_client_received": "HTTP/1.1 200 OK\nContent-Type: text/plain\nContent-Length: 9\nConnection: close\n\nhello GET"
+  },
+  {
+   "id": "math_builtins",
+   "file": "tests/parity/cases/math_builtins.n3",
+   "expected_stdout": "1 -1 1\n0.841470984808 0.540302305868 1.557407724655\n0.523598775598 1.047197551197 0.785398163397\n0.785398163397 2.356194490192 -2.356194490192 0\n1.175201193644 1.543080634815 0.761594155956 0.001000000167\n1 -1 1 0\n1 3 2.718281828459 1 0\n1024 81 -8 16 1 0.125\n3 1.414213562373 0.01 0\n-0.50636564111 0.964966028492 -6.907755278982 0.006737946999\n1.570796326795 3.14159265359 1.570795326795\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "math_domain_log",
+   "file": "tests/parity/cases/math_domain_log.n3",
+   "expected_stdout": "before\n",
+   "expected_exit": 2,
+   "parity": "identical"
+  },
+  {
+   "id": "math_domain_pow",
+   "file": "tests/parity/cases/math_domain_pow.n3",
+   "expected_stdout": "before\n",
+   "expected_exit": 2,
+   "parity": "identical"
+  },
+  {
+   "id": "math_overflow_exp",
+   "file": "tests/parity/cases/math_overflow_exp.n3",
+   "expected_stdout": "before\n",
+   "expected_exit": 2,
+   "parity": "identical"
+  },
+  {
+   "id": "std_test_framework",
+   "file": "std/parity_test_case.n3",
+   "expected_stdout": "ok one plus one\nok greeting\nok sqrt2\n  got 4 want 5\nFAIL deliberate failure\ndemo: 3 passed, 1 failed\nfailed: deliberate failure\n",
+   "expected_exit": 1,
+   "parity": "identical"
+  },
+  {
+   "id": "bare_if_while",
+   "file": "tests/parity/cases/bare_if_while.n3",
+   "expected_stdout": "108\nparen-first\nmap-cond\nrecord\n0\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "shadow_builtin",
+   "file": "tests/parity/cases/shadow_builtin.n3",
+   "expected_stdout": "x,y\nb\na\n42\n3\n42\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  }
+ ]
 }

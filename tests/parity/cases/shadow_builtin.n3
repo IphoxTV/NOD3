@@ -1,0 +1,15 @@
+fn bump(keys) { return keys + 1; }
+fn main() {
+    let m = {"x": 1, "y": 2};
+    print(join(keys(m), ","));
+    var keys = [];
+    push(keys, "b");
+    push(keys, "a");
+    for k in keys { print(k); }
+    print(bump(41));
+    var len = 0;
+    for k, v in m { len += v; }
+    print(len);
+    let f = fn(keys) { return keys * 2; };
+    print(f(21));
+}

@@ -4,34 +4,93 @@
 One command on Linux, macOS and Windows:
 
     python tools/nod3.py check program.n3     # validate only (fast, no C compiler)
-    python tools/nod3.py build program.n3     # -> build_general/program[.exe]
-    python tools/nod3.py run   program.n3 [args...]
-    python tools/nod3.py wasm  program.n3     # -> build_general/program.wasm (WASI)
+    python tools/nod3.py build program.n3 [-o out] [--debug]
+    python tools/nod3.py run   program.n3 [args...]   # '--' before args works too
+    python tools/nod3.py test  [file-or-dir ...] [-k substr] [--timeout sec] [-v]
+    python tools/nod3.py fmt   program.n3 [--check|--diff|--write]   # '-' = stdin
+    python tools/nod3.py wasm  program.n3 [-o out.wasm]
     python tools/nod3.py pkg   ...            # packages: see PACKAGES.md
+    python tools/nod3.py --version            # compiler version
+    python tools/nod3.py --help [command]
 
+Extra arguments are rejected, never silently ignored (a second file
+passed to check/build/fmt is a usage error, rc 2, not a false green).
+build/run/test cache the compiled program under build_general/.cache/
+keyed by the generated C + runtime header + flags: an unchanged
+program skips the C compiler entirely (--no-cache to force).
 The NOD3 compiler itself is built once into build_general/ and reused
 until its sources change. A C11 compiler is required for build/run:
 cc/gcc/clang on Unix, cl (MSVC) or gcc/clang on Windows.
 """
 from __future__ import annotations
 
+import difflib
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build_general"
+CACHE = BUILD / ".cache"
 EXE = ".exe" if os.name == "nt" else ""
 NOD3C = BUILD / f"nod3c{EXE}"
 # CI #22: std imports resolve deterministically from any cwd.
 ENV = {**os.environ, "NOD3_HOME": str(ROOT)}
+# What nod3c.c actually includes (blocco C: the old list missed
+# nod3_runtime.h/nod3_live_studio.h, so editing them served a
+# stale compiler, and listed the general runtime header, which
+# nod3c does not include, so editing it rebuilt the compiler).
 COMPILER_SOURCES = [ROOT / "src" / "nod3c.c",
                     ROOT / "src" / "nod3_general_frontend.h",
                     ROOT / "src" / "nod3_capabilities.h",
                     ROOT / "src" / "nod3_closure_desugar.h",
-                    ROOT / "include" / "nod3_general_runtime.h"]
+                    ROOT / "include" / "nod3_runtime.h",
+                    ROOT / "include" / "nod3_live_studio.h"]
+COMMANDS = ("check", "build", "run", "test", "fmt", "wasm", "pkg")
+HELP = {
+    "check": "usage: nod3.py check <program.n3>\n"
+             "Validate one program (fast, no C compiler). Extra files are\n"
+             "rejected: run check once per file, or use 'test' for suites.",
+    "build": "usage: nod3.py build <program.n3> [-o <output>] [--debug] [--no-cache]\n"
+             "Compile to build_general/<stem> (or -o path; parent dirs are\n"
+             "created). --debug uses -g -O0 instead of -O2 (for gdb/lldb).\n"
+             "Unchanged programs are served from build_general/.cache/.",
+    "run": "usage: nod3.py run [--debug] [--no-cache] <program.n3> [--] [args...]\n"
+           "Build (cached when unchanged) and run; everything after the\n"
+           "program path is passed to the program. Put tool flags before\n"
+           "the program path.",
+    "test": "usage: nod3.py test [file-or-dir ...] [-k <substr>] [--timeout <sec>] [-v] [--jobs N]\n"
+            "Run each test program in its own process: a crash or timeout in\n"
+            "--jobs N>1 builds/runs N files concurrently (results stay in\n"
+            "file order); only for tests that do not share cwd files.\n"
+            "one file does not abort the others. Directories are scanned\n"
+            "recursively for *_test.n3 / test_*.n3 / *_tests.n3; with no path,\n"
+            "./tests is scanned if it exists. Exit 0 = all pass, 1 = some\n"
+            "failed/crashed/timed out, 2 = usage or no tests found.\n"
+            "Output of failing files is shown (all files with -v).",
+    "fmt": "usage: nod3.py fmt <program.n3|-> [more.n3 ...] [--check|--diff|--write|--docs]\n"
+           "Canonical formatter (tools/nod3fmt.py). One file prints to stdout;\n"
+           "several files need an explicit mode and are all processed.\n"
+           "--check exits 1 if a file would change (CI), --diff also prints\n"
+           "the diff, --write rewrites in place, '-' reads stdin.",
+    "wasm": "usage: nod3.py wasm <program.n3> [-o <output.wasm>]\n"
+            "General C11 -> WebAssembly/WASI (needs emcc or clang+wasi-libc).",
+    "pkg": "usage: nod3.py pkg ...   (see PACKAGES.md; 'nod3.py pkg --help')",
+}
+
+
+def usage_error(msg: str, command: str | None = None) -> int:
+    print(f"nod3: {msg}", file=sys.stderr)
+    if command in HELP:
+        print(HELP[command], file=sys.stderr)
+    else:
+        print("try 'nod3.py --help'", file=sys.stderr)
+    return 2
 
 
 def find_cc() -> list[str] | None:
@@ -57,13 +116,20 @@ def needs_dl(source: Path) -> bool:
         return False
 
 
-def cc_compile(cc: list[str], source: Path, output: Path) -> int:
+def cc_compile(cc: list[str], source: Path, output: Path, debug: bool = False,
+               fast: bool = False, pch: Path | None = None) -> int:
     if Path(cc[0]).name.lower() in ("cl", "cl.exe"):
-        cmd = cc + ["/nologo", "/O2", "/std:c11", f"/I{ROOT / 'include'}",
+        opt = ["/Od", "/Zi"] if debug else ["/O2"]
+        cmd = cc + ["/nologo", *opt, "/std:c11", f"/I{ROOT / 'include'}",
                     str(source), f"/Fe:{output}"]
     else:
-        cmd = cc + ["-O2", "-std=c11", "-Wall", "-Wextra",
-                    f"-I{ROOT / 'include'}", str(source), "-o", str(output)]
+        # fast = REPL/debugger inner loop: -O0 and no -g (nothing
+        # here is debugged with gdb; that is what --debug is for).
+        opt = ["-O0", "-g"] if debug else ["-O0"] if fast else ["-O2"]
+        cmd = cc + [*opt, "-std=c11", "-Wall", "-Wextra"]
+        if pch is not None:
+            cmd += ["-include-pch", str(pch)]
+        cmd += [f"-I{ROOT / 'include'}", str(source), "-o", str(output)]
         if os.name != "nt":
             cmd.append("-lm")
             if sys.platform.startswith("linux") and needs_dl(source):
@@ -73,7 +139,80 @@ def cc_compile(cc: list[str], source: Path, output: Path) -> int:
     return subprocess.run(cmd).returncode
 
 
+_PCH_LOCK = threading.Lock()
+_ENSURE_LOCK = threading.Lock()
+
+
+def _fast_pch(cc: list[str], generated: Path) -> Path | None:
+    """Clang precompiled header for the General runtime (blocco C).
+
+    The runtime header is ~166 KB in every generated TU; at -O0
+    parsing/codegen of it dominates a REPL eval / debugger build
+    (measured interleaved: gcc -O0 -g ~620 ms, clang -O0 ~255 ms,
+    clang -O0 -include-pch ~135 ms for a hello program; at -O2
+    PCH gains nothing, codegen dominates, so this is fast-only).
+    GCC PCH was measured slower than no PCH and is not used.
+    The PCH is keyed by the runtime + pack headers and by the
+    NOD3_PACK_* defines the generated C carries, built once into
+    the build cache, and any failure falls back to a plain compile
+    (a .failed marker keyed the same way stops retry storms)."""
+    if os.name == "nt" or Path(cc[0]).name.lower() not in ("clang", "clang.exe"):
+        return None
+    try:
+        head = generated.read_bytes()[:4096]
+    except OSError:
+        return None
+    defines = sorted(set(re.findall(rb"#define (NOD3_PACK_[A-Z]+) 1", head)))
+    h = hashlib.sha256()
+    for name in ("nod3_general_runtime.h", "nod3_pack_native.h",
+                 "nod3_pack_tls.h", "nod3_pack_sqlite.h",
+                 "nod3_pack_graphics.h", "nod3_pack_array.h"):
+        header = ROOT / "include" / name
+        if header.exists():
+            h.update(header.read_bytes())
+    for d in defines:
+        h.update(d)
+    try:
+        st = Path(cc[0]).stat() if os.sep in cc[0] else None
+        h.update(f"{cc[0]}|{st.st_mtime if st else 0}|{st.st_size if st else 0}".encode())
+    except OSError:
+        pass
+    key = h.hexdigest()[:16]
+    pch = CACHE / f"pch-{key}.pch"
+    if pch.exists():
+        return pch
+    if (CACHE / f"pch-{key}.failed").exists():
+        return None
+    with _PCH_LOCK:
+        if pch.exists():
+            return pch
+        tmp = CACHE / f".pch-{key}.{os.getpid()}.{threading.get_ident()}.tmp"
+        cmd = cc + ["-O0", "-std=c11", "-Wall", "-Wextra",
+                    *[f"-D{d.decode()}=1" for d in defines],
+                    f"-I{ROOT / 'include'}", "-x", "c-header",
+                    str(ROOT / "include" / "nod3_general_runtime.h"),
+                    "-o", str(tmp)]
+        try:
+            rc = subprocess.run(cmd, capture_output=True).returncode
+        except OSError:
+            rc = 1
+        if rc != 0 or not tmp.exists():
+            tmp.unlink(missing_ok=True)
+            try:
+                (CACHE / f"pch-{key}.failed").write_text("pch build failed\n")
+            except OSError:
+                pass
+            return None
+        os.replace(tmp, pch)
+        return pch
+
+
 def ensure_compiler() -> int:
+    with _ENSURE_LOCK:
+        return _ensure_compiler_locked()
+
+
+def _ensure_compiler_locked() -> int:
     BUILD.mkdir(exist_ok=True)
     stale = (not NOD3C.exists() or
              any(s.stat().st_mtime > NOD3C.stat().st_mtime
@@ -89,7 +228,92 @@ def ensure_compiler() -> int:
     return cc_compile(cc, ROOT / "src" / "nod3c.c", NOD3C)
 
 
-def wasm_build(source: Path) -> int:
+def build_program(source: Path, debug: bool = False,
+                  use_cache: bool = True,
+                  fast: bool = False) -> tuple[int, Path | None, bool]:
+    """Compile source; return (rc, exe_path, from_cache).
+
+    The cache key hashes the generated C (which inlines the source and
+    its imports, so any edit changes the key), the runtime header, the
+    C compiler identity and the flags. nod3c itself always reruns: it
+    is milliseconds and is what makes the key trustworthy.
+
+    fast=True is the REPL/debugger inner loop (blocco C): -O0, no
+    -g, and clang with a cached runtime PCH when CC is unset and
+    clang is available (both are supported C11 compilers; the
+    regression suite runs under each). An explicit CC is always
+    respected and never gets the PCH. Any fast-path compile
+    failure retries once with the plain default compiler, so the
+    fast path can only ever cost time, never correctness."""
+    if ensure_compiler() != 0:
+        return 2, None, False
+    CACHE.mkdir(parents=True, exist_ok=True)
+    # Unique per call: --jobs threads share this process (and pid).
+    tmp_dir = CACHE / (f".tmp{os.getpid()}.{threading.get_ident()}"
+                       f".{threading.get_native_id()}")
+    tmp_dir.mkdir(exist_ok=True)
+    tmp_c = tmp_dir / f"{source.stem}.c"
+    # Capture compiler chatter: 'run' stdout must be the program's
+    # stdout only, and 'test' reports must stay readable. On failure
+    # everything the compiler said is replayed to stderr.
+    proc = subprocess.run([str(NOD3C), "--general", str(source),
+                           str(tmp_c)], env=ENV,
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stdout or "")
+        sys.stderr.write(proc.stderr or "")
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return proc.returncode, None, False
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    cc = find_cc()
+    if fast and not os.environ.get("CC") and os.name != "nt" \
+            and shutil.which("clang"):
+        cc = ["clang"]
+    if not cc:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        print("nod3: no C11 compiler found", file=sys.stderr)
+        return 2, None, False
+    h = hashlib.sha256()
+    h.update(tmp_c.read_bytes())
+    # Every runtime/pack header, not just the general runtime:
+    # a pack-header-only change (blocco C sqlite authorizer)
+    # otherwise served a stale cached executable.
+    for header in sorted((ROOT / "include").glob("*.h")):
+        h.update(header.name.encode())
+        h.update(header.read_bytes())
+    mode = "debug" if debug else "fast" if fast else "opt"
+    h.update(f"{cc[0]}|{mode}|{os.name}".encode())
+    key = h.hexdigest()[:16]
+    generated = CACHE / f"{source.stem}-{key}.c"
+    program = CACHE / f"{source.stem}-{key}{EXE}"
+    os.replace(tmp_c, generated)
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    if use_cache and program.exists():
+        return 0, program, True
+    tmp_exe = CACHE / (f".{source.stem}-{key}.{os.getpid()}"
+                       f".{threading.get_ident()}{EXE}")
+    pch = _fast_pch(cc, generated) if fast else None
+    rc = cc_compile(cc, generated, tmp_exe, debug=debug, fast=fast,
+                    pch=pch)
+    if rc != 0 and fast:
+        # Fast path must never be the reason a build fails: retry
+        # plain (no PCH), then with the default compiler.
+        tmp_exe.unlink(missing_ok=True)
+        rc = cc_compile(cc, generated, tmp_exe, fast=True)
+        if rc != 0:
+            fallback = find_cc()
+            if fallback and fallback != cc:
+                tmp_exe.unlink(missing_ok=True)
+                rc = cc_compile(fallback, generated, tmp_exe, fast=True)
+    if rc != 0:
+        tmp_exe.unlink(missing_ok=True)
+        return rc, None, False
+    os.replace(tmp_exe, program)
+    return 0, program, False
+
+
+def wasm_build(source: Path, output: Path | None = None) -> int:
     """General C11 -> WebAssembly/WASI. Needs emcc or clang+wasi-libc
     sysroot (tools/wasm_target.py); without one this is a defined
     error with probe evidence, never a fake .wasm."""
@@ -111,7 +335,8 @@ def wasm_build(source: Path) -> int:
                          str(generated)], env=ENV).returncode
     if rc != 0:
         return rc
-    program = BUILD / (source.stem + ".wasm")
+    program = output or (BUILD / (source.stem + ".wasm"))
+    program.parent.mkdir(parents=True, exist_ok=True)
     cmd = wasm_target.build_wasm(toolchain, generated, program)
     print(f"nod3: building wasm with {toolchain['describe']} ...",
           file=sys.stderr)
@@ -121,42 +346,305 @@ def wasm_build(source: Path) -> int:
     return rc
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) >= 2 and argv[1] == "pkg":
-        sys.path.insert(0, str(ROOT / "tools"))
-        import nod3pkg
-        return nod3pkg.main(["nod3pkg", *argv[2:]])
-    if len(argv) < 3 or argv[1] not in ("check", "build", "run", "wasm"):
-        print(__doc__.strip(), file=sys.stderr)
-        return 2
-    command, source = argv[1], Path(argv[2])
+def parse_build_flags(args: list[str], command: str,
+                      allow_output: bool) -> tuple[Path | None, Path | None,
+                                                    bool, bool, int | None]:
+    """(source, output, debug, use_cache, error_rc) for build/wasm."""
+    source = output = None
+    debug = False
+    use_cache = True
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-o", "--output") and allow_output:
+            if output is not None or i + 1 >= len(args):
+                return None, None, debug, use_cache, usage_error(
+                    f"{a} needs exactly one output path", command)
+            output = Path(args[i + 1])
+            i += 2
+        elif a == "--debug" and command == "build":
+            debug = True
+            i += 1
+        elif a == "--no-cache" and command == "build":
+            use_cache = False
+            i += 1
+        elif a.startswith("-") and a != "-":
+            return None, None, debug, use_cache, usage_error(
+                f"unknown option {a!r}", command)
+        elif source is None:
+            source = Path(a)
+            i += 1
+        else:
+            return None, None, debug, use_cache, usage_error(
+                f"unexpected extra argument {a!r} (one program at a time)",
+                command)
+    if source is None:
+        return None, None, debug, use_cache, usage_error(
+            "missing program path", command)
+    return source, output, debug, use_cache, None
+
+
+def check_source(source: Path, command: str) -> int | None:
     if not source.exists():
-        print(f"nod3: source not found: {source}", file=sys.stderr)
-        return 2
-    if command == "wasm":
-        return wasm_build(source)
+        return usage_error(f"source not found: {source}", command)
+    if not source.is_file():
+        return usage_error(f"source is not a file: {source}", command)
+    return None
+
+
+def cmd_build(args: list[str]) -> int:
+    source, output, debug, use_cache, err = parse_build_flags(args, "build", True)
+    if err is not None:
+        return err
+    if (err := check_source(source, "build")) is not None:
+        return err
+    rc, program, cached = build_program(source, debug, use_cache)
+    if rc != 0:
+        return rc
+    dest = output or (BUILD / (source.stem + EXE))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.resolve() != program.resolve():
+        shutil.copy2(program, dest)
+    if output is None:
+        # Compatibility: generated C next to the default exe, as before.
+        gen = program.with_suffix(".c")
+        if gen.exists():
+            shutil.copy2(gen, BUILD / (source.stem + ".c"))
+    print(f"nod3: built {dest}" + (" (cached)" if cached else ""),
+          file=sys.stderr)
+    return 0
+
+
+def cmd_run(args: list[str]) -> int:
+    debug = False
+    use_cache = True
+    while args and args[0] in ("--debug", "--no-cache"):
+        if args[0] == "--debug":
+            debug = True
+        else:
+            use_cache = False
+        args = args[1:]
+    if not args:
+        return usage_error("missing program path", "run")
+    source, rest = Path(args[0]), args[1:]
+    if rest and rest[0] == "--":
+        rest = rest[1:]
+    if (err := check_source(source, "run")) is not None:
+        return err
+    rc, program, _ = build_program(source, debug, use_cache)
+    if rc != 0:
+        return rc
+    return subprocess.run([str(program), *rest]).returncode
+
+
+def cmd_check(args: list[str]) -> int:
+    if len(args) != 1:
+        extra = f" {args[1]!r}" if len(args) > 1 else ""
+        return usage_error(
+            f"check takes exactly one program (unexpected{extra}); "
+            "extra files are not silently ignored", "check")
+    source = Path(args[0])
+    if (err := check_source(source, "check")) is not None:
+        return err
     if ensure_compiler() != 0:
         return 2
-    if command == "check":
-        return subprocess.run([str(NOD3C), "--check", str(source)], env=ENV).returncode
-    BUILD.mkdir(exist_ok=True)
-    generated = BUILD / (source.stem + ".c")
-    rc = subprocess.run([str(NOD3C), "--general", str(source), str(generated)], env=ENV).returncode
-    if rc != 0:
-        return rc
-    cc = find_cc()
-    if not cc:
-        print("nod3: no C11 compiler found", file=sys.stderr)
+    return subprocess.run([str(NOD3C), "--check", str(source)], env=ENV).returncode
+
+
+def discover_tests(paths: list[Path]) -> tuple[list[Path], int | None]:
+    files: list[Path] = []
+    for p in paths:
+        if p.is_file():
+            files.append(p)
+        elif p.is_dir():
+            found = sorted({f for pat in ("*_test.n3", "test_*.n3", "*_tests.n3")
+                            for f in p.rglob(pat)})
+            if not found:
+                return [], usage_error(
+                    f"no *_test.n3/test_*.n3 files under {p}", "test")
+            files.extend(found)
+        else:
+            return [], usage_error(f"test path not found: {p}", "test")
+    # Dedupe, keep order.
+    seen: set[Path] = set()
+    uniq = [f for f in files if not (f.resolve() in seen or seen.add(f.resolve()))]
+    return uniq, None
+
+
+def cmd_test(args: list[str]) -> int:
+    paths: list[Path] = []
+    pattern = None
+    timeout = 60.0
+    verbose = False
+    jobs = 1
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-k", "--filter"):
+            if i + 1 >= len(args):
+                return usage_error(f"{a} needs a substring", "test")
+            pattern = args[i + 1]
+            i += 2
+        elif a == "--timeout":
+            if i + 1 >= len(args):
+                return usage_error("--timeout needs seconds", "test")
+            try:
+                timeout = float(args[i + 1])
+            except ValueError:
+                return usage_error(f"invalid --timeout {args[i + 1]!r}", "test")
+            if timeout <= 0:
+                return usage_error("--timeout must be > 0", "test")
+            i += 2
+        elif a in ("-v", "--verbose"):
+            verbose = True
+            i += 1
+        elif a in ("--jobs", "-j"):
+            if i + 1 >= len(args):
+                return usage_error("--jobs needs a count", "test")
+            try:
+                jobs = int(args[i + 1])
+            except ValueError:
+                return usage_error(f"invalid --jobs {args[i + 1]!r}", "test")
+            if jobs < 1 or jobs > 64:
+                return usage_error("--jobs must be in 1..64", "test")
+            i += 2
+        elif a.startswith("-") and a != "-":
+            return usage_error(f"unknown option {a!r}", "test")
+        else:
+            paths.append(Path(a))
+            i += 1
+    if not paths:
+        if Path("tests").is_dir():
+            paths = [Path("tests")]
+        else:
+            return usage_error(
+                "no test files given and no ./tests directory to scan", "test")
+    files, err = discover_tests(paths)
+    if err is not None:
+        return err
+    if pattern is not None:
+        files = [f for f in files if pattern in str(f)]
+        if not files:
+            return usage_error(f"no test files match -k {pattern!r}", "test")
+
+    def run_one(f: Path) -> tuple[str, str, str]:
+        """(status, headline, output) for one test file."""
+        rc, program, _ = build_program(f)
+        if rc != 0 or program is None:
+            return "build", f"BUILD-FAIL {f} (compiler rc {rc})", ""
+        try:
+            proc = subprocess.run([str(program)], capture_output=True,
+                                  text=True, timeout=timeout)
+            out = (proc.stdout or "") + (proc.stderr or "")
+            if proc.returncode == 0:
+                status = "pass"
+            elif proc.returncode == 1:
+                status = "fail"
+            else:
+                status = "crash"
+            label = {"pass": "PASS", "fail": "FAIL", "crash": "CRASH"}[status]
+            detail = "" if status == "pass" else f" (exit {proc.returncode})"
+        except subprocess.TimeoutExpired as e:
+            status, label = "timeout", "TIMEOUT"
+            detail = f" (>{timeout:g}s, killed)"
+            out = ((e.stdout or b"").decode(errors="replace")
+                   if isinstance(e.stdout, bytes) else (e.stdout or ""))
+        return status, f"{label} {f}{detail}", out
+
+    # --jobs>1: build/run concurrently, report in file order.
+    # Isolation is still process-only (shared cwd), so this is
+    # opt-in for suites whose tests do not share files.
+    if jobs > 1 and len(files) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        if ensure_compiler() != 0:
+            return 2
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            results = list(pool.map(run_one, files))
+    else:
+        results = [run_one(f) for f in files]
+    counts = {"pass": 0, "fail": 0, "crash": 0, "timeout": 0, "build": 0}
+    for status, headline, out in results:
+        counts[status] += 1
+        print(headline)
+        if out.strip() and (verbose or status != "pass"):
+            for line in out.rstrip("\n").splitlines():
+                print(f"    {line}")
+    bad = len(files) - counts["pass"]
+    print(f"test: {counts['pass']} passed, {counts['fail']} failed, "
+          f"{counts['crash']} crashed, {counts['timeout']} timed out, "
+          f"{counts['build']} build-failed ({len(files)} files)")
+    return 1 if bad else 0
+
+
+def cmd_fmt(args: list[str]) -> int:
+    sys.path.insert(0, str(ROOT / "tools"))
+    import nod3fmt
+    return nod3fmt.main(args)
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    if not args:
+        print(__doc__.strip(), file=sys.stderr)
         return 2
-    program = BUILD / (source.stem + EXE)
-    rc = cc_compile(cc, generated, program)
-    if rc != 0:
-        return rc
-    print(f"nod3: built {program}", file=sys.stderr)
-    if command == "build":
+    head = args[0]
+    if head in ("--help", "-h", "help"):
+        if len(args) == 1:
+            print(__doc__.strip())
+            return 0
+        if len(args) == 2 and args[1] in HELP:
+            print(HELP[args[1]])
+            return 0
+        return usage_error(f"unknown help topic {args[1]!r} "
+                           f"(commands: {', '.join(COMMANDS)})")
+    if head in ("--version", "-V", "version"):
+        if len(args) != 1:
+            return usage_error(f"unexpected extra argument {args[1]!r}")
+        if ensure_compiler() != 0:
+            return 2
+        return subprocess.run([str(NOD3C), "--version"], env=ENV).returncode
+    if head == "pkg":
+        sys.path.insert(0, str(ROOT / "tools"))
+        import nod3pkg
+        return nod3pkg.main(["nod3pkg", *args[1:]])
+    if head not in COMMANDS:
+        close = difflib.get_close_matches(head, COMMANDS, n=1)
+        hint = f" (did you mean {close[0]!r}?)" if close else ""
+        return usage_error(f"unknown command {head!r}{hint}")
+    if len(args) >= 2 and args[1] in ("--help", "-h"):
+        if len(args) != 2:
+            return usage_error(f"unexpected extra argument {args[2]!r}", head)
+        print(HELP[head])
         return 0
-    return subprocess.run([str(program), *argv[3:]]).returncode
+    rest = args[1:]
+    if head == "check":
+        return cmd_check(rest)
+    if head == "build":
+        return cmd_build(rest)
+    if head == "run":
+        return cmd_run(rest)
+    if head == "test":
+        return cmd_test(rest)
+    if head == "fmt":
+        return cmd_fmt(rest)
+    # wasm
+    source, output, _, _, err = parse_build_flags(rest, "wasm", True)
+    if err is not None:
+        return err
+    if (err := check_source(source, "wasm")) is not None:
+        return err
+    return wasm_build(source, output)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv))
+    try:
+        raise SystemExit(main(sys.argv))
+    except KeyboardInterrupt:
+        print("nod3: interrupted", file=sys.stderr)
+        raise SystemExit(130)
+    except BrokenPipeError:
+        raise SystemExit(1)
+    except OSError as e:
+        print(f"nod3: {e.strerror or e}: {e.filename or ''}".rstrip(": "),
+              file=sys.stderr)
+        raise SystemExit(2)

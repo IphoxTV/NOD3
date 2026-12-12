@@ -537,27 +537,27 @@ fn regex_replace(pat: str, text: str, repl: str) -> map {
     let compiled: any = rx_compile(pat);
     if (type_code(compiled) == 0) { return rx_err(0); }
     let state: list = list(0, 0, 0);
-    var out: str = empty_str();
+    var parts: list = list();
     var pos: int = 0;
     var done: bool = false;
     while (not done) {
         let found: any = rx_search_from(compiled, text, pos, state);
         if (state[1] != 0) { return rx_err(1); }
         if (type_code(found) == 0) {
-            out = out + slice(text, pos, len(text));
+            push(parts, slice(text, pos, len(text)));
             done = true;
         } else {
             let start: int = found[0];
             let end: int = found[1];
             let caps: list = found[2];
-            out = out + slice(text, pos, start);
+            push(parts, slice(text, pos, start));
             var i: int = 0;
             while (i < len(repl)) {
                 let b: int = byte_value(slice(repl, i, i + 1));
                 if (b == 36 and i + 1 < len(repl)) {
                     let nb: int = byte_value(slice(repl, i + 1, i + 2));
                     if (nb == 36) {
-                        out = out + byte_char(36);
+                        push(parts, byte_char(36));
                         i = i + 2;
                     } else if (nb >= 49 and nb <= 57) {
                         let g: int = nb - 48;
@@ -565,15 +565,15 @@ fn regex_replace(pat: str, text: str, repl: str) -> map {
                         let gs: int = caps[g * 2];
                         let ge: int = caps[g * 2 + 1];
                         if (gs >= 0 and ge >= 0) {
-                            out = out + slice(text, gs, ge);
+                            push(parts, slice(text, gs, ge));
                         }
                         i = i + 2;
                     } else {
-                        out = out + slice(repl, i, i + 1);
+                        push(parts, slice(repl, i, i + 1));
                         i = i + 1;
                     }
                 } else {
-                    out = out + slice(repl, i, i + 1);
+                    push(parts, slice(repl, i, i + 1));
                     i = i + 1;
                 }
             }
@@ -581,7 +581,7 @@ fn regex_replace(pat: str, text: str, repl: str) -> map {
                 pos = end;
             } else {
                 if (end < len(text)) {
-                    out = out + slice(text, end, end + 1);
+                    push(parts, slice(text, end, end + 1));
                     pos = end + 1;
                 } else {
                     done = true;
@@ -589,5 +589,5 @@ fn regex_replace(pat: str, text: str, repl: str) -> map {
             }
         }
     }
-    return result_ok(out);
+    return result_ok(join(parts, empty_str()));
 }

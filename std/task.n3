@@ -632,3 +632,47 @@ fn run_tasks(tasks: list, options: map) -> map {
     }
     return task_err("invalid_instruction");
 }
+
+# Watcher/automation loop with a heartbeat, in one call: work is
+# fn(cycle) -> bool, called once per cycle (1..cycles) as a
+# cooperative task in realtime; returning false stops early.
+# Between cycles the work task sleeps interval_ms; a heartbeat
+# task ticks every max(interval_ms/2, 1) ms while work runs, so
+# liveness is observable without hand-written step functions or
+# shared-state maps (capture var state in the work closure).
+# Result map: value {tick, cycles} with the heartbeat count and
+# the cycles actually run; scheduler errors pass through.
+fn run_watch(cycles: int, interval_ms: int, work: fn) -> map {
+    var tick: int = 0;
+    var cycle: int = 0;
+    var stopped: bool = false;
+    var wait_ms: int = interval_ms;
+    if (wait_ms < 0) { wait_ms = 0; }
+    let heartbeat: map = {"name": "heartbeat", "fn": fn(ctx) {
+        if (stopped or cycle >= cycles) { return task_done(tick); }
+        tick = tick + 1;
+        var attesa: num = wait_ms / 2;
+        if (attesa < 1) { attesa = 1; }
+        return task_sleep(attesa);
+    }};
+    let worker: map = {"name": "work", "fn": fn(ctx) {
+        if (stopped or cycle >= cycles) { return task_done(cycle); }
+        cycle = cycle + 1;
+        if (not work(cycle)) {
+            stopped = true;
+            return task_done(cycle);
+        }
+        if (cycle < cycles) {
+            if (wait_ms > 0) { return task_sleep(wait_ms); }
+            return task_yield();
+        }
+        return task_done(cycle);
+    }};
+    let ran: map = run_tasks(list(heartbeat, worker),
+                             {"realtime": true});
+    if (not ran["ok"]) { return ran; }
+    var value: map = map();
+    set(value, "tick", tick);
+    set(value, "cycles", cycle);
+    return task_ok(value);
+}

@@ -4,7 +4,10 @@
 Builds the unified compiler on Linux via bench/superare/pe64_stub,
 emits IR79 executables for agent programs, runs them under Unicorn
 (dirty 0xAA stack, virtual filesystem/env/clock, WinAPI stubs), and
-asserts byte-identical stdout, stderr, exit code, audit JSON and
+asserts byte-identical stdout, exit code, audit JSON and
+stderr (blocco C: PE64 agent trace frames carry (file:line)
+and the frames-total line exactly like General; see compare()),
+and
 final files against the General backend running the same program
 with the same seed files, env, args and stdin.
 
@@ -14,7 +17,7 @@ Windows (declared in docs/agent.md and TARGETS.md).
 Run: PYTHONNOUSERSITE=0 python3 tests/superare2_pe64_agent_integration.py
 (Unicorn lives in the user site-packages in this workspace.)
 """
-import os, socket, struct, subprocess, sys, tempfile, threading
+import os, re, socket, struct, subprocess, sys, tempfile, threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -490,7 +493,7 @@ def build_unified(tmp):
 
 def compare(unified, tmp, label, src, files=None, dirs=None, env=None,
             args=None, stdin=b"", qpc_step=0, audit=True,
-            stderr_identical=True):
+            stderr_identical=True, stderr_time_line=False):
     files = files or {}; dirs = dirs or []; env = env or {}
     args = args or []
     case = tmp / label
@@ -541,7 +544,20 @@ def compare(unified, tmp, label, src, files=None, dirs=None, env=None,
     ok(gen.returncode == code, f"{label}_exit", detail)
     ok(gen.stdout == bytes(emu.stdout), f"{label}_stdout", detail)
     if stderr_identical:
-        ok(gen.stderr == bytes(emu.stderr), f"{label}_stderr", detail)
+        # Blocco C: PE64 agent trace carries (file:line) per
+        # frame and the frames-total line, byte-identical to
+        # General. No normalization: a position regression on
+        # either side fails here. Sole exception, declared:
+        # time-budget cases cross the deadline at a wall-clock
+        # instant on General and a QPC step in the emulator, so
+        # the loop line at crossing is not a parity property;
+        # those compare with line numbers (only) normalized,
+        # file and frame names still exact.
+        gen_err, emu_err = gen.stderr, bytes(emu.stderr)
+        if stderr_time_line:
+            gen_err = re.sub(rb":\d+\)", b":N)", gen_err)
+            emu_err = re.sub(rb":\d+\)", b":N)", emu_err)
+        ok(gen_err == emu_err, f"{label}_stderr", detail)
     else:
         # Declared residual: non-budget PE runtime errors are a
         # silent exit 2 (existing divergence); budget errors and
@@ -621,7 +637,7 @@ def main():
             "  var i: int = 0;\n"
             "  while (true) { i = i + 1; }\n"
             "  return i;\n}\n",
-            qpc_step=200_000)
+            qpc_step=200_000, stderr_time_line=True)
 
         # Audit file ops: ok and error outcomes, escapes in target.
         compare(unified, tmp, "audit_file_ops",
@@ -743,7 +759,7 @@ def main():
             "  }\n"
             "  print(try_write_text(\"late.txt\", \"l\"));\n"
             "  return 0;\n}\n",
-            qpc_step=200_000)
+            qpc_step=200_000, stderr_time_line=True)
 
         # exit() after deadline becomes budget error, not exit code.
         compare(unified, tmp, "exit_after_deadline",
@@ -757,7 +773,7 @@ def main():
             "  }\n"
             "  exit(7);\n"
             "  return 0;\n}\n",
-            qpc_step=200_000)
+            qpc_step=200_000, stderr_time_line=True)
 
         # Recursion depth: identical error and 12-frame trace.
         compare(unified, tmp, "recursion_depth",

@@ -60,6 +60,15 @@ MAX_FILES = 256
 MAX_FILE_BYTES = 8 * 1024 * 1024      # compiler per-module source cap
 MAX_TOTAL_BYTES = 32 * 1024 * 1024    # compiler total import cap
 MAX_MANIFEST_BYTES = 64 * 1024
+MAX_ARCHIVE_BYTES = 40 * 1024 * 1024  # zip container over the caps above
+MAX_ZIP_ENTRIES = MAX_FILES + 64      # files + directory entries
+# Windows device names: a file called CON.n3 (or a CON/ directory)
+# cannot be created on Windows at all, and trailing dots/spaces
+# are silently stripped there, so two distinct package paths can
+# collide on install. Refuse both shapes everywhere (blocco C).
+WINDOWS_RESERVED = ({"con", "prn", "aux", "nul"} |
+                    {f"com{i}" for i in range(1, 10)} |
+                    {f"lpt{i}" for i in range(1, 10)})
 EXCLUDE_DIRS = {".nod3", "vendor", "__pycache__", ".git"}
 
 
@@ -149,6 +158,14 @@ def safe_relpath(path: object, what: str = "file path") -> str:
     parts = path.split("/")
     if any(p in ("", ".", "..") for p in parts):
         raise PkgError(f"unsafe {what}: {path!r}")
+    for part in parts:
+        if part != part.rstrip(". "):
+            raise PkgError(
+                f"unsafe {what}: {path!r} (trailing dot/space "
+                "collides on Windows)")
+        if part.split(".")[0].lower() in WINDOWS_RESERVED:
+            raise PkgError(
+                f"unsafe {what}: {path!r} (Windows reserved name)")
     if len(path) > 200:
         raise PkgError(f"{what} too long: {path!r}")
     return path
@@ -187,10 +204,22 @@ def validate_manifest(data: object, origin: str) -> dict:
                 safe_relpath(item, f"{origin} files entry")
                 if item in seen:
                     raise PkgError(f"{origin}: duplicate file {item!r}")
+                # A.n3 and a.n3 are one file on Windows/macOS:
+                # installing both would silently overwrite.
+                if item.lower() in {x.lower() for x in seen}:
+                    raise PkgError(
+                        f"{origin}: case-insensitive file collision "
+                        f"{item!r}")
                 seen.add(item)
         elif isinstance(files, dict):  # packed manifest: path -> sha256
+            lowered = set()
             for item, digest in files.items():
                 safe_relpath(item, f"{origin} files entry")
+                if item.lower() in lowered:
+                    raise PkgError(
+                        f"{origin}: case-insensitive file collision "
+                        f"{item!r}")
+                lowered.add(item.lower())
                 if not isinstance(digest, str) or not SHA_RE.match(digest):
                     raise PkgError(f"{origin}: bad sha256 for {item!r}")
         else:
@@ -229,11 +258,17 @@ class Package:
             self.manifest = _read_manifest_bytes(
                 manifest_path.read_bytes(), str(source))
         elif source.is_file():
+            if source.stat().st_size > MAX_ARCHIVE_BYTES:
+                raise PkgError(
+                    f"{source}: archive over {MAX_ARCHIVE_BYTES} bytes")
             try:
                 self._zip = zipfile.ZipFile(source)
             except zipfile.BadZipFile as exc:
                 raise PkgError(f"{source}: not a zip/.nod3pkg archive") from exc
             names = self._zip.namelist()
+            if len(names) > MAX_ZIP_ENTRIES:
+                raise PkgError(
+                    f"{source}: over {MAX_ZIP_ENTRIES} archive entries")
             if len(names) != len(set(names)):
                 raise PkgError(f"{source}: duplicate entries in archive")
             for info in self._zip.infolist():
@@ -312,6 +347,11 @@ class Package:
                 f"{self.source}: archive manifest has no per-file hashes; "
                 "repack with `nod3pkg pack`")
         listing = self.file_list()
+        lowered = [rel.lower() for rel in listing]
+        if len(lowered) != len(set(lowered)):
+            raise PkgError(
+                f"{self.source}: case-insensitive file collision "
+                "in package files")
         if len(listing) > MAX_FILES:
             raise PkgError(f"{self.source}: over {MAX_FILES} files")
         if self.manifest["entry"] not in listing:
@@ -804,6 +844,10 @@ def verify_registry(registry: Path, key_path: Path) -> dict:
             archive = registry / info.get("archive", "")
             if not archive.is_file():
                 raise PkgError(f"registry archive missing: {archive}")
+            if archive.stat().st_size > MAX_ARCHIVE_BYTES:
+                raise PkgError(
+                    f"registry archive over {MAX_ARCHIVE_BYTES} "
+                    f"bytes: {archive}")
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             if digest != info.get("archive_sha256"):
                 raise PkgError(

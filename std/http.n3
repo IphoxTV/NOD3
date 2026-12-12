@@ -416,11 +416,11 @@ fn http_once(method: str, url: str, body: str, timeout_ms: int) -> map {
     let handle: int = conn["value"];
     let sent: map = try_tcp_send(handle, request, timeout_ms);
     if (not sent["ok"]) {
-        let ignored: map = try_tcp_close(handle);
+        let _ignored: map = try_tcp_close(handle);
         return sent;
     }
     let response: map = http_read_response(handle, timeout_ms);
-    let closed: map = try_tcp_close(handle);
+    let _closed: map = try_tcp_close(handle);
     return response;
 }
 

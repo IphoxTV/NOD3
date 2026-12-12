@@ -3,8 +3,34 @@
 # type, one declarative map describes a record shape; the same schema
 # validates, cleans, and (via std/json.n3) serializes. Errors carry a
 # repair hint an LLM can apply without guessing.
-# Schema: map field -> "int"|"num"|"str"|"bool"|"list"|"map" or
-#   map{"type":..,"required":bool,"default":any,"min":num,"max":num}
+#
+# Schema: map field -> rule, where rule is either
+#   "int"|"num"|"str"|"bool"|"list"|"map"|"any"   (required field)
+# or a map with any of:
+#   "type":     same type names (default "any")
+#   "required": bool (default true); an absent optional field with
+#               no default is simply not in the cleaned value
+#   "default":  value used when the field is absent (type-checked
+#               like a given value; a bad default is a repair)
+#   "min"/"max": numeric bounds, inclusive (num/int fields)
+#   "values":   list of allowed values (== comparison; enums)
+# Unknown fields in data are reported, not kept.
+#
+# schema_validate(schema, data) returns:
+#   {"ok": bool,
+#    "value": cleaned map (valid fields + defaults; fields that
+#             failed are absent, unknown fields dropped),
+#    "error": nil when ok, else "schema_invalid <field> <problem>"
+#             naming the FIRST failed field, plus " (+N more)" when
+#             more fields failed -- so printing error alone already
+#             says what to fix first,
+#    "errors": ["<field>:<problem>", ...] for every failure,
+#    "repairs": [{"field": str, "problem": str, "repair": str}, ...]
+#             in schema-field order, unknown fields last}
+# problem is one of: "missing", "type:<actual type>", "range",
+# "value" (not in the allowed values), "unknown", "default".
+# repair is a human/LLM instruction naming the field and the fix,
+# including the declared bounds or allowed values when relevant.
 import "bytes.n3";
 import "json.n3";
 
@@ -15,8 +41,56 @@ fn schema_type_ok(want: str, v: any) -> bool {
     if (want == "num") { return t == "num"; }
     return t == want;
 }
-# Returns {ok, value: cleaned map, error, repairs: list of maps
-# {field, problem, repair}}. Unknown fields are reported, not kept.
+fn schema_repair(field: str, problem: str, repair: str) -> map {
+    let r: map = map();
+    set(r, "field", field);
+    set(r, "problem", problem);
+    set(r, "repair", repair);
+    return r;
+}
+# "a, b, c" rendering of an allowed-values list for repair text.
+fn schema_values_text(values: list) -> str {
+    let parts: list = list();
+    for v in values { push(parts, str(v)); }
+    return join(parts, ", ");
+}
+# Range/value check for a present, correctly typed value. Returns
+# a repair map, or nil when the value is acceptable.
+fn schema_value_repair(field: str, rule: any, v: any) -> any {
+    if (type(rule) != "map") { return nil; }
+    if (type(v) == "num" and (has(rule, "min") or has(rule, "max"))) {
+        var bad: bool = false;
+        if (has(rule, "min") and v < get(rule, "min")) { bad = true; }
+        if (has(rule, "max") and v > get(rule, "max")) { bad = true; }
+        if (bad) {
+            var bounds: str = "";
+            if (has(rule, "min") and has(rule, "max")) {
+                bounds = "between " + str(get(rule, "min")) +
+                    " and " + str(get(rule, "max"));
+            } else if (has(rule, "min")) {
+                bounds = ">= " + str(get(rule, "min"));
+            } else {
+                bounds = "<= " + str(get(rule, "max"));
+            }
+            return schema_repair(field, "range",
+                "set field \"" + field + "\" " + bounds +
+                " (got " + str(v) + ")");
+        }
+    }
+    if (has(rule, "values")) {
+        let values: list = get(rule, "values");
+        var found: bool = false;
+        for allowed in values {
+            if (v == allowed) { found = true; }
+        }
+        if (not found) {
+            return schema_repair(field, "value",
+                "set field \"" + field + "\" to one of: " +
+                schema_values_text(values) + " (got " + str(v) + ")");
+        }
+    }
+    return nil;
+}
 fn schema_validate(schema: map, data: map) -> map {
     let cleaned: map = map();
     var repairs: list = list();
@@ -31,39 +105,35 @@ fn schema_validate(schema: map, data: map) -> map {
         var def: any = nil;
         if (type(rule) == "str") { want = rule; }
         else {
-            want = get(rule, "type");
+            if (has(rule, "type")) { want = get(rule, "type"); }
             if (has(rule, "required")) { required = get(rule, "required"); }
             if (has(rule, "default")) { has_default = true; def = get(rule, "default"); }
         }
         if (not has(data, field)) {
-            if (has_default) { set(cleaned, field, def); }
-            else {
-                if (required) {
-                    let r: map = map();
-                    set(r, "field", field); set(r, "problem", "missing");
-                    set(r, "repair", "add field \"" + field + "\" of type " + want);
-                    repairs = push(repairs, r);
+            if (has_default) {
+                if (schema_type_ok(want, def) and
+                    schema_value_repair(field, rule, def) == nil) {
+                    set(cleaned, field, def);
+                } else {
+                    repairs = push(repairs, schema_repair(field, "default",
+                        "fix the schema default for field \"" + field +
+                        "\" to a valid " + want));
                 }
+            } else if (required) {
+                repairs = push(repairs, schema_repair(field, "missing",
+                    "add field \"" + field + "\" of type " + want));
             }
         } else {
             let v: any = get(data, field);
             if (not schema_type_ok(want, v)) {
-                let r2: map = map();
-                set(r2, "field", field); set(r2, "problem", "type:" + type(v));
-                set(r2, "repair", "convert field \"" + field + "\" to " + want);
-                repairs = push(repairs, r2);
+                repairs = push(repairs, schema_repair(field,
+                    "type:" + type(v),
+                    "convert field \"" + field + "\" to " + want +
+                    " (got " + type(v) + ")"));
             } else {
-                var bad: bool = false;
-                if (type(rule) == "map" and type(v) == "num") {
-                    if (has(rule, "min") and v < get(rule, "min")) { bad = true; }
-                    if (has(rule, "max") and v > get(rule, "max")) { bad = true; }
-                }
-                if (bad) {
-                    let r3: map = map();
-                    set(r3, "field", field); set(r3, "problem", "range");
-                    set(r3, "repair", "clamp field \"" + field + "\" into the declared range");
-                    repairs = push(repairs, r3);
-                } else { set(cleaned, field, v); }
+                let bad: any = schema_value_repair(field, rule, v);
+                if (bad != nil) { repairs = push(repairs, bad); }
+                else { set(cleaned, field, v); }
             }
         }
         i = i + 1;
@@ -72,18 +142,28 @@ fn schema_validate(schema: map, data: map) -> map {
     var j: int = 0;
     while (j < len(given)) {
         if (not has(schema, given[j])) {
-            let r4: map = map();
-            set(r4, "field", given[j]); set(r4, "problem", "unknown");
-            set(r4, "repair", "remove field \"" + given[j] + "\" or add it to the schema");
-            repairs = push(repairs, r4);
+            repairs = push(repairs, schema_repair(given[j], "unknown",
+                "remove field \"" + given[j] + "\" or add it to the schema"));
         }
         j = j + 1;
+    }
+    let errors: list = list();
+    for r in repairs {
+        push(errors, r["field"] + ":" + r["problem"]);
     }
     let out: map = map();
     set(out, "ok", len(repairs) == 0);
     set(out, "value", cleaned);
     set(out, "error", nil);
-    if (len(repairs) > 0) { set(out, "error", "schema_invalid"); }
+    if (len(repairs) > 0) {
+        var message: str = "schema_invalid " + repairs[0]["field"] +
+            " " + repairs[0]["problem"];
+        if (len(repairs) > 1) {
+            message = message + " (+" + str(len(repairs) - 1) + " more)";
+        }
+        set(out, "error", message);
+    }
+    set(out, "errors", errors);
     set(out, "repairs", repairs);
     return out;
 }

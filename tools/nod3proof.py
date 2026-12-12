@@ -132,7 +132,7 @@ E_BUILTINS = frozenset(
     "print str type list map push get set len has assert read_text "
     "write_text try_read_text try_write_text split join lower contains "
     "slice keys range sqrt abs floor ceil args file_exists env "
-    "append_text read_stdin gc memory_used try_parse_int "
+    "append_text read_stdin gc memory_used try_parse_int __json_parse __hash "
     "try_write_text_atomic try_claim_file_lock try_list_dir try_mkdir "
     "try_remove_dir try_remove_file try_rename try_stat try_set_env "
     "try_cwd now_epoch monotonic sleep_ms getpid try_run exit "
@@ -222,9 +222,9 @@ def e_match(toks, i, label):
     pairs = {"(": ")", "{": "}", "[": "]"}
     opener, closer, depth = toks[i].val, pairs[toks[i].val], 0
     for j in range(i, len(toks)):
-        if toks[j].val == opener:
+        if toks[j].kind == "pun" and toks[j].val == opener:
             depth += 1
-        elif toks[j].val == closer:
+        elif toks[j].kind == "pun" and toks[j].val == closer:
             depth -= 1
             if depth == 0:
                 return j
@@ -237,11 +237,11 @@ def e_split_args(toks, open_i, label):
     args, depth, start = [], 0, open_i + 1
     for j in range(open_i + 1, close):
         v = toks[j].val
-        if v in "([{":
+        if toks[j].kind == "pun" and v in "([{":
             depth += 1
-        elif v in ")]}":
+        elif toks[j].kind == "pun" and v in ")]}":
             depth -= 1
-        elif v == "," and depth == 0:
+        elif toks[j].kind == "pun" and v == "," and depth == 0:
             args.append((start, j)); start = j + 1
     if start < close:
         args.append((start, close))
@@ -253,14 +253,14 @@ def e_split_args(toks, open_i, label):
 def e_literal_str(toks, a, b):
     """Folded value if tokens[a:b] is a string literal or a concat of
     string literals (optionally parenthesised), else None."""
-    while b - a >= 2 and toks[a].val == "(" and \
-            toks[b - 1].val == ")":
+    while b - a >= 2 and toks[a].kind == "pun" and toks[a].val == "(" and \
+            toks[b - 1].kind == "pun" and toks[b - 1].val == ")":
         # only strip if the parens wrap the whole range
         depth, wraps = 0, True
         for j in range(a, b):
-            if toks[j].val == "(":
+            if toks[j].kind == "pun" and toks[j].val == "(":
                 depth += 1
-            elif toks[j].val == ")":
+            elif toks[j].kind == "pun" and toks[j].val == ")":
                 depth -= 1
                 if depth == 0 and j != b - 1:
                     wraps = False
@@ -357,9 +357,9 @@ def e_load(source: pathlib.Path, std_root: pathlib.Path):
         # imports of this file (top level only)
         depth = 0
         for i, t in enumerate(toks):
-            if t.val == "{":
+            if t.kind == "pun" and t.val == "{":
                 depth += 1
-            elif t.val == "}":
+            elif t.kind == "pun" and t.val == "}":
                 depth -= 1
             elif t.kind == "id" and t.val == "import":
                 if depth != 0:
@@ -400,9 +400,9 @@ def e_parse_decls(toks, label):
     i = 0
     while i < len(toks):
         t = toks[i]
-        if t.val == "{":
+        if t.kind == "pun" and t.val == "{":
             depth += 1; i += 1; continue
-        if t.val == "}":
+        if t.kind == "pun" and t.val == "}":
             depth -= 1; i += 1; continue
         if depth == 0 and t.kind == "id" and t.val in ("intent",
                                                        "capabilities"):
@@ -423,7 +423,7 @@ def e_parse_decls(toks, label):
             continue
         if depth == 0 and t.kind == "id" and t.val == "import":
             # skip to ';'
-            while i < len(toks) and toks[i].val != ";":
+            while i < len(toks) and not (toks[i].kind == "pun" and toks[i].val == ";"):
                 i += 1
             i += 1; continue
         if depth == 0:
@@ -554,17 +554,17 @@ def e_collect_defs(files):
                 fns.add(name)
                 # body: first '{' after the parameter list
                 k = i + 2
-                while k < len(toks) and toks[k].val not in ("{", ";"):
+                while k < len(toks) and not (toks[k].kind == "pun" and toks[k].val in ("{", ";")):
                     k += 1
-                if k < len(toks) and toks[k].val == "{":
+                if k < len(toks) and toks[k].kind == "pun" and toks[k].val == "{":
                     bodies.setdefault(name, []).append(
                         (label, k + 1, e_match(toks, k, label), toks))
             elif t.val == "fn" and i + 1 < len(toks) and \
-                    toks[i + 1].val == "(":
+                    toks[i + 1].kind == "pun" and toks[i + 1].val == "(":
                 k = e_match(toks, i + 1, label) + 1
-                while k < len(toks) and toks[k].val not in ("{", ";"):
+                while k < len(toks) and not (toks[k].kind == "pun" and toks[k].val in ("{", ";")):
                     k += 1
-                if k < len(toks) and toks[k].val == "{":
+                if k < len(toks) and toks[k].kind == "pun" and toks[k].val == "{":
                     lambdas.append((label, k + 1,
                                     e_match(toks, k, label), toks))
             elif t.val == "type" and i + 1 < len(toks) and \
@@ -580,13 +580,13 @@ def e_collect_defs(files):
                 k = i + 1
                 if k < len(toks) and toks[k].kind == "id":
                     k += 1
-                if k < len(toks) and toks[k].val == "(":
+                if k < len(toks) and toks[k].kind == "pun" and toks[k].val == "(":
                     close = e_match(toks, k, label)
                     expect = True
                     for j in range(k + 1, close):
                         if expect and toks[j].kind == "id":
                             variables.add(toks[j].val); expect = False
-                        elif toks[j].val == ",":
+                        elif toks[j].kind == "pun" and toks[j].val == ",":
                             expect = True
     return fns, types, variables, bodies, lambdas
 
@@ -710,15 +710,15 @@ def e_top_statements(toks, a, b):
     stmts, depth, start = [], 0, a
     for j in range(a, b):
         v = toks[j].val
-        if v in "([{":
+        if toks[j].kind == "pun" and v in "([{":
             depth += 1
-        elif v in ")]}":
+        elif toks[j].kind == "pun" and v in ")]}":
             depth -= 1
             if depth == 0 and v == "}" and start < j + 1:
                 # block statement may continue with else; keep simple:
                 # only ';' ends a statement here
                 pass
-        elif v == ";" and depth == 0:
+        elif toks[j].kind == "pun" and v == ";" and depth == 0:
             stmts.append((start, j)); start = j + 1
     if start < b:
         stmts.append((start, b))
@@ -897,13 +897,13 @@ def e_loops(files, fns, variables, has_budget):
                     toks[i + 2].val == "in":
                 depth, body = 0, -1
                 for j in range(i + 3, len(toks)):
-                    if toks[j].val in "([":
+                    if toks[j].kind == "pun" and toks[j].val in "([":
                         depth += 1
-                    elif toks[j].val in ")]":
+                    elif toks[j].kind == "pun" and toks[j].val in ")]":
                         depth -= 1
-                    elif toks[j].val == "{" and depth == 0:
+                    elif toks[j].kind == "pun" and toks[j].val == "{" and depth == 0:
                         body = j; break
-                    elif toks[j].val == ";" and depth == 0:
+                    elif toks[j].kind == "pun" and toks[j].val == ";" and depth == 0:
                         break
                 if body < 0:
                     raise Reject("loops-bounded-or-budgeted",
@@ -977,9 +977,9 @@ def e_claim(source: pathlib.Path, std_root: pathlib.Path):
     for label, _path, _data, toks in files[1:]:
         depth = 0
         for t in toks:
-            if t.val == "{":
+            if t.kind == "pun" and t.val == "{":
                 depth += 1
-            elif t.val == "}":
+            elif t.kind == "pun" and t.val == "}":
                 depth -= 1
             elif depth == 0 and t.kind == "id" and \
                     t.val in ("intent", "capabilities"):
@@ -1087,7 +1087,7 @@ V_HOST = {"try_tcp_connect": 0, "try_tcp_listen": 0,
 V_KNOWN = set(V_CATEGORIES) | set(
     "print str type list map push get set len has assert split join "
     "lower contains slice keys range sqrt abs floor ceil args gc "
-    "memory_used try_parse_int now_epoch monotonic sleep_ms exit sin "
+    "memory_used try_parse_int __json_parse __hash now_epoch monotonic sleep_ms exit sin "
     "cos tan asin acos atan atan2 sinh cosh tanh log log10 exp pow "
     "try_sqlite_available try_sqlite_exec try_sqlite_query "
     "try_sqlite_close try_arr_create try_arr_op try_arr_stats "
@@ -1141,9 +1141,9 @@ def v_close(toks, i, label):
     want = {"(": ")", "{": "}", "[": "]"}[toks[i][1]]
     depth = 0
     for j in range(i, len(toks)):
-        if toks[j][1] == toks[i][1]:
+        if toks[j][0] == "pun" and toks[j][1] == toks[i][1]:
             depth += 1
-        elif toks[j][1] == want:
+        elif toks[j][0] == "pun" and toks[j][1] == want:
             depth -= 1
             if depth == 0:
                 return j
@@ -1154,11 +1154,11 @@ def v_args(toks, i, label):
     close = v_close(toks, i, label)
     parts, depth, start = [], 0, i + 1
     for j in range(i + 1, close):
-        if toks[j][1] in "([{":
+        if toks[j][0] == "pun" and toks[j][1] in "([{":
             depth += 1
-        elif toks[j][1] in ")]}":
+        elif toks[j][0] == "pun" and toks[j][1] in ")]}":
             depth -= 1
-        elif toks[j][1] == "," and not depth:
+        elif toks[j][0] == "pun" and toks[j][1] == "," and not depth:
             parts.append((start, j)); start = j + 1
     if start < close or parts:
         parts.append((start, close))
@@ -1167,12 +1167,12 @@ def v_args(toks, i, label):
 
 def v_fold(toks, a, b):
     seg = toks[a:b]
-    while len(seg) >= 2 and seg[0][1] == "(" and seg[-1][1] == ")":
+    while len(seg) >= 2 and seg[0][0] == "pun" and seg[0][1] == "(" and seg[-1][0] == "pun" and seg[-1][1] == ")":
         depth, wraps = 0, True
         for k, t in enumerate(seg):
-            if t[1] == "(":
+            if t[0] == "pun" and t[1] == "(":
                 depth += 1
-            elif t[1] == ")":
+            elif t[0] == "pun" and t[1] == ")":
                 depth -= 1
                 if not depth and k != len(seg) - 1:
                     wraps = False
@@ -1238,9 +1238,9 @@ def v_load(source, std_root):
                 records.append(rec)
         depth = 0
         for i, (kind, val, line) in enumerate(toks):
-            if val == "{":
+            if kind == "pun" and val == "{":
                 depth += 1
-            elif val == "}":
+            elif kind == "pun" and val == "}":
                 depth -= 1
             elif kind == "id" and val == "import":
                 if depth:
@@ -1285,9 +1285,9 @@ def v_decls(toks, label):
     depth, seen_code, i = 0, False, 0
     while i < len(toks):
         kind, val, line = toks[i]
-        if val == "{":
+        if kind == "pun" and val == "{":
             depth += 1; i += 1; continue
-        if val == "}":
+        if kind == "pun" and val == "}":
             depth -= 1; i += 1; continue
         if depth == 0 and kind == "id" and val in ("intent",
                                                    "capabilities"):
@@ -1304,7 +1304,7 @@ def v_decls(toks, label):
                 caps, i = v_caps(toks, i, label)
             continue
         if depth == 0 and kind == "id" and val == "import":
-            while i < len(toks) and toks[i][1] != ";":
+            while i < len(toks) and not (toks[i][0] == "pun" and toks[i][1] == ";"):
                 i += 1
             i += 1; continue
         if depth == 0:
@@ -1406,18 +1406,18 @@ def v_defs(files):
                 name = None
                 if k < len(toks) and toks[k][0] == "id":
                     name = toks[k][1]; fns.add(name); k += 1
-                if k < len(toks) and toks[k][1] == "(":
+                if k < len(toks) and toks[k][0] == "pun" and toks[k][1] == "(":
                     close = v_close(toks, k, label)
                     expect = True
                     for j in range(k + 1, close):
                         if expect and toks[j][0] == "id":
                             variables.add(toks[j][1]); expect = False
-                        elif toks[j][1] == ",":
+                        elif toks[j][0] == "pun" and toks[j][1] == ",":
                             expect = True
                     k = close + 1
-                while k < len(toks) and toks[k][1] not in ("{", ";"):
+                while k < len(toks) and not (toks[k][0] == "pun" and toks[k][1] in ("{", ";")):
                     k += 1
-                if k < len(toks) and toks[k][1] == "{":
+                if k < len(toks) and toks[k][0] == "pun" and toks[k][1] == "{":
                     span = (label, k + 1, v_close(toks, k, label), toks)
                     if name:
                         bodies.setdefault(name, []).append(span)
@@ -1532,11 +1532,11 @@ def v_statements(toks, a, b):
     stmts, depth, start = [], 0, a
     for j in range(a, b):
         v = toks[j][1]
-        if v in "([{":
+        if toks[j][0] == "pun" and v in "([{":
             depth += 1
-        elif v in ")]}":
+        elif toks[j][0] == "pun" and v in ")]}":
             depth -= 1
-        elif v == ";" and not depth:
+        elif toks[j][0] == "pun" and v == ";" and not depth:
             stmts.append((start, j)); start = j + 1
     if start < b:
         stmts.append((start, b))
@@ -1750,9 +1750,9 @@ def v_claim(source, std_root):
     for flabel, _fp, _fd, ftoks in files[1:]:
         depth = 0
         for kind, val, line in ftoks:
-            if val == "{":
+            if kind == "pun" and val == "{":
                 depth += 1
-            elif val == "}":
+            elif kind == "pun" and val == "}":
                 depth -= 1
             elif not depth and kind == "id" and \
                     val in ("intent", "capabilities"):

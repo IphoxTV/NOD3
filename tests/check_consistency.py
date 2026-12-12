@@ -137,7 +137,7 @@ def check_limits() -> None:
     targets = read("TARGETS.md")
     checks: list[tuple[str, int | None, str]] = [
         ("GP_MAXFUNC", define_int("src/nod3_general_frontend.h", "GP_MAXFUNC"),
-         r"\| Functions \| 1024 \| 256"),
+         r"\| Functions \| 1024 \| 1024"),
         ("GP_MAXARGS", define_int("src/nod3_general_frontend.h", "GP_MAXARGS"),
          r"\| Parameters per function \| 24 \| 24"),
         ("GP_MAXVAR", define_int("src/nod3_general_frontend.h", "GP_MAXVAR"),
@@ -148,10 +148,10 @@ def check_limits() -> None:
          r"\| Graph modules / nodes / inputs \| 12 modules \| 12 modules"),
         ("N3IR31_MAX_FUNCTIONS",
          define_int("src/nod3_ir37_control_core.h", "N3IR31_MAX_FUNCTIONS"),
-         r"\| Functions \| 1024 \| 256"),
+         r"\| Functions \| 1024 \| 1024"),
     ]
     expected = {"GP_MAXFUNC": 1024, "GP_MAXARGS": 24, "GP_MAXVAR": 2048,
-                "GP_MAXTYPE": 256, "GP_MAXGRAPH": 12, "N3IR31_MAX_FUNCTIONS": 256}
+                "GP_MAXTYPE": 256, "GP_MAXGRAPH": 12, "N3IR31_MAX_FUNCTIONS": 1024}
     for name, value, row in checks:
         if value != expected[name]:
             errors.append(f"code: {name}={value}, TARGETS.md declares {expected[name]}")
@@ -291,12 +291,78 @@ def check_coverage_and_bench() -> None:
           f"tasks, release-gate anchors present")
 
 
+# ------------------------------------------------- bare if/while syntax
+def check_bare_if_while() -> None:
+    """`if cond { }` / `while cond { }` (parens optional) is one
+    shared sugar desugaring; every current-facing surface that
+    declares control flow must declare both spellings, or the
+    fresh-context failure of 2026-12-12 (11/12 on `expected '('`)
+    returns. Historical reports are not checked."""
+    evidence = [
+        ("src/nod3_general_frontend.h", "gp_sugar_cond_body",
+         "shared bare-condition desugaring"),
+        ("src/nod3c_unified_entry.c", "gp_rewrite_namespaces(p);",
+         "PE64 entry consumes the shared desugared tokens"),
+        ("src/nod3c_gp36_entry.c", "gp_rewrite_namespaces(p);",
+         "GP36 entry consumes the shared desugared tokens"),
+        ("LLM_SPEC_CORE.md", "`if c {} else if c {} while c {}` (()opt.)",
+         "core spec bare if/while example"),
+        ("LLM_SPEC.md", "if b{}else if(b){}else{} while b{break;continue;} // () optional",
+         "full spec bare+parenthesized example"),
+        ("grammar/nod3_general.gbnf",
+         'while-stmt ::= "while" ws ( "(" ws expr ws ")" | expr ) ws block',
+         "grammar bare while"),
+        ("GENERAL_LANGUAGE.md", "parentheses around the condition are optional",
+         "language doc bare if/while"),
+    ]
+    for rel, needle, label in evidence:
+        if needle not in read(rel):
+            errors.append(f"{rel}:1: {label} not found ({needle!r})")
+    print(f"bare if/while: {len(evidence)} surface checks "
+          "(frontend, PE64/GP36 entries, core+full spec, grammar, doc)")
+
+# ------------------------------------------------- builtin shadowing
+def check_shadow_builtin() -> None:
+    """Builtin names are shadowable by locals/params/for only
+    (local-first in the shared closure desugar; synthetic sugar
+    calls keep the builtin meaning; top-level names stay reserved).
+    Every current-facing surface must declare it, or the fresh f09
+    failure (`var keys = []` -> reserved identifier) returns."""
+    evidence = [
+        ("src/nod3_closure_desugar.h", "Local-first resolution",
+         "shared local-first call resolution"),
+        ("src/nod3_general_frontend.h", "builtin name may be shadowed",
+         "frontend declaration rule"),
+        ("src/nod3_capabilities.h", "gp_mark_local_calls",
+         "scope-aware capability marking"),
+        ("LLM_SPEC_CORE.md",
+         "builtin names shadowable by locals/params/for only",
+         "core spec shadowing rule"),
+        ("LLM_SPEC.md",
+         "builtins shadowable by locals/params/for only",
+         "full spec shadowing rule"),
+        ("grammar/nod3_general.gbnf",
+         "Builtin names may be shadowed by locals/params/for",
+         "grammar shadowing note"),
+        ("GENERAL_LANGUAGE.md",
+         "Builtin names may be shadowed by locals, parameters",
+         "language doc shadowing rule"),
+    ]
+    for rel, needle, label in evidence:
+        if needle not in read(rel):
+            errors.append(f"{rel}:1: {label} not found ({needle!r})")
+    print(f"shadow builtin: {len(evidence)} surface checks "
+          "(closure, frontend, capabilities, core+full spec, "
+          "grammar, doc)")
+
 def main() -> int:
     check_builtins()
     check_coverage_and_bench()
     check_limits()
     check_stale_counts()
     check_cited_files()
+    check_bare_if_while()
+    check_shadow_builtin()
     for w in warnings:
         print(f"WARN {w}")
     if errors:
@@ -304,7 +370,7 @@ def main() -> int:
         for e in errors:
             print(f"  {e}")
         return 1
-    print("\n[PASS] consistency: builtins, limits, stale counts, cited files, coverage/bench")
+    print("\n[PASS] consistency: builtins, limits, stale counts, cited files, coverage/bench, bare if/while, shadow builtin")
     return 0
 
 
