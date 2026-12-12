@@ -1,0 +1,59 @@
+import idiom;
+fn main() {
+    let input = read_stdin();
+    let ls = split(input, "\n");
+    var rows = list();
+    for line in ls {
+        var vals = list();
+        for tok in split(line, " ") {
+            let t = trim(tok);
+            if len(t) > 0 {
+                let p = try_parse_int(t);
+                push(vals, p["value"]);
+            }
+        }
+        if len(vals) > 0 {
+            push(rows, vals);
+        }
+    }
+    let ncols = len(rows[0]);
+    var colSums = list();
+    var i = 0;
+    while i < ncols {
+        push(colSums, 0);
+        i += 1;
+    }
+    var rowSums = list();
+    var maxV = rows[0][0];
+    var maxR = 1;
+    var maxC = 1;
+    var r = 0;
+    while r < len(rows) {
+        var sum = 0;
+        var c = 0;
+        while c < ncols {
+            let v = rows[r][c];
+            sum += v;
+            colSums[c] += v;
+            if v > maxV {
+                maxV = v;
+                maxR = r + 1;
+                maxC = c + 1;
+            }
+            c += 1;
+        }
+        push(rowSums, sum);
+        r += 1;
+    }
+    var out = "rows";
+    for s in rowSums {
+        out = out + " " + str(s);
+    }
+    print(out);
+    out = "cols";
+    for s in colSums {
+        out = out + " " + str(s);
+    }
+    print(out);
+    print("max " + str(maxV) + " " + str(maxR) + " " + str(maxC));
+}

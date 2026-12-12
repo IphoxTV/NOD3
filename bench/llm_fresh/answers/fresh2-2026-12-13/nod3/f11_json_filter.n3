@@ -1,0 +1,49 @@
+import json;
+
+let threshold_result = try_parse_int(args()[0]);
+let threshold = threshold_result["value"];
+let parsed = parse_json(read_text("data.json"));
+let entries = parsed["value"];
+let chosen = [];
+
+for e in entries {
+    if e["active"] == true {
+        if e["score"] >= threshold {
+            push(chosen, e);
+        }
+    }
+}
+
+var i = 1;
+while i < len(chosen) {
+    var j = i;
+    while j > 0 {
+        let a = chosen[j - 1];
+        let b = chosen[j];
+        var swap = false;
+        if b["score"] > a["score"] {
+            swap = true;
+        }
+        if b["score"] == a["score"] {
+            if b["name"] < a["name"] {
+                swap = true;
+            }
+        }
+        if swap {
+            chosen[j - 1] = b;
+            chosen[j] = a;
+            j -= 1;
+        } else {
+            j = 0;
+        }
+    }
+    i += 1;
+}
+
+if len(chosen) == 0 {
+    print("none");
+} else {
+    for e in chosen {
+        print(e["name"], e["score"]);
+    }
+}

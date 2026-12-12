@@ -1,0 +1,19 @@
+import idiom;
+var prev = "";
+var count = 0;
+var out = "";
+for ch in chars(trim(read_stdin())) {
+    if ch == prev {
+        count += 1;
+    } else {
+        if count > 0 {
+            out += prev + str(count);
+        }
+        prev = ch;
+        count = 1;
+    }
+}
+if count > 0 {
+    out += prev + str(count);
+}
+print(out);

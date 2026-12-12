@@ -1,0 +1,7 @@
+import hash;
+fn main() {
+    let s = read_text("note.txt");
+    let r = fnv1a32(s);
+    print("bytes", len(s));
+    print("fnv1a32", r["value"]);
+}

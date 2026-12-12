@@ -1,0 +1,52 @@
+fn is_space(c) {
+    return c == " " or c == "\t" or c == "\r";
+}
+
+fn trim_str(s) {
+    var a = 0;
+    var b = len(s);
+    while a < b and is_space(slice(s, a, a + 1)) {
+        a += 1;
+    }
+    while b > a and is_space(slice(s, b - 1, b)) {
+        b -= 1;
+    }
+    return slice(s, a, b);
+}
+
+fn find_eq(s) {
+    var i = 0;
+    while i < len(s) {
+        if slice(s, i, i + 1) == "=" {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+let content = read_text("config.txt");
+let cfg = map();
+for line in split(content, "\n") {
+    let t = trim_str(line);
+    if len(t) == 0 {
+        continue;
+    }
+    if slice(t, 0, 1) == "#" {
+        continue;
+    }
+    let eq = find_eq(t);
+    if eq < 0 {
+        continue;
+    }
+    let k = trim_str(slice(t, 0, eq));
+    let v = trim_str(slice(t, eq + 1, len(t)));
+    cfg[k] = v;
+}
+for k in args() {
+    if has(cfg, k) {
+        print(f"{k}={cfg[k]}");
+    } else {
+        print(f"{k}=<missing>");
+    }
+}

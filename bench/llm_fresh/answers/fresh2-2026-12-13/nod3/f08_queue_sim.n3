@@ -1,0 +1,20 @@
+import idiom;
+var server_free = 0;
+for line in lines(read_stdin()) {
+    let w = words(line);
+    if len(w) < 3 {
+        continue;
+    }
+    let arrival_r = try_parse_int(w[0]);
+    let service_r = try_parse_int(w[2]);
+    let arrival = arrival_r["value"];
+    let service = service_r["value"];
+    var start = server_free;
+    if arrival > server_free {
+        start = arrival;
+    }
+    let finish = start + service;
+    let wait = start - arrival;
+    server_free = finish;
+    print(w[1], start, finish, wait);
+}

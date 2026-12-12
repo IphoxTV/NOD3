@@ -1,0 +1,41 @@
+import idiom;
+let content = read_text("inventory.txt");
+var names = [];
+var defs = [];
+var total = 0;
+for line in lines(content) {
+    let parts = words(line);
+    if len(parts) >= 3 {
+        let qty = try_parse_int(parts[1])["value"];
+        let threshold = try_parse_int(parts[2])["value"];
+        if qty < threshold {
+            let deficit = threshold - qty;
+            push(names, parts[0]);
+            push(defs, deficit);
+            total += deficit;
+        }
+    }
+}
+let n = len(names);
+var i = 0;
+while i < n {
+    var j = 0;
+    while j + 1 < n - i {
+        if defs[j] < defs[j + 1] or (defs[j] == defs[j + 1] and names[j] > names[j + 1]) {
+            let tn = names[j];
+            names[j] = names[j + 1];
+            names[j + 1] = tn;
+            let td = defs[j];
+            defs[j] = defs[j + 1];
+            defs[j + 1] = td;
+        }
+        j += 1;
+    }
+    i += 1;
+}
+var k = 0;
+while k < n {
+    print(names[k], defs[k]);
+    k += 1;
+}
+print("total", total);

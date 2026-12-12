@@ -1,0 +1,58 @@
+fn main() {
+    let text = read_stdin();
+    let input_lines = split(text, "\n");
+    var starts = [];
+    var ends = [];
+    for line in input_lines {
+        if len(line) > 0 {
+            var nums = [];
+            let parts = split(line, " ");
+            for part in parts {
+                if len(part) > 0 {
+                    let r = try_parse_int(part);
+                    if r["ok"] {
+                        push(nums, r["value"]);
+                    }
+                }
+            }
+            if len(nums) >= 2 {
+                push(starts, nums[0]);
+                push(ends, nums[1]);
+            }
+        }
+    }
+    var i = 1;
+    while i < len(starts) {
+        var j = i;
+        while j > 0 and (starts[j - 1] > starts[j] or (starts[j - 1] == starts[j] and ends[j - 1] > ends[j])) {
+            let ts = starts[j - 1];
+            starts[j - 1] = starts[j];
+            starts[j] = ts;
+            let te = ends[j - 1];
+            ends[j - 1] = ends[j];
+            ends[j] = te;
+            j -= 1;
+        }
+        i += 1;
+    }
+    if len(starts) == 0 {
+        print("none");
+    } else {
+        var cs = starts[0];
+        var ce = ends[0];
+        var k = 1;
+        while k < len(starts) {
+            if starts[k] <= ce + 1 {
+                if ends[k] > ce {
+                    ce = ends[k];
+                }
+            } else {
+                print(cs, ce);
+                cs = starts[k];
+                ce = ends[k];
+            }
+            k += 1;
+        }
+        print(cs, ce);
+    }
+}

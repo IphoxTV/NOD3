@@ -1,0 +1,48 @@
+import idiom;
+fn report(err, stack) {
+    if err != 0 {
+        print(f"error {err}");
+    } else if len(stack) > 0 {
+        let n = len(stack);
+        print(f"unclosed {n}");
+    } else {
+        print("ok");
+    }
+}
+let text = read_stdin();
+var stack = [];
+var pos = 0;
+var err = 0;
+var in_line = false;
+for ch in chars(text) {
+    if ch == "\n" {
+        report(err, stack);
+        stack = [];
+        pos = 0;
+        err = 0;
+        in_line = false;
+    } else {
+        in_line = true;
+        pos += 1;
+        if err == 0 {
+            if ch == "(" or ch == "[" or ch == "{" {
+                push(stack, ch);
+            } else if ch == ")" or ch == "]" or ch == "}" {
+                if len(stack) == 0 {
+                    err = pos;
+                } else {
+                    let top = stack[len(stack) - 1];
+                    let matched = (top == "(" and ch == ")") or (top == "[" and ch == "]") or (top == "{" and ch == "}");
+                    if matched {
+                        stack = take(stack, len(stack) - 1);
+                    } else {
+                        err = pos;
+                    }
+                }
+            }
+        }
+    }
+}
+if in_line {
+    report(err, stack);
+}

@@ -1,0 +1,62 @@
+let text = read_text("sales.csv");
+let lines = split(text, "\n");
+var totals = map();
+var counts = map();
+var regions = [];
+var first = true;
+for raw in lines {
+    if first {
+        first = false;
+        continue;
+    }
+    var line = raw;
+    if len(line) > 0 {
+        if slice(line, len(line) - 1, len(line)) == "\r" {
+            line = slice(line, 0, len(line) - 1);
+        }
+    }
+    if line == "" {
+        continue;
+    }
+    let parts = split(line, ",");
+    let region = parts[0];
+    let parsed = try_parse_int(parts[1]);
+    let amount = parsed["value"];
+    if has(totals, region) {
+        totals[region] += amount;
+        counts[region] += 1;
+    } else {
+        totals[region] = amount;
+        counts[region] = 1;
+        push(regions, region);
+    }
+}
+var n = len(regions);
+var i = 0;
+while i < n {
+    var j = 0;
+    while j + 1 < n - i {
+        let a = regions[j];
+        let b = regions[j + 1];
+        var swap = false;
+        if totals[a] < totals[b] {
+            swap = true;
+        } else if totals[a] == totals[b] {
+            if b < a {
+                swap = true;
+            }
+        }
+        if swap {
+            regions[j] = b;
+            regions[j + 1] = a;
+        }
+        j += 1;
+    }
+    i += 1;
+}
+for region in regions {
+    let total = totals[region];
+    let count = counts[region];
+    let avg = floor(total / count);
+    print(region, total, count, avg);
+}
