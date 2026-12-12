@@ -32,6 +32,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 PARITY_DIR = pathlib.Path(__file__).resolve().parent
 NOD3C = ROOT / "build_general" / ("nod3c.exe" if os.name == "nt" else "nod3c")
 TIMEOUT = int(os.environ.get("NOD3_PARITY_TIMEOUT", "60"))
+# CI #22: pin std lookup to the repo root for compiler subprocesses
+# (program runs keep their own env via execute()).
+COMPILE_ENV = {**os.environ, "NOD3_HOME": str(ROOT)}
 # Official native profile (TARGETS.md): IR79 combined auto-GC + ASLR + unwind.
 NATIVE_FLAG = "--ir79-native-auto-gc-aslr-unwind"
 
@@ -59,7 +62,8 @@ def cc_command(source: pathlib.Path, output: pathlib.Path) -> list[str]:
 def run(cmd, cwd, stdin=None, env=None):
     return subprocess.run([str(c) for c in cmd], cwd=cwd, input=stdin,
                           text=True, encoding="utf-8", errors="replace",
-                          capture_output=True, timeout=TIMEOUT, env=env)
+                          capture_output=True, timeout=TIMEOUT,
+                          env=COMPILE_ENV if env is None else env)
 
 
 def normalize(text: str) -> str:

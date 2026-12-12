@@ -29,6 +29,7 @@ import time
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+ENV = {**os.environ, "NOD3_HOME": str(ROOT)}  # CI #22: deterministic std lookup
 sys.path.insert(0, str(ROOT / "tests" / "parity"))
 from fixture_server import FixtureServer  # noqa: E402
 
@@ -58,7 +59,7 @@ def run_program(name: str, source_text: str, work: pathlib.Path,
     exe = work / (name + (".exe" if os.name == "nt" else ""))
     source.write_text(source_text, encoding="utf-8")
     p = subprocess.run([str(NOD3C), "--general", str(source), str(c_file)],
-                       cwd=ROOT, capture_output=True, text=True, timeout=60)
+                       cwd=ROOT, env=ENV, capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, (name, "nod3c", p.stdout, p.stderr)
     p = subprocess.run(cc_command(c_file, exe), cwd=work,
                        capture_output=True, text=True, timeout=60)
@@ -81,7 +82,7 @@ def expect(name: str, actual: str, expected: str) -> None:
 def main() -> int:
     NOD3C.parent.mkdir(parents=True, exist_ok=True)
     p = subprocess.run(cc_command(ROOT / "src" / "nod3c.c", NOD3C),
-                       cwd=ROOT, capture_output=True, text=True, timeout=120)
+                       cwd=ROOT, env=ENV, capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, ("building nod3c", p.stdout, p.stderr)
 
     server = FixtureServer().start()
@@ -203,7 +204,7 @@ fn main() -> int {
                 exe = work / (name + (".exe" if os.name == "nt" else ""))
                 source.write_text(source_text, encoding="utf-8")
                 p = subprocess.run([str(NOD3C), "--general", str(source),
-                                    str(c_file)], cwd=ROOT,
+                                    str(c_file)], cwd=ROOT, env=ENV,
                                    capture_output=True, text=True, timeout=60)
                 assert p.returncode == 0, (name, "nod3c", p.stderr)
                 p = subprocess.run(cc_command(c_file, exe), cwd=work,

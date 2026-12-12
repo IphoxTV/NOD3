@@ -254,9 +254,11 @@ no `.`/`..` components except the whole root `"."`).
 
 ## Standard library modules (import, do not reinvent)
 Written in NOD3 itself, in `std/`. `import "std/sort.n3";` resolves
-relative to the importing file, then `$NOD3_HOME/std/`, then `std/`,
-`../std/`, `../../std/`, `../../../std/` from the working directory, so
-programs in subdirectories can use it. Plain import merges names;
+relative to the importing file, then `$NOD3_HOME/std/`, then relative
+to the compiler executable (`<exe>/std/`, `<exe>/../std/`,
+`<exe>/../../std/`), then `std/`, `../std/`, `../../std/`,
+`../../../std/` from the working directory. Set `NOD3_HOME` to the
+NOD3 root to compile std-importing programs from any directory. Plain import merges names;
 qualified `import "std/sort.n3" as Sort;` also works. All functions typed,
 lists are never mutated (sort/reverse return new lists).
 ```text

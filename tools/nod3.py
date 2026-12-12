@@ -25,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build_general"
 EXE = ".exe" if os.name == "nt" else ""
 NOD3C = BUILD / f"nod3c{EXE}"
+# CI #22: std imports resolve deterministically from any cwd.
+ENV = {**os.environ, "NOD3_HOME": str(ROOT)}
 COMPILER_SOURCES = [ROOT / "src" / "nod3c.c",
                     ROOT / "src" / "nod3_general_frontend.h",
                     ROOT / "src" / "nod3_capabilities.h",
@@ -91,7 +93,7 @@ def wasm_build(source: Path) -> int:
     BUILD.mkdir(exist_ok=True)
     generated = BUILD / (source.stem + ".c")
     rc = subprocess.run([str(NOD3C), "--general", str(source),
-                         str(generated)]).returncode
+                         str(generated)], env=ENV).returncode
     if rc != 0:
         return rc
     program = BUILD / (source.stem + ".wasm")
@@ -121,10 +123,10 @@ def main(argv: list[str]) -> int:
     if ensure_compiler() != 0:
         return 2
     if command == "check":
-        return subprocess.run([str(NOD3C), "--check", str(source)]).returncode
+        return subprocess.run([str(NOD3C), "--check", str(source)], env=ENV).returncode
     BUILD.mkdir(exist_ok=True)
     generated = BUILD / (source.stem + ".c")
-    rc = subprocess.run([str(NOD3C), "--general", str(source), str(generated)]).returncode
+    rc = subprocess.run([str(NOD3C), "--general", str(source), str(generated)], env=ENV).returncode
     if rc != 0:
         return rc
     cc = find_cc()

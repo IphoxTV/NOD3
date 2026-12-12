@@ -35,6 +35,7 @@ import tempfile
 import threading
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+ENV = {**os.environ, "NOD3_HOME": str(ROOT)}  # CI #22: deterministic std lookup
 sys.path.insert(0, str(ROOT / "tests"))
 import fuzz_parser  # noqa: E402
 
@@ -119,7 +120,7 @@ def build_program(source: str, tmp: pathlib.Path, name: str) -> pathlib.Path:
     src.write_text(source)
     generated = tmp / f"{name}.c"
     gen = subprocess.run([str(NOD3C), "--general", str(src), str(generated)],
-                         cwd=ROOT, capture_output=True, text=True, timeout=60)
+                         cwd=ROOT, env=ENV, capture_output=True, text=True, timeout=60)
     if gen.returncode != 0:
         raise SystemExit(f"codegen failed for {name}:\n{gen.stderr}")
     program = tmp / f"{name}{EXE}"
@@ -149,7 +150,7 @@ def fuzz_parser_extended(cases: int, seed: int) -> tuple[int, int, list[str]]:
             case_file.write_text(mutated, encoding="utf-8", errors="replace")
             try:
                 p = subprocess.run([str(NOD3C), "--check", str(case_file)],
-                                   cwd=ROOT, capture_output=True, text=True,
+                                   cwd=ROOT, env=ENV, capture_output=True, text=True,
                                    encoding="utf-8", errors="replace",
                                    timeout=2.0)
             except subprocess.TimeoutExpired:

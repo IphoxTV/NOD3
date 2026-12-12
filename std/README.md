@@ -12,9 +12,13 @@ by these functions: sort/reverse return new lists.
 ## Importing
 
 Import paths are relative to the importing file and cannot contain `../`,
-but `std/...` imports fall back to `$NOD3_HOME/std/...` and to `std/`,
-`../std/`, `../../std/`, `../../../std/` from the working directory, so
-programs in subdirectories can import the standard library:
+but `std/...` imports fall back to `$NOD3_HOME/std/...`, then to the
+compiler executable's neighbourhood (`<exe>/std/`, `<exe>/../std/`,
+`<exe>/../../std/`), then to `std/`, `../std/`, `../../std/`,
+`../../../std/` from the working directory, so programs in
+subdirectories can import the standard library. Setting `NOD3_HOME`
+to the NOD3 root makes resolution deterministic from any directory
+(the test harnesses and `tools/nod3.py` do this themselves):
 
 ```nod3
 import "std/sort.n3";              // plain: names merged

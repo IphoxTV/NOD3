@@ -5,6 +5,11 @@ import os, pathlib, shutil, subprocess, sys, tempfile, time
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 COMPILER = ROOT / 'build_general' / ('nod3c.exe' if os.name=='nt' else 'nod3c')
 TIMEOUT = int(os.environ.get('NOD3_TEST_TIMEOUT', '60'))
+# CI #22: std imports in temp-dir sources must not depend on the
+# process cwd (the cwd fallback failed on Windows). Pin NOD3_HOME to
+# the repo root for every subprocess; the resolver also tries
+# exe-relative roots before cwd.
+ENV = {**os.environ, 'NOD3_HOME': str(ROOT)}
 
 def cc_command(source, output):
     """Portable C11 compile command: $CC, else cc/gcc/clang, else MSVC cl."""
@@ -31,7 +36,7 @@ def run(cmd, *, cwd=ROOT, timeout=TIMEOUT, phase='run', name='?'):
     # visible before they cross the timeout on a slower runner.
     started = time.monotonic()
     try:
-        result = subprocess.run([str(x) for x in cmd], cwd=cwd, text=True,
+        result = subprocess.run([str(x) for x in cmd], cwd=cwd, env=ENV, text=True,
                               encoding='utf-8', errors='replace',
                               capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:

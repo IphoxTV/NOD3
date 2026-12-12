@@ -12,10 +12,14 @@
 #include <fcntl.h>
 #include <share.h>
 #include <sys/stat.h>
+#include <windows.h> /* GetModuleFileNameA: exe-relative std lookup */
 #else
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h> /* _NSGetExecutablePath */
+#endif
 #endif
 
 #define GP_MAXTOK 262144
@@ -1151,6 +1155,31 @@ static int gp_resolve_package(const char* importing,const char* rel,
     }
     return 0;
 }
+/* Directory of the running compiler executable, or 0 when the platform
+   cannot report it (WASI). Used only as a stdlib lookup root, so a
+   failure here degrades to the $NOD3_HOME / cwd fallbacks, never to a
+   wrong import: every candidate is still opened and parsed normally. */
+static int gp_exe_dir(char* out,size_t cap){
+#if defined(_WIN32)
+    DWORD n=GetModuleFileNameA(NULL,out,(DWORD)cap);
+    if(n==0||n>=(DWORD)cap)return 0;
+#elif defined(__linux__)
+    ssize_t n=readlink("/proc/self/exe",out,cap-1);
+    if(n<=0||(size_t)n>=cap-1)return 0;
+    out[n]=0;
+#elif defined(__APPLE__)
+    uint32_t size=(uint32_t)cap;
+    if(_NSGetExecutablePath(out,&size)!=0)return 0;
+#else
+    (void)out;(void)cap;return 0;
+#endif
+    char* slash=strrchr(out,'/');
+    char* back=strrchr(out,'\\');
+    if(!slash||(back&&back>slash))slash=back;
+    if(!slash)return 0;
+    if(slash==out)slash[1]=0; else *slash=0;
+    return 1;
+}
 static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int depth,const char* ns){
     if(depth>=12)gp_fail(p,"import depth exceeded");
     /* Preserve GP01's import-once semantics for legacy unqualified cycles.
@@ -1168,18 +1197,41 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
     gp_copy_checked(p,p->file_ns[file_id],sizeof(p->file_ns[0]),ns);
     FILE* f=fopen(path,"rb");
     if(!f){
-        /* Standard library lookup: import "std/x.n3" also resolves against
-           $NOD3_HOME/std/x.n3 and ../std, ../../std, ../../../std relative
-           to the working directory, so programs in subdirectories can use
-           the stdlib without unsafe ../ import paths. Shared by General
-           and native unified (same resolver), preserving parity. */
-        const char* stdpart=strstr(path,"/std/");
-        if(!strncmp(path,"std/",4))stdpart=path-1;
+        /* Standard library lookup: import "std/x.n3" resolves, in order,
+           relative to the importing file (the fopen above),
+           $NOD3_HOME/std/x.n3, relative to the compiler executable
+           (<exe>/std, <exe>/../std, <exe>/../../std: covers build/,
+           build_general/ and build_general/unified/ layouts), then
+           std/, ../std, ../../std, ../../../std relative to the working
+           directory. CI #22: the cwd fallback alone failed on Windows
+           (temp-dir source, first std import in the regression), so the
+           deterministic roots come first and cwd is last. The std
+           component is matched with either separator, because the
+           importing path is built from the OS-native source path
+           (backslashes on Windows) plus the literal "std/x.n3".
+           Shared by General and native unified, preserving parity. */
+        const char* stdpart=NULL;
+        if(!strncmp(path,"std/",4)||!strncmp(path,"std\\",4))stdpart=path-1;
+        else{
+            const char* fwd=strstr(path,"/std/");
+            const char* back=strstr(path,"\\std\\");
+            const char* mixed=strstr(path,"\\std/");
+            stdpart=fwd;
+            if(back&&(!stdpart||back>stdpart))stdpart=back;
+            if(mixed&&(!stdpart||mixed>stdpart))stdpart=mixed;
+        }
         if(stdpart){
             char candidate[GP_MAXPATH];
             const char* home=getenv("NOD3_HOME");
-            if(home&&snprintf(candidate,sizeof(candidate),"%s/%s",home,stdpart+1)<(int)sizeof(candidate))
+            if(home&&*home&&snprintf(candidate,sizeof(candidate),"%s/%s",home,stdpart+1)<(int)sizeof(candidate))
                 f=fopen(candidate,"rb");
+            char exedir[GP_MAXPATH];
+            if(!f&&gp_exe_dir(exedir,sizeof(exedir))){
+                static const char* const exe_ups[]={"","../","../../"};
+                for(int u=0;!f&&u<3;++u)
+                    if(snprintf(candidate,sizeof(candidate),"%s/%s%s",exedir,exe_ups[u],stdpart+1)<(int)sizeof(candidate))
+                        f=fopen(candidate,"rb");
+            }
             static const char* const ups[]={"","../","../../","../../../"};
             for(int u=0;!f&&u<4;++u)
                 if(snprintf(candidate,sizeof(candidate),"%s%s",ups[u],stdpart+1)<(int)sizeof(candidate))

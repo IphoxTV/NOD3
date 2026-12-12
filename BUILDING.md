@@ -115,6 +115,13 @@ Offline, hash-verified packages: see `PACKAGES.md`.
 
 ## Known limitations (honest list)
 
+- `import "std/x.n3"` resolves relative to the importing file, then
+  `$NOD3_HOME/std/`, then relative to the compiler executable
+  (`<exe>/std/`, `<exe>/../std/`, `<exe>/../../std/`), then `std/` and
+  up to `../../../std/` from the working directory. Set `NOD3_HOME` to
+  the NOD3 root when compiling from an unrelated directory with a
+  compiler copied elsewhere; `tools/nod3.py` and the test harnesses
+  set it themselves.
 - `tests/general_regression.py` rebuilds the compiler itself, using `$CC`
   when set (else the first of cc/gcc/clang/cl in `PATH`). Set `CC` to the
   compiler you want validated — e.g. `CC=clang make test`, or `CC=cl` on
