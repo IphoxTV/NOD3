@@ -70,19 +70,42 @@ N3G_COLD void* n3g_native_open(const char* lib){
         handle=(void*)(intptr_t)-2;
 #endif
     }else{
-        char cand[160];
+        char cand[384]; /* fits a System32 path on Windows */
 #if defined(_WIN32)
-        const char* fmt[]={"%s.dll","lib%s.dll","lib%s-3-x64.dll",
-                           "lib%s-3.dll",NULL};
-        for(int i=0;fmt[i]&&!handle;++i){
-            snprintf(cand,sizeof(cand),fmt[i],lib);
-            handle=n3g_native_open_candidate(cand);
+        if(!strcmp(lib,"sqlite3")){
+            /* CI #25: the parity program crashed 0xC0000005 with no
+             * output on the Windows runner. The candidate search
+             * tried sqlite3.dll / libsqlite3*.dll through the default
+             * LoadLibrary search order (application dir, System32,
+             * Windows dir, cwd, PATH) before winsqlite3.dll, so any
+             * stray or incompatible sqlite3.dll on the runner PATH
+             * was loaded and called through the pack ABI. SQLite is
+             * a declared SYSTEM library: on Windows the only system
+             * copy is winsqlite3.dll in System32 (undocumented by
+             * Microsoft; declared divergence in TARGETS.md). Load
+             * exactly that file, by absolute system-directory path,
+             * with the search restricted to System32: no cwd/PATH
+             * candidate can shadow it, and absence is the defined
+             * sqlite_unavailable, never a crash in foreign code. */
+            char sysdir[MAX_PATH];
+            UINT n=GetSystemDirectoryA(sysdir,sizeof(sysdir));
+            if(n>0&&n<sizeof(sysdir)&&
+               snprintf(cand,sizeof(cand),"%s\\winsqlite3.dll",sysdir)
+                   <(int)sizeof(cand)){
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
+#endif
+                handle=(void*)LoadLibraryExA(cand,NULL,
+                                             LOAD_LIBRARY_SEARCH_SYSTEM32);
+            }
+        }else{
+            const char* fmt[]={"%s.dll","lib%s.dll","lib%s-3-x64.dll",
+                               "lib%s-3.dll",NULL};
+            for(int i=0;fmt[i]&&!handle;++i){
+                snprintf(cand,sizeof(cand),fmt[i],lib);
+                handle=n3g_native_open_candidate(cand);
+            }
         }
-        /* SQLite ships inside Windows as winsqlite3.dll (undocumented
-         * by Microsoft; declared divergence in TARGETS.md). It is
-         * tried last, only for the declared name "sqlite3". */
-        if(!handle&&!strcmp(lib,"sqlite3"))
-            handle=n3g_native_open_candidate("winsqlite3.dll");
 #elif defined(__APPLE__)
         const char* fmt[]={"lib%s.dylib","lib%s.3.dylib","lib%s.0.dylib",
                            "/usr/lib/lib%s.dylib",

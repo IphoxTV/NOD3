@@ -148,7 +148,10 @@ N3G_COLD N3GValue n3g_try_https_request(const char* method,
     if(!n3g_openssl_load())
         return n3g_io_result(0,n3g_nil(),"https_unavailable");
     N3GOpenSSL* o=&n3g_openssl;
-    n3g_ssl_ctx* ctx=o->ctx_new(o->tls_client_method());
+    /* CI #25 audit: never pass an unchecked loader result onward. */
+    const n3g_ssl_method* ssl_method=o->tls_client_method();
+    if(!ssl_method)return n3g_io_result(0,n3g_nil(),"https_unavailable");
+    n3g_ssl_ctx* ctx=o->ctx_new(ssl_method);
     if(!ctx)return n3g_io_result(0,n3g_nil(),"https_unavailable");
     o->ctx_set_verify(ctx,N3G_SSL_VERIFY_PEER,NULL);
     int trust_ok;
@@ -183,13 +186,25 @@ N3G_COLD N3GValue n3g_try_https_request(const char* method,
         o->ctx_free(ctx);
         return n3g_io_result(0,n3g_nil(),"https_unavailable");
     }
-    o->ssl_set_fd(ssl,(int)sock);
+    if(o->ssl_set_fd(ssl,(int)sock)!=1){
+        o->ssl_free(ssl);
+        n3g_https_close_handle(handle_v);
+        o->ctx_free(ctx);
+        return n3g_io_result(0,n3g_nil(),"https_unavailable");
+    }
     /* SNI + hostname verification against the declared host. For an
      * IP literal OpenSSL checks IP SANs; SNI with an IP is skipped by
      * OpenSSL itself. */
     o->ssl_ctrl(ssl,N3G_SSL_CTRL_SET_TLSEXT_HOSTNAME,
                 N3G_TLSEXT_NAMETYPE_HOST_NAME,(void*)host);
-    o->ssl_set1_host(ssl,host);
+    /* Hostname verification must actually be armed: if set1_host
+     * fails, refuse instead of silently verifying only the chain. */
+    if(o->ssl_set1_host(ssl,host)!=1){
+        o->ssl_free(ssl);
+        n3g_https_close_handle(handle_v);
+        o->ctx_free(ctx);
+        return n3g_io_result(0,n3g_nil(),"tls_verify_failed");
+    }
     const char* error=NULL;
     char* raw=NULL;
     size_t raw_len=0;

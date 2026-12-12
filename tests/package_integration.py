@@ -181,6 +181,52 @@ def main() -> int:
         else:
             print("SKIP ASan/UBSan pkg program (compiler lacks sanitizers)")
 
+        # CI #25: Windows autocrlf checkout. The same installed tree
+        # with CRLF line endings must verify against the LF-recorded
+        # manifest/lockfile hashes (canonical file hash), in both
+        # nod3pkg and the compiler frontend -- raw-byte hashing made
+        # package_import fail "package hash mismatch" only on
+        # Windows. A real content change must still be refused.
+        check("file_digest canonicalizes CRLF/CR to LF",
+              nod3pkg.file_digest(b"a\r\nb\rc\n")
+              == nod3pkg.file_digest(b"a\nb\nc\n")
+              != nod3pkg.file_digest(b"a\nb\nc tampered\n"))
+        for installed in (project / ".nod3/packages").rglob("*.n3"):
+            installed.write_bytes(
+                installed.read_bytes().replace(b"\r\n", b"\n")
+                .replace(b"\n", b"\r\n"))
+        p = pkg("verify", "--project", project)
+        check("verify --project CRLF installed tree (CI #25)",
+              p.returncode == 0, p.stdout + p.stderr)
+        p = run([nod3c, "--check", project / "main.n3"], cwd=project)
+        check("nod3c --check CRLF installed tree (CI #25)",
+              p.returncode == 0, p.stderr)
+        # The exact parity fixture, CRLF-converted as a Windows
+        # checkout would deliver it, against its recorded hashes.
+        crlf_project = base / "crlf-parity"
+        shutil.copytree(ROOT / "tests/parity/vendor",
+                        crlf_project / "vendor")
+        for fixture in (crlf_project / "vendor").rglob("*.n3"):
+            fixture.write_bytes(
+                fixture.read_bytes().replace(b"\r\n", b"\n")
+                .replace(b"\n", b"\r\n"))
+        (crlf_project / "main.n3").write_bytes(
+            b'import "pkg:demo-greet";\r\n'
+            b'import "pkg:demo-greet/extra.n3" as Extra;\r\n'
+            b'fn main() -> int { print(greet("nod3")); '
+            b'print(Extra.greet_twice("pkg")); return 0; }\r\n')
+        p = run([nod3c, "--check", crlf_project / "main.n3"],
+                cwd=crlf_project)
+        check("parity vendor fixture CRLF verifies (CI #25)",
+              p.returncode == 0, p.stderr)
+        tampered = crlf_project / "vendor/demo-greet/main.n3"
+        tampered.write_bytes(tampered.read_bytes() + b"// tampered\r\n")
+        p = run([nod3c, "--check", crlf_project / "main.n3"],
+                cwd=crlf_project)
+        check("CRLF tree with real tamper still refused",
+              p.returncode == 1 and "package hash mismatch" in p.stderr,
+              p.stderr)
+
         # Unknown package: defined compile error, exit 1.
         (project / "bad.n3").write_text(
             'import "pkg:no-such-pkg";\nfn main() -> int { return 0; }\n')

@@ -191,8 +191,9 @@ rows/table, scalar cells only (nil/bool/num/str), one process at a
 time (no inter-process locking); on IR79 the database file is bounded
 by the 4 MiB `try_read_text` cap on both backends (M13). `std/sqlite.n3` is real SQLite since M14, as a capability pack over
 the system libsqlite3 loaded at runtime by declared base name
-(`libsqlite3.so.0` / `libsqlite3.dylib` / `sqlite3.dll` /
-`winsqlite3.dll`); absent library is the defined error
+(`libsqlite3.so.0` / `libsqlite3.dylib`; on Windows only the
+System32 `winsqlite3.dll` by absolute path, search restricted to
+System32, CI #25); absent library is the defined error
 `sqlite_unavailable`. Parameters are always bound, transactions are
 plain SQL through `sqlite_exec`, one prepared statement is cached per
 handle+SQL, query caps are 10000 rows / 64 columns (`docs/sqlite.md`).

@@ -2232,45 +2232,70 @@ static void gp_sha256_block(uint32_t h[8],const unsigned char* m){
     }
     h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=hh;
 }
-/* SHA-256 hex of a file, streamed. 1 ok, 0 unreadable/too large. */
+/* Canonical package-file hash (CI #25): SHA-256 over the file bytes
+ * with CRLF and lone CR normalized to LF, streamed. Package files
+ * are text modules; a Windows checkout (core.autocrlf) rewrites LF
+ * to CRLF on disk, and hashing raw bytes made the same installed
+ * tree verify on Linux/macOS and fail "package hash mismatch" on
+ * Windows. Normalizing line endings makes the recorded hash a
+ * property of the module text, identical on every platform, and
+ * existing LF manifests/lockfiles keep verifying unchanged.
+ * tools/nod3pkg.py file_digest() is the same definition; archive
+ * (.nod3pkg zip) hashes stay raw-byte exact there. */
+typedef struct {
+    uint32_t h[8];
+    unsigned char tail[64];
+    size_t tail_len;
+    uint64_t total;
+} GPSha256;
+static void gp_sha256_emit(GPSha256* st,unsigned char byte){
+    st->tail[st->tail_len++]=byte;
+    st->total++;
+    if(st->tail_len==64){gp_sha256_block(st->h,st->tail);st->tail_len=0;}
+}
+/* SHA-256 hex of a file, streamed, line endings canonicalized to LF.
+ * 1 ok, 0 unreadable/too large. */
 static int gp_sha256_file(const char* path,char out[65]){
     FILE* f=fopen(path,"rb");
     if(!f)return 0;
-    uint32_t h[8]={0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,
-                   0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u};
-    unsigned char buf[8192],tail[128];
-    size_t tail_len=0;
-    uint64_t total=0;
+    GPSha256 st={{0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,
+                   0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u},
+                  {0},0,0};
+    unsigned char buf[8192];
     size_t got;
+    uint64_t raw_total=0;
+    int pending_cr=0;
     while((got=fread(buf,1,sizeof(buf),f))>0){
-        total+=got;
-        if(total>64u*1024u*1024u){fclose(f);return 0;}
-        size_t at=0;
-        if(tail_len){
-            size_t need=64-tail_len;
-            size_t take=got<need?got:need;
-            memcpy(tail+tail_len,buf,take);tail_len+=take;at+=take;
-            if(tail_len==64){gp_sha256_block(h,tail);tail_len=0;}
+        raw_total+=got;
+        if(raw_total>64u*1024u*1024u){fclose(f);return 0;}
+        for(size_t i=0;i<got;++i){
+            unsigned char byte=buf[i];
+            if(pending_cr){
+                gp_sha256_emit(&st,'\n');
+                pending_cr=0;
+                if(byte=='\n')continue; /* CRLF: one LF emitted */
+            }
+            if(byte=='\r')pending_cr=1;
+            else gp_sha256_emit(&st,byte);
         }
-        while(got-at>=64){gp_sha256_block(h,buf+at);at+=64;}
-        if(at<got){memcpy(tail,buf+at,got-at);tail_len=got-at;}
     }
     int bad=ferror(f)!=0;
     fclose(f);
     if(bad)return 0;
-    uint64_t bits=total*8u;
-    tail[tail_len++]=0x80;
-    if(tail_len>56){
-        while(tail_len<64)tail[tail_len++]=0;
-        gp_sha256_block(h,tail);tail_len=0;
+    if(pending_cr)gp_sha256_emit(&st,'\n');
+    uint64_t bits=st.total*8u;
+    st.tail[st.tail_len++]=0x80;
+    if(st.tail_len>56){
+        while(st.tail_len<64)st.tail[st.tail_len++]=0;
+        gp_sha256_block(st.h,st.tail);st.tail_len=0;
     }
-    while(tail_len<56)tail[tail_len++]=0;
-    for(int i=7;i>=0;--i)tail[tail_len++]=(unsigned char)(bits>>(i*8));
-    gp_sha256_block(h,tail);
+    while(st.tail_len<56)st.tail[st.tail_len++]=0;
+    for(int i=7;i>=0;--i)st.tail[st.tail_len++]=(unsigned char)(bits>>(i*8));
+    gp_sha256_block(st.h,st.tail);
     static const char hex[]="0123456789abcdef";
     for(int i=0;i<8;++i)
         for(int j=0;j<8;++j)
-            out[i*8+j]=hex[(h[i]>>(28-4*j))&15u];
+            out[i*8+j]=hex[(st.h[i]>>(28-4*j))&15u];
     out[64]=0;
     return 1;
 }

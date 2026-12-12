@@ -22,7 +22,10 @@ Format and rules: PACKAGES.md. In short: a package is a directory (or a
 zip archive with the .nod3pkg suffix) containing nod3-package.json
 (name, semver version, entry module, dependencies with version
 constraints) plus its files; the packed manifest records a SHA-256 per
-file. Install verifies every hash before accepting anything, resolves
+file (canonical hash: SHA-256 over the bytes with CRLF/CR line
+endings normalized to LF, so a Windows autocrlf checkout of the same
+tree verifies identically; CI #25). Install verifies every hash
+before accepting anything, resolves
 transitive dependencies from the local sources given on the command
 line and/or a local --from directory (there is no network registry),
 and writes <project>/.nod3/packages/<name>/ (or <project>/vendor/<name>/
@@ -58,6 +61,19 @@ MAX_FILE_BYTES = 8 * 1024 * 1024      # compiler per-module source cap
 MAX_TOTAL_BYTES = 32 * 1024 * 1024    # compiler total import cap
 MAX_MANIFEST_BYTES = 64 * 1024
 EXCLUDE_DIRS = {".nod3", "vendor", "__pycache__", ".git"}
+
+
+def file_digest(data: bytes) -> str:
+    """Canonical per-file package hash: SHA-256 with CRLF and lone
+    CR normalized to LF. Package files are text modules; the hash
+    names the module text, not one platform's line endings, so
+    manifests/lockfiles recorded on Linux verify on a Windows
+    autocrlf checkout and vice versa. The compiler frontend
+    (gp_sha256_file) implements the identical definition. Archive
+    (.nod3pkg zip) hashes are NOT canonicalized: they stay raw-byte
+    exact, since the archive is a binary artifact."""
+    return hashlib.sha256(
+        data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")).hexdigest()
 
 
 class PkgError(Exception):
@@ -321,7 +337,7 @@ class Package:
                 raise PkgError(f"{self.source}: package over "
                                f"{MAX_TOTAL_BYTES} bytes total")
             if isinstance(claimed, dict):
-                digest = hashlib.sha256(data).hexdigest()
+                digest = file_digest(data)
                 if digest != claimed[rel]:
                     raise PkgError(
                         f"{self.source}: sha256 mismatch for {rel!r} "
@@ -337,7 +353,7 @@ class Package:
             "entry": self.manifest["entry"],
             "dependencies": self.manifest["dependencies"],
             "description": self.manifest["description"],
-            "files": {rel: hashlib.sha256(data).hexdigest()
+            "files": {rel: file_digest(data)
                       for rel, data in sorted(files.items())},
         }
 
@@ -659,7 +675,7 @@ def _verify_project(project: Path, vendor: bool) -> int:
             pkg = Package(pkg_dir)
             files = pkg.verified_files()
             recorded = info.get("files", {})
-            actual = {rel: hashlib.sha256(data).hexdigest()
+            actual = {rel: file_digest(data)
                       for rel, data in files.items()}
             if actual != recorded or pkg.version != info.get("version"):
                 print(f"mismatch {name}: installed tree differs from "
@@ -795,7 +811,7 @@ def verify_registry(registry: Path, key_path: Path) -> dict:
                     f"{name} {version} (tampered archive); refusing")
             pkg = Package(archive)
             files = pkg.verified_files()  # per-file hashes vs manifest
-            actual = {rel: hashlib.sha256(data).hexdigest()
+            actual = {rel: file_digest(data)
                       for rel, data in sorted(files.items())}
             if pkg.name != name or pkg.version != version or \
                     actual != info.get("files"):
@@ -834,7 +850,7 @@ def _publish(pkg: Package, registry: Path, key_path: Path) -> dict:
         raise PkgError(f"{registry}: existing index signature "
                        "mismatch; refusing to publish over it")
     files = pkg.verified_files()
-    file_hashes = {rel: hashlib.sha256(data).hexdigest()
+    file_hashes = {rel: file_digest(data)
                    for rel, data in sorted(files.items())}
     resolved = {}
     for dep, constraint in sorted(pkg.manifest["dependencies"].items()):

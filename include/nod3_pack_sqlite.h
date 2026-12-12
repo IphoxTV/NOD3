@@ -7,8 +7,10 @@
  * refuses) and NO home-grown SQL. The declared system library
  * "sqlite3" is loaded at runtime through nod3_pack_native.h:
  * libsqlite3.so.0 on Linux (present even without the -dev package),
- * libsqlite3.dylib on macOS (system), sqlite3.dll / winsqlite3.dll
- * on Windows. Absent library = defined error "sqlite_unavailable";
+ * libsqlite3.dylib on macOS (system), and on Windows only the
+ * System32 winsqlite3.dll by absolute path (CI #25: no sqlite3.dll
+ * candidate from cwd/PATH is ever loaded). Absent library =
+ * defined error "sqlite_unavailable";
  * the binary still runs. Nothing is linked at build time.
  *
  * The declared surface is the stable SQLite C API (opaque sqlite3 /
@@ -60,6 +62,7 @@ typedef struct n3g_sqlite3_stmt n3g_sqlite3_stmt;
 #define N3G_SQLITE_MAX_BLOB 262144
 
 typedef struct {
+    const char* (*libversion)(void);
     int (*open_v2)(const char*,n3g_sqlite3**,int,const char*);
     int (*close)(n3g_sqlite3*);
     int (*prepare_v2)(n3g_sqlite3*,const char*,int,
@@ -104,9 +107,16 @@ N3G_COLD int n3g_sqlite_load(void){
     n3g_sqlite_api.loaded=-1;
     void* lib=n3g_native_open("sqlite3");
     if(!lib)return 0;
+    /* CI #25 audit: a partially resolved table must never be
+     * callable. On any missing symbol the whole table is zeroed
+     * again (loaded stays -1), so no later path can dereference a
+     * half-filled function pointer. */
 #define N3G_SQLITE_SYM(field,name) \
-    do{ void* fn=n3g_native_sym(lib,name); if(!fn)return 0; \
+    do{ void* fn=n3g_native_sym(lib,name); \
+        if(!fn){memset(&n3g_sqlite_api,0,sizeof(n3g_sqlite_api)); \
+                n3g_sqlite_api.loaded=-1;return 0;} \
         memcpy(&n3g_sqlite_api.field,&fn,sizeof(fn)); }while(0)
+    N3G_SQLITE_SYM(libversion,"sqlite3_libversion");
     N3G_SQLITE_SYM(open_v2,"sqlite3_open_v2");
     N3G_SQLITE_SYM(close,"sqlite3_close");
     N3G_SQLITE_SYM(prepare_v2,"sqlite3_prepare_v2");
@@ -135,12 +145,24 @@ N3G_COLD int n3g_sqlite_load(void){
     N3G_SQLITE_SYM(column_blob,"sqlite3_column_blob");
     N3G_SQLITE_SYM(column_bytes,"sqlite3_column_bytes");
 #undef N3G_SQLITE_SYM
+    /* ABI probe before any real call: a library that resolves the
+     * names but is not SQLite (or is a broken/incompatible build)
+     * must degrade to sqlite_unavailable here, not crash inside
+     * sqlite3_open_v2. libversion is side-effect free and every
+     * real SQLite returns a dotted version string. */
+    const char* version=n3g_sqlite_api.libversion();
+    if(!version||version[0]<'0'||version[0]>'9'||!strchr(version,'.')){
+        memset(&n3g_sqlite_api,0,sizeof(n3g_sqlite_api));
+        n3g_sqlite_api.loaded=-1;
+        return 0;
+    }
     n3g_sqlite_api.loaded=1;
     return 1;
 }
 
 N3G_COLD N3GValue n3g_sqlite_error(n3g_sqlite3* db,const char* fallback){
-    const char* message=db?n3g_sqlite_api.errmsg(db):NULL;
+    const char* message=(db&&n3g_sqlite_api.errmsg)
+        ?n3g_sqlite_api.errmsg(db):NULL;
     if(!message||!message[0])message=fallback;
     size_t n=strlen(message);
     if(n>400)n=400;
@@ -193,7 +215,7 @@ N3G_COLD N3GValue n3g_try_sqlite_open(const char* path){
 }
 
 N3G_COLD void n3g_sqlite_cache_clear(int slot){
-    if(n3g_sqlite_table[slot].cached_stmt)
+    if(n3g_sqlite_table[slot].cached_stmt&&n3g_sqlite_api.finalize)
         n3g_sqlite_api.finalize(n3g_sqlite_table[slot].cached_stmt);
     n3g_sqlite_table[slot].cached_stmt=NULL;
     n3g_sqlite_table[slot].cached_sql=NULL; /* GC-owned copy */
@@ -202,7 +224,8 @@ N3G_COLD N3GValue n3g_try_sqlite_close(N3GValue handle_v){
     int slot=n3g_sqlite_handle_slot(handle_v);
     if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
     n3g_sqlite_cache_clear(slot);
-    n3g_sqlite_api.close(n3g_sqlite_table[slot].db);
+    if(n3g_sqlite_api.close)
+        n3g_sqlite_api.close(n3g_sqlite_table[slot].db);
     n3g_sqlite_table[slot].db=NULL;
     n3g_sqlite_table[slot].used=0;
     n3g_sqlite_table[slot].gen+=1;

@@ -2,8 +2,12 @@
 
 Real SQLite from the **system library**, loaded at runtime by declared
 base name (`libsqlite3.so.0` on Linux — present even without the `-dev`
-package — `libsqlite3.dylib` on macOS, `sqlite3.dll` /
-`winsqlite3.dll` on Windows). Absent library → `sqlite_available()`
+package — `libsqlite3.dylib` on macOS; on Windows only the System32
+`winsqlite3.dll`, loaded by absolute system-directory path with the
+DLL search restricted to System32 — CI #25: no `sqlite3.dll`
+candidate from the working directory or PATH is ever loaded, so a
+stray/incompatible DLL cannot be called through the pack ABI).
+Absent library → `sqlite_available()`
 is `false` and every call returns `sqlite_unavailable`.
 General C11 only; requires `file_read` + `file_write` when
 capabilities are declared.

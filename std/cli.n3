@@ -43,7 +43,15 @@ fn _cli_eq(arg: str) -> int {
     return -1;
 }
 fn _cli_finish(options: map, flags: map, positional: list) -> map {
-    return _cli_finish(options, flags, positional);
+    var value: map = map();
+    set(value, _k(3), options);
+    set(value, _k(4), flags);
+    set(value, _k(5), positional);
+    var r: map = map();
+    set(r, _k(0), true);
+    set(r, _k(1), value);
+    set(r, _k(2), nil);
+    return r;
 }
 fn cli_parse(argv: list, value_opts: list, flag_opts: list) -> map {
     var options: map = map();
@@ -88,15 +96,7 @@ fn cli_parse(argv: list, value_opts: list, flag_opts: list) -> map {
             i = i + 1;
         }
     }
-    var value: map = map();
-    set(value, _k(3), options);
-    set(value, _k(4), flags);
-    set(value, _k(5), positional);
-    var r: map = map();
-    set(r, _k(0), true);
-    set(r, _k(1), value);
-    set(r, _k(2), nil);
-    return r;
+    return _cli_finish(options, flags, positional);
 }
 # One-line-per-option help text (no trailing newline):
 #   Usage: prog [options]

@@ -61,7 +61,15 @@ A package source is a directory with `nod3-package.json`:
 `python tools/nod3pkg.py pack <srcdir> [-o out.nod3pkg]` writes a zip
 archive (default `<name>-<version>.nod3pkg`) whose manifest records
 `"files": { "<path>": "<sha256 hex>", ... }` for every file. Packing
-the same tree twice is byte-identical (fixed timestamps). Limits,
+the same tree twice is byte-identical (fixed timestamps). The
+per-file hash is **canonical**: SHA-256 over the bytes with CRLF and
+lone CR line endings normalized to LF, in both `tools/nod3pkg.py`
+(`file_digest`) and the compiler frontend (`gp_sha256_file`).
+Package files are text modules, so the hash names the module text:
+a tree recorded on Linux verifies on a Windows `core.autocrlf`
+checkout and vice versa (CI #25), and existing LF
+manifests/lockfiles verify unchanged. Archive (`.nod3pkg` zip)
+hashes stay raw-byte exact. Limits,
 aligned with the compiler: at most 256 files, 8 MiB per file,
 32 MiB total, manifest at most 64 KiB.
 
