@@ -744,6 +744,34 @@ static char* gp_box(GPParser* p,GPExpr e){
     if(e.kind==2)return gp_fmt(p,"n3g_bool(%s)",e.code);
     return e.code;
 }
+/* Condition context: if(...)/while(...) already delimit the whole
+ * expression, so outer parentheses around it are redundant -- and
+ * Clang -Wparentheses-equality (in -Wall, -Werror in CI) rejects
+ * if((a==b)). Strip every fully-wrapping outer pair; the scan skips
+ * string/char literals so parens inside them never count. */
+static char* gp_cond_code(GPParser* p,const char* code){
+    size_t len=strlen(code);
+    while(len>=2&&code[0]=='('&&code[len-1]==')'){
+        int depth=0,in_str=0,in_chr=0,esc=0,wraps=1;
+        for(size_t i=0;i<len;++i){
+            char c=code[i];
+            if(esc){esc=0;continue;}
+            if((in_str||in_chr)&&c=='\\'){esc=1;continue;}
+            if(in_str){if(c=='"')in_str=0;continue;}
+            if(in_chr){if(c=='\'')in_chr=0;continue;}
+            if(c=='"')in_str=1;
+            else if(c=='\'')in_chr=1;
+            else if(c=='(')depth++;
+            else if(c==')'){
+                depth--;
+                if(depth==0&&i+1<len){wraps=0;break;}
+            }
+        }
+        if(!wraps||depth!=0)break;
+        code++;len-=2;
+    }
+    return gp_fmt(p,"%.*s",(int)len,code);
+}
 /* Sequence one operand into a temp slot; returns a reference to the
  * sequenced value and appends "slot=code," to *prefix. */
 static char* gp_sequence(GPParser* p,char** prefix,GPExpr e){
@@ -1200,7 +1228,7 @@ static GPExpr gp_expr(GPParser* p,int minprec,int level){
                 left=gp_ex(gp_fmt(p,"%sn3g_str_concat(%s,%s))",
                     prefix,a,b),0,0);
             }else if(strings){
-                left=gp_ex(gp_fmt(p,"%s(n3g_str_cmp(%s,%s)%s0))",
+                left=gp_ex(gp_fmt(p,"%sn3g_str_cmp(%s,%s)%s0)",
                     prefix,a,b,s),2,0);
             }else{
                 left=gp_ex(gp_fmt(p,"%sn3g_binary(\"%s\",%s,%s))",prefix,s,a,b),0,0);
@@ -1259,23 +1287,23 @@ static GPExpr gp_expr(GPParser* p,int minprec,int level){
         if(equality){
             char* cmp;
             if(left.kind==3&&right.kind==3&&left.exact&&right.exact)
-                cmp=gp_fmt(p,"(%s.i%s%s.i)",a,s,b);
+                cmp=gp_fmt(p,"%s.i%s%s.i",a,s,b);
             else if((left.kind==1||left.kind==3)&&
                     (right.kind==1||right.kind==3))
-                cmp=gp_fmt(p,"(%s%s%s)",ad,s,bd);
+                cmp=gp_fmt(p,"%s%s%s",ad,s,bd);
             else if(left.kind==2&&right.kind==2)
-                cmp=gp_fmt(p,"(%s%s%s)",a,s,b);
+                cmp=gp_fmt(p,"%s%s%s",a,s,b);
             else if(left.kind==1||left.kind==3)
-                cmp=gp_fmt(p,"(%s.kind==N3G_NUMBER&&%s.as.number%s%s)",
+                cmp=gp_fmt(p,"%s.kind==N3G_NUMBER&&%s.as.number%s%s",
                     b,b,s,ad);
             else if(right.kind==1||right.kind==3)
-                cmp=gp_fmt(p,"(%s.kind==N3G_NUMBER&&%s.as.number%s%s)",
+                cmp=gp_fmt(p,"%s.kind==N3G_NUMBER&&%s.as.number%s%s",
                     a,a,s,bd);
             else if(left.kind==2)
-                cmp=gp_fmt(p,"(%s.kind==N3G_BOOLEAN&&%s.as.boolean%s%s)",
+                cmp=gp_fmt(p,"%s.kind==N3G_BOOLEAN&&%s.as.boolean%s%s",
                     b,b,s,a);
             else if(right.kind==2)
-                cmp=gp_fmt(p,"(%s.kind==N3G_BOOLEAN&&%s.as.boolean%s%s)",
+                cmp=gp_fmt(p,"%s.kind==N3G_BOOLEAN&&%s.as.boolean%s%s",
                     a,a,s,b);
             else
                 cmp=gp_fmt(p,"n3g_binary(\"%s\",%s,%s).as.boolean",s,a,b);
@@ -1365,9 +1393,9 @@ static GPExpr gp_expr(GPParser* p,int minprec,int level){
             left=gp_ex(gp_fmt(p,"%sn3g_mod_fast(%s,%s))",prefix,ad,bd),1,is_int);
             if(right.bound>0)left.bound=right.bound-1;
         }else if(left.kind==3&&right.kind==3&&left.exact&&right.exact){
-            left=gp_ex(gp_fmt(p,"%s(%s.i%s%s.i))",prefix,a,s,b),2,0);
+            left=gp_ex(gp_fmt(p,"%s%s.i%s%s.i)",prefix,a,s,b),2,0);
         }else{
-            left=gp_ex(gp_fmt(p,"%s(%s%s%s))",prefix,ad,s,bd),2,0);
+            left=gp_ex(gp_fmt(p,"%s%s%s%s)",prefix,ad,s,bd),2,0);
         }
     }
     return left;
@@ -1615,7 +1643,7 @@ static int gp_statement(GPParser* p,int level){
         gp_expect(p,"(");int cb=p->pos;GPExpr cond=gp_expr(p,1,0);
         gp_static_check(p,"bool",cb,p->pos);
         gp_expect(p,")");
-        if(cond.kind==2)gp_emit(p,"if(%s)",cond.code);
+        if(cond.kind==2)gp_emit(p,"if(%s)",gp_cond_code(p,cond.code));
         else gp_emit(p,"if(n3g_truth(%s))",gp_box(p,cond));
         gp_block(p,level+1);
         if(gp_take(p,"else")){gp_emit(p,"else ");if(gp_is(p,"if"))gp_statement(p,level+1);else gp_block(p,level+1);}
@@ -1703,7 +1731,8 @@ static int gp_statement(GPParser* p,int level){
         gp_static_check(p,"bool",cb,p->pos);gp_expect(p,")");
         int tick=p->agent_declared||cond.kind!=2;
         if(cond.kind==2)
-            gp_emit(p,tick?"while((n3g_stmt_tick(),%s))":"while(%s)",cond.code);
+            gp_emit(p,tick?"while((n3g_stmt_tick(),%s))":"while(%s)",
+                    gp_cond_code(p,cond.code));
         else
             gp_emit(p,"while((n3g_stmt_tick(),n3g_truth(%s)))",gp_box(p,cond));
         if(p->loops>=GP_MAXDEPTH)gp_fail(p,"loop nesting limit exceeded");

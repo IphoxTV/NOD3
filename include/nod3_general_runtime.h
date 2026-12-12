@@ -2646,7 +2646,7 @@ N3G_COLD N3GValue n3g_try_tcp_recv_bytes(N3GValue handle_v,
     }
     if(n==0)return n3g_io_result(0,n3g_nil(),"closed");
     N3GValue out=n3g_list_cap((size_t)n);
-    for(ssize_t i=0;i<n;++i)out.as.list->data[i]=n3g_num(buffer[i]);
+    for(size_t i=0;i<(size_t)n;++i)out.as.list->data[i]=n3g_num(buffer[i]);
     out.as.list->len=(size_t)n;
     return n3g_io_result(1,out,NULL);
 #endif
