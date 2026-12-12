@@ -90,7 +90,93 @@ fn data_expr_ok(s: str) -> str {
     return "";
 }
 
+
+# Spec shape validation: unknown keys and wrong-typed values are a
+# defined "invalid_spec" result, never a runtime type crash inside
+# the builder and never silently ignored (a typo'd "oder_by" used
+# to return unordered rows with ok=true). Returns "" when valid.
+fn data_spec_shape_ok(spec: map) -> str {
+    let allowed: list = list("from", "as", "join", "where",
+                             "group_by", "select", "order_by",
+                             "order_desc", "limit");
+    for k in keys(spec) {
+        var known: bool = false;
+        for a in allowed { if (a == k) { known = true; } }
+        if (not known) { return "invalid_spec"; }
+    }
+    if (has(spec, "from") and type(spec["from"]) != "str") {
+        return "invalid_spec";
+    }
+    if (has(spec, "as") and type(spec["as"]) != "str") {
+        return "invalid_spec";
+    }
+    if (has(spec, "select")) {
+        if (type(spec["select"]) != "list") { return "invalid_spec"; }
+        for item in spec["select"] {
+            if (type(item) != "map") { return "invalid_spec"; }
+            for k2 in keys(item) {
+                if (k2 != "col" and k2 != "agg" and k2 != "as") {
+                    return "invalid_spec";
+                }
+                if (type(item[k2]) != "str") { return "invalid_spec"; }
+            }
+        }
+    }
+    if (has(spec, "join")) {
+        if (type(spec["join"]) != "map") { return "invalid_spec"; }
+        for k3 in keys(spec["join"]) {
+            if (k3 != "table" and k3 != "as" and k3 != "on_left" and
+                k3 != "on_right") {
+                return "invalid_spec";
+            }
+            if (type(spec["join"][k3]) != "str") {
+                return "invalid_spec";
+            }
+        }
+    }
+    if (has(spec, "where")) {
+        if (type(spec["where"]) != "list") { return "invalid_spec"; }
+        for cond in spec["where"] {
+            if (type(cond) != "map") { return "invalid_spec"; }
+            for k4 in keys(cond) {
+                if (k4 != "col" and k4 != "op" and k4 != "value") {
+                    return "invalid_spec";
+                }
+            }
+            if (has(cond, "col") and type(cond["col"]) != "str") {
+                return "invalid_spec";
+            }
+            if (has(cond, "op") and type(cond["op"]) != "str") {
+                return "invalid_spec";
+            }
+        }
+    }
+    for list_key in list("group_by", "order_by") {
+        if (has(spec, list_key)) {
+            if (type(spec[list_key]) != "list") {
+                return "invalid_spec";
+            }
+            for col in spec[list_key] {
+                if (type(col) != "str") { return "invalid_spec"; }
+            }
+        }
+    }
+    if (has(spec, "order_desc") and
+        type(spec["order_desc"]) != "bool") {
+        return "invalid_spec";
+    }
+    if (has(spec, "limit")) {
+        if (type(spec["limit"]) != "num" or
+            floor(spec["limit"]) != spec["limit"]) {
+            return "invalid_spec";
+        }
+    }
+    return "";
+}
+
 fn data_query(db: int, spec: map) -> map {
+    let shape: str = data_spec_shape_ok(spec);
+    if (len(shape) > 0) { return data_err(shape); }
     if (not has(spec, "from") or not has(spec, "select")) {
         return data_err("invalid_spec");
     }

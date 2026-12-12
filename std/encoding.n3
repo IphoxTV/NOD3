@@ -26,7 +26,7 @@ fn base64_encode(s: str) -> map {
     let bytes: any = bytes_of(s);
     if (type_code(bytes) == 0) { return enc_err(0); }
     let alpha: str = enc_alpha();
-    var out: str = empty_str();
+    var parts: list = list();
     var i: int = 0;
     while (i < len(bytes)) {
         let b0: int = bytes[i];
@@ -36,15 +36,15 @@ fn base64_encode(s: str) -> map {
         if (i + 1 < len(bytes)) { b1 = bytes[i + 1]; } else { pad = pad + 1; }
         if (i + 2 < len(bytes)) { b2 = bytes[i + 2]; } else { pad = pad + 1; }
         let n: int = b0 * 65536 + b1 * 256 + b2;
-        out = out + slice(alpha, floor(n / 262144), floor(n / 262144) + 1);
-        out = out + slice(alpha, floor(n / 4096) % 64, floor(n / 4096) % 64 + 1);
-        if (pad < 2) { out = out + slice(alpha, floor(n / 64) % 64, floor(n / 64) % 64 + 1); }
-        else { out = out + byte_char(61); }
-        if (pad < 1) { out = out + slice(alpha, n % 64, n % 64 + 1); }
-        else { out = out + byte_char(61); }
+        push(parts, slice(alpha, floor(n / 262144), floor(n / 262144) + 1));
+        push(parts, slice(alpha, floor(n / 4096) % 64, floor(n / 4096) % 64 + 1));
+        if (pad < 2) { push(parts, slice(alpha, floor(n / 64) % 64, floor(n / 64) % 64 + 1)); }
+        else { push(parts, byte_char(61)); }
+        if (pad < 1) { push(parts, slice(alpha, n % 64, n % 64 + 1)); }
+        else { push(parts, byte_char(61)); }
         i = i + 3;
     }
-    return result_ok(out);
+    return result_ok(join(parts, empty_str()));
 }
 
 # Strict inverse of base64_encode. Errors: "invalid_base64" for length
@@ -91,14 +91,14 @@ fn hex_encode(s: str) -> map {
     let bytes: any = bytes_of(s);
     if (type_code(bytes) == 0) { return enc_err(0); }
     let digits: str = slice(enc_alpha(), 52, 62) + slice(enc_alpha(), 26, 32);
-    var out: str = empty_str();
+    var parts: list = list();
     var i: int = 0;
     while (i < len(bytes)) {
         let b: int = bytes[i];
-        out = out + slice(digits, floor(b / 16), floor(b / 16) + 1) + slice(digits, b % 16, b % 16 + 1);
+        push(parts, slice(digits, floor(b / 16), floor(b / 16) + 1) + slice(digits, b % 16, b % 16 + 1));
         i = i + 1;
     }
-    return result_ok(out);
+    return result_ok(join(parts, empty_str()));
 }
 
 # Inverse of hex_encode; upper/lowercase digits both accepted.

@@ -55,41 +55,41 @@ fn db_valid_name(s: str) -> bool {
 }
 
 fn db_escape(s: str) -> str {
-    var out: str = "";
+    var parts: list = list();
     var i: int = 0;
     while (i < len(s)) {
         let ch: str = slice(s, i, i + 1);
-        if (ch == "\\") { out = out + "\\\\"; }
-        else if (ch == "\t") { out = out + "\\t"; }
-        else if (ch == "\n") { out = out + "\\n"; }
-        else if (ch == "\r") { out = out + "\\r"; }
-        else { out = out + ch; }
+        if (ch == "\\") { push(parts, "\\\\"); }
+        else if (ch == "\t") { push(parts, "\\t"); }
+        else if (ch == "\n") { push(parts, "\\n"); }
+        else if (ch == "\r") { push(parts, "\\r"); }
+        else { push(parts, ch); }
         i = i + 1;
     }
-    return out;
+    return join(parts, "");
 }
 
 # Result value is the unescaped string; invalid escape is an error.
 fn db_unescape(s: str) -> map {
-    var out: str = "";
+    var parts: list = list();
     var i: int = 0;
     while (i < len(s)) {
         let ch: str = slice(s, i, i + 1);
         if (ch == "\\") {
             if (i + 1 >= len(s)) { return db_err("invalid_db_file"); }
             let next: str = slice(s, i + 1, i + 2);
-            if (next == "\\") { out = out + "\\"; }
-            else if (next == "t") { out = out + "\t"; }
-            else if (next == "n") { out = out + "\n"; }
-            else if (next == "r") { out = out + "\r"; }
+            if (next == "\\") { push(parts, "\\"); }
+            else if (next == "t") { push(parts, "\t"); }
+            else if (next == "n") { push(parts, "\n"); }
+            else if (next == "r") { push(parts, "\r"); }
             else { return db_err("invalid_db_file"); }
             i = i + 2;
         } else {
-            out = out + ch;
+            push(parts, ch);
             i = i + 1;
         }
     }
-    return db_ok(out);
+    return db_ok(join(parts, ""));
 }
 
 # Strict decimal parser for persisted numbers (str() output shape).
@@ -317,34 +317,34 @@ fn db_open_row_line(tables: map, fields: list) -> map {
 
 # Persist atomically (temp file + rename via try_write_text_atomic).
 fn db_save(db: map) -> map {
-    var out: str = "NOD3DB1\n";
+    var parts: list = list("NOD3DB1\n");
     let tables: map = db["tables"];
     let names: list = keys(tables);
     var i: int = 0;
     while (i < len(names)) {
         let table: map = tables[names[i]];
-        out = out + "T\t" + names[i];
+        push(parts, "T\t" + names[i]);
         var c: int = 0;
         while (c < len(table["columns"])) {
-            out = out + "\t" + table["columns"][c];
+            push(parts, "\t" + table["columns"][c]);
             c = c + 1;
         }
-        out = out + "\n";
+        push(parts, "\n");
         var r: int = 0;
         while (r < len(table["rows"])) {
             let row: list = table["rows"][r];
-            out = out + "R\t" + names[i] + "\t" + str(row[0]);
+            push(parts, "R\t" + names[i] + "\t" + str(row[0]));
             var k: int = 1;
             while (k < len(row)) {
-                out = out + "\t" + db_encode_value(row[k]);
+                push(parts, "\t" + db_encode_value(row[k]));
                 k = k + 1;
             }
-            out = out + "\n";
+            push(parts, "\n");
             r = r + 1;
         }
         i = i + 1;
     }
-    return try_write_text_atomic(db["path"], out);
+    return try_write_text_atomic(db["path"], join(parts, ""));
 }
 
 fn db_create_table(db: map, name: str, columns: list) -> map {

@@ -84,7 +84,15 @@ enum {N3B_LIST=1,N3B_MAP,N3B_PUSH,N3B_GET,N3B_SET,
  N3B_TRY_ARR_CREATE,N3B_TRY_ARR_OP,N3B_TRY_ARR_STATS,
  N3B_TRY_ARR_SHAPE,N3B_TRY_ARR_GET,N3B_TRY_ARR_CLOSE,
  /* SUPERARE blocco 5: binary TCP, General-only (PE64 rejects). */
- N3B_TRY_TCP_SEND_BYTES,N3B_TRY_TCP_RECV_BYTES};
+ N3B_TRY_TCP_SEND_BYTES,N3B_TRY_TCP_RECV_BYTES,
+ /* Cinque-b: internal native JSON parser behind std parse_json.
+  * Appended after every public id so no existing id moves; not
+  * a public builtin (the 92-name surface is unchanged). */
+ N3B_JSON_PARSE,
+ /* Hash-native: internal native hash behind std/hash + std/kit
+  * sha256_bytes. Same append-only rule; value = kind literal
+  * 0..4 (see n3g_hash), not an argument count. */
+ N3B_HASH};
 static const char*n3ir38_builtin_name(int id){
  /* Internal closure primitives: not public builtins, not in the
   * 36-name catalogue below. */
@@ -93,6 +101,8 @@ static const char*n3ir38_builtin_name(int id){
  if(id==N3B_FN_ENV)return "__fn_env";
  if(id==N3B_CHECK)return "__check";
  if(id==N3B_CAP_CHECK)return "__cap_check";
+ if(id==N3B_JSON_PARSE)return "__json_parse";
+ if(id==N3B_HASH)return "__hash";
  static const char*names[]={"","list","map","push","get","set",
   "has","str","type","assert","gc","memory_used","len",
   "print","read_text","write_text","try_read_text","try_write_text",
@@ -151,7 +161,7 @@ typedef struct {
  int nargs;char function_name[64];
  int types[N3IR31_STACK],depth;
 } N3IR31;
-#define N3IR31_MAX_FUNCTIONS 256 /* M13: was 32; unwind profiles use all 256, legacy tagged/num keep 16 in their validators */
+#define N3IR31_MAX_FUNCTIONS 1024 /* maturita2 B: was 256 (M13); matches General GP_MAXFUNC so std imports fit, legacy tagged/num keep 16 in their validators. Module is heap-calloc'd; per-function IR is ~100 KiB of address space, touched only for parsed functions. */
 typedef struct{
  N3IR31 functions[N3IR31_MAX_FUNCTIONS];
  char names[N3IR31_MAX_FUNCTIONS][64];
@@ -625,12 +635,34 @@ static int n3ir40_atom_base(N3IR31Parser*x){
     if(p->ts[p->pos].kind!=GP_NUMBER)
      gp_fail(p,"internal cap check expects kind literal");
     int kind=atoi(p->ts[p->pos].s);
-    if(kind<0||kind>1)gp_fail(p,"internal cap check kind");
+    if(kind<0||kind>2)gp_fail(p,"internal cap check kind");
     p->pos++;
     gp_expect(p,")");
     (void)n3ir31_pop(x);
     n3ir31_emit(x,I38_BUILTIN,N3T_ANY,N3B_CAP_CHECK,kind);
     n3ir31_push(x,N3T_ANY);return N3T_ANY;
+   }
+   if(!strcmp(name,"__json_parse")){
+    int arg_type=n3ir31_expr(x,1);
+    (void)arg_type;
+    gp_expect(p,")");
+    (void)n3ir31_pop(x);
+    n3ir31_emit(x,I38_BUILTIN,N3T_MAP,N3B_JSON_PARSE,1);
+    n3ir31_push(x,N3T_MAP);return N3T_MAP;
+   }
+   if(!strcmp(name,"__hash")){
+    int arg_type=n3ir31_expr(x,1);
+    (void)arg_type;
+    gp_expect(p,",");
+    if(p->ts[p->pos].kind!=GP_NUMBER)
+     gp_fail(p,"internal hash expects kind literal");
+    int kind=atoi(p->ts[p->pos].s);
+    if(kind<0||kind>4)gp_fail(p,"internal hash kind");
+    p->pos++;
+    gp_expect(p,")");
+    (void)n3ir31_pop(x);
+    n3ir31_emit(x,I38_BUILTIN,N3T_MAP,N3B_HASH,kind);
+    n3ir31_push(x,N3T_MAP);return N3T_MAP;
    }
    const int builtin=n3ir38_builtin_id(name);
    if(builtin){
@@ -930,7 +962,13 @@ static void n3ir31_statement(N3IR31Parser*x){
   if(gp_take(p,":"))type=n3ir31_type(p);
   gp_expect(p,"=");
   int value=n3ir31_expr(x,1);gp_expect(p,";");
-  if(type==T_BAD)type=value; /* Infer known int/bool/str just like General. */
+  /* maturita2 B: an unannotated mutable nil initializer is the
+   * dynamic placeholder pattern (General reassigns it freely; the
+   * for-pair sugar desugars to var __k=nil then __k=keys(s)/s and
+   * var a=nil then a=index/key). Inferring nil made every such
+   * assignment a typed mismatch on PE64 while General ran it.
+   * An explicit :nil annotation keeps the nil type. */
+  if(type==T_BAD)type=(mutable&&value==N3T_NIL)?N3T_ANY:value;
   if(!n3ir38_accepts_expr(x,type,value)||n3ir31_pop(x)!=value)
    gp_fail(p,"typed variable initialization type mismatch");
   int idx=m->vars++;
@@ -1105,7 +1143,7 @@ static int n3ir31_parse(GPParser*p,N3IR31Module*m){
  if(p->nt)memcpy(m->record_defs,p->types,(size_t)p->nt*sizeof(GPType));
  m->graph_count=p->ng;m->graph_parser=p;
  if(p->nf<1||p->nf>N3IR31_MAX_FUNCTIONS)
-  gp_fail(p,"unified typed IR requires 1..256 functions");
+  gp_fail(p,"unified typed IR requires 1..1024 functions");
  m->count=p->nf;m->main_index=-1;
  for(int i=0;i<p->nf;i++){
   const GPFunc*def=&p->funcs[i];

@@ -241,6 +241,15 @@ static int n3ir37_emit_general(const N3IR31Module*m,const char*destination){
                m->graph_parser?m->graph_parser->cap_nroots[(int)o.value]:0);
        break;
       }
+      if(o.arg==N3B_JSON_PARSE){
+       fputs("s[sp-1]=n3g_json_parse(s[sp-1]);\n",f);
+       break;
+      }
+      if(o.arg==N3B_HASH){
+       if(o.value<0||o.value>4){fclose(f);remove(temp);return 0;}
+       fprintf(f,"s[sp-1]=n3g_hash(s[sp-1],%d);\n",(int)o.value);
+       break;
+      }
       if(o.arg>=N3B_FN_NEW){
        const int argc=(int)o.value;
        const char*fn=o.arg==N3B_FN_NEW?"n3g_fn_new":

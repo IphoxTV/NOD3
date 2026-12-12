@@ -26,7 +26,7 @@
  * The actual PE code section remains trimmed to the emitted byte count.
  */
 #ifdef N3IR43_FEATURE
-#define N_CODE 1048576u
+#define N_CODE 4194304u /* maturita2 B: was 1MiB; a 371-function gestionale (std included, tree-shaken) exceeds 1MiB of emitted code. Heap buffer, PE .text trimmed to emitted bytes, rel32 range unaffected. */
 #else
 #define N_CODE 32768u
 #endif
@@ -90,16 +90,25 @@ enum {N83_IMPORT_NETWORK=1};
  * Layout: counters, call-frame indices for the error trace, budget
  * messages, JSON fragments, function names, effect op names, the
  * declared host allowlist and the audit path buffer. */
-#define N85_STATE_BYTES 28672u
+/* maturita2 B: fn-name table holds all 1024 functions (was 256), so
+ * the budget-error trace names functions past the old PE64 ceiling.
+ * Agent programs only; offsets after FN_NAMES shift accordingly. */
+/* Blocco C: trace file:line tables appended after the audit path:
+ * per-frame current line (256), per-function file index and
+ * definition line (1024 each), deduplicated file names (32). */
+#define N85_STATE_BYTES 103488u
 enum {N85_OFF_OPS=0,N85_OFF_OUTPUT=8,N85_OFF_SEQ=16,
  N85_OFF_AUDIT_HANDLE=24,N85_OFF_DEADLINE=32,N85_OFF_FREQ=40,
  N85_OFF_DEPTH=48,N85_OFF_TARGET=56,N85_OFF_OP_INDEX=64,
  N85_OFF_SCRATCH=72,N85_OFF_FRAMES=128,N85_OFF_MSG=2176,
  N85_MSG_SLOT=192,N85_OFF_FRAG=3136,N85_FRAG_SLOT=64,
- N85_OFF_FN_NAMES=4160,N85_FN_NAME_SLOT=64,
- N85_OFF_OP_NAMES=20544,N85_OP_NAME_SLOT=32,
- N85_OFF_HOSTS=22080,N85_HOST_SLOT=128,
- N85_OFF_AUDIT_PATH=23104,N85_AUDIT_PATH_BYTES=4096};
+ N85_OFF_FN_NAMES=4160,N85_FN_NAME_SLOT=64,N85_FN_NAME_COUNT=1024,
+ N85_OFF_OP_NAMES=69696,N85_OP_NAME_SLOT=32,
+ N85_OFF_HOSTS=71744,N85_HOST_SLOT=128,
+ N85_OFF_AUDIT_PATH=72768,N85_AUDIT_PATH_BYTES=4096,
+ N85_OFF_FRAME_LINES=76864,N85_OFF_FN_FILEIDX=78912,
+ N85_OFF_FN_DEFLINE=87104,N85_OFF_FILES=95296,
+ N85_FILE_SLOT=256,N85_FILE_COUNT=32};
 enum {N85_PATCH_BUDGET_OPS=0,N85_PATCH_BUDGET_TIME,
  N85_PATCH_BUDGET_MEMORY,N85_PATCH_BUDGET_OUTPUT,
  N85_PATCH_RECURSION,N85_PATCH_CALL_TICK,N85_PATCH_CALL_INIT,
@@ -110,7 +119,7 @@ static const char*const n85_fragments[16]={
  "{\"seq\":0,\"op\":\"agent_init\",\"time_ms\":",",\"ops\":",
  ",\"memory_kb\":",",\"output_bytes\":",",\"seed\":","}\n",
  "{\"seq\":",",\"op\":",",\"target\":",",\"ok\":true",",\"ok\":false",
- ",\"error\":","}\n","  at ","()\n","NOD3_AUDIT_FILE"};
+ ",\"error\":","}\n","  at ","() (","NOD3_AUDIT_FILE"};
 /* Same effect list as the General audit wrapper, same order. */
 static const char*const n85_effect_names[]={
  "read_text","write_text","append_text","try_read_text",
@@ -143,7 +152,7 @@ typedef char N35RelocRangesDoNotOverlap[
 #endif
 #define N_VARS 64
 #define N_FUNCS 32
-#define N75_MAX_FRAMES 320 /* M13: 256 functions + 24 graph thunks + GC + args; not a PE .pdata section-size cap */
+#define N75_MAX_FRAMES 1088 /* maturita2 B: 1024 functions + 24 graph thunks + GC + args + 4 agent thunks = 1054 worst case; not a PE .pdata section-size cap (metadata stays under the 64 KiB budget: 20 B xdata + 12 B pdata per frame) */
 #define N75_MAX_ENTRIES (N75_MAX_FRAMES + 19u) /* formatter COFF record budget */
 #define N75_GC_FRAME 0xFFFFFFFFu /* IR75+ conservative collector unwind marker */
 #ifdef N3IR43_FEATURE
@@ -151,8 +160,8 @@ typedef char N35RelocRangesDoNotOverlap[
 #endif
 #define N_ARGS 4
 #ifdef N3IR43_FEATURE
-#define N_FIX 32768 /* M8: stdlib-scale programs exceed 4096 relocations/checks */
-#define N43_PATCH_CAP 32768 /* M13: call/branch/GC/formatter patch tables, aligned with N_FIX */
+#define N_FIX 65536 /* maturita2 B: was 32768 (M8); the tree-shaken gestionale alone emits more runtime-check fixups than that. Heap tables in Compiler. */
+#define N43_PATCH_CAP 65536 /* maturita2 B: was 32768 (M13); call/branch/GC/formatter patch tables, aligned with N_FIX */
 #else
 #define N_FIX 4096
 #endif
@@ -202,7 +211,9 @@ typedef struct {
  long long agent_time_ms,agent_ops_limit,agent_memory_bytes;
  long long agent_output_limit,agent_seed;
  char agent_hosts[8][128];
- char agent_fn_names[256][64];
+ char agent_fn_names[1024][64]; /* maturita2 B: was 256, matches N3IR31_MAX_FUNCTIONS */
+ char agent_files[32][256];int agent_nfiles;
+ int agent_fn_fileidx[1024],agent_fn_defline[1024];
  size_t n85_patches[N85_PATCH_KINDS][N43_PATCH_CAP];
  int n85_npatch[N85_PATCH_KINDS];
 #endif
@@ -1173,7 +1184,7 @@ static int image_pe(Compiler*c,const char*destination){
      const char*frag=n85_fragments[i];
      memcpy(st+N85_OFF_FRAG+i*N85_FRAG_SLOT,frag,strlen(frag)+1);
     }
-    for(int i=0;i<c->agent_fn_count&&i<256;i++)
+    for(int i=0;i<c->agent_fn_count&&i<N85_FN_NAME_COUNT;i++)
      memcpy(st+N85_OFF_FN_NAMES+i*N85_FN_NAME_SLOT,
             c->agent_fn_names[i],strlen(c->agent_fn_names[i])+1);
     for(int i=0;n85_effect_names[i];i++)
@@ -1182,6 +1193,15 @@ static int image_pe(Compiler*c,const char*destination){
     for(int i=0;i<c->agent_nhosts;i++)
      memcpy(st+N85_OFF_HOSTS+i*N85_HOST_SLOT,
             c->agent_hosts[i],strlen(c->agent_hosts[i])+1);
+    for(int i=0;i<c->agent_fn_count&&i<N85_FN_NAME_COUNT;i++){
+     put64(data,used+N85_OFF_FN_FILEIDX+(size_t)i*8,
+           (uint64_t)(int64_t)c->agent_fn_fileidx[i]);
+     put64(data,used+N85_OFF_FN_DEFLINE+(size_t)i*8,
+           (uint64_t)(int64_t)c->agent_fn_defline[i]);
+    }
+    for(int i=0;i<c->agent_nfiles;i++)
+     memcpy(st+N85_OFF_FILES+i*N85_FILE_SLOT,
+            c->agent_files[i],strlen(c->agent_files[i])+1);
     used+=N85_STATE_BYTES;
    }
   }
@@ -1230,7 +1250,9 @@ static int image_pe(Compiler*c,const char*destination){
     if(n75_gc_slot>=0){bad(c,"duplicate GC unwind frame");return 0;}
     n75_gc_slot=f;
    }else if((frame!=0u&&frame!=2304u&&
-             (frame<48||frame>240))||
+             /* maturita2 B: 560 = align(64 locals*8+48,16), the
+              * split-allocation prologue ceiling. */
+             (frame<48||frame>560))||
             (frame&15u)!=0u){
     bad(c,"IR75 invalid canonical frame metadata");return 0;
    }
@@ -1239,8 +1261,15 @@ static int image_pe(Compiler*c,const char*destination){
    }
   }
  }
- const uint32_t n75_generic_xdata_size=
-    20u*(uint32_t)c->n75_count+(n75_gc_slot>=0?4u:0u);
+ /* maturita2 B: generic records are 20 bytes, except the GC
+  * record and split-allocation large frames (frame>240, not the
+  * 2304 graph thunk) which need 10 unwind slots = 24 bytes. */
+ uint32_t n75_generic_xdata_size=0;
+ for(int f=0;f<c->n75_count;f++){
+  const uint32_t frame=c->n75_frame[f];
+  n75_generic_xdata_size+=
+   (frame==N75_GC_FRAME||(frame>240u&&frame!=2304u))?24u:20u;
+ }
 #ifdef N3IR43_FEATURE
  const uint32_t n77_xdata_size=n77_count?N77_XDATA_SIZE:0u;
 #else
@@ -1440,12 +1469,14 @@ static int image_pe(Compiler*c,const char*destination){
    * UNWIND_INFO. PE section raw lengths grow with actual records;
    * up to 512 bytes still emits the exact historical IR75/IR76 layout.
    */
+  size_t n75_xcursor=0;
   for(int f=0;f<c->n75_count;f++){
    const size_t pd=pdata_offset+(size_t)f*12u;
-   const size_t xoffset=(size_t)f*20u+
-     (n75_gc_slot>=0&&f>n75_gc_slot?4u:0u);
-   const size_t u=xdata_offset+xoffset;
    const uint32_t frame=c->n75_frame[f];
+   const size_t xoffset=n75_xcursor;
+   n75_xcursor+=(frame==N75_GC_FRAME||
+                  (frame>240u&&frame!=2304u))?24u:20u;
+   const size_t u=xdata_offset+xoffset;
    put32(pe,pd,code_rva+(uint32_t)c->n75_begin[f]);
    put32(pe,pd+4,code_rva+(uint32_t)c->n75_end[f]);
    put32(pe,pd+8,xdata_rva+(uint32_t)xoffset);
@@ -1496,6 +1527,24 @@ static int image_pe(Compiler*c,const char*destination){
     pe[u+12]=4;pe[u+13]=0xC0; /* R12 */
     pe[u+14]=2;pe[u+15]=0x70; /* RDI */
     pe[u+16]=1;pe[u+17]=0x30; /* RBX */
+   }else if(frame>240u){
+    /* maturita2 B split allocation, 29-byte prologue: 5 pushes,
+     * ALLOC_LARGE 240, SET_FPREG RBP offset 15 (240/16),
+     * ALLOC_LARGE frame-240. Codes in reverse execution order,
+     * 10 slots: alloc-rest(2) setfp alloc-240(2) 5 pushes. */
+    pe[u]=1;pe[u+1]=29;pe[u+2]=10;
+    pe[u+3]=(unsigned char)((15u<<4)|5u);
+    pe[u+4]=29;pe[u+5]=0x01; /* ALLOC_LARGE frame-240 */
+    pe[u+6]=(unsigned char)(((frame-240u)/8u)&255u);
+    pe[u+7]=(unsigned char)(((frame-240u)/8u)>>8);
+    pe[u+8]=22;pe[u+9]=0x03; /* SET_FPREG RBP */
+    pe[u+10]=14;pe[u+11]=0x01; /* ALLOC_LARGE 240 */
+    pe[u+12]=30;pe[u+13]=0; /* 240/8 */
+    pe[u+14]=7;pe[u+15]=0xD0; /* R13 */
+    pe[u+16]=5;pe[u+17]=0x50; /* RBP */
+    pe[u+18]=4;pe[u+19]=0xC0; /* R12 */
+    pe[u+20]=2;pe[u+21]=0x70; /* RDI */
+    pe[u+22]=1;pe[u+23]=0x30; /* RBX */
    }else{
     pe[u]=1;pe[u+1]=22;pe[u+2]=8;
     pe[u+3]=(unsigned char)(((frame/16u)<<4)|5u);

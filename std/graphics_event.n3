@@ -29,13 +29,12 @@ fn gfx_event_run(handle: int, on_frame: fn, fps: int,
     set(state, "stop", false);
     var frame: int = 0;
     while (frame < max_frames and not state["stop"]) {
-        let current: int = frame;
         var timers: list = list();
         var timer: map = map();
         if (frame == 0) { set(timer, "delay_ms", 0); }
         else { set(timer, "delay_ms", frame_ms); }
         set(timer, "fn", fn(event: map) -> nil {
-            let commands: any = on_frame(current, state["events"]);
+            let commands: any = on_frame(frame, state["events"]);
             if (type(commands) == "nil") {
                 set(state, "stop", true);
                 return nil;

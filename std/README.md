@@ -27,24 +27,94 @@ import "std/text.n3" as Text;      // qualified: Text.trim(...)
 
 Demo (repo root): `python3 tools/nod3.py run std_demo.n3`
 
-Note the native ceilings when importing several modules at once: since
-M13 IR79 allows 256 functions total (including `main`) and 2048
-string-literal slots (10 are private runtime names; literals are not
-deduplicated), so importing several modules at once normally fits.
+Note the native ceilings when importing several modules at once:
+IR79 allows 1024 functions total (tree-shaken to those reachable
+from `main`) and 2048 string-literal slots. The General backend
+compiles every imported function (no tree-shaking), so import cost
+is real there: a small CLI importing cli+fs+path+idiom+json+
+datetime+format is ~170 functions and seconds of C compile; import
+once, in one form (plain+alias of the same module duplicates it).
 The M8 data modules below each import the shared `bytes.n3`
 foundation (12 functions). `std_demo.n3` imports everything and is
 therefore a General-only program.
 
 ## Modules
 
-### `idiom.n3` — short LLM idioms (imports text+list only)
+### `idiom.n3` — short LLM idioms (imports text+list+sort only)
 
-chars/lines/words/ints_in/parse_int_or/join_str, last/pop_list/
-take/drop/index_of/unique/zip_lists/enumerate_list/sort_by,
-map_of/get_or/inc_key/count_by/ok_or, col/sum_by/group_sum/
-group_count/rows_to_maps, schema_of/schema_check (lite),
-report_kv/report_rows/report_table/stats_line. Lists unmutated
-except inc_key's map.
+One import, no capability. Lists/maps are never mutated except
+`inc_key`/`add_key`'s map. Fallible inputs give defined values
+(nil/empty/default), not exceptions. Also brings text+list+sort
+(`trim`, `starts_with`, `map_list`, `filter_list`, `sort_str`, ...).
+Style note: std internals are typed on purpose (native ceilings,
+documentation); user code should follow the lean style of
+`LLM_SPEC_CORE.md` and `examples/general` (omit annotations,
+`a[i]=v`, `for i, x in xs`, literals, idiom verbs) instead of
+imitating std internals.
+
+| Function | Signature | Notes |
+|---|---|---|
+| `chars` | `(str) -> list` | 1-byte strings |
+| `lines` | `(str) -> list` | trailing newline adds no empty line; CRLF: trailing CR dropped |
+| `words` | `(str) -> list` | whitespace-split, empties dropped |
+| `ints_in` | `(str) -> list` | integers appearing in text, in order |
+| `join_str` | `(list, str) -> str` | `join` with `str()` conversion |
+| `parse_int_or` | `(str, int) -> int` | trimmed; fallback on malformed |
+| `parse_num_or` | `(str, num) -> num` | strict decimal, same grammar as `parse_num`; fallback on malformed/overflow |
+| `char_at` | `(str, int) -> str` | 1 byte at index; `""` out of range |
+| `last` | `(list) -> any` | empty: `nil` |
+| `pop_list` | `(list) -> list` | new list without last element |
+| `take` / `drop` | `(list, int) -> list` | new list; counts clamp |
+| `index_of` | `(list, any) -> int` | first `==` index, else `-1` |
+| `copy_list` | `(list) -> list` | shallow copy |
+| `unique` | `(list) -> list` | first occurrences, order kept; sort-based O(n log n) for str/num elements; O(n²) worst case only for lists of collections/fn/records (declared) |
+| `zip_lists` | `(list, list) -> list` | `[[a0,b0],...]`, stops at shorter |
+| `enumerate_list` | `(list) -> list` | `[[0,x0],[1,x1],...]` |
+| `pairs_sort_by_key` | `(list) -> list` | stable merge sort of `[key, payload]` pairs by key (homogeneous num or str); engine of `sort_by`/`unique` |
+| `sort_by` | `(list, fn) -> list` | stable, key `f(x)` (all num or all str) computed once per element, merge sort O(n log n); input untouched |
+| `sort_desc_by` | `(list, fn) -> list` | stable descending twin of `sort_by`; pre-sort ascending for tie-breaks |
+| `diff_keys` | `(map, map) -> list` | sorted keys differing or missing on either side (watcher change set) |
+| `max_by` / `min_by` | `(list, fn) -> any` | element with largest/smallest numeric key, first on ties; empty: `nil`; O(n) |
+| `extend_list` | `(list, list) -> list` | new list, a then b; inputs untouched |
+| `find_by` | `(list, fn) -> any` | first element with `f(x)` true, else `nil` |
+| `index_by` | `(list, fn) -> map` | `str(f(x)) -> x`; duplicate keys: last wins |
+| `cmp_num` / `cmp_str` | `(num, num) -> int` / `(str, str) -> int` | comparators for `sort_with`: -1, 0 or 1 |
+| `sort_with` | `(list, fn) -> list` | stable merge sort by comparator `cmp(a,b)->num`, O(n log n); input untouched |
+| `map_of` | `(list) -> map` | `["a",1,"b",2]`; odd trailing element ignored |
+| `get_or` | `(map, str, any) -> any` | value or fallback |
+| `inc_key` | `(map, str) -> int` | `m[key] += 1` from 0; **mutates m**, returns new count |
+| `add_key` | `(map, str, num) -> num` | `m[key] += delta` from 0; **mutates m**, returns new value |
+| `merge_maps` | `(map, map) -> map` | new map, second overrides first; inputs unmutated (config defaults) |
+| `count_by` | `(list) -> map` | frequencies `str(value) -> count`, insertion order |
+| `ok_or` | `(map, any) -> any` | result-map unwrap with fallback |
+| `ok_map` | `(map, fn) -> map` | transform a result's value on success; error passes through unchanged, `f` not called |
+| `ok_then` | `(map, fn) -> map` | chain a fallible step: `f(value)` returns a result; error passes through unchanged |
+| `err_prefix` | `(map, str) -> map` | rewrap an error with context prefix; success untouched |
+| `first_err` | `(list) -> any` | first failing result, else `nil` (list evaluates eagerly: independent calls only) |
+| `all_ok` | `(list) -> map` | collect values into ok result, else first failing result unchanged (eager, see `first_err`) |
+| `sorted_keys` | `(map) -> list` | keys sorted ascending |
+| `sum_field` | `(list, str) -> num` | sum of `row[key]`; missing/non-num counts 0 |
+| `group_by` | `(list, fn) -> map` | `str(f(x)) -> [x...]`, first-key order |
+| `count_where` | `(list, fn) -> int` | elements where `f(x)` is true |
+| `col` | `(list, int) -> list` | column by index from list-of-lists rows |
+| `sum_by` | `(list, int) -> num` | sum of a column |
+| `group_sum` | `(list, int, int) -> map` | `str(row[key]) -> sum of row[val]` |
+| `group_count` | `(list, int) -> map` | `str(row[key]) -> count` |
+| `rows_to_maps` | `(list, list) -> list` | headers + rows -> list of maps |
+| `schema_of` | `(list) -> map` | `["name","str","age","int"]` -> schema for `schema_check` |
+| `schema_check` | `(map, map) -> map` | lite: `{ok, errors: ["missing:f"\|"type:f:t"\|"unknown:f"], value: cleaned}`; full repairs/defaults/ranges: `schema.n3` |
+| `report_kv` | `(map) -> str` | `k=v` lines, insertion order |
+| `report_rows` | `(list) -> str` | rows as space-joined lines |
+| `report_table` | `(list, list) -> str` | aligned table, headers + rows |
+| `stats_line` | `(list) -> str` | `count=.. sum=.. mean=.. min=.. max=..`; empty: `count=0` |
+
+`result_ok(value) -> map` / `result_err(error) -> map` are
+deliberately **not** in idiom: they live in `bytes.n3`, imported by
+every data module (json/csv/schema/format/...), so a second
+definition here would make `import idiom; import json;` a
+duplicate-function error, and importing bytes here would drag its
+file capability into this capability-free module. Import `bytes`
+(or any data module) to build result maps.
 
 ### `sort.n3` — sorting (merge sort, O(n log n), stable, returns a copy)
 
@@ -75,6 +145,7 @@ plain `num`/`str` values are indistinguishable through this API).
 | `repeat_str` | `(str, int) -> str` | `n <= 0` gives `""` |
 | `pad_left` | `(str, int, str) -> str` | pad char: use a 1-byte string |
 | `pad_right` | `(str, int, str) -> str` | pad char: use a 1-byte string |
+| `upper` | `(str) -> str` | ASCII upper-case, mirror of `lower()` builtin |
 
 ### `list.n3` — list helpers, including map/filter over `fn` values
 
@@ -148,12 +219,14 @@ the exact path; `read_bytes_file` / `write_bytes_file` wrap them.
 | `read_bytes_file` | `(str) -> map` | M13: whole file as byte list, NUL included (`try_read_bytes`) |
 | `write_bytes_file` | `(str, list) -> map` | M13: byte list to file (`try_write_bytes`) |
 
-### `json.n3` — JSON (18 functions)
+### `json.n3` — JSON
 
 | Function | Signature | Notes |
 |---|---|---|
 | `parse_json` | `(str) -> map` | value: map/list/str/num/bool/nil |
 | `to_json` | `(any) -> map` | value: compact JSON string |
+| `read_json_file` | `(str) -> map` | read + parse in one call (`file_read`) |
+| `write_json_atomic` | `(str, any) -> map` | serialize + atomic write + trailing NL (`file_write`) |
 
 Strict grammar: no trailing commas/comments, no leading zeros or `+`
 in numbers, raw control bytes in strings invalid, duplicate keys keep
@@ -165,8 +238,15 @@ significant digits kept exactly). `to_json` writes map keys in
 insertion order, numbers via `str()` (`%.15g`, so `1e+20` is valid
 JSON and integers past 15 digits may lose precision); fn/record values
 are `"unsupported_value"`, cycles terminate as `"too_deep"`.
+`parse_json` is native on both backends (cinque-b, internal
+primitive behind the same API and semantics; no new public
+builtin): linear work, object keys interned per parse on General,
+allocations charged to the managed-memory/agent budgets, and the
+list/map 1,000,000 entry caps apply as defined runtime errors.
+Under `intent agent` a parse is one native call for the ops
+budget; the memory budget still charges every allocation.
 
-### `csv.n3` — CSV, RFC 4180 subset (4 functions)
+### `csv.n3` — CSV, RFC 4180 subset
 
 | Function | Signature | Notes |
 |---|---|---|
@@ -195,9 +275,9 @@ Gregorian; no clock builtin until M9). Civil values are lists
 | `days_from_civil` | `(int, int, int) -> int` | days since 1970-01-01, assumes valid |
 | `civil_from_days` | `(int) -> list` | `[year, month, day]` |
 | `weekday_from_days` | `(int) -> int` | 0 Monday .. 6 Sunday |
-| `epoch_to_civil` | `(int) -> list` | 6 fields, UTC |
+| `epoch_to_civil` | `(num) -> list` | 6 fields, UTC; fraction floored |
 | `civil_to_epoch` | `(list) -> map` | validates, `"invalid_date"` |
-| `format_iso` | `(int) -> str` | `YYYY-MM-DDTHH:MM:SSZ` |
+| `format_iso` | `(num) -> str` | `YYYY-MM-DDTHH:MM:SSZ`; `format_iso(now_epoch())` works |
 | `parse_iso` | `(str) -> map` | `YYYY-MM-DD`, optional `THH:MM:SS`, `Z` or `+HH:MM`/`-HH:MM` |
 
 Exact while `|epoch| < 2^53`. `format_iso`/`parse_iso` cover years
@@ -235,24 +315,30 @@ Strict decoding: no whitespace, exact length/padding
 (`"invalid_base64"` / `"invalid_hex"`); decoded bytes that are not
 representable are `"unsupported_byte"`.
 
-### `hash.n3` — SHA-256 / FNV-1a (9 functions)
+### `hash.n3` — SHA-256 / SHA-1 / FNV-1a (6 functions)
 
 | Function | Signature | Notes |
 |---|---|---|
 | `sha256` | `(str) -> map` | value: 64 lowercase hex digits |
+| `sha1` | `(str) -> map` | value: 40 lowercase hex digits |
+| `sha1_bytes` | `(str) -> map` | value: list of 20 byte values |
 | `fnv1a32` | `(str) -> map` | value: int in [0, 2^32) |
 
-Pure NOD3 (no bitwise operators: AND is a bit loop, XOR/rotations are
-arithmetic on exact doubles). About 25k loop steps per 64-byte block,
-roughly 0.14 s per KiB on General: fine for strings up to a few KiB,
-slow for bulk data (declared limit).
+Native on both backends (hash-native internal primitive `__hash`,
+same API/semantics, zero new public builtin; `kit.n3`
+`sha256_bytes`/`hmac_sha256` use it too). Blocks are compressed
+streaming over the in-memory input with O(1) extra state, so bulk
+data is fine; an unsupported byte is `"unsupported_byte"`. Pure
+computation: no capability is needed. See
+`bench/hash_native/REPORT.md` for measurements.
 
 ### `format.n3` — number formatting/parsing (10 functions)
 
 | Function | Signature | Notes |
 |---|---|---|
 | `format_num` | `(num, int) -> str` | fixed point, decimals clamped 0..15 |
-| `format_grouped` | `(num, int, str) -> str` | integer part grouped in threes by sep |
+| `format_grouped` | `(num, int, str) -> str` | integer part grouped in threes by sep, decimal point |
+| `format_grouped_dec` | `(num, int, str, str) -> str` | group sep + decimal sep: `1.234.567,89` |
 | `pad_num` | `(int, int) -> str` | zero-pad, sign first: `pad_num(-42, 5)` = `"-0042"` |
 | `format_percent` | `(num, int) -> str` | fraction to percent |
 | `parse_num` | `(str) -> map` | strict decimal/scientific, `"invalid_number"` |
@@ -283,26 +369,99 @@ access: pair with `fs.n3` or the `try_*` builtins.
 | Function | Signature | Notes |
 |---|---|---|
 | `fs_glob` | `(str, str) -> map` | dir + pattern -> sorted matching names |
+| `fs_walk` | `(str) -> map` | recursive: sorted relative file paths (`/` separators) |
+| `fs_mkdir_p` | `(str) -> map` | mkdir -p, idempotent; existing file is `exists` |
+| `fs_files` | `(str, str, bool, int) -> map` | dir, glob on basename, recursive, min size -> `[{name,size,mtime}]` by name, dirs excluded, stat failures skipped |
+| `fs_snapshot` | `(str, str) -> map` | recursive name -> mtime map (compare with idiom `diff_keys`) |
 
 Returns the try_* result map; listing failures pass through unchanged
 (`not_found`, `capability_denied`, ...). Names are sorted ascending so
 results are deterministic (`try_list_dir` itself returns OS order).
 Needs the `file_read` capability when the program declares
-capabilities. Imports `path.n3`.
+capabilities (`fs_mkdir_p`: `file_write`). Imports `path.n3`.
 
-### `cli.n3` — structured CLI parsing over `args()` (M9, pure)
+### `cli.n3` — CLI parsing, dispatch and process idioms (M9 + cinque-a)
 
 | Function | Signature | Notes |
 |---|---|---|
 | `cli_parse` | `(list, list, list) -> map` | argv, value options, flag options |
 | `cli_help` | `(str, list, list) -> str` | program name, value options, flags |
+| `cli_help_desc` | `(str, list, list) -> str` | entries name or `[name, description]`, aligned |
+| `cli_spec` | `(list, list) -> map` | argv + spec table -> flat typed opts + `positional` |
+| `cli_usage` | `(str, list) -> str` | help text from the same spec table |
+| `cli_main` | `(list, str, list, any) -> int` | subcommand dispatch, labels map or nil |
+| `env_or` / `arg_at` | `(str, str) -> str` / `(int, any) -> any` | value or fallback (`env` for `env_or`) |
+| `run_out` | `(list, int) -> map` | `{ok, exit, out (trimmed), error}` (`process`) |
+| `run_retry` | `(list, int, int, fn) -> int` | retry with `on_attempt(i, r) -> bool` stop (`process`) |
+| `exit_code` | `(int) -> int` | child exit as main return: `<0 -> 1`, `>255 -> 255` |
+| `claim_lock` | `(str, str) -> bool` | claim file lock, print `<prefix> <error>` if held (`file_write`) |
 
 Forms: `--name value`, `--name=value`, `--flag`, `--` ends option
-parsing, anything else is positional. A value option consumes the next
-argument literally, even if it starts with `--`. Success value is
+parsing, anything else is positional (including `-h` in `cli_parse`;
+there are no short options, repeated options keep the last value).
+A value option consumes the next argument literally, even if it
+starts with `--`. `cli_parse` success value is
 `{"options": map, "flags": map, "positional": list}` (flags present
 only when given, last option value wins). Errors are result maps with
 `unknown_option:--x`, `missing_value:--x` or `unexpected_value:--x`.
+
+First-class form: one spec table drives parsing, typed values,
+defaults, required options, minimums and help, so they cannot drift:
+
+```text
+[["dir", "str", ".", "directory"], ["keep", "int", nil, "how many", 0],
+ ["ratio", "num", 1.5, "ratio"], ["json", "flag", false, "JSON output"]]
+```
+
+Entry `[name, type, default, description]` plus optional numeric
+minimum; types `str|int|num|flag`; a nil default means required
+(`missing_option:--x`), a bad or under-minimum value is
+`invalid_value:--x`, a malformed spec is `invalid_spec` (defined,
+never a crash). `cli_spec` value is one flat map (typed options,
+defaults filled, flags bool) plus `positional` (that name is
+reserved). `cli_usage(prog, spec)` renders the same table.
+`cli_main(argv, prog, commands, labels)` is subcommand dispatch:
+commands are `[name, spec-or-fn, fn(opts) -> int]`; no args /
+`help` / `-h` / `--help` print usage for every command and return
+0, `<cmd> -h` prints that usage and returns 0, an unknown command
+or parse error prints `<error>: ...` and returns 2. Labels is nil
+(English) or a map overriding `usage/help/error/unknown/options`.
+`run_out` flattens `try_run` (stdout trimmed, exit 1 when the child
+cannot run); `run_retry` calls `on_attempt(i, result)` after each
+attempt (return true to stop) and returns the last exit code.
+
+### `schema.n3` — schema as data, validation with repairs
+
+| Function | Signature | Notes |
+|---|---|---|
+| `schema_validate` | `(map, map) -> map` | schema, data -> result below |
+| `schema_to_json` | `(map, map) -> map` | validate, then `to_json` of cleaned value |
+| `schema_from_json` | `(map, str) -> map` | `parse_json`, then validate |
+
+A schema is a map field -> rule: a type name
+(`"int"|"num"|"str"|"bool"|"list"|"map"|"any"`, required field) or
+a rule map with any of `type` (default `"any"`), `required`
+(default `true`; an absent optional field with no default is just
+absent from the cleaned value), `default` (used when absent,
+type-checked like a given value), `min`/`max` (inclusive numeric
+bounds), `values` (list of allowed values, for enums). Unknown
+fields in data are reported, not kept.
+
+`schema_validate` returns `{ok, value, error, errors, repairs}`:
+`value` is the cleaned map (valid fields + defaults; failed and
+unknown fields absent); `error` is `nil` when ok, else
+`"schema_invalid <field> <problem>"` naming the **first** failed
+field, plus `" (+N more)"` when more failed; `errors` is
+`["<field>:<problem>", ...]` for every failure; `repairs` is a list
+of `{"field", "problem", "repair"}` maps in schema-field order
+(unknown fields last), where `problem` is one of `missing`,
+`type:<actual>`, `range`, `value`, `unknown`, `default` and
+`repair` is an instruction naming the field and the fix, including
+declared bounds/allowed values. Example: validating
+`{"hp": 5000, "extra": 1}` against `name: "str"`,
+`hp: {type: "int", min: 0, max: 999}` gives
+`error = "schema_invalid name missing (+2 more)"`,
+`errors = ["name:missing", "hp:range", "extra:unknown"]`.
 
 ## Network and database modules (M10)
 
@@ -373,7 +532,12 @@ System libsqlite3 loaded at runtime; absent library =
 `sqlite_open(str) -> map` (value int handle), `sqlite_exec(int, str,
 list)`, `sqlite_query(int, str, list)` (rows as maps),
 `sqlite_close(int)`, `sqlite_begin/commit/rollback(int)`,
-`sqlite_version()`. Parameters always bound; needs `file_read` +
+`sqlite_version()`. Parameters always bound, and the parameter
+count must match the placeholder count exactly in both exec and
+query: a mismatch either way is `invalid_params`, never a silent
+NULL bind. Exec with parameters runs one statement; exec without
+parameters may run a whole script (DDL, BEGIN/COMMIT). Needs
+`file_read` +
 `file_write` when capabilities are declared. Mini-spec:
 `docs/sqlite.md`. PE64 rejects the builtins at compile time
 (declared divergence); `db.n3` stays the both-backends engine.
@@ -413,7 +577,10 @@ through `event.n3` (also needs `network`). Mini-spec:
 
 `run_tasks(list, map)`, `task_yield/sleep/wait/done`,
 `channel_send/recv_now`, `task_cancel`, incremental
-`task_new`/`task_run_slice`. Step-function tasks, channels,
+`task_new`/`task_run_slice`, and `run_watch(cycles, interval_ms,
+fn(cycle) -> bool)`: realtime watcher loop (work task + heartbeat
+ticking every `max(interval/2, 1)` ms, false stops early, result
+value `{tick, cycles}`) without hand-written step functions. Step-function tasks, channels,
 virtual-time timers, defined deadlock/cancellation/budgets; no
 threads, no capability needed, both backends. Mini-spec:
 `docs/task.md`.
@@ -428,11 +595,14 @@ Mini-spec: `docs/task.md`, `docs/tooling.md`.
 ### `web.n3` — web backend (M14 Blocco B)
 
 `web_app()`, `web_route`, `web_static`, `web_secret`,
-`web_text/html/json/redirect`, `web_template` (escaping),
-`web_serve` / `web_serve_tasks`. Routing, form/JSON limits, signed
-session cookies, static files under capability roots, cooperative
-multi-client server. Needs `network` (+ rooted `file_read`/
-`file_write` for the import chain/static). No TLS server.
+`web_max_body`, `web_text/html/json/error/redirect`,
+`web_template` (escaping), `web_escape_html`, `web_header`,
+`web_bearer`, `web_serve` / `web_serve_tasks`. Routing, form/JSON
+limits, signed session cookies, static files under capability
+roots, cooperative multi-client server. Needs `network` +
+`file_read` (the static handler is reachable from `web_serve`
+even with no static routes); `file_write` only if a handler
+writes. No TLS server.
 Mini-spec: `docs/web.md`. Example: `examples/general/web_app.n3`.
 
 ### `ml.n3` — dense arrays + small ML (M14 Blocco C)

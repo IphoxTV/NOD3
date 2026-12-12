@@ -40,8 +40,35 @@ static void n85_setup(Compiler*c,const N3IR31Module*m){
   memcpy(c->agent_hosts[i],p->agent_hosts[i],
          strlen(p->agent_hosts[i])+1);
  c->agent_fn_count=m->count;
- for(int i=0;i<m->count&&i<256;i++)
+ for(int i=0;i<m->count&&i<N85_FN_NAME_COUNT;i++){
   memcpy(c->agent_fn_names[i],m->names[i],strlen(m->names[i])+1);
+  /* Blocco C trace parity: definition file/line per function,
+   * same source General's n3g_enter_at records (body token).
+   * File names deduplicated (32 slots); overflow or an overlong
+   * name keeps fileidx -1 and that frame prints name-only,
+   * exactly General's fallback when file/line are absent. */
+  c->agent_fn_fileidx[i]=-1;c->agent_fn_defline[i]=0;
+  if(i>=p->nf)continue;
+  const GPToken*body=&p->ts[p->funcs[i].body];
+  c->agent_fn_defline[i]=body->line;
+  if(body->file_id<0||body->file_id>=p->files)continue;
+  const char*raw=p->filenames[body->file_id];
+  char clean[256];size_t n=strlen(raw);
+  if(!n||n>=sizeof(clean))continue;
+  for(size_t j=0;j<n;j++){
+   unsigned char ch=(unsigned char)raw[j];
+   clean[j]=(ch<32||ch>126)?'_':(char)ch;
+  }
+  clean[n]=0;
+  int slot=-1;
+  for(int j=0;j<c->agent_nfiles;j++)
+   if(!strcmp(c->agent_files[j],clean)){slot=j;break;}
+  if(slot<0&&c->agent_nfiles<N85_FILE_COUNT){
+   slot=c->agent_nfiles++;
+   memcpy(c->agent_files[slot],clean,n+1);
+  }
+  c->agent_fn_fileidx[i]=slot;
+ }
 }
 static int n85_effect_index(int builtin_id){
  const char*name=n3ir38_builtin_name(builtin_id);
@@ -131,6 +158,10 @@ static void n85_agent_function_entry(Compiler*c,int fn,int is_main){
  n85_lea_state(c,1,N85_OFF_FRAMES);
  N85_BYTES(c,0x48,0xC7,0x04,0xC1); /* mov qword [rcx+rax*8],fn */
  u32(c,(uint32_t)fn);
+ /* Frame line starts at the definition line; ticks move it. */
+ n85_lea_state(c,1,N85_OFF_FRAME_LINES);
+ N85_BYTES(c,0x48,0xC7,0x04,0xC1); /* mov qword [rcx+rax*8],line */
+ u32(c,(uint32_t)(fn>=0&&fn<1024?c->agent_fn_defline[fn]:0));
  n85_inc_state(c,N85_OFF_DEPTH);
 }
 static void n85_agent_return(Compiler*c){
@@ -312,6 +343,16 @@ static void n85_write_raw_text_json(Compiler*c){
 static size_t n85_emit_tick_thunk(Compiler*c){
  const size_t entry=c->n;
  n85_prologue(c,48);
+ /* ecx = statement line (blocco C): record it on the top frame
+  * before any call can clobber it, so a budget error traces
+  * file:line like General instead of names only. */
+ n85_load_state(c,0,N85_OFF_DEPTH);
+ N85_BYTES(c,0x48,0x85,0xC0); /* test rax,rax */
+ {size_t skip=jcc(c,0x84);
+  N85_BYTES(c,0x48,0xFF,0xC8); /* dec rax */
+  n85_lea_state(c,2,N85_OFF_FRAME_LINES);
+  N85_BYTES(c,0x48,0x89,0x0C,0xC2); /* mov [rdx+rax*8],rcx */
+  rel(c,skip,c->n);}
  n85_inc_state(c,N85_OFF_OPS);
  n85_load_state(c,0,N85_OFF_OPS);
  N85_BYTES(c,0x48,0x3D);u32(c,(uint32_t)c->agent_ops_limit);
@@ -560,7 +601,7 @@ static void n85_emit_budget_thunks(Compiler*c,size_t entries[5]){
  const size_t common=c->n;
  for(int i=0;i<5;i++)rel(c,jumps[i],common);
  N85_BYTES(c,0x48,0x83,0xE4,0xF0, /* and rsp,-16 */
-             0x48,0x83,0xEC,0x80, /* sub rsp,128 */
+             0x48,0x81,0xEC,0xC0,0,0,0, /* sub rsp,192 (i64 buf) */
              0x48,0x89,0x4C,0x24,0x30); /* mov [rsp+48],rcx */
  emit8(c,0xB9);u32(c,0xFFFFFFF4u); /* STD_ERROR_HANDLE */
  call_import(c,F_STD);
@@ -570,15 +611,17 @@ static void n85_emit_budget_thunks(Compiler*c,size_t entries[5]){
  n85_write_cstr_rsi(c);
  n85_load_state(c,0,N85_OFF_DEPTH);
  N85_BYTES(c,0x48,0x89,0x44,0x24,0x38, /* mov [rsp+56],rax */
-             0x48,0x31,0xDB);          /* xor rbx,rbx i=0 */
+             0x4D,0x31,0xED);          /* xor r13,r13 i=0 (rbx is
+                                        * write_i64's buffer) */
  const size_t loop=c->n;
- N85_BYTES(c,0x48,0x83,0xFB,0x0C); /* cmp rbx,12 */
+ N85_BYTES(c,0x49,0x83,0xFD,0x0C); /* cmp r13,12 */
  size_t exit1=jcc(c,0x83);
- N85_BYTES(c,0x48,0x3B,0x5C,0x24,0x38); /* cmp rbx,[depth] */
+ N85_BYTES(c,0x4C,0x3B,0x6C,0x24,0x38); /* cmp r13,[depth] */
  size_t exit2=jcc(c,0x83);
  N85_BYTES(c,0x48,0x8B,0x44,0x24,0x38, /* mov rax,[depth] */
              0x48,0xFF,0xC8,           /* dec rax */
-             0x48,0x29,0xD8);          /* sub rax,rbx */
+             0x4C,0x29,0xE8,           /* sub rax,r13 */
+             0x48,0x89,0x44,0x24,0x48); /* mov [rsp+72],rax frame */
  n85_lea_state(c,1,N85_OFF_FRAMES);
  N85_BYTES(c,0x48,0x8B,0x04,0xC1, /* mov rax,[rcx+rax*8] fn */
              0x48,0x89,0x44,0x24,0x40); /* mov [rsp+64],rax */
@@ -588,10 +631,53 @@ static void n85_emit_budget_thunks(Compiler*c,size_t entries[5]){
              0x48,0xC1,0xE0,0x06, /* shl rax,6 */
              0x48,0x01,0xC6);     /* add rsi,rax */
  n85_write_cstr_rsi(c);
- n85_write_frag(c,14);
- N85_BYTES(c,0x48,0xFF,0xC3); /* inc rbx */
+ /* Blocco C: "  at name() (file:line)" like General when the
+  * function has a recorded file and the frame a line; else the
+  * name-only form. fn fileidx at [rsp+80], line reloaded. */
+ n85_lea_state(c,1,N85_OFF_FN_FILEIDX);
+ N85_BYTES(c,0x48,0x8B,0x44,0x24,0x40, /* mov rax,[fn] */
+            0x48,0x8B,0x04,0xC1,       /* mov rax,[rcx+rax*8] */
+            0x48,0x89,0x44,0x24,0x50,  /* mov [rsp+80],rax */
+            0x48,0x85,0xC0);           /* test rax,rax */
+ size_t name_only1=jcc(c,0x88);        /* js */
+ n85_lea_state(c,1,N85_OFF_FRAME_LINES);
+ N85_BYTES(c,0x48,0x8B,0x44,0x24,0x48, /* mov rax,[frame] */
+            0x48,0x8B,0x04,0xC1,       /* mov rax,[rcx+rax*8] */
+            0x48,0x85,0xC0);
+ size_t name_only2=jcc(c,0x8E);        /* jle */
+ n85_write_frag(c,14);                 /* "() (" */
+ n85_lea_state(c,6,N85_OFF_FILES);
+ N85_BYTES(c,0x48,0x8B,0x44,0x24,0x50, /* mov rax,[fileidx] */
+            0x48,0xC1,0xE0,0x08,       /* shl rax,8 (256 slot) */
+            0x48,0x01,0xC6);           /* add rsi,rax */
+ n85_write_cstr_rsi(c);
+ n85_write_byte_imm(c,':');
+ n85_lea_state(c,1,N85_OFF_FRAME_LINES);
+ N85_BYTES(c,0x48,0x8B,0x44,0x24,0x48,
+            0x48,0x8B,0x04,0xC1);      /* rax=line */
+ n85_write_i64(c);
+ n85_write_byte_imm(c,')');
+ n85_write_byte_imm(c,'\n');
+ size_t frame_done=0;n82_jump(c,&frame_done);
+ rel(c,name_only1,c->n);rel(c,name_only2,c->n);
+ n85_write_byte_imm(c,'(');
+ n85_write_byte_imm(c,')');
+ n85_write_byte_imm(c,'\n');
+ rel(c,frame_done,c->n);
+ N85_BYTES(c,0x49,0xFF,0xC5); /* inc r13 */
  jmp(c,loop);
  rel(c,exit1,c->n);rel(c,exit2,c->n);
+ /* General's frames-total line past 12 frames (blocco C). */
+ n85_load_state(c,0,N85_OFF_DEPTH);
+ N85_BYTES(c,0x48,0x83,0xF8,0x0C); /* cmp rax,12 */
+ {size_t skip=jcc(c,0x86);         /* jbe */
+  const char*pre="  ... (";
+  for(int i=0;pre[i];i++)n85_write_byte_imm(c,pre[i]);
+  n85_load_state(c,0,N85_OFF_DEPTH);
+  n85_write_i64(c);
+  const char*post=" frames total)\n";
+  for(int i=0;post[i];i++)n85_write_byte_imm(c,post[i]);
+  rel(c,skip,c->n);}
  emit8(c,0xB9);u32(c,2);
  call_import(c,F_EXIT);
  emit8(c,0xCC);

@@ -228,6 +228,23 @@ static size_t n82_last_error_is(Compiler*c,uint32_t code){
  * General n3g_cap_check. Returns path or nil. Non-strings pass
  * through so the builtin reports the type error. */
 static void n82_emit_cap_check(Compiler*c,const N3IR31Module*m,int kind){
+ /* Kind 2 (https ca_file, blocco C): file_read roots, "" allowed.
+  * PE64 has no https pack, but a hand-written __cap_check(x,2)
+  * must still emit defined code, never index cap_nroots[2]. */
+ const int root_kind=kind==2?0:kind;
+ /* Anchored roots ("./data" -> "@/data") resolve against the
+  * source directory on General; PE64 has no such anchor and
+  * used to deny every path silently at runtime. Defined
+  * compile-time rejection instead (blocco C). */
+ for(int i=0;i<n82_cap_roots(m,root_kind);i++){
+  const char*root=m->graph_parser->cap_roots[root_kind][i];
+  if(root[0]=='@'&&root[1]=='/'){
+   bad(c,"anchored capability roots (\"./data\") are not "
+         "supported on the PE64 backend: use a plain root "
+         "(\"data\") or the General backend");
+   return;
+  }
+ }
  emit8(c,0x58);                             /* pop path */
  /* tag check: top16 == 0x7ffb ? */
  N82_BYTES(c,0x49,0x89,0xC2,0x49,0xC1,0xEA,0x30,
@@ -239,8 +256,10 @@ static void n82_emit_cap_check(Compiler*c,const N3IR31Module*m,int kind){
  N82_BYTES(c,0x49,0x89,0xC4,                /* r12=raw path */
              0x4D,0x8B,0x2C,0x24);          /* r13=[r12] length */
  size_t denied[24];int nd=0;
+ size_t early_pass[1];int nep=0;
  N82_BYTES(c,0x4D,0x85,0xED);               /* test r13,r13 */
- denied[nd++]=jcc(c,0x84);                  /* empty */
+ if(kind==2)early_pass[nep++]=jcc(c,0x84);  /* "" = system store */
+ else denied[nd++]=jcc(c,0x84);             /* empty */
  /* first byte '/' or '\\' */
  N82_BYTES(c,0x41,0x80,0x7C,0x24,0x08,0x2F);     /* cmp byte [r12+8],'/' */
  denied[nd++]=jcc(c,0x84);
@@ -300,15 +319,15 @@ static void n82_emit_cap_check(Compiler*c,const N3IR31Module*m,int kind){
  rel(c,final_ok,c->n);rel(c,final_ok2,c->n);
  /* roots: pass if any root matches */
  size_t pass[3*GP_CAP_MAXROOTS];int np=0;
- for(int i=0;i<n82_cap_roots(m,kind);i++){
-  const char*root=m->graph_parser->cap_roots[kind][i];
+ for(int i=0;i<n82_cap_roots(m,root_kind);i++){
+  const char*root=m->graph_parser->cap_roots[root_kind][i];
   if(!strcmp(root,".")){
    size_t at=0;n82_jump(c,&at);pass[np++]=at;
    continue;
   }
   /* rax = root literal raw (length-prefixed) */
   N82_BYTES(c,0x48,0x8D,0x05);
-  fix(c,F35_LITERAL_BASE+n82_cap_root_slot(m,kind,i),0);
+  fix(c,F35_LITERAL_BASE+n82_cap_root_slot(m,root_kind,i),0);
   N82_BYTES(c,0x48,0x8B,0x08,               /* rcx=root length */
              0x4C,0x39,0xE9);               /* cmp rcx,r13 */
   size_t too_long=jcc(c,0x87);              /* ja: root longer than path */
@@ -340,6 +359,7 @@ static void n82_emit_cap_check(Compiler*c,const N3IR31Module*m,int kind){
  n43_push_u64(c,N43_NIL);
  size_t done=0;n82_jump(c,&done);
  for(int i=0;i<np;i++)rel(c,pass[i],c->n);
+ for(int i=0;i<nep;i++)rel(c,early_pass[i],c->n);
  N82_BYTES(c,0x41,0x5D);                    /* pop r13; path stays */
  size_t pass_done=0;n82_jump(c,&pass_done);
  rel(c,not_str,c->n);

@@ -6,12 +6,19 @@ import "bytes.n3";
 import "text.n3";
 
 fn exact_make(sign: int, digits: str, scale: int) -> map {
-    var d: str = digits;
-    var sc: int = scale;
-    while (len(d) > 1 and slice(d, 0, 1) == "0") { d = slice(d, 1, len(d)); }
-    while (sc > 0 and len(d) > 1 and slice(d, len(d) - 1, len(d)) == "0") {
-        d = slice(d, 0, len(d) - 1); sc = sc - 1;
+    # Trim zeros by index, one slice at the end (re-slicing the
+    # tail per zero is quadratic on arbitrary-length digits).
+    var lo: int = 0;
+    var hi: int = len(digits);
+    while (hi - lo > 1 and slice(digits, lo, lo + 1) == "0") {
+        lo = lo + 1;
     }
+    var sc: int = scale;
+    while (sc > 0 and hi - lo > 1 and
+           slice(digits, hi - 1, hi) == "0") {
+        hi = hi - 1; sc = sc - 1;
+    }
+    var d: str = slice(digits, lo, hi);
     var sg: int = sign;
     if (d == "0") { sg = 0; sc = 0; }
     let out: map = map();

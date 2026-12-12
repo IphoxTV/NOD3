@@ -194,7 +194,7 @@ static int n3ir31_emit_pe(const N3IR31Module*module,const char*destination){
  c->line=1;c->src="";c->hot_a=-1;c->hot_b=-1;
  struct BranchPatch {size_t at;int fn,label;} patches[N3IR31_PATCH_CAP];
  struct CallPatch {size_t at;int target;} calls[N3IR31_PATCH_CAP];
- /* M13: heap positions; 256 functions x 512 labels would be 1 MiB
+ /* M13: heap positions; 1024 functions x 512 labels would be 4 MiB
   * of compiler stack in the unified TU. */
  size_t*positions=(size_t*)calloc(
   (size_t)N3IR31_MAX_FUNCTIONS*N3IR31_LABELS,sizeof(size_t));

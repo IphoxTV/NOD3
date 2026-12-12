@@ -43,3 +43,166 @@ fn fs_glob(dir: str, pattern: str) -> map {
     set(result, klist[2], nil);
     return result;
 }
+
+# Recursive walk: relative paths of every file under dir (files
+# only, "/" separators, sorted ascending), result-map shape.
+# Symlinks are followed by try_stat; a directory that cannot be
+# listed fails the whole walk with that error (no silent skips).
+fn fs_walk(dir: str) -> map {
+    let out: list = list();
+    let err: map = _fs_walk_into(dir, "", out);
+    if (err["ok"] == false) { return err; }
+    # Insertion sort, ascending byte order (same as fs_glob).
+    var a: int = 1;
+    while (a < len(out)) {
+        let key: str = out[a];
+        var b: int = a - 1;
+        while (b >= 0 and out[b] > key) {
+            set(out, b + 1, out[b]);
+            b = b - 1;
+        }
+        set(out, b + 1, key);
+        a = a + 1;
+    }
+    var result: map = map();
+    set(result, "ok", true);
+    set(result, "value", out);
+    set(result, "error", nil);
+    return result;
+}
+fn _fs_walk_into(dir: str, prefix: str, out: list) -> map {
+    let listed: map = try_list_dir(dir);
+    if (listed["ok"] == false) { return listed; }
+    let names: list = listed["value"];
+    var i: int = 0;
+    while (i < len(names)) {
+        let name: str = names[i];
+        var rel: str = name;
+        if (len(prefix) > 0) { rel = prefix + "/" + name; }
+        let full: str = path_join(dir, name);
+        let st: map = try_stat(full);
+        if (st["ok"]) {
+            if (st["value"]["is_dir"]) {
+                let sub: map = _fs_walk_into(full, rel, out);
+                if (sub["ok"] == false) { return sub; }
+            } else {
+                push(out, rel);
+            }
+        }
+        i = i + 1;
+    }
+    var ok: map = map();
+    set(ok, "ok", true);
+    set(ok, "value", nil);
+    set(ok, "error", nil);
+    return ok;
+}
+# mkdir -p: create path and every missing parent; an existing
+# directory is success, an existing file is "exists". Result map.
+fn fs_mkdir_p(path: str) -> map {
+    if (len(path) == 0) {
+        var bad: map = map();
+        set(bad, "ok", false);
+        set(bad, "value", nil);
+        set(bad, "error", "invalid_path");
+        return bad;
+    }
+    let st: map = try_stat(path);
+    if (st["ok"]) {
+        if (st["value"]["is_dir"]) {
+            var ok: map = map();
+            set(ok, "ok", true);
+            set(ok, "value", nil);
+            set(ok, "error", nil);
+            return ok;
+        }
+        var exists: map = map();
+        set(exists, "ok", false);
+        set(exists, "value", nil);
+        set(exists, "error", "exists");
+        return exists;
+    }
+    let parent: str = path_dirname(path);
+    if (parent != path and parent != ".") {
+        let up: map = fs_mkdir_p(parent);
+        if (up["ok"] == false) { return up; }
+    }
+    let made: map = try_mkdir(path);
+    if (made["ok"] == false and made["error"] == "exists") {
+        let again: map = try_stat(path);
+        if (again["ok"] and again["value"]["is_dir"]) {
+            var ok2: map = map();
+            set(ok2, "ok", true);
+            set(ok2, "value", nil);
+            set(ok2, "error", nil);
+            return ok2;
+        }
+    }
+    return made;
+}
+
+# Files in dir as {name, size, mtime} maps, sorted by name: the
+# scan/prune/watch listing in one call. pattern is a glob on the
+# basename; recursive walks subdirectories (name is then the
+# relative path), otherwise only dir itself. Directories are
+# excluded, files smaller than min_size are excluded, and a file
+# that cannot be stat'ed is skipped (it vanished mid-scan).
+# Listing failures pass through unchanged. Needs file_read.
+fn fs_files(dir: str, pattern: str, recursive: bool,
+             min_size: int) -> map {
+    var names: list = list();
+    if (recursive) {
+        let walked: map = fs_walk(dir);
+        if (walked["ok"] == false) { return walked; }
+        var i: int = 0;
+        while (i < len(walked["value"])) {
+            let rel: str = walked["value"][i];
+            if (glob_match(pattern, path_basename(rel))) {
+                push(names, rel);
+            }
+            i = i + 1;
+        }
+    } else {
+        let globbed: map = fs_glob(dir, pattern);
+        if (globbed["ok"] == false) { return globbed; }
+        names = globbed["value"];
+    }
+    var out: list = list();
+    var j: int = 0;
+    while (j < len(names)) {
+        let st: map = try_stat(path_join(dir, names[j]));
+        if (st["ok"] and st["value"]["is_dir"] == false and
+            st["value"]["size"] >= min_size) {
+            var f: map = map();
+            set(f, "name", names[j]);
+            set(f, "size", st["value"]["size"]);
+            set(f, "mtime", st["value"]["mtime"]);
+            push(out, f);
+        }
+        j = j + 1;
+    }
+    var result: map = map();
+    set(result, "ok", true);
+    set(result, "value", out);
+    set(result, "error", nil);
+    return result;
+}
+# Watcher snapshot: recursive map relative-path -> mtime (epoch
+# seconds) for files whose basename matches pattern. Compare two
+# snapshots with idiom diff_keys. Listing failures pass through.
+fn fs_snapshot(dir: str, pattern: str) -> map {
+    let files: map = fs_files(dir, pattern, true, 0);
+    if (files["ok"] == false) { return files; }
+    var snap: map = map();
+    var i: int = 0;
+    while (i < len(files["value"])) {
+        let f: map = files["value"][i];
+        set(snap, f["name"], f["mtime"]);
+        i = i + 1;
+    }
+    var result: map = map();
+    set(result, "ok", true);
+    set(result, "value", snap);
+    set(result, "error", nil);
+    return result;
+}

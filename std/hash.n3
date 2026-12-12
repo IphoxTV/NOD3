@@ -1,22 +1,24 @@
-# std/hash.n3 - SHA-256 and FNV-1a 32-bit, pure NOD3 (M8).
+# std/hash.n3 - SHA-256, SHA-1 and FNV-1a 32-bit, native.
 # Import: import "std/hash.n3";
 #
 # Result maps {"ok", "value", "error"} like the try_* builtins; an
-# unsupported byte (std/bytes.n3) is a defined "unsupported_byte" error.
-# Hashing works on the bytes of the string (UTF-8 text hashes as its
-# UTF-8 bytes).
+# unsupported byte (std/bytes.n3) is a defined "unsupported_byte"
+# error. Hashing works on the bytes of the string (UTF-8 text
+# hashes as its UTF-8 bytes).
 #
-# NOD3 numbers are doubles and there are no bitwise operators, so words
-# are kept as exact integers in [0, 2^32) and AND is a 32-step bit loop;
-# XOR uses a + b = (a xor b) + 2 * (a and b), NOT is 2^32-1 - a, and
-# rotations are division/multiplication by powers of two. All
-# intermediates stay below 2^53, so every step is exact. Cost is about
-# 25k loop steps per 64-byte block: fine for strings up to a few KiB,
-# slow for bulk data (declared limit of the pure-NOD3 approach).
+# Performance (hash-native): the three hashes are the native
+# runtime implementation (internal primitive __hash, no new
+# public builtin) in both backends: General C and PE64 IR79 emit
+# the same algorithm with the semantics above. Input is already
+# in memory (string/list caps apply upstream); blocks are
+# compressed streaming over it with O(1) extra state, so bulk
+# data is fine. The former interpreted implementation (bit loops
+# on exact doubles, ~25k loop steps per 64-byte block) remains
+# the specification; see bench/hash_native/REPORT.md.
+# Pure computation: no capability is needed or checked.
 
-import "bytes.n3";
-
-# Bitwise AND of two words in [0, 2^32).
+# Bitwise AND of two words in [0, 2^32). Kept for std/kit HMAC
+# pads (hash_xor below); not used by the hashes themselves.
 fn hash_and(a: num, b: num) -> num {
     var result: num = 0;
     var place: num = 1;
@@ -40,282 +42,23 @@ fn hash_xor(a: num, b: num) -> num {
     return a + b - 2 * hash_and(a, b);
 }
 
-# Rotate right by n (1..31).
-fn hash_rotr(x: num, n: int) -> num {
-    var p: num = 1;
-    var i: int = 0;
-    while (i < n) { p = p * 2; i = i + 1; }
-    return floor(x / p) + (x % p) * (4294967296 / p);
-}
-
-# One word as 8 lowercase hex digits.
-fn hash_hex_word(x: num) -> str {
-    let digits: str = "0123456789abcdef";
-    var out: str = empty_str();
-    var place: num = 268435456;
-    var v: num = x;
-    var i: int = 0;
-    while (i < 8) {
-        let d: int = floor(v / place);
-        out = out + slice(digits, d, d + 1);
-        v = v - d * place;
-        place = floor(place / 16);
-        i = i + 1;
-    }
-    return out;
-}
-
-# The 64 round constants.
-fn hash_k() -> list {
-    var k: list = list();
-    let k0: list = list(1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580);
-    let k1: list = list(3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895);
-    let k2: list = list(666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344);
-    let k3: list = list(430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298);
-    var ki: int = 0;
-    while (ki < 16) {
-        k = push(k, k0[ki]);
-        ki = ki + 1;
-    }
-    ki = 0;
-    while (ki < 16) {
-        k = push(k, k1[ki]);
-        ki = ki + 1;
-    }
-    ki = 0;
-    while (ki < 16) {
-        k = push(k, k2[ki]);
-        ki = ki + 1;
-    }
-    ki = 0;
-    while (ki < 16) {
-        k = push(k, k3[ki]);
-        ki = ki + 1;
-    }
-    return k;
-}
-
-# Message schedule for one 64-byte block: 64 words.
-fn hash_schedule(bytes: list, block: int) -> list {
-    var w: list = list();
-    var t: int = 0;
-    while (t < 16) {
-        let o: int = block + t * 4;
-        w = push(w, bytes[o] * 16777216 + bytes[o + 1] * 65536 +
-                 bytes[o + 2] * 256 + bytes[o + 3]);
-        t = t + 1;
-    }
-    while (t < 64) {
-        let x: num = w[t - 15];
-        let y: num = w[t - 2];
-        let s0: num = hash_xor(hash_xor(hash_rotr(x, 7), hash_rotr(x, 18)),
-                               floor(x / 8));
-        let s1: num = hash_xor(hash_xor(hash_rotr(y, 17), hash_rotr(y, 19)),
-                               floor(y / 1024));
-        w = push(w, (w[t - 16] + s0 + w[t - 7] + s1) % 4294967296);
-        t = t + 1;
-    }
-    return w;
-}
-
-# One compression round over a block; updates h in place.
-fn hash_compress(h: list, bytes: list, block: int, k: list) -> nil {
-    var h: list = h;  # params are immutable on IR79
-    let w: list = hash_schedule(bytes, block);
-    var a: num = h[0];
-    var b: num = h[1];
-    var c: num = h[2];
-    var d: num = h[3];
-    var e: num = h[4];
-    var f: num = h[5];
-    var g: num = h[6];
-    var hh: num = h[7];
-    var t: int = 0;
-    while (t < 64) {
-        let big_s1: num = hash_xor(hash_xor(hash_rotr(e, 6), hash_rotr(e, 11)),
-                                   hash_rotr(e, 25));
-        let ch: num = hash_xor(g, hash_and(e, hash_xor(f, g)));
-        let temp1: num = (hh + big_s1 + ch + k[t] + w[t]) % 4294967296;
-        let big_s0: num = hash_xor(hash_xor(hash_rotr(a, 2), hash_rotr(a, 13)),
-                                   hash_rotr(a, 22));
-        let maj: num = hash_xor(hash_and(a, b), hash_and(c, hash_xor(a, b)));
-        let temp2: num = (big_s0 + maj) % 4294967296;
-        hh = g;
-        g = f;
-        f = e;
-        e = (d + temp1) % 4294967296;
-        d = c;
-        c = b;
-        b = a;
-        a = (temp1 + temp2) % 4294967296;
-        t = t + 1;
-    }
-    h = set(h, 0, (h[0] + a) % 4294967296);
-    h = set(h, 1, (h[1] + b) % 4294967296);
-    h = set(h, 2, (h[2] + c) % 4294967296);
-    h = set(h, 3, (h[3] + d) % 4294967296);
-    h = set(h, 4, (h[4] + e) % 4294967296);
-    h = set(h, 5, (h[5] + f) % 4294967296);
-    h = set(h, 6, (h[6] + g) % 4294967296);
-    h = set(h, 7, (h[7] + hh) % 4294967296);
-    return nil;
-}
-
 # SHA-256 of the string bytes, as 64 lowercase hex digits.
 fn sha256(s: str) -> map {
-    var bytes: any = bytes_of(s);
-    if (type_code(bytes) == 0) { return result_err("unsupported_byte"); }
-    let bit_len: num = len(bytes) * 8;
-    bytes = push(bytes, 128);
-    while (len(bytes) % 64 != 56) { bytes = push(bytes, 0); }
-    var shift: num = 72057594037927936;
-    var li: int = 0;
-    while (li < 8) {
-        bytes = push(bytes, floor(bit_len / shift) % 256);
-        shift = floor(shift / 256);
-        li = li + 1;
-    }
-    let h: list = list(1779033703, 3144134277, 1013904242, 2773480762,
-                       1359893119, 2600822924, 528734635, 1541459225);
-    let k: list = hash_k();
-    var block: int = 0;
-    while (block < len(bytes)) {
-        hash_compress(h, bytes, block, k);
-        block = block + 64;
-    }
-    var out: str = empty_str();
-    var i: int = 0;
-    while (i < 8) {
-        out = out + hash_hex_word(h[i]);
-        i = i + 1;
-    }
-    return result_ok(out);
+    return __hash(s, 1);
 }
 
 # FNV-1a 32-bit of the string bytes, as an int in [0, 2^32).
-# Multiplication mod 2^32 is done in 16-bit halves so intermediates
-# stay exact in a double.
 fn fnv1a32(s: str) -> map {
-    let bytes: any = bytes_of(s);
-    if (type_code(bytes) == 0) { return result_err("unsupported_byte"); }
-    var hash: num = 2166136261;
-    var i: int = 0;
-    while (i < len(bytes)) {
-        hash = hash_xor(hash, bytes[i]);
-        let lo: num = hash % 65536;
-        let hi: num = floor(hash / 65536);
-        hash = (lo * 16777619 + (hi * 16777619 % 65536) * 65536) % 4294967296;
-        i = i + 1;
-    }
-    return result_ok(hash);
+    return __hash(s, 0);
 }
 
-# SHA-1 (SUPERARE blocco 5: WebSocket handshake needs it; not a
-# security primitive here). sha1_bytes -> result map, value = list
-# of 20 byte values; sha1 -> 40 lowercase hex digits.
-fn hash_rotl(x: num, n: int) -> num {
-    var p: num = 1;
-    var i: int = 0;
-    while (i < n) { p = p * 2; i = i + 1; }
-    return ((x * p) % 4294967296) + floor(x / (4294967296 / p));
-}
-
+# SHA-1 (WebSocket handshake needs it; not a security primitive
+# here). sha1_bytes -> result map, value = list of 20 byte
+# values; sha1 -> 40 lowercase hex digits.
 fn sha1_bytes(s: str) -> map {
-    var bytes: any = bytes_of(s);
-    if (type_code(bytes) == 0) { return result_err("unsupported_byte"); }
-    let bit_len: num = len(bytes) * 8;
-    bytes = push(bytes, 128);
-    while (len(bytes) % 64 != 56) { bytes = push(bytes, 0); }
-    var shift: num = 72057594037927936;
-    var li: int = 0;
-    while (li < 8) {
-        bytes = push(bytes, floor(bit_len / shift) % 256);
-        shift = floor(shift / 256);
-        li = li + 1;
-    }
-    var h: list = list(1732584193, 4023233417, 2562383102,
-                       271733878, 3285377520);
-    var block: int = 0;
-    while (block < len(bytes)) {
-        var w: list = list();
-        var i: int = 0;
-        while (i < 16) {
-            let o: int = block + i * 4;
-            w = push(w, bytes[o] * 16777216 + bytes[o + 1] * 65536 +
-                        bytes[o + 2] * 256 + bytes[o + 3]);
-            i = i + 1;
-        }
-        while (i < 80) {
-            w = push(w, hash_rotl(
-                hash_xor(hash_xor(w[i - 3], w[i - 8]),
-                         hash_xor(w[i - 14], w[i - 16])), 1));
-            i = i + 1;
-        }
-        var a: num = h[0];
-        var b: num = h[1];
-        var c: num = h[2];
-        var d: num = h[3];
-        var e: num = h[4];
-        i = 0;
-        while (i < 80) {
-            var f: num = 0;
-            var k: num = 0;
-            if (i < 20) {
-                f = hash_xor(d, hash_and(b, hash_xor(c, d)));
-                k = 1518500249;
-            } else if (i < 40) {
-                f = hash_xor(b, hash_xor(c, d));
-                k = 1859775393;
-            } else if (i < 60) {
-                f = hash_xor(hash_and(b, c),
-                             hash_and(d, hash_xor(b, c)));
-                k = 2400959708;
-            } else {
-                f = hash_xor(b, hash_xor(c, d));
-                k = 3395469782;
-            }
-            let tmp: num = (hash_rotl(a, 5) + f + e + k + w[i]) %
-                           4294967296;
-            e = d;
-            d = c;
-            c = hash_rotl(b, 30);
-            b = a;
-            a = tmp;
-            i = i + 1;
-        }
-        h = set(h, 0, (h[0] + a) % 4294967296);
-        h = set(h, 1, (h[1] + b) % 4294967296);
-        h = set(h, 2, (h[2] + c) % 4294967296);
-        h = set(h, 3, (h[3] + d) % 4294967296);
-        h = set(h, 4, (h[4] + e) % 4294967296);
-        block = block + 64;
-    }
-    var out: list = list();
-    var hi: int = 0;
-    while (hi < 5) {
-        var div: num = 16777216;
-        var j: int = 0;
-        while (j < 4) {
-            out = push(out, floor(h[hi] / div) % 256);
-            div = floor(div / 256);
-            j = j + 1;
-        }
-        hi = hi + 1;
-    }
-    return result_ok(out);
+    return __hash(s, 2);
 }
 
 fn sha1(s: str) -> map {
-    let digest: map = sha1_bytes(s);
-    if (not digest["ok"]) { return digest; }
-    let bytes: list = digest["value"];
-    var out: str = empty_str();
-    var i: int = 0;
-    while (i < len(bytes)) {
-        let word: num = bytes[i] * 16777216 + bytes[i + 1] * 65536 +
-                        bytes[i + 2] * 256 + bytes[i + 3];
-        out = out + hash_hex_word(word);
-        i = i + 4;
-    }
-    return result_ok(out);
+    return __hash(s, 3);
 }

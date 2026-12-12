@@ -97,31 +97,51 @@ fn format_grouped(x: num, decimals: int, sep: str) -> str {
         sign = byte_char(45);
         body = slice(body, 1, len(body));
     }
-    var int_part: str = body;
-    var frac_part: str = empty_str();
+    var dot: int = len(body);
     var i: int = 0;
     while (i < len(body)) {
         if (slice(body, i, i + 1) == byte_char(46)) {
-            int_part = slice(body, 0, i);
-            frac_part = slice(body, i, len(body));
-            i = len(body);
+            dot = i;
+            break;
         }
         i = i + 1;
     }
-    var grouped: str = empty_str();
+    let int_part: str = slice(body, 0, dot);
+    let frac_part: str = slice(body, dot, len(body));
     var n: int = len(int_part);
     var first: int = n % 3;
     if (first == 0) { first = 3; }
-    if (n <= 3) { grouped = int_part; }
-    else {
-        grouped = slice(int_part, 0, first);
+    var grouped: str = int_part;
+    if (n > 3) {
+        var parts: list = list(slice(int_part, 0, first));
         var j: int = first;
         while (j < n) {
-            grouped = grouped + sep + slice(int_part, j, j + 3);
+            push(parts, sep + slice(int_part, j, j + 3));
             j = j + 3;
         }
+        grouped = join(parts, empty_str());
     }
     return sign + grouped + frac_part;
+}
+
+# format_grouped with an explicit decimal separator, so locales
+# where grouping and decimal marks differ are expressible:
+# format_grouped_dec(1234567.89, 2, ".", ",") = "1.234.567,89"
+# (format_grouped alone can only produce "1.234.567.89" there).
+fn format_grouped_dec(x: num, decimals: int, group_sep: str,
+                      dec_sep: str) -> str {
+    let grouped: str = format_grouped(x, decimals, group_sep);
+    if (decimals <= 0 or dec_sep == byte_char(46)) { return grouped; }
+    # The decimal point is the last "." when group_sep is not "."
+    # and the only "." followed by exactly `decimals` digits else;
+    # format_num always emits exactly `decimals` fraction digits.
+    let n: int = len(grouped);
+    if (n > decimals and slice(grouped, n - decimals - 1,
+                                n - decimals) == byte_char(46)) {
+        return slice(grouped, 0, n - decimals - 1) + dec_sep +
+               slice(grouped, n - decimals, n);
+    }
+    return grouped;
 }
 
 # Integer zero-padded to width, sign first: pad_num(-42, 5) = "-0042".

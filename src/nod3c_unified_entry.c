@@ -183,7 +183,7 @@ int main(int argc,char**argv){
   puts("  nod3c_unified --ir74-native-aslr source.n3 program.exe (experimental relocatable PE64, no unwind)");
   puts("  nod3c_unified --ir75-native-unwind source.n3 program.exe (restricted Windows x64 unwind experiment)");
   puts("  nod3c_unified --ir76-native-aslr-unwind source.n3 program.exe (experimental combined ASLR + unwind PE64)");
-  puts("  Experimental unwind: up to 256 typed functions (M13); dynamically sized .pdata/.xdata metadata.");
+  puts("  Experimental unwind: up to 1024 typed functions (maturita2 B, was 256 at M13); dynamically sized .pdata/.xdata metadata.");
   puts("  Historical --ir43-native-tagged stays at 16 functions; Win64 unwind is not a 1.0 release.");
   puts("  nod3c_unified --ir59-native-auto-gc source.n3 program.exe (experimental safe-label GC)");
   puts("  nod3c_unified --ir79-native-auto-gc-aslr-unwind source.n3 program.exe (experimental combined auto-GC + ASLR + unwind; opt-in)");
@@ -206,7 +206,7 @@ int main(int argc,char**argv){
   puts("Legacy compatibility: --native, --ir31/32/33/34/35-* are still available.");
   puts("Historical direct PE64 bounds: 16 funcs, 4 params, 16 literals,");
   puts("32767 bytes/string, 64 MiB monotonic heap, 32KiB PE code buffer.");
-  puts("General-IR bounds: 256 functions, 24 params/function, 64 locals/function,");
+  puts("General-IR bounds: 1024 functions, 24 params/function, 64 locals/function,");
   puts("2048 string literal slots (1023 bytes each), tracing GC, tagged N3GValue.");
   puts("Native: exact int division, process-lifetime heap. General-IR: IEEE754 /, traced GC.");
   puts("Numeric direct PE64: float arithmetic, bool branches, functions, checked ints.");
@@ -223,7 +223,9 @@ int main(int argc,char**argv){
   puts("Native-tagged legacy limits: 16 funcs, 4 params, 32 default string/record labels;");
   puts("  Structured try_* uses 48 slots (12 private strings), or 64");
   puts("  slots (19 private strings) when atomic write/file locking is used.");
-  puts("  IR79/IR80 (M13): 256 funcs, 24 params, 2048 literal slots, 12 graph modules.");
+  puts("  IR79/IR80: 1024 funcs (maturita2 B), 24 params, 2048 literal slots, 12 graph modules.");
+  puts("  PE64 tagged profiles tree-shake functions/literals unreachable from main");
+  puts("  (NOD3_NO_TREE_SHAKE=1 disables, NOD3_TREE_SHAKE_REPORT=1 reports counts).");
   puts("  128 list items / 32 map pairs per segment, with checked growth.");
   puts("  List push/len and map len use stable-root caches.");
   puts("  Maps use a 256-bucket hash index with exact bytewise collision checks.");

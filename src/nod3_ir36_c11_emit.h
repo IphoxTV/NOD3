@@ -188,6 +188,110 @@ static void n3ir39_strip_scalar_root_clears(N3IR31Module*m){
   b->count=write;
  }
 }
+/* maturita2 B: tree-shaking for the PE64 tagged profiles.
+ * Importing a std module used to spend the whole native function
+ * budget on functions the program never calls (gestionale audit:
+ * ~216 of 353 functions came from std). Reachability is exact at
+ * this IR level: the only entry point is main, the only direct
+ * function reference is I31_CALL (arg = function index), closures
+ * go through the generated __fn_dispatch which calls every
+ * lambda/wrapper directly, and graphs/records are not functions.
+ * A lambda created inside a dead function therefore stays alive
+ * while any indirect call keeps __fn_dispatch reachable: sound,
+ * just conservative. Kept functions keep their original order;
+ * call targets, main_index and the string-literal pool are
+ * remapped/compacted. Literal references are exactly I35_LITERAL
+ * args; private/record/graph/cap-root slots are appended after the
+ * pool by the emitter and are unaffected. Record types are kept
+ * whole (bounded by GP_MAXTYPE). NOD3_NO_TREE_SHAKE=1 disables it
+ * for A/B measurement and diagnosis; NOD3_TREE_SHAKE_REPORT=1
+ * prints before/after counts to stderr. */
+static void n3ir37_tree_shake(N3IR31Module*m){
+ const char*off=getenv("NOD3_NO_TREE_SHAKE");
+ if(off&&off[0]&&strcmp(off,"0"))return;
+ if(m->count<1||m->main_index<0||m->main_index>=m->count)return;
+ const int before_fn=m->count,before_lit=m->text_literals;
+ int*remap=(int*)malloc((size_t)m->count*sizeof(int));
+ unsigned char*reach=(unsigned char*)calloc((size_t)m->count,1);
+ int*stack=(int*)malloc((size_t)m->count*sizeof(int));
+ if(!remap||!reach||!stack){free(remap);free(reach);free(stack);return;}
+ int sp=0;
+ reach[m->main_index]=1;stack[sp++]=m->main_index;
+ while(sp>0){
+  const N3IR31*b=&m->functions[stack[--sp]];
+  for(int i=0;i<b->count;i++){
+   if(b->ops[i].op!=I31_CALL)continue;
+   const int target=b->ops[i].arg;
+   if(target>=0&&target<m->count&&!reach[target]){
+    reach[target]=1;stack[sp++]=target;
+   }
+  }
+ }
+ int kept=0;
+ for(int i=0;i<m->count;i++)remap[i]=reach[i]?kept++:-1;
+ if(kept<m->count){
+  for(int i=0;i<m->count;i++){
+   const int w=remap[i];
+   if(w<0)continue;
+   if(w!=i){
+    /* Copy only the used ops plus the scalar tail: the fixed
+     * 4096-op array would make shaking a 371-function program
+     * memcpy ~37 MiB of mostly-empty IR. */
+    const size_t tail=offsetof(N3IR31,count);
+    memcpy(m->functions[w].ops,m->functions[i].ops,
+           (size_t)m->functions[i].count*sizeof(N3IR31Op));
+    memcpy((char*)&m->functions[w]+tail,
+           (char*)&m->functions[i]+tail,sizeof(N3IR31)-tail);
+    memcpy(m->names[w],m->names[i],sizeof(m->names[w]));
+    m->argc[w]=m->argc[i];
+    memcpy(m->arg_types[w],m->arg_types[i],sizeof(m->arg_types[w]));
+    m->return_types[w]=m->return_types[i];
+   }
+   N3IR31*b=&m->functions[w];
+   for(int j=0;j<b->count;j++)
+    if(b->ops[j].op==I31_CALL&&b->ops[j].arg>=0&&
+       b->ops[j].arg<before_fn&&remap[b->ops[j].arg]>=0)
+     b->ops[j].arg=remap[b->ops[j].arg];
+  }
+  m->main_index=remap[m->main_index];
+  m->count=kept;
+ }
+ /* Compact the literal pool to literals referenced by kept code. */
+ if(m->text_literals>0){
+  int*lit_remap=(int*)malloc((size_t)m->text_literals*sizeof(int));
+  unsigned char*used=(unsigned char*)calloc((size_t)m->text_literals,1);
+  if(lit_remap&&used){
+   for(int i=0;i<m->count;i++){
+    const N3IR31*b=&m->functions[i];
+    for(int j=0;j<b->count;j++)
+     if(b->ops[j].op==I35_LITERAL&&b->ops[j].arg>=0&&
+        b->ops[j].arg<before_lit)
+      used[b->ops[j].arg]=1;
+   }
+   int kept_lit=0;
+   for(int i=0;i<before_lit;i++)lit_remap[i]=used[i]?kept_lit++:-1;
+   if(kept_lit<before_lit){
+    for(int i=0;i<before_lit;i++)
+     if(lit_remap[i]>=0&&lit_remap[i]!=i)
+      m->text_literal[lit_remap[i]]=m->text_literal[i];
+    for(int i=0;i<m->count;i++){
+     N3IR31*b=&m->functions[i];
+     for(int j=0;j<b->count;j++)
+      if(b->ops[j].op==I35_LITERAL&&b->ops[j].arg>=0&&
+         b->ops[j].arg<before_lit&&lit_remap[b->ops[j].arg]>=0)
+       b->ops[j].arg=lit_remap[b->ops[j].arg];
+    }
+    m->text_literals=kept_lit;
+   }
+  }
+  free(lit_remap);free(used);
+ }
+ const char*report=getenv("NOD3_TREE_SHAKE_REPORT");
+ if(report&&report[0]&&strcmp(report,"0"))
+  fprintf(stderr,"[NOD3 tree-shake] functions %d->%d literals %d->%d\n",
+          before_fn,m->count,before_lit,m->text_literals);
+ free(remap);free(reach);free(stack);
+}
 static const char*n3ir39_export_type(const N3IR31Module*m,int ty){
  if(ty>=N3T_RECORD_BASE&&ty<N3T_RECORD_BASE+m->record_count)
   return m->record_defs[ty-N3T_RECORD_BASE].name;
@@ -435,6 +539,10 @@ static int n3ir37_unified_cli(int argc,char**argv){
     gp_copy_checked(p,eof->s,sizeof(eof->s),"<eof>");
     p->pos=0;gp_signatures(p);
     n3ir31_parse(p,m);
+    /* maturita2 B: PE64 tagged profiles emit only code reachable
+     * from main (see n3ir37_tree_shake). General/C11/JSON exports
+     * keep the whole module, byte-identical to before. */
+    if(native_tagged)n3ir37_tree_shake(m);
     n3ir39_strip_scalar_root_clears(m);
     if(!n3ir32_optimize(m))gp_fail(p,"NOD3 unified liveness failed");
     if((native||c11||oldjson)&&n3ir38_has_dynamic(m))

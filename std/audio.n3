@@ -110,7 +110,6 @@ fn audio_push32(out: list, v: int) -> nil {
 }
 fn audio_push_text(out: list, text: str) -> nil {
     # Only the four ASCII tags below are ever passed.
-    let table: str = "RIFFWAVEfmt data";
     var i: int = 0;
     while (i < len(text)) {
         let ch: str = slice(text, i, i + 1);

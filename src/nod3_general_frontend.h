@@ -36,7 +36,12 @@
 #define GP_MAXPATH 512
 
 enum { GP_END, GP_IDENT, GP_NUMBER, GP_STRING, GP_PUNCT };
-typedef struct { char s[1024]; int kind,line,col,file_id; } GPToken;
+/* synthetic: compiler-generated token (sugar/f-string), never user
+ * source; a synthetic builtin call stays builtin even inside a scope
+ * that shadows that builtin name with a local. local_call: call name
+ * bound to a local/param at that point (marked before the capability
+ * pass, which is otherwise name-based and fail-closed). */
+typedef struct { char s[1024]; int kind,line,col,file_id,synthetic,local_call; } GPToken;
 typedef struct {char name[64],ret[64],params[GP_MAXARGS][64],types[GP_MAXARGS][64];int nargs,body,local_slots,native_sig;int is_native_decl;char native_lib[64],native_symbol[64];} GPFunc;
 typedef struct {char name[64],cname[48],type[64];int depth,mutable,native,nonneg;} GPVar; /* native: 0 boxed slot, 1 double (num), 2 bool int, 3 int64 (int) */
 typedef struct {char name[64];int fields;char names[GP_MAXFIELDS][64], types[GP_MAXFIELDS][64];} GPType;
@@ -56,7 +61,7 @@ enum { GP_CAP_FILE_READ=1, GP_CAP_FILE_WRITE=2, GP_CAP_ENV=4,
 typedef struct {char name[64],ret[64],params[8][64],types[8][64];
                 char lib[64],symbol[64];int nargs,line,file_id;} GPNativeDecl;
 #define GP_CAP_MAXROOTS 8
-typedef struct {GPToken* ts;int size,pos,tok_cap;GPFunc funcs[GP_MAXFUNC];int nf;GPGraph graphs[GP_MAXGRAPH];int ng;GPType types[GP_MAXTYPE];int nt;GPVar vars[GP_MAXVAR];int nv,depth,loops,serial,slot_used,loop_slot_floor[GP_MAXDEPTH],current_function,temp_count,current_file,files; unsigned char slot_native[GP_MAXVAR]; char filenames[GP_MAXMOD][GP_MAXPATH]; GPBuffer out; jmp_buf abort; char error[512];void** temps;int ntemps,maxtemps;char file_ns[GP_MAXMOD][64];GPImportAlias aliases[GP_MAXMOD*4];int alias_count;char import_stack[12][GP_MAXPATH];int import_stack_size;void* pending_allocation;
+typedef struct {GPToken* ts;int size,pos,tok_cap;GPFunc funcs[GP_MAXFUNC];int nf;GPGraph graphs[GP_MAXGRAPH];int ng;GPType types[GP_MAXTYPE];int nt;GPVar vars[GP_MAXVAR];int nv,depth,loops,serial,slot_used,loop_slot_floor[GP_MAXDEPTH],current_function,temp_count,current_file,files; unsigned char slot_native[GP_MAXVAR]; char filenames[GP_MAXMOD][GP_MAXPATH];char file_identity[GP_MAXMOD][1024]; GPBuffer out; jmp_buf abort; char error[512];void** temps;int ntemps,maxtemps;char file_ns[GP_MAXMOD][64];GPImportAlias aliases[GP_MAXMOD*4];int alias_count;char import_stack[12][1024];int import_stack_size;void* pending_allocation;
  int cap_declared,cap_mask,cap_rootless_mask;
  /* Agent intent (unsupervised LLM programs): budgets + host allowlist.
   * Defaults applied by the intent pass when `intent agent` is declared. */
@@ -65,11 +70,21 @@ typedef struct {GPToken* ts;int size,pos,tok_cap;GPFunc funcs[GP_MAXFUNC];int nf
  char agent_hosts[8][128];int agent_nhosts;
  GPNativeDecl native_decls[GP_MAXNATIVE];int n_native_decls;
  char cap_roots[2][GP_CAP_MAXROOTS][256];int cap_nroots[2];
+ /* MATURITA2 blocco D: anchored roots ("./data" in the declaration)
+  * resolve against the main source directory, not the process cwd.
+  * cap_anchor[kind][i] marks cap_roots[kind][i]; after the capability
+  * pass an anchored root is stored as "@/data" so backends that do
+  * not implement anchoring deny it (fail closed) instead of silently
+  * reinterpreting it cwd-relative. cap_srcdir is the absolute main
+  * source directory captured at compile time. */
+ int cap_anchor[2][GP_CAP_MAXROOTS];char cap_srcdir[1024];
  /* SUPERARE blocco1 codegen state, reset per function. */
  int scalar_count,fn_uses_boxed,fn_max_temp,fn_max_scalar;
+ int last_stmt_line; /* blocco A2: missing-return position */
  int dt_count,bt_count,it_count,fn_max_dt,fn_max_bt,fn_max_it;
  char proven_list[GP_MAXDEPTH][64],proven_index[GP_MAXDEPTH][64];
  int n_proven;} GPParser;
+static int gp_d_any_anchor(GPParser* p,int kind); /* blocco D, below */
 
 static void gp_fail(GPParser* p,const char* detail) {
     int k=p->pos<p->size?p->pos:p->size-1;
@@ -141,16 +156,171 @@ static void gp_token_reserve(GPParser* p){
     if(!next)gp_fail(p,"out of memory growing token array");
     p->ts=next;p->tok_cap=cap;
 }
-static void gp_tokens(GPParser* p,const char* input) {
-    const char* s=input;int line=1,col=1; p->tok_cap=4096;
-    p->ts=(GPToken*)gp_track(p,calloc((size_t)p->tok_cap,sizeof(GPToken)));
+/* Blocco A2: string interpolation f"...{expr}..." and the result
+ * propagation operator '?' (desugared in the sugar pass below).
+ * Interpolation is lexed straight into core tokens --
+ *   f"totale {x} di {y}"  ->  ("totale " + str(x) + " di " + str(y))
+ * -- so General C11 and PE64 IR79 consume identical tokens, no
+ * new builtin and no runtime change. {{ and }} are literal
+ * braces, \{ and \} too; a single } is an error. The expression
+ * is any expression (nested strings, map literals and nested
+ * f-strings included); there is no format spec: str() semantics
+ * apply (num %.15g, bool true/false, nil, list/map as <list:n>).
+ * Only an adjacent f" starts interpolation: a variable named f
+ * followed by a string was already a parse error, so existing
+ * programs are unaffected. */
+static void gp_lex_emit(GPParser* p,int kind,const char* text,
+                        int line,int col){
+    if(p->size>=GP_MAXTOK)gp_fail(p,"too many tokens");
+    gp_token_reserve(p);
+    p->pos=p->size;
+    GPToken* t=&p->ts[p->size++];
+    t->kind=kind;t->line=line;t->col=col;t->file_id=p->current_file;
+    t->synthetic=0;t->local_call=0;
+    gp_copy_checked(p,t->s,sizeof(t->s),text);
+}
+/* Length of the f-string starting at s (s[0]=='f', s[1]=='"'),
+ * or -1 when unterminated/malformed. Used to skip nested
+ * f-strings while matching an interpolation brace. */
+static int gp_fstring_scan(const char* s,int depth){
+    if(depth>8)return -1;
+    int i=2;
+    while(s[i]&&s[i]!='"'){
+        if(s[i]=='\n'||s[i]=='\r')return -1;
+        if(s[i]=='\\'){
+            if(!strchr("nrt\\\"{}",s[i+1]))return -1;
+            i+=2;continue;
+        }
+        if(s[i]=='{'){
+            if(s[i+1]=='{'){i+=2;continue;}
+            int d=1,j=i+1;
+            while(s[j]&&d){
+                if(s[j]=='\n'||s[j]=='\r')return -1;
+                if(s[j]=='f'&&s[j+1]=='"'){
+                    int used=gp_fstring_scan(s+j,depth+1);
+                    if(used<0)return -1;
+                    j+=used;continue;
+                }
+                if(s[j]=='"'){
+                    j++;
+                    while(s[j]&&s[j]!='"'){
+                        if(s[j]=='\n')return -1;
+                        if(s[j]=='\\')j++;
+                        if(s[j])j++;
+                    }
+                    if(s[j]!='"')return -1;
+                    j++;continue;
+                }
+                if(s[j]=='{')d++;
+                else if(s[j]=='}'){d--;if(!d)break;}
+                j++;
+            }
+            if(d)return -1;
+            i=j+1;continue;
+        }
+        if(s[i]=='}'){
+            if(s[i+1]=='}'){i+=2;continue;}
+            return -1;
+        }
+        i++;
+    }
+    return s[i]=='"'?i+1:-1;
+}
+static void gp_lex(GPParser* p,const char* input,int line,int col,
+                   int depth,int* end_line,int* end_col);
+/* Lex one f-string at s, emitting core tokens; returns the
+ * number of source characters consumed. */
+static int gp_lex_fstring(GPParser* p,const char* s,int line,int col,
+                          int depth){
+    if(depth>8)gp_fail(p,"interpolation nesting limit");
+    if(gp_fstring_scan(s,depth)<0)
+        gp_fail(p,"malformed f-string repair:{\"action\":\"hint\","
+            "\"text\":\"f\\\"...{expr}...\\\" with {{ and }} for "
+            "literal braces\"}");
+    gp_lex_emit(p,GP_PUNCT,"(",line,col);
+    char part[1024];int pn=1;part[0]='"';
+    int need_plus=0,emitted=0,i=2;
+    while(s[i]!='"'){
+        if(s[i]=='\\'){
+            if(s[i+1]=='{'||s[i+1]=='}'){
+                if(pn+2>=(int)sizeof(part))gp_fail(p,"string too long");
+                part[pn++]=s[i+1];i+=2;continue;
+            }
+            if(pn+3>=(int)sizeof(part))gp_fail(p,"string too long");
+            part[pn++]=s[i];part[pn++]=s[i+1];i+=2;continue;
+        }
+        if(s[i]=='{'&&s[i+1]=='{'){
+            if(pn+2>=(int)sizeof(part))gp_fail(p,"string too long");
+            part[pn++]='{';i+=2;continue;
+        }
+        if(s[i]=='}'){ /* scan proved it is }} */
+            if(pn+2>=(int)sizeof(part))gp_fail(p,"string too long");
+            part[pn++]='}';i+=2;continue;
+        }
+        if(s[i]=='{'){
+            if(pn>1){
+                part[pn++]='"';part[pn]=0;
+                if(need_plus)gp_lex_emit(p,GP_PUNCT,"+",line,col+i);
+                gp_lex_emit(p,GP_STRING,part,line,col+i);
+                need_plus=1;emitted=1;pn=1;
+            }
+            int d=1,j=i+1;
+            while(d){
+                if(s[j]=='f'&&s[j+1]=='"'){
+                    j+=gp_fstring_scan(s+j,depth+1);continue;
+                }
+                if(s[j]=='"'){
+                    j++;
+                    while(s[j]!='"'){if(s[j]=='\\')j++;j++;}
+                    j++;continue;
+                }
+                if(s[j]=='{')d++;
+                else if(s[j]=='}'){d--;if(!d)break;}
+                j++;
+            }
+            int elen=j-(i+1);
+            int blank=1;
+            for(int k=0;k<elen;++k)
+                if(!isspace((unsigned char)s[i+1+k]))blank=0;
+            if(blank)gp_fail(p,"empty interpolation in f-string");
+            if(elen>8192)gp_fail(p,"interpolation too long");
+            char* expr=(char*)gp_temp(p,(size_t)elen+1);
+            memcpy(expr,s+i+1,(size_t)elen);expr[elen]=0;
+            if(need_plus)gp_lex_emit(p,GP_PUNCT,"+",line,col+i);
+            gp_lex_emit(p,GP_IDENT,"str",line,col+i);
+            p->ts[p->size-1].synthetic=1; /* generated str() call */
+            gp_lex_emit(p,GP_PUNCT,"(",line,col+i);
+            gp_lex(p,expr,line,col+i+1,depth+1,NULL,NULL);
+            gp_lex_emit(p,GP_PUNCT,")",line,col+j);
+            need_plus=1;emitted=1;i=j+1;continue;
+        }
+        if(pn+2>=(int)sizeof(part))gp_fail(p,"string too long");
+        part[pn++]=s[i++];
+    }
+    if(pn>1){
+        part[pn++]='"';part[pn]=0;
+        if(need_plus)gp_lex_emit(p,GP_PUNCT,"+",line,col+i);
+        gp_lex_emit(p,GP_STRING,part,line,col+i);
+        emitted=1;
+    }
+    if(!emitted)gp_lex_emit(p,GP_STRING,"\"\"",line,col);
+    gp_lex_emit(p,GP_PUNCT,")",line,col+i);
+    return i+1;
+}
+static void gp_lex(GPParser* p,const char* input,int line,int col,
+                   int depth,int* end_line,int* end_col) {
+    const char* s=input;
     while(*s){
         if(*s=='\r'){s++;continue;}if(*s=='\n'){s++;line++;col=1;continue;}
         if(isspace((unsigned char)*s)){s++;col++;continue;}
         if(*s=='#'||(s[0]=='/'&&s[1]=='/')){while(*s&&*s!='\n'){s++;col++;}continue;}
+        if(s[0]=='f'&&s[1]=='"'){
+            int used=gp_lex_fstring(p,s,line,col,depth);
+            s+=used;col+=used;continue;
+        }
         if(p->size>=GP_MAXTOK)gp_fail(p,"too many tokens");
         gp_token_reserve(p);
-        p->pos=p->size; GPToken* t=&p->ts[p->size++];t->line=line;t->col=col;t->file_id=p->current_file;
+        p->pos=p->size; GPToken* t=&p->ts[p->size++];t->line=line;t->col=col;t->file_id=p->current_file;t->synthetic=0;t->local_call=0;
         int n=0;const char* begin=s;
         if(gp_ident_start((unsigned char)*s)){
             t->kind=GP_IDENT;while(gp_ident_continue((unsigned char)*s)){if(n>=63)gp_fail(p,"identifier too long");t->s[n++]=*s++;}
@@ -172,12 +342,23 @@ static void gp_tokens(GPParser* p,const char* input) {
         }else{
             t->kind=GP_PUNCT;const char* two[]={"==","!=","<=",">=","&&","||","->","+=","-=","*=","/=","%=",NULL};int found=0;
             for(int i=0;two[i];++i)if(s[0]==two[i][0]&&s[1]==two[i][1]){t->s[0]=*s++;t->s[1]=*s++;n=2;found=1;break;}
-            if(!found){if(!strchr("+-*/%(){}[],:;=!<>.",*s))gp_fail(p,"unexpected character");t->s[n++]=*s++;}
+            if(!found){if(!strchr("+-*/%(){}[],:;=!<>.?",*s))gp_fail(p,"unexpected character");t->s[n++]=*s++;}
         }
         t->s[n]='\0';col+=(int)(s-begin);
     }
+    if(end_line)*end_line=line;
+    if(end_col)*end_col=col;
+}
+static void gp_tokens(GPParser* p,const char* input) {
+    p->tok_cap=4096;
+    p->ts=(GPToken*)gp_track(p,calloc((size_t)p->tok_cap,sizeof(GPToken)));
+    int line=1,col=1;
+    gp_lex(p,input,1,1,0,&line,&col);
     gp_token_reserve(p);
-    GPToken* end=&p->ts[p->size++];end->kind=GP_END;end->line=line;end->col=col;end->file_id=p->current_file;gp_copy_checked(p,end->s,sizeof(end->s),"<eof>");
+    GPToken* end=&p->ts[p->size++];end->kind=GP_END;
+    end->line=line;end->col=col;end->file_id=p->current_file;
+    end->synthetic=0;end->local_call=0;
+    gp_copy_checked(p,end->s,sizeof(end->s),"<eof>");
     p->pos=0;
 }
 static int gp_is(GPParser* p,const char* s){return strcmp(p->ts[p->pos].s,s)==0;}
@@ -185,47 +366,13 @@ static int gp_take(GPParser* p,const char* s){if(gp_is(p,s)){p->pos++;return 1;}
 static void gp_expect(GPParser* p,const char* s){if(!gp_take(p,s)){char msg[256];
     /* SUPERARE blocco2: machine-readable repairs for common LLM
      * errors, applied mechanically by tools/nod3_agent.py repair. */
-    if(!strcmp(s,";"))snprintf(msg,sizeof(msg),
+    if(!strcmp(s,";")&&!strcmp(p->ts[p->pos].s,"="))snprintf(msg,sizeof(msg),
+        "expected ';' repair:{\"action\":\"hint\",\"text\":"
+        "\"index assignment is a statement: a[i] = v; or m[k] = v;\"}");
+    else if(!strcmp(s,";"))snprintf(msg,sizeof(msg),
         "expected ';' repair:{\"action\":\"insert_before\",\"text\":\";\"}");
     else snprintf(msg,sizeof(msg),"expected '%s'",s);
     gp_fail(p,msg);}}
-/* Shared by the frontend and the closure desugar pass, whichever
- * validates first: common LLM alias errors carry a mechanical
- * repair:{...} suffix for tools/nod3_agent.py repair. */
-static void gp_fail_undefined_function(GPParser* p,const char* name){
-    const char* alias=NULL;const char* imp=NULL;
-    if(!strcmp(name,"sort")){alias="sort_num";imp="std/sort.n3";}
-    else if(!strcmp(name,"append")||!strcmp(name,"push_back"))alias="push";
-    else if(!strcmp(name,"length")||!strcmp(name,"size"))alias="len";
-    else if(!strcmp(name,"println"))alias="print";
-    if(alias){char msg[320];
-        if(imp)snprintf(msg,sizeof(msg),
-            "undefined function repair:{\"action\":\"replace_call\",\"find\":\"%s(\",\"text\":\"%s(\",\"import\":\"%s\"}",
-            name,alias,imp);
-        else snprintf(msg,sizeof(msg),
-            "undefined function repair:{\"action\":\"replace_call\",\"find\":\"%s(\",\"text\":\"%s(\"}",
-            name,alias);
-        gp_fail(p,msg);
-    }
-    gp_fail(p,"undefined function");
-}
-static void gp_fail_unknown_variable(GPParser* p,const char* name){
-    if(!strcmp(name,"null")||!strcmp(name,"None")||
-       !strcmp(name,"undefined")){
-        char msg[256];snprintf(msg,sizeof(msg),
-            "unknown variable repair:{\"action\":\"replace_token\",\"find\":\"%s\",\"text\":\"nil\"}",name);
-        gp_fail(p,msg);
-    }
-    if(!strcmp(name,"for"))
-        gp_fail(p,"unknown variable repair:{\"action\":\"hint\",\"text\":\"for is a statement: for x in xs { ... }\"}");
-    gp_fail(p,"unknown variable");
-}
-
-static int gp_reserved(const char* s) {
-    const char* keys[]={"fn","let","var","if","else","while","return","true","false","nil","and","or","not","break","continue","for","type","port","prove","seek","clock","in","app","void","capabilities","native","intent",NULL};
-    for(int i=0;keys[i];++i)if(!strcmp(s,keys[i]))return 1;
-    return 0;
-}
 static const char* gp_builtins[]={"print","str","type","list","map","push","get","set","len","has","assert","read_text","write_text","try_read_text","try_write_text","split","join","lower","contains","slice","keys","range","sqrt","abs","floor","ceil","args","file_exists","env","append_text","read_stdin","gc","memory_used","try_parse_int","try_write_text_atomic","try_claim_file_lock",
  /* M9 system (14): filesystem, environment, time, process. */
  "try_list_dir","try_mkdir","try_remove_dir","try_remove_file","try_rename","try_stat","try_set_env","try_cwd","now_epoch","monotonic","sleep_ms","getpid","try_run","exit",
@@ -248,6 +395,248 @@ static const char* gp_builtins[]={"print","str","type","list","map","push","get"
  /* SUPERARE blocco 5: binary TCP (WebSocket frames carry NUL/mask
   * bytes a str cannot). General-only, like the M14 packs. */
  "try_tcp_send_bytes","try_tcp_recv_bytes",NULL};
+/* Shared by the frontend and the closure desugar pass, whichever
+ * validates first: common LLM alias errors carry a mechanical
+ * repair:{...} suffix for tools/nod3_agent.py repair. */
+/* MATURITA blocco3: did-you-mean. Damerau-Levenshtein (transposition
+ * counts 1: prnit->print) over in-scope names first (vars, functions,
+ * builtins, record types, graphs), then a token scan of declarations
+ * (the closure pass runs before signatures/vars exist, and a typo
+ * inside a lambda may mean an outer local). Suggestion only: the
+ * repair payload renames the one occurrence at the error position. */
+static int gp_edit_distance(const char* a,const char* b){
+    int la=(int)strlen(a),lb=(int)strlen(b);
+    if(la>63||lb>63)return 99;
+    int d[64][64];
+    for(int i=0;i<=la;++i)d[i][0]=i;
+    for(int j=0;j<=lb;++j)d[0][j]=j;
+    for(int i=1;i<=la;++i)for(int j=1;j<=lb;++j){
+        int cost=a[i-1]==b[j-1]?0:1;
+        int best=d[i-1][j]+1;
+        if(d[i][j-1]+1<best)best=d[i][j-1]+1;
+        if(d[i-1][j-1]+cost<best)best=d[i-1][j-1]+cost;
+        if(i>1&&j>1&&a[i-1]==b[j-2]&&a[i-2]==b[j-1]&&
+           d[i-2][j-2]+1<best)best=d[i-2][j-2]+1;
+        d[i][j]=best;
+    }
+    return d[la][lb];
+}
+typedef struct {char name[64];int dist,prefix;} GpSuggest;
+static void gp_suggest_consider(GpSuggest* best,const char* name,
+                                const char* cand){
+    if(!cand||!cand[0]||!strcmp(name,cand))return;
+    if(cand[0]=='_'&&cand[1]=='_')return; /* synthetic __for/__lambda */
+    int dist=gp_edit_distance(name,cand);
+    int limit=(int)strlen(name)>=9?3:(int)strlen(name)>=5?2:1;
+    if(dist>limit)return;
+    int prefix=0;
+    while(name[prefix]&&name[prefix]==cand[prefix])prefix++;
+    if(!best->name[0]||dist<best->dist||
+       (dist==best->dist&&prefix>best->prefix)){
+        snprintf(best->name,sizeof(best->name),"%s",cand);
+        best->dist=dist;best->prefix=prefix;
+    }
+}
+static void gp_suggest_scan(GPParser* p,const char* name,GpSuggest* best){
+    if(!p->ts)return;
+    for(int i=0;i+1<p->size;++i){
+        const char* t=p->ts[i].s;
+        if((!strcmp(t,"fn")||!strcmp(t,"type")||!strcmp(t,"let")||
+            !strcmp(t,"var"))&&p->ts[i+1].kind==GP_IDENT)
+            gp_suggest_consider(best,name,p->ts[i+1].s);
+        if(!strcmp(t,"fn")){
+            /* parameter names: first ident after '(' or ',' */
+            int j=i+1;
+            if(j<p->size&&p->ts[j].kind==GP_IDENT)j++;
+            if(j<p->size&&!strcmp(p->ts[j].s,"(")){
+                int depth=0;
+                for(int k=j;k<p->size;++k){
+                    if(!strcmp(p->ts[k].s,"("))depth++;
+                    else if(!strcmp(p->ts[k].s,")")){depth--;if(!depth)break;}
+                    else if(depth==1&&p->ts[k].kind==GP_IDENT&&
+                            (!strcmp(p->ts[k-1].s,"(")||
+                             !strcmp(p->ts[k-1].s,",")))
+                        gp_suggest_consider(best,name,p->ts[k].s);
+                }
+            }
+        }
+    }
+}
+/* kind: 0 variable, 1 function. Returns 1 and fills out[64]. */
+static int gp_suggest(GPParser* p,const char* name,int kind,char out[64]){
+    GpSuggest best;best.name[0]=0;best.dist=99;best.prefix=-1;
+    if(kind==0){
+        for(int i=0;i<p->nv;++i)gp_suggest_consider(&best,name,p->vars[i].name);
+        for(int i=0;i<p->nf;++i)gp_suggest_consider(&best,name,p->funcs[i].name);
+        for(int i=0;gp_builtins[i];++i)gp_suggest_consider(&best,name,gp_builtins[i]);
+        gp_suggest_consider(&best,name,"nil");
+        gp_suggest_consider(&best,name,"true");
+        gp_suggest_consider(&best,name,"false");
+    }else{
+        for(int i=0;i<p->nf;++i)gp_suggest_consider(&best,name,p->funcs[i].name);
+        for(int i=0;gp_builtins[i];++i)gp_suggest_consider(&best,name,gp_builtins[i]);
+        for(int i=0;i<p->nt;++i)gp_suggest_consider(&best,name,p->types[i].name);
+        for(int i=0;i<p->ng;++i)gp_suggest_consider(&best,name,p->graphs[i].alias);
+        for(int i=0;i<p->nv;++i)gp_suggest_consider(&best,name,p->vars[i].name);
+    }
+    if(!best.name[0])gp_suggest_scan(p,name,&best);
+    if(!best.name[0])return 0;
+    snprintf(out,64,"%s",best.name);return 1;
+}
+static void gp_fail_undefined_function(GPParser* p,const char* name){
+    const char* alias=NULL;const char* imp=NULL;
+    if(!strcmp(name,"sort")){alias="sort_num";imp="std/sort.n3";}
+    else if(!strcmp(name,"append")||!strcmp(name,"push_back"))alias="push";
+    else if(!strcmp(name,"length")||!strcmp(name,"size"))alias="len";
+    else if(!strcmp(name,"println"))alias="print";
+    else if(!strcmp(name,"elif")||!strcmp(name,"switch")||
+            !strcmp(name,"int")||!strcmp(name,"float")||
+            !strcmp(name,"dict")||!strcmp(name,"bool")){
+        const char* hint=!strcmp(name,"elif")?"use else if":
+            !strcmp(name,"switch")?"no switch: use if / else if / else":
+            !strcmp(name,"int")?"parse with try_parse_int(s) (result) or parse_int_or(s, fallback) (import idiom); truncate with floor(x)":
+            !strcmp(name,"float")?"parse with parse_num(s) (import format) or parse_num_or(s, fallback) (import idiom)":
+            !strcmp(name,"dict")?"use a map literal {\"k\": v} or map()":
+            "no bool(): compare explicitly, e.g. x != nil";
+        char msg[512];snprintf(msg,sizeof(msg),
+            "undefined function '%.63s' repair:{\"action\":\"hint\","
+            "\"text\":\"%s\"}",name,hint);
+        gp_fail(p,msg);
+    }
+    else {
+        /* A real std function used without its import: name the
+           module instead of suggesting a near-miss internal. */
+        static const struct {const char* fn;const char* imp;} stdfns[]={
+            {"parse_json","std/json.n3"},{"to_json","std/json.n3"},
+            {"parse_csv","std/csv.n3"},{"to_csv","std/csv.n3"},
+            {"sort_num","std/sort.n3"},{"sort_str","std/sort.n3"},
+            {"sort_num_desc","std/sort.n3"},
+            {"words","std/idiom.n3"},{"lines","std/idiom.n3"},
+            {"group_by","std/idiom.n3"},{"count_by","std/idiom.n3"},
+            {"sort_by","std/idiom.n3"},{"parse_int_or","std/idiom.n3"},
+            {"result_ok","std/bytes.n3"},{"result_err","std/bytes.n3"},
+            {"trim","std/text.n3"},{"upper","std/text.n3"},
+            {"starts_with","std/text.n3"},{"ends_with","std/text.n3"},
+            {"sha256","std/hash.n3"},{"sha1","std/hash.n3"},
+            {"base64_encode","std/encoding.n3"},
+            {"base64_decode","std/encoding.n3"},
+            {"regex_search","std/regex.n3"},
+            {"regex_match","std/regex.n3"},
+            {"regex_replace","std/regex.n3"},
+            {"format_num","std/format.n3"},{"parse_num","std/format.n3"},
+            {"format_grouped_dec","std/format.n3"},
+            {"path_join","std/path.n3"},{"glob_match","std/path.n3"},
+            {"fs_glob","std/fs.n3"},{"fs_walk","std/fs.n3"},
+            {"fs_mkdir_p","std/fs.n3"},
+            {"cli_parse","std/cli.n3"},{"cli_help","std/cli.n3"},
+            {"cli_help_desc","std/cli.n3"},
+            {"web_app","std/web.n3"},{"web_route","std/web.n3"},
+            {"web_serve","std/web.n3"},{"web_json","std/web.n3"},
+            {"sqlite_open","std/sqlite.n3"},
+            {"http_get","std/http.n3"},{"https_get","std/https.n3"},
+            {"schema_validate","std/schema.n3"},
+            {"run_tasks","std/task.n3"},{"data_query","std/data.n3"},
+            {"clamp","std/math.n3"},{"sum_num","std/list.n3"},
+            {"db_open","std/db.n3"},{"event_loop","std/event.n3"},
+            {"format_iso","std/datetime.n3"},
+            {"parse_iso","std/datetime.n3"},
+            {"url_encode","std/kit.n3"},{"hmac_sha256","std/kit.n3"}};
+        for(size_t i=0;i<sizeof(stdfns)/sizeof(stdfns[0]);++i)
+            if(!strcmp(name,stdfns[i].fn)){
+                alias=stdfns[i].fn;imp=stdfns[i].imp;break;}
+    }
+    if(!alias){
+        /* typo of a known alias (lenght) still lands on the target */
+        static const struct {const char* alias;const char* target;
+                             const char* imp;} aliases[]={
+            {"sort","sort_num","std/sort.n3"},{"append","push",NULL},
+            {"push_back","push",NULL},{"length","len",NULL},
+            {"size","len",NULL},{"println","print",NULL}};
+        GpSuggest best;best.name[0]=0;best.dist=99;best.prefix=-1;
+        for(size_t i=0;i<sizeof(aliases)/sizeof(aliases[0]);++i)
+            gp_suggest_consider(&best,name,aliases[i].alias);
+        if(best.name[0])for(size_t i=0;i<sizeof(aliases)/sizeof(aliases[0]);++i)
+            if(!strcmp(best.name,aliases[i].alias)){
+                alias=aliases[i].target;imp=aliases[i].imp;break;}
+    }
+    char sugg[64];
+    if(!alias&&gp_suggest(p,name,1,sugg))alias=sugg;
+    if(alias){char msg[384];
+        if(imp)snprintf(msg,sizeof(msg),
+            "undefined function '%.63s', did you mean '%.63s'? "
+            "repair:{\"action\":\"replace_call\",\"find\":\"%.63s(\","
+            "\"text\":\"%.63s(\",\"import\":\"%s\"}",
+            name,alias,name,alias,imp);
+        else snprintf(msg,sizeof(msg),
+            "undefined function '%.63s', did you mean '%.63s'? "
+            "repair:{\"action\":\"replace_call\",\"find\":\"%.63s(\","
+            "\"text\":\"%.63s(\"}",name,alias,name,alias);
+        gp_fail(p,msg);
+    }
+    {char msg[160];snprintf(msg,sizeof(msg),
+        "undefined function '%.63s'",name);gp_fail(p,msg);}
+}
+static void gp_fail_unknown_variable_as(GPParser* p,const char* name,
+                                        const char* prefix){
+    /* DSL words that collide with common variable names (web app,
+       server port, clock): say reserved, never suggest sin/part. */
+    if(!strcmp(name,"app")||!strcmp(name,"port")||
+       !strcmp(name,"clock")||!strcmp(name,"in")||
+       !strcmp(name,"void")||!strcmp(name,"seek")||
+       !strcmp(name,"prove")){
+        char msg[256];snprintf(msg,sizeof(msg),
+            "reserved name '%.63s': rename it (app/port/clock/in/void/"
+            "seek/prove are reserved) repair:{\"action\":\"hint\","
+            "\"text\":\"rename '%.63s'\"}",name,name);
+        gp_fail(p,msg);
+    }
+    char sugg[64];const char* target=NULL;
+    if(!strcmp(name,"null")||!strcmp(name,"None")||
+       !strcmp(name,"undefined"))target="nil";
+    else if(gp_suggest(p,name,0,sugg))target=sugg;
+    if(target){char msg[384];snprintf(msg,sizeof(msg),
+        "%s '%.63s', did you mean '%.63s'? "
+        "repair:{\"action\":\"replace_token\",\"find\":\"%.63s\","
+        "\"text\":\"%.63s\"}",prefix,name,target,name,target);
+        gp_fail(p,msg);}
+    if(!strcmp(name,"for"))
+        gp_fail(p,"unknown variable 'for' repair:{\"action\":\"hint\","
+            "\"text\":\"for is a statement: for x in xs { ... }\"}");
+    {char msg[192];snprintf(msg,sizeof(msg),"%s '%.63s'",prefix,name);
+     gp_fail(p,msg);}
+}
+static void gp_fail_unknown_variable(GPParser* p,const char* name){
+    gp_fail_unknown_variable_as(p,name,"unknown variable");
+}
+/* Blocco D: unknown record field / dot-on-map with did-you-mean and
+ * a mechanical repair, at the field token. */
+static void gp_fail_record_field(GPParser* p,const char* type_name,
+                                char fields[][64],int nfields,
+                                const char* field){
+    GpSuggest best;best.name[0]=0;best.dist=99;best.prefix=-1;
+    for(int i=0;i<nfields;++i)
+        gp_suggest_consider(&best,field,fields[i]);
+    char msg[512];
+    if(best.name[0])
+        snprintf(msg,sizeof(msg),
+            "unknown record field '%.63s' on %.63s, did you mean "
+            "'%.63s'? repair:{\"action\":\"replace_token\","
+            "\"find\":\"%.63s\",\"text\":\"%.63s\"}",
+            field,type_name,best.name,field,best.name);
+    else
+        snprintf(msg,sizeof(msg),
+            "unknown record field '%.63s' on %.63s "
+            "repair:{\"action\":\"hint\",\"text\":\"check the field "
+            "name against the type declaration\"}",
+            field,type_name);
+    gp_fail(p,msg);
+}
+
+static int gp_reserved(const char* s) {
+    const char* keys[]={"fn","let","var","if","else","while","return","true","false","nil","and","or","not","break","continue","for","type","port","prove","seek","clock","in","app","void","capabilities","native","intent",NULL};
+    for(int i=0;keys[i];++i)if(!strcmp(s,keys[i]))return 1;
+    return 0;
+}
 static int gp_builtin(const char* s){for(int i=0;gp_builtins[i];++i)if(!strcmp(s,gp_builtins[i]))return 1;return 0;}
 /* GP04: reject builtin argument-count errors before emitting any C.
  * Keep runtime checks as a separate defense for generated code. */
@@ -291,7 +680,20 @@ static void gp_check_builtin_arity(GPParser* p,const char* name,int argc) {
     for(size_t i=0;i<sizeof(rules)/sizeof(rules[0]);++i) {
         if(!strcmp(name,rules[i].name)) {
             if(argc<rules[i].min || argc>rules[i].max) {
-                char error[180];
+                char error[320];
+                if(!strcmp(name,"range")&&argc==1)
+                    snprintf(error,sizeof(error),
+                        "builtin arity: range expects 2 argument(s), "
+                        "received 1 repair:{\"action\":\"hint\","
+                        "\"text\":\"use range(0, n); there is no "
+                        "step form\"}");
+                else if(!strcmp(name,"range")&&argc==3)
+                    snprintf(error,sizeof(error),
+                        "builtin arity: range expects 2 argument(s), "
+                        "received 3 repair:{\"action\":\"hint\","
+                        "\"text\":\"no step form: iterate range(a, b) "
+                        "and skip, or scale the index\"}");
+                else
                 snprintf(error,sizeof(error),"builtin arity: %.64s expects %d..%d argument(s), received %d",
                          name,rules[i].min,rules[i].max,argc);
                 gp_fail(p,error);
@@ -301,9 +703,21 @@ static void gp_check_builtin_arity(GPParser* p,const char* name,int argc) {
     }
     gp_fail(p,"builtin has no signature");
 }
+/* declaration: 0 use, 1 top-level/record/import name (builtin names
+ * stay reserved: a top-level fn/type/alias named like a builtin would
+ * be ambiguous at every call site), 2 local variable/parameter (a
+ * builtin name may be shadowed; resolution is local-first in the
+ * closure desugar, which lowers a shadowed call to __fn_dispatch, so
+ * backends only ever see builtin-name calls that ARE the builtin).
+ * True keywords stay reserved in both modes; `type` is the one name
+ * that is both keyword and builtin, and it follows the builtin rule
+ * for locals (type(x) in its own initializer is still the builtin). */
 static char* gp_name(GPParser* p,int declaration){
     GPToken* t=&p->ts[p->pos];if(t->kind!=GP_IDENT)gp_fail(p,"expected identifier");
-    if(declaration&&(gp_reserved(t->s)||gp_builtin(t->s)))gp_fail(p,"reserved identifier");
+    if(declaration==1&&(gp_reserved(t->s)||gp_builtin(t->s)))
+        gp_fail(p,"reserved identifier");
+    if(declaration==2&&gp_reserved(t->s)&&!gp_builtin(t->s))
+        gp_fail(p,"reserved identifier");
     p->pos++;return t->s;
 }
 static GPType* gp_findtype(GPParser* p,const char* name){for(int i=0;i<p->nt;++i)if(!strcmp(name,p->types[i].name))return &p->types[i];return NULL;}
@@ -424,7 +838,7 @@ static void gp_signatures(GPParser* p){
         char* name=gp_name(p,1);if(gp_findfunc(p,name)||gp_findgraph(p,name,NULL)||gp_findtype(p,name))gp_fail(p,"duplicate function, graph or record type");
         GPFunc* f=&p->funcs[p->nf++];memset(f,0,sizeof(*f));gp_copy_checked(p,f->name,sizeof(f->name),name);gp_copy_checked(p,f->ret,sizeof(f->ret),"any");gp_expect(p,"(");
         if(!gp_is(p,")"))do {if(f->nargs>=GP_MAXARGS)gp_fail(p,"too many parameters");
-            char* par=gp_name(p,1);for(int i=0;i<f->nargs;++i)if(!strcmp(f->params[i],par))gp_fail(p,"duplicate parameter");
+            char* par=gp_name(p,2);for(int i=0;i<f->nargs;++i)if(!strcmp(f->params[i],par))gp_fail(p,"duplicate parameter");
             gp_copy_checked(p,f->params[f->nargs],sizeof(f->params[0]),par);gp_copy_checked(p,f->types[f->nargs],sizeof(f->types[0]),"any");if(gp_take(p,":"))gp_type(p,f->types[f->nargs]);f->nargs++;
         }while(gp_take(p,","));
         gp_expect(p,")");if(gp_take(p,"->"))gp_type(p,f->ret);
@@ -575,6 +989,8 @@ static const char* gp_known_type(GPParser* p,int begin,int end){
             if(!strcmp(name,"print")||!strcmp(name,"assert")||
                !strcmp(name,"sleep_ms")||!strcmp(name,"exit"))return "nil";
             if(!strcmp(name,"__fn_new"))return "fn";
+            if(!strcmp(name,"__json_parse"))return "map";
+            if(!strcmp(name,"__hash"))return "map";
             if(!strcmp(name,"__fn_env"))return "list";
             if(!strcmp(name,"__fn_id"))return "int";
         }
@@ -865,9 +1281,12 @@ static GPExpr gp_primary(GPParser* p,int level){
             gp_expect(p,")");
             if(!strcmp(t->s,"__fn_new")||!strcmp(t->s,"__fn_id")||
                !strcmp(t->s,"__fn_env")||!strcmp(t->s,"__check")||
-               !strcmp(t->s,"__cap_check")){
+               !strcmp(t->s,"__cap_check")||
+               !strcmp(t->s,"__json_parse")||
+               !strcmp(t->s,"__hash")){
                 const int want=!strcmp(t->s,"__fn_new")?3:
-                    !strcmp(t->s,"__fn_env")?1:2;
+                    (!strcmp(t->s,"__fn_env")||
+                     !strcmp(t->s,"__json_parse"))?1:2;
                 if(n!=want)gp_fail(p,"internal primitive arity");
                 char* prefix=gp_fmt(p,"(");int slots[GP_MAXARGS];
                 for(int i=0;i<n;++i){slots[i]=gp_slot(p);prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,",prefix,slots[i],gp_box(p,args[i]));}
@@ -882,18 +1301,55 @@ static GPExpr gp_primary(GPParser* p,int level){
                        p->ts[arg_start[1]].kind!=GP_NUMBER)
                         gp_fail(p,"internal cap check expects kind literal");
                     int kind=atoi(p->ts[arg_start[1]].s);
-                    if(kind<0||kind>1)gp_fail(p,"internal cap check kind");
-                    out=gp_ex(gp_fmt(p,"%sn3g_cap_check(n3g_tmp[%d],n3g_cap_roots_%d,%d))",
-                        prefix,slots[0],kind,p->cap_nroots[kind]),0,0);
+                    if(kind<0||kind>2)gp_fail(p,"internal cap check kind");
+                    /* Kind 2 (https ca_file): read roots, "" ok. */
+                    const int root_kind=kind==2?0:kind;
+                    if(gp_d_any_anchor(p,root_kind)){
+                        /* Anchored root: resolve against the main
+                         * source directory (blocco D helper emitted
+                         * by gp_generate), never the process cwd. */
+                        char esc[2200];size_t w=0;
+                        for(size_t r=0;p->cap_srcdir[r]&&w+3<sizeof(esc);++r){
+                            char ch=p->cap_srcdir[r];
+                            if(ch=='\\'||ch=='"')esc[w++]='\\';
+                            esc[w++]=ch;
+                        }
+                        esc[w]=0;
+                        out=gp_ex(gp_fmt(p,"%s%s(n3g_tmp[%d],n3g_cap_roots_%d,%d,\"%s\"))",
+                            prefix,kind==2?"n3g_cap_check_anchored_empty_ok"
+                                          :"n3g_cap_check_anchored",
+                            slots[0],root_kind,p->cap_nroots[root_kind],esc),0,0);
+                    }else
+                    out=gp_ex(gp_fmt(p,"%s%s(n3g_tmp[%d],n3g_cap_roots_%d,%d))",
+                        prefix,kind==2?"n3g_cap_check_empty_ok"
+                                      :"n3g_cap_check",
+                        slots[0],root_kind,p->cap_nroots[root_kind]),0,0);
+                }else if(!strcmp(t->s,"__hash")){
+                    if(arg_end[1]!=arg_start[1]+1||
+                       p->ts[arg_start[1]].kind!=GP_NUMBER)
+                        gp_fail(p,"internal hash expects kind literal");
+                    int kind=atoi(p->ts[arg_start[1]].s);
+                    if(kind<0||kind>4)gp_fail(p,"internal hash kind");
+                    out=gp_ex(gp_fmt(p,"%sn3g_hash(n3g_tmp[%d],%d))",
+                        prefix,slots[0],kind),0,0);
                 }else{
                     const char* fn=!strcmp(t->s,"__fn_new")?"n3g_fn_new":
-                        !strcmp(t->s,"__fn_id")?"n3g_fn_id":"n3g_fn_env";
+                        !strcmp(t->s,"__fn_id")?"n3g_fn_id":
+                        !strcmp(t->s,"__json_parse")?"n3g_json_parse":
+                        "n3g_fn_env";
                     char* code=gp_fmt(p,"%s%s(",prefix,fn);
                     for(int i=0;i<n;++i)code=gp_fmt(p,"%s%sn3g_tmp[%d]",code,i?",":"",slots[i]);
                     out=gp_ex(gp_fmt(p,"%s))",code),0,0);
                 }
             }else if(gp_builtin(t->s)){
-                gp_check_builtin_arity(p,t->s,n);
+                /* A call through a local shadowing this builtin was
+                 * already lowered to __fn_dispatch by the closure
+                 * desugar (local-first resolution lives there, once,
+                 * for both backends); a builtin-name call reaching
+                 * here is the builtin or a synthetic sugar call. */
+                {int save_pos=p->pos;p->pos=primary_start;
+                 gp_check_builtin_arity(p,t->s,n); /* error at name */
+                 p->pos=save_pos;}
                 /* SUPERARE blocco1: scalar builtin forms. Pure math,
                  * len, has, contains and list get with a proved-int
                  * index emit direct scalar runtime helpers with the
@@ -1049,10 +1505,17 @@ static GPExpr gp_primary(GPParser* p,int level){
                 int seeking=0;GPGraph* graph=gp_findgraph(p,t->s,&seeking);
                 GPType* record=gp_findtype(p,t->s);
                 GPFunc* f=gp_findfunc(p,t->s);
-                if(!f&&!graph&&!record)gp_fail_undefined_function(p,t->s);
-                if(record && record->fields!=n)gp_fail(p,"wrong record constructor arity");
-                if(graph && graph->inputs!=n)gp_fail(p,"wrong graph arity");
-                if(f && f->nargs!=n)gp_fail(p,"wrong function arity");
+                if(!f&&!graph&&!record){p->pos=primary_start;
+                    gp_fail_undefined_function(p,t->s);}
+                if((record && record->fields!=n)||
+                   (graph && graph->inputs!=n)||(f && f->nargs!=n)){
+                    char msg[192];int want=record?record->fields:
+                        graph?graph->inputs:f->nargs;
+                    snprintf(msg,sizeof(msg),
+                        "wrong %s arity: '%.63s' expects %d argument(s), "
+                        "received %d",record?"record constructor":
+                        graph?"graph":"function",t->s,want,n);
+                    p->pos=primary_start;gp_fail(p,msg);}
                 for(int i=0;i<n;++i){
                     if(record)gp_static_check(p,record->types[i],arg_start[i],arg_end[i]);
                     else if(graph)gp_static_check(p,"num",arg_start[i],arg_end[i]);
@@ -1111,7 +1574,8 @@ static GPExpr gp_primary(GPParser* p,int level){
                     out=gp_ex(gp_fmt(p,"%s)",code),0,0);
                 }
             }
-        }else {GPVar* v=gp_findvar(p,t->s);if(!v)gp_fail_unknown_variable(p,t->s);
+        }else {GPVar* v=gp_findvar(p,t->s);if(!v){p->pos=primary_start;
+            gp_fail_unknown_variable(p,t->s);}
             gp_copy_checked(p,base_name,sizeof(base_name),t->s);
             gp_copy_checked(p,base_type,sizeof(base_type),v->type);
             if(v->native==3){out=gp_ex_i64(
@@ -1160,7 +1624,50 @@ static GPExpr gp_primary(GPParser* p,int level){
                 int found=0;
                 for(int i=0;i<record->fields;++i)
                     if(!strcmp(record->names[i],field)){found=1;break;}
-                if(!found)gp_fail(p,"unknown record field");
+                if(!found){p->pos--;
+                    gp_fail_record_field(p,record->name,record->names,
+                                         record->fields,field);}
+            }else if(!strcmp(source_type,"list")||
+                     !strcmp(source_type,"str")||
+                     !strcmp(source_type,"num")||
+                     !strcmp(source_type,"int")||
+                     !strcmp(source_type,"bool")){
+                const char* hint=
+                    !strcmp(field,"append")?"use push(xs, v)":
+                    !strcmp(field,"upper")?"use upper(s) (import text)":
+                    !strcmp(field,"lower")?"use lower(s)":
+                    !strcmp(field,"strip")?"use trim(s) (import text)":
+                    !strcmp(field,"split")?"use split(s, sep)":
+                    !strcmp(field,"join")?"use join(xs, sep)":
+                    !strcmp(field,"len")||!strcmp(field,"length")?
+                        "use len(x)":
+                    !strcmp(field,"sort")?
+                        "use sort_num(xs)/sort_str(xs) (import sort)":
+                    !strcmp(field,"reverse")?
+                        "use reverse_list(xs) (import list)":
+                    !strcmp(field,"index")?
+                        "use index_of(xs, v) (import idiom)":
+                    !strcmp(field,"replace")?
+                        "use replace(s, from, to) (import text)":
+                    !strcmp(field,"startswith")?
+                        "use starts_with(s, p) (import text)":
+                    !strcmp(field,"endswith")?
+                        "use ends_with(s, p) (import text)":
+                    "NOD3 has no methods: use a free function";
+                char msg[448];p->pos--;
+                snprintf(msg,sizeof(msg),
+                    "field access '.%.63s' on %.63s value: %.200s "
+                    "repair:{\"action\":\"hint\",\"text\":\"%.200s\"}",
+                    field,source_type,hint,hint);
+                gp_fail(p,msg);
+            }else if(!strcmp(source_type,"map")){
+                char msg[384];p->pos--;
+                snprintf(msg,sizeof(msg),
+                    "field access '.%.63s' on map value: use [\"%.63s\"] "
+                    "repair:{\"action\":\"replace_token\","
+                    "\"find\":\".%.63s\",\"text\":\"[\\\"%.63s\\\"]\"}",
+                    field,field,field,field);
+                gp_fail(p,msg);
             }
             out=gp_ex(gp_fmt(p,"n3g_record_get(%s,\"%s\")",gp_box(p,out),field),0,0);
             base_name[0]=0;base_type[0]=0;continue;}
@@ -1417,6 +1924,19 @@ static void gp_emit_source_line(GPParser* p){
  escaped[n]=0;
  gp_emit(p,"\n#line %d \"%s\"\n",t->line,escaped);
 }
+/* Maturita2 A tick_at: escaped filename for enter_at emission. */
+static void gp_escape_filename(GPParser* p,int file,char* escaped,
+                               size_t cap){
+ const char* filename=(file>=0&&file<p->files)?p->filenames[file]:"";
+ size_t n=0;
+ for(size_t i=0;filename[i]&&i<GP_MAXPATH&&n+2<cap;++i){
+  unsigned char c=(unsigned char)filename[i];
+  if(c<32||c>126)c='_';
+  if(c=='\\'||c=='"')escaped[n++]='\\';
+  escaped[n++]=(char)c;
+ }
+ escaped[n]=0;
+}
 static int gp_block(GPParser* p,int level);
 /* Wrap expr with the cheapest correct type enforcement: nothing when the
  * static type already proves the annotation, a direct check when only the
@@ -1539,6 +2059,63 @@ static char* gp_storage_code(GPParser* p,int native,GPExpr typed){
     return typed.code;
 }
 
+/* Blocco A2: statement flags returned by gp_statement.
+ * NATIVE: no GC/agent tick needed outside agent mode.
+ * LINE: the statement can error or call, so its line must be
+ *   stored in the frame before it runs (exact error position).
+ * KEEP: after the statement, the frame line is whatever it was
+ *   before it (simple statement, no inner stores), so a
+ *   following statement on the same line needs no new store.
+ * A native statement without LINE provably cannot error: its
+ * expression is loads, literals, comparisons and bool ops
+ * only (gp_expr_noerror), so eliding its line store cannot
+ * misattribute an error -- the next LINE statement stores its
+ * own line first. This plus same-line elision in gp_block is
+ * the cure for the +37% native-loop tick cost of maturita2:
+ * stores remain exactly where an error can occur. */
+enum { GP_STMT_NATIVE=1, GP_STMT_LINE=2, GP_STMT_KEEP=4 };
+static int gp_expr_noerror(GPParser* p,int begin,int end){
+    if(begin>=end)return 0;
+    for(int i=begin;i<end;++i){
+        GPToken* t=&p->ts[i];
+        if(t->kind==GP_NUMBER)continue;
+        if(t->kind==GP_IDENT){
+            if(!strcmp(t->s,"and")||!strcmp(t->s,"or")||
+               !strcmp(t->s,"not")||!strcmp(t->s,"true")||
+               !strcmp(t->s,"false"))continue;
+            if(gp_reserved(t->s)||gp_builtin(t->s))return 0;
+            if(i+1<end&&!strcmp(p->ts[i+1].s,"("))return 0;
+            continue;
+        }
+        if(t->kind!=GP_PUNCT)return 0;
+        if(!strcmp(t->s,"(")){
+            if(i>begin&&(p->ts[i-1].kind==GP_IDENT||
+                         p->ts[i-1].kind==GP_NUMBER||
+                         !strcmp(p->ts[i-1].s,")")||
+                         !strcmp(p->ts[i-1].s,"]")))return 0;
+            continue;
+        }
+        if(!strcmp(t->s,")")||!strcmp(t->s,"==")||
+           !strcmp(t->s,"!=")||!strcmp(t->s,"<")||
+           !strcmp(t->s,">")||!strcmp(t->s,"<=")||
+           !strcmp(t->s,">=")||!strcmp(t->s,"!"))continue;
+        if(!strcmp(t->s,"-")){
+            /* unary minus only: exact on int, finite on num */
+            if(i==begin)continue;
+            const char* prev=p->ts[i-1].s;
+            if(!strcmp(prev,"(")||!strcmp(prev,"==")||
+               !strcmp(prev,"!=")||!strcmp(prev,"<")||
+               !strcmp(prev,">")||!strcmp(prev,"<=")||
+               !strcmp(prev,">=")||!strcmp(prev,"and")||
+               !strcmp(prev,"or")||!strcmp(prev,"not")||
+               !strcmp(prev,"!"))continue;
+            return 0;
+        }
+        return 0;
+    }
+    return 1;
+}
+
 /* SUPERARE2 idiom-loop: the counting accumulation loop
  *   while (i <= n) { acc = acc + i; i = i + step; }
  * (also i < n, n >= i, n > i, acc = i + acc, acc = acc - i, any
@@ -1550,7 +2127,14 @@ static char* gp_storage_code(GPParser* p,int native,GPExpr typed){
  * C loop. When the guard cannot prove it, the checked loop runs
  * instead and reproduces the exact bound error at the exact
  * assignment. Disabled in agent mode, where statement ticks count
- * the ops budget. Returns 1 when the idiom matched and was emitted. */
+ * the ops budget. Returns GP_STMT flags when matched and emitted,
+ * 0 when the idiom does not match.
+ * Blocco A2: the term may carry a small factor -- acc+i+i,
+ * acc-i-i, acc+i*K, acc+K*i, acc-i*K (K literal 1..16), and the
+ * compound-assignment desugarings acc=acc+(i), acc=acc+(i+i),
+ * acc=acc-(i) -- proved by n3g_count_loop_ok_k. This is the
+ * shape the maturita2 native-loop bench used (acc+i+i), which
+ * previously paid two line stores per iteration (+37%). */
 static int gp_try_count_loop(GPParser* p){
     if(p->agent_declared)return 0;
     int b=p->pos;
@@ -1559,12 +2143,7 @@ static int gp_try_count_loop(GPParser* p){
     if(strcmp(t[0].s,"while")||strcmp(t[1].s,"(")||
        t[2].kind!=GP_IDENT||t[4].kind!=GP_IDENT||
        strcmp(t[5].s,")")||strcmp(t[6].s,"{")||
-       t[7].kind!=GP_IDENT||strcmp(t[8].s,"=")||
-       t[9].kind!=GP_IDENT||t[11].kind!=GP_IDENT||
-       strcmp(t[12].s,";")||t[13].kind!=GP_IDENT||
-       strcmp(t[14].s,"=")||t[15].kind!=GP_IDENT||
-       strcmp(t[16].s,"+")||t[17].kind!=GP_NUMBER||
-       strcmp(t[18].s,";")||strcmp(t[19].s,"}"))return 0;
+       t[7].kind!=GP_IDENT||strcmp(t[8].s,"="))return 0;
     const char* iname;const char* nname;int lt;
     if(!strcmp(t[3].s,"<=")||!strcmp(t[3].s,"<")){
         iname=t[2].s;nname=t[4].s;lt=!strcmp(t[3].s,"<");
@@ -1572,18 +2151,53 @@ static int gp_try_count_loop(GPParser* p){
         iname=t[4].s;nname=t[2].s;lt=!strcmp(t[3].s,">");
     }else return 0;
     const char* accname=t[7].s;
-    int subtract;
-    if(!strcmp(t[9].s,accname)&&!strcmp(t[11].s,iname)&&
-       (!strcmp(t[10].s,"+")||!strcmp(t[10].s,"-")))
-        subtract=!strcmp(t[10].s,"-");
-    else if(!strcmp(t[9].s,iname)&&!strcmp(t[11].s,accname)&&
-            !strcmp(t[10].s,"+"))
-        subtract=0;
-    else return 0;
-    if(strcmp(t[13].s,iname)||strcmp(t[15].s,iname))return 0;
     if(!strcmp(accname,iname)||!strcmp(accname,nname)||
        !strcmp(iname,nname))return 0;
-    double step_value=strtod(t[17].s,NULL);
+    /* acc update RHS: t[9..semi1), then i=i+step; } */
+    int semi1=-1;
+    for(int j=9;j<24&&b+j<p->size;++j)
+        if(!strcmp(t[j].s,";")){semi1=j;break;}
+    if(semi1<12)return 0;
+    int rhs=semi1-9; /* RHS token count */
+    int subtract=0,shape=0;
+    long long factor=1;
+    /* shape: 1 acc+-i, 2 acc+-i+-i, 3 acc+-i*K / acc+-K*i */
+    if(rhs==3&&t[9].kind==GP_IDENT&&t[11].kind==GP_IDENT&&
+       (!strcmp(t[10].s,"+")||!strcmp(t[10].s,"-"))){
+        if(!strcmp(t[9].s,accname)&&!strcmp(t[11].s,iname)){
+            subtract=!strcmp(t[10].s,"-");shape=1;
+        }else if(!strcmp(t[9].s,iname)&&!strcmp(t[11].s,accname)&&
+                 !strcmp(t[10].s,"+"))shape=1;
+    }else if(rhs==5&&!strcmp(t[9].s,accname)&&
+             (!strcmp(t[10].s,"+")||!strcmp(t[10].s,"-"))&&
+             !strcmp(t[11].s,iname)&&!strcmp(t[12].s,t[10].s)&&
+             !strcmp(t[13].s,iname)){
+        subtract=!strcmp(t[10].s,"-");factor=2;shape=2;
+    }else if(rhs==5&&!strcmp(t[9].s,accname)&&
+             (!strcmp(t[10].s,"+")||!strcmp(t[10].s,"-"))&&
+             !strcmp(t[12].s,"*")&&
+             ((!strcmp(t[11].s,iname)&&t[13].kind==GP_NUMBER)||
+              (t[11].kind==GP_NUMBER&&!strcmp(t[13].s,iname)))){
+        double kv=strtod(t[11].kind==GP_NUMBER?t[11].s:t[13].s,NULL);
+        if(floor(kv)!=kv||kv<1||kv>16)return 0;
+        subtract=!strcmp(t[10].s,"-");factor=(long long)kv;shape=3;
+    }else if((rhs==5||rhs==7)&&!strcmp(t[9].s,accname)&&
+             (!strcmp(t[10].s,"+")||!strcmp(t[10].s,"-"))&&
+             !strcmp(t[11].s,"(")&&!strcmp(t[12].s,iname)&&
+             !strcmp(t[semi1-1].s,")")&&
+             (rhs==5||(!strcmp(t[13].s,"+")&&
+                       !strcmp(t[14].s,iname)))){
+        subtract=!strcmp(t[10].s,"-");
+        factor=rhs==7?2:1;shape=rhs==7?2:1;
+    }
+    if(!shape)return 0;
+    int inc=semi1+1;
+    if(b+inc+7>p->size)return 0;
+    if(strcmp(t[inc].s,iname)||strcmp(t[inc+1].s,"=")||
+       strcmp(t[inc+2].s,iname)||strcmp(t[inc+3].s,"+")||
+       t[inc+4].kind!=GP_NUMBER||strcmp(t[inc+5].s,";")||
+       strcmp(t[inc+6].s,"}"))return 0;
+    double step_value=strtod(t[inc+4].s,NULL);
     if(floor(step_value)!=step_value||step_value<1||
        step_value>9007199254740991.0)return 0;
     long long step=(long long)step_value;
@@ -1599,27 +2213,48 @@ static int gp_try_count_loop(GPParser* p){
     gp_copy_checked(p,i_c,sizeof(i_c),iv->cname);
     gp_copy_checked(p,n_c,sizeof(n_c),nv->cname);
     const char* cond=lt?"<":"<=";
-    gp_emit(p,"if(n3g_count_loop_ok(%s,%s,%s,%lldLL,%d)){"
-              "for(;%s%s%s;%s+=%lldLL)%s%s=%s;"
-              "}else{while(%s%s%s){"
-              "%s=n3g_i64_value(%s(n3g_i64_exact(%s),n3g_i64_exact(%s)));"
-              "%s=n3g_i64_value(n3g_iadd(n3g_i64_exact(%s),"
+    const char* op=subtract?"-":"+";
+    const char* fn=subtract?"n3g_isub":"n3g_iadd";
+    const char* fnc=subtract?"n3g_isub_checked":"n3g_iadd_checked";
+    if(factor==1)
+        gp_emit(p,"if(n3g_count_loop_ok(%s,%s,%s,%lldLL,%d)){",
+                acc_c,i_c,n_c,step,lt);
+    else
+        gp_emit(p,"if(n3g_count_loop_ok_k(%s,%s,%s,%lldLL,%d,%lldLL)){",
+                acc_c,i_c,n_c,step,lt,factor);
+    if(factor==1)
+        gp_emit(p,"for(;%s%s%s;%s+=%lldLL)%s%s=%s;",
+                i_c,cond,n_c,i_c,step,acc_c,op,i_c);
+    else
+        gp_emit(p,"for(;%s%s%s;%s+=%lldLL)%s%s=%lldLL*%s;",
+                i_c,cond,n_c,i_c,step,acc_c,op,factor,i_c);
+    gp_emit(p,"}else{while(%s%s%s){",i_c,cond,n_c);
+    if(shape==1)
+        gp_emit(p,"%s=n3g_i64_value(%s(n3g_i64_exact(%s),"
+                  "n3g_i64_exact(%s)));",
+                acc_c,fn,acc_c,i_c);
+    else if(shape==2)
+        gp_emit(p,"%s=%s(%s(n3g_i64_exact(%s),n3g_i64_exact(%s)),"
+                  "n3g_i64_exact(%s));",
+                acc_c,fnc,fn,acc_c,i_c,i_c);
+    else
+        gp_emit(p,"%s=%s(n3g_i64_exact(%s),"
+                  "n3g_imul(n3g_i64_exact(%lldLL),"
+                  "n3g_i64_exact(%s)));",
+                acc_c,fnc,acc_c,factor,i_c);
+    gp_emit(p,"%s=n3g_i64_value(n3g_iadd(n3g_i64_exact(%s),"
               "n3g_i64_exact(%lldLL)));}}\n",
-            acc_c,i_c,n_c,step,lt,
-            i_c,cond,n_c,i_c,step,acc_c,subtract?"-":"+",i_c,
-            i_c,cond,n_c,
-            acc_c,subtract?"n3g_isub":"n3g_iadd",acc_c,i_c,
             i_c,i_c,step);
-    p->pos=b+20;
-    return 1;
+    p->pos=b+inc+7;
+    return GP_STMT_NATIVE|GP_STMT_LINE;
 }
 static int gp_statement(GPParser* p,int level){
     gp_emit_source_line(p);
     gp_expr_start(p);
     if(level>GP_MAXDEPTH)gp_fail(p,"statement nesting limit");
-    if(gp_is(p,"{")){gp_block(p,level+1);return 1;}
+    if(gp_is(p,"{")){gp_block(p,level+1);return GP_STMT_NATIVE;}
     if(gp_take(p,"let")||gp_take(p,"var")){
-        int mutable=!strcmp(p->ts[p->pos-1].s,"var");char name[64];gp_copy_checked(p,name,sizeof(name),gp_name(p,1));
+        int mutable=!strcmp(p->ts[p->pos-1].s,"var");char name[64];gp_copy_checked(p,name,sizeof(name),gp_name(p,2));
         char type[64]="any";if(gp_take(p,":"))gp_type(p,type);gp_expect(p,"=");
         int expr_begin=p->pos;GPExpr expr=gp_expr(p,1,0);int expr_end=p->pos;
         gp_static_check(p,type,expr_begin,expr_end);gp_expect(p,";");
@@ -1637,19 +2272,36 @@ static int gp_statement(GPParser* p,int level){
         }
         gp_addvar_nonneg(p,name,cname,type,mutable,native,
             native!=0&&native!=2&&gp_expr_nonneg(p,expr_begin,expr_end));
-        return native&&expr.kind!=0;
+        {int nat=native&&expr.kind!=0;
+         int pure=nat&&gp_expr_noerror(p,expr_begin,expr_end);
+         return (nat?GP_STMT_NATIVE:0)|(pure?0:GP_STMT_LINE)|
+                GP_STMT_KEEP;}
     }
     if(gp_take(p,"if")){
         gp_expect(p,"(");int cb=p->pos;GPExpr cond=gp_expr(p,1,0);
         gp_static_check(p,"bool",cb,p->pos);
+        int cond_pure=cond.kind==2&&gp_expr_noerror(p,cb,p->pos);
         gp_expect(p,")");
         if(cond.kind==2)gp_emit(p,"if(%s)",gp_cond_code(p,cond.code));
         else gp_emit(p,"if(n3g_truth(%s))",gp_box(p,cond));
         gp_block(p,level+1);
-        if(gp_take(p,"else")){gp_emit(p,"else ");if(gp_is(p,"if"))gp_statement(p,level+1);else gp_block(p,level+1);}
-        return cond.kind==2;
+        if(gp_take(p,"else")){gp_emit(p,"else ");
+            if(gp_is(p,"if")){
+                int else_line=p->ts[p->pos].line;
+                if(p->funcs[p->current_function].native_sig)
+                    gp_emit(p,"{n3g_tick_at_depth(n3g_depth,%d);",
+                            else_line);
+                else
+                    gp_emit(p,"{n3g_tick_at(%d);",else_line);
+                gp_statement(p,level+1);gp_emit(p,"}");
+            }else gp_block(p,level+1);}
+        return (cond.kind==2?GP_STMT_NATIVE:0)|
+               (cond_pure?0:GP_STMT_LINE);
     }
-    if(gp_is(p,"while")&&gp_try_count_loop(p))return 1;
+    if(gp_is(p,"while")){
+        int cl_flags=gp_try_count_loop(p);
+        if(cl_flags)return cl_flags;
+    }
     if(gp_take(p,"while")){
         /* Bounds-elision proof scan (before parsing): cond is exactly
          * i < len(a) (or len(a) > i), i proved nonneg int, a list,
@@ -1727,14 +2379,42 @@ static int gp_statement(GPParser* p,int level){
                 }
             }
         }
+        int while_line=p->ts[p->pos-1].line;
         gp_expect(p,"(");int cb=p->pos;GPExpr cond=gp_expr(p,1,0);
-        gp_static_check(p,"bool",cb,p->pos);gp_expect(p,")");
-        int tick=p->agent_declared||cond.kind!=2;
-        if(cond.kind==2)
-            gp_emit(p,tick?"while((n3g_stmt_tick(),%s))":"while(%s)",
-                    gp_cond_code(p,cond.code));
-        else
-            gp_emit(p,"while((n3g_stmt_tick(),n3g_truth(%s)))",gp_box(p,cond));
+        gp_static_check(p,"bool",cb,p->pos);
+        /* Maturita2 A: a native condition that cannot error (plain
+           comparison of locals/literals) needs no per-iteration line
+           store: the while statement tick covers entry and body
+           statements tick themselves. A condition that can error or
+           call (call/index/field/div/mod) re-stores the while line
+           every iteration, so its error is not blamed on the last
+           body statement. Agent/boxed conditions keep the old tick
+           (ops budget / GC safepoint), now with the line. */
+        int cond_risky=!(cond.kind==2&&
+                         gp_expr_noerror(p,cb,p->pos));
+        gp_expect(p,")");
+        int native_sig=p->funcs[p->current_function].native_sig;
+        if(p->agent_declared||cond.kind!=2){
+            if(native_sig)
+                gp_emit(p,"while((n3g_stmt_tick_at_depth(n3g_depth,%d),%s))",
+                        while_line,
+                        cond.kind==2?gp_cond_code(p,cond.code)
+                                     :gp_fmt(p,"n3g_truth(%s)",
+                                             gp_box(p,cond)));
+            else
+                gp_emit(p,"while((n3g_stmt_tick_at(%d),%s))",while_line,
+                        cond.kind==2?gp_cond_code(p,cond.code)
+                                     :gp_fmt(p,"n3g_truth(%s)",
+                                             gp_box(p,cond)));
+        }else if(cond_risky){
+            if(native_sig)
+                gp_emit(p,"while((n3g_tick_at_depth(n3g_depth,%d),%s))",
+                        while_line,gp_cond_code(p,cond.code));
+            else
+                gp_emit(p,"while((n3g_tick_at(%d),%s))",while_line,
+                        gp_cond_code(p,cond.code));
+        }else
+            gp_emit(p,"while(%s)",gp_cond_code(p,cond.code));
         if(p->loops>=GP_MAXDEPTH)gp_fail(p,"loop nesting limit exceeded");
         p->loop_slot_floor[p->loops]=p->slot_used;p->loops++;
         int pushed=0;
@@ -1745,7 +2425,9 @@ static int gp_statement(GPParser* p,int level){
         }
         gp_block(p,level+1);
         if(pushed)p->n_proven--;
-        p->loops--;return cond.kind==2;
+        p->loops--;
+        return (cond.kind==2?GP_STMT_NATIVE:0)|
+               (cond_risky?GP_STMT_LINE:0);
     }
     if(gp_take(p,"return")){
         int expr_begin=p->pos;
@@ -1766,36 +2448,56 @@ static int gp_statement(GPParser* p,int level){
         }else{
             gp_emit(p,"return n3g_return_fast(%s);\n",gp_box(p,typed));
         }
-        return out.kind!=0;
+        {int pure=!bare_return&&out.kind!=0&&
+                  gp_native_kind(ret_type)==out.kind&&
+                  gp_expr_noerror(p,expr_begin,p->pos-1);
+         return (out.kind!=0?GP_STMT_NATIVE:0)|
+                (pure?0:GP_STMT_LINE)|GP_STMT_KEEP;}
     }
     if(gp_take(p,"break")||gp_take(p,"continue")){
         int is_continue=!strcmp(p->ts[p->pos-1].s,"continue");
         if(!p->loops)gp_fail(p,is_continue?"continue outside loop":"break outside loop");
         gp_expect(p,";");
         for(int i=p->loop_slot_floor[p->loops-1];i<p->slot_used;++i)if(!p->slot_native[i])gp_emit(p,"n3g_slots[%d]=n3g_nil();\n",i);
-        gp_emit(p,is_continue?"continue;\n":"break;\n");return 1;
+        gp_emit(p,is_continue?"continue;\n":"break;\n");
+        return GP_STMT_NATIVE|GP_STMT_KEEP;
     }
     if(p->ts[p->pos].kind==GP_IDENT && !strcmp(p->ts[p->pos+1].s,".") &&
        p->ts[p->pos+2].kind==GP_IDENT && !strcmp(p->ts[p->pos+3].s,"=")){
         const char* name=p->ts[p->pos].s;const char* field=p->ts[p->pos+2].s;
         GPVar* var=gp_findvar(p,name);
-        if(!var)gp_fail(p,"field assignment to unknown variable");
+        if(!var)gp_fail_unknown_variable_as(p,name,
+            "field assignment to unknown variable");
         GPType* record=gp_findtype(p,var->type);
         if(record){int found=0;for(int i=0;i<record->fields;++i)if(!strcmp(record->names[i],field))found=1;
-            if(!found)gp_fail(p,"unknown record field");}
+            if(!found){p->pos+=2;
+                gp_fail_record_field(p,record->name,record->names,
+                                     record->fields,field);}}
+        else if(!strcmp(var->type,"map")){
+            char msg[384];p->pos+=2;
+            snprintf(msg,sizeof(msg),
+                "field assignment '.%.63s' on map '%.63s': use "
+                "%.63s[\"%.63s\"] = ... repair:{\"action\":\"hint\","
+                "\"text\":\"maps assign with m[\\\"key\\\"] = value\"}",
+                field,name,name,field);
+            gp_fail(p,msg);
+        }
         char cname[48];gp_copy_checked(p,cname,sizeof(cname),var->cname);p->pos+=4;
         int rhs_begin=p->pos;GPExpr rhs=gp_expr(p,1,0);
         if(record){for(int i=0;i<record->fields;++i)
             if(!strcmp(record->names[i],field))gp_static_check(p,record->types[i],rhs_begin,p->pos);}
         gp_expect(p,";");
-        gp_emit(p,"n3g_record_set(%s,\"%s\",%s);\n",cname,field,gp_box(p,rhs));return 0;
+        gp_emit(p,"n3g_record_set(%s,\"%s\",%s);\n",cname,field,gp_box(p,rhs));
+        return GP_STMT_LINE|GP_STMT_KEEP;
     }
     if(p->ts[p->pos].kind==GP_IDENT && !strcmp(p->ts[p->pos+1].s,"=")){
-        char name[64];gp_copy_checked(p,name,sizeof(name),p->ts[p->pos].s);p->pos+=2;GPVar* v=gp_findvar(p,name);
-        if(!v)gp_fail(p,"assignment to unknown variable");
+        char name[64];int name_pos=p->pos;
+        gp_copy_checked(p,name,sizeof(name),p->ts[p->pos].s);p->pos+=2;GPVar* v=gp_findvar(p,name);
+        if(!v){p->pos=name_pos;gp_fail_unknown_variable_as(p,name,
+            "assignment to unknown variable");}
         if(!v->mutable){char msg[256];snprintf(msg,sizeof(msg),
-            "assignment to immutable let repair:{\"action\":\"make_mutable\",\"name\":\"%s\"}",name);
-            gp_fail(p,msg);}
+            "assignment to immutable let '%.63s' repair:{\"action\":\"make_mutable\",\"name\":\"%s\"}",name,name);
+            p->pos=name_pos;gp_fail(p,msg);}
         char c[48],type[64];int native=v->native;
         gp_copy_checked(p,c,sizeof(c),v->cname);gp_copy_checked(p,type,sizeof(type),v->type);
         int rhs_begin=p->pos;GPExpr rhs=gp_expr(p,1,0);int rhs_end=p->pos;
@@ -1812,25 +2514,62 @@ static int gp_statement(GPParser* p,int level){
                   p->ts[rhs_begin+2].kind==GP_NUMBER&&
                   strtod(p->ts[rhs_begin+2].s,NULL)>0))
             v->nonneg=0;
-        return native&&rhs.kind!=0;
+        {int nat=native&&rhs.kind!=0;
+         int pure=nat&&gp_expr_noerror(p,rhs_begin,rhs_end);
+         return (nat?GP_STMT_NATIVE:0)|(pure?0:GP_STMT_LINE)|
+                GP_STMT_KEEP;}
     }
-    GPExpr expr=gp_expr(p,1,0);gp_expect(p,";");
+    {int expr_begin=p->pos;
+    GPExpr expr=gp_expr(p,1,0);int expr_end=p->pos;
+    gp_expect(p,";");
     gp_emit(p,"(void)(%s);\n",expr.kind?expr.code:gp_box(p,expr));
-    return expr.kind!=0;
+    {int pure=expr.kind!=0&&gp_expr_noerror(p,expr_begin,expr_end);
+     return (expr.kind!=0?GP_STMT_NATIVE:0)|
+            (pure?0:GP_STMT_LINE)|GP_STMT_KEEP;}}
 }
 static int gp_block(GPParser* p,int level){
     gp_expect(p,"{");gp_emit(p,"{\n");int save=p->nv,start_slot=p->slot_used;p->depth++;int last_terminal=0;
+    int known_line=-1;
     while(!gp_is(p,"}")){
         if(p->ts[p->pos].kind==GP_END)gp_fail(p,"unterminated block");
         const int terminal=gp_is(p,"return")?2:((gp_is(p,"break")||gp_is(p,"continue"))?1:0);
-        /* Buffer the statement so the boundary tick can be elided
-         * for native statements outside agent mode. */
+        /* Buffer the statement so the boundary tick can be chosen
+         * after seeing its flags. Maturita2 A tick_at stored the
+         * line at every statement; blocco A2 stores it only where
+         * an error can occur: a native statement that provably
+         * cannot error (no GP_STMT_LINE) emits nothing, and a
+         * statement on the same line as the previous one reuses
+         * the store already in the frame (GP_STMT_KEEP tracks
+         * that the previous statement left the frame line
+         * untouched; a callee writes only its own frame). The
+         * GC/agent tick itself is emitted exactly where it was
+         * before (agent mode, or non-native statements), so ops
+         * counting and safepoints are unchanged. */
+        int stmt_line=p->ts[p->pos].line;
+        p->last_stmt_line=stmt_line;
         GPBuffer saved=p->out;p->out.data=NULL;p->out.len=0;p->out.cap=0;
-        int native_stmt=gp_statement(p,level+1);
+        int flags=gp_statement(p,level+1);
         char* code=p->out.data;p->out=saved;
-        if(p->agent_declared||!native_stmt)
-            gp_emit(p,"n3g_stmt_tick();\n");
+        int native_stmt=flags&GP_STMT_NATIVE;
+        int need_line=(flags&GP_STMT_LINE)&&stmt_line!=known_line;
+        if(p->funcs[p->current_function].native_sig){
+            if(p->agent_declared||!native_stmt)
+                gp_emit(p,need_line?
+                        "n3g_stmt_tick_at_depth(n3g_depth,%d);\n":
+                        "n3g_stmt_tick_depth(n3g_depth);\n",
+                        stmt_line);
+            else if(need_line)
+                gp_emit(p,"n3g_tick_at_depth(n3g_depth,%d);\n",
+                        stmt_line);
+        }else if(p->agent_declared||!native_stmt)
+            gp_emit(p,need_line?"n3g_stmt_tick_at(%d);\n":
+                                "n3g_stmt_tick();\n",stmt_line);
+        else if(need_line)
+            gp_emit(p,"n3g_tick_at(%d);\n",stmt_line);
         if(code){gp_emit(p,"%s",code);free(code);}
+        if(flags&GP_STMT_KEEP){
+            if(flags&GP_STMT_LINE)known_line=stmt_line;
+        }else known_line=-1;
         last_terminal=terminal;
     }
     gp_expect(p,"}");
@@ -1855,7 +2594,15 @@ static void gp_emit_native_wrapper(GPParser* p,int f){
     if(!fn->nargs)gp_emit(p,"void");
     for(int j=0;j<fn->nargs;++j)
         gp_emit(p,"%sN3GValue n3g_p_%d_%d",j?",":"",f,j);
-    gp_emit(p,"){\nn3g_enter_native(\"%s\");\n",fn->name);
+    {int decl_file=-1,decl_line=0;
+     for(int i=0;i<p->n_native_decls;++i)
+         if(!strcmp(p->native_decls[i].name,fn->name)){
+             decl_file=p->native_decls[i].file_id;
+             decl_line=p->native_decls[i].line;break;}
+     char escaped[GP_MAXPATH*2+1];
+     gp_escape_filename(p,decl_file,escaped,sizeof(escaped));
+     gp_emit(p,"){\nn3g_enter_native_at(\"%s\",\"%s\",%d);\n",
+             fn->name,escaped,decl_line);}
     gp_emit(p,"typedef %s (*n3g_native_t)(",gp_native_ctype(fn->ret));
     if(!fn->nargs)gp_emit(p,"void");
     for(int j=0;j<fn->nargs;++j)
@@ -1930,6 +2677,62 @@ static void gp_generate(GPParser* p){
             gp_emit(p,"%s\"%s\"",i?",":"",p->cap_roots[kind][i]);
         gp_emit(p,"%s};\n",p->cap_nroots[kind]?"":"\"\"");
     }
+    if(gp_d_any_anchor(p,0)||gp_d_any_anchor(p,1)){
+        /* Blocco D anchored roots ("@/data"): the path argument is
+         * still written root-relative, but it is resolved against
+         * the main source directory captured at compile time, so
+         * the program reads the same files from any cwd. Legacy
+         * roots in the same declaration keep cwd semantics and are
+         * tried after anchored ones. The symlink escape check
+         * applies always (blocco C: anchored roots are the
+         * confinement a program opts into by source location, so
+         * a symlink inside one must not escape it in any mode;
+         * plain cwd roots stay lexical outside agent mode). */
+        gp_emit(p,"%s",
+"static int n3g_cap_anchored_lexical(const char* rel,const char* root){\n"
+" if(!rel[0]||rel[0]=='/'||rel[0]=='\\\\')return 0;\n"
+" if(rel[1]==':'&&((rel[0]>='a'&&rel[0]<='z')||(rel[0]>='A'&&rel[0]<='Z')))return 0;\n"
+" for(size_t i=0;rel[i];){size_t j=i;while(rel[j]&&rel[j]!='/'&&rel[j]!='\\\\')j++;\n"
+"  if(j-i==2&&rel[i]=='.'&&rel[i+1]=='.')return 0;\n"
+"  i=j+1;}\n"
+" if(!strcmp(root,\".\"))return 1;\n"
+" size_t rl=strlen(root);\n"
+" return !strncmp(rel,root,rl)&&(rel[rl]==0||rel[rl]=='/'||rel[rl]=='\\\\');\n"
+"}\n"
+"static N3GValue n3g_cap_check_anchored(N3GValue path,const char*const* roots,int nroots,const char* srcdir){\n"
+" if(path.kind!=N3G_STRING)return path;\n"
+" const char* s=path.as.str;const char* rel=s;\n"
+" if(s[0]=='@')return n3g_nil();\n"
+" if(rel[0]=='.'&&rel[1]=='/')rel+=2;\n"
+" for(int r=0;r<nroots;++r){\n"
+"  if(roots[r][0]!='@'||roots[r][1]!='/')continue;\n"
+"  const char* root=roots[r]+2;\n"
+"  if(!n3g_cap_anchored_lexical(rel,root))continue;\n"
+"  char joined[8192];\n"
+"  int n=snprintf(joined,sizeof(joined),\"%s/%s\",srcdir,rel);\n"
+"  if(n<0||(size_t)n>=sizeof(joined))return n3g_nil();\n"
+"#if !defined(_WIN32)&&!defined(__wasi__)\n"
+"   char root_joined[8192],root_real[4096],path_real[4096];\n"
+"   if(!strcmp(root,\".\"))snprintf(root_joined,sizeof(root_joined),\"%s\",srcdir);\n"
+"   else snprintf(root_joined,sizeof(root_joined),\"%s/%s\",srcdir,root);\n"
+"   if(!n3g_resolve_prefix(root_joined,root_real,sizeof(root_real)))return n3g_nil();\n"
+"   if(!n3g_resolve_prefix(joined,path_real,sizeof(path_real)))return n3g_nil();\n"
+"   size_t rrl=strlen(root_real);\n"
+"   if(strcmp(path_real,root_real)&&strncmp(path_real,root_real,rrl))return n3g_nil();\n"
+"   if(strcmp(path_real,root_real)&&rrl>1&&path_real[rrl]!='/')return n3g_nil();\n"
+"#endif\n"
+"  return n3g_str(n3g_copy(joined));\n"
+" }\n"
+" return n3g_cap_check(path,roots,nroots);\n"
+"}\n"
+"#if defined(__GNUC__)||defined(__clang__)\n"
+"__attribute__((unused))\n"
+"#endif\n"
+"static N3GValue n3g_cap_check_anchored_empty_ok(N3GValue path,const char*const* roots,int nroots,const char* srcdir){\n"
+" if(path.kind==N3G_STRING&&!path.as.str[0])return path;\n"
+" return n3g_cap_check_anchored(path,roots,nroots,srcdir);\n"
+"}\n");
+    }
     /* GP02: same C emitter used by original graph compiler; no second parser/evaluator. */
     for(int gi=0;gi<p->ng;++gi){
         GPGraph* g=&p->graphs[gi];
@@ -1989,6 +2792,7 @@ static void gp_generate(GPParser* p){
         p->scalar_count=0;p->temp_count=0;p->fn_uses_boxed=0;
         p->fn_max_temp=0;p->fn_max_scalar=0;p->n_proven=0;
         p->fn_max_dt=0;p->fn_max_bt=0;p->fn_max_it=0;
+        p->last_stmt_line=p->ts[fn->body].line;
         /* Params+body go to a side buffer first: the frame header
          * then declares exactly the temporaries/slots used, zeroing
          * only boxed storage. Native-only functions register no GC
@@ -2042,11 +2846,17 @@ static void gp_generate(GPParser* p){
             gp_emit(p,"int n3g_bt[%d];(void)n3g_bt;\n",p->fn_max_bt);
         if(p->fn_max_it)
             gp_emit(p,"N3GI64 n3g_it[%d];(void)n3g_it;\n",p->fn_max_it);
-        if(fn->native_sig)
-            gp_emit(p,"n3g_enter_depth(n3g_depth,\"%s\");",fn->name);
-        else
-            gp_emit(p,native_only?"n3g_enter_native(\"%s\");"
-                                  :"n3g_enter(\"%s\");",fn->name);
+        {const GPToken* body_tok=&p->ts[fn->body];
+         char escaped[GP_MAXPATH*2+1];
+         gp_escape_filename(p,body_tok->file_id,escaped,sizeof(escaped));
+         if(fn->native_sig)
+             gp_emit(p,"n3g_enter_depth_at(n3g_depth,\"%s\",\"%s\",%d);",
+                     fn->name,escaped,body_tok->line);
+         else
+             gp_emit(p,native_only
+                       ?"n3g_enter_native_at(\"%s\",\"%s\",%d);"
+                       :"n3g_enter_at(\"%s\",\"%s\",%d);",
+                     fn->name,escaped,body_tok->line);}
         if(!native_only)
             gp_emit(p,"n3g_roots_register(%s,%d,%s,%d);",
                     boxed_slots?"n3g_slots":"NULL",
@@ -2081,7 +2891,9 @@ static void gp_generate(GPParser* p){
         }
         if(fn->native_sig){
             if(!already_returned)
-                gp_emit(p,"n3g_error(\"missing return in %s\");return %s;\n}\n",fn->name,
+                gp_emit(p,"n3g_tick_at_depth(n3g_depth,%d);"
+                          "n3g_error(\"missing return in %s\");"
+                          "return %s;\n}\n",p->last_stmt_line,fn->name,
                     gp_native_kind(fn->ret)==1?"0.0":"0");
             else gp_emit(p,"}\n");
             gp_emit(p,"static N3GValue n3g_fn_%s(",fn->name);
@@ -2102,7 +2914,10 @@ static void gp_generate(GPParser* p){
                                         typed));}
             gp_emit(p,"));}\n\n");
         }
-        else if(!already_returned)gp_emit(p,"return n3g_return(n3g_nil(),\"%s\");\n}\n\n",fn->ret);
+        else if(!already_returned)
+            gp_emit(p,"n3g_tick_at(%d);"
+                      "return n3g_return(n3g_nil(),\"%s\");\n}\n\n",
+                    p->last_stmt_line,fn->ret);
         else gp_emit(p,"}\n\n");
     }
     gp_emit(p,"int main(int argc,char**argv){\nn3g_set_program_args(argc,argv);\n");
@@ -2560,21 +3375,27 @@ static int gp_exe_dir(char* out,size_t cap){
     if(slash==out)slash[1]=0; else *slash=0;
     return 1;
 }
+/* MATURITA blocco3: import identity is the canonical path of the
+ * file actually opened, not the spelling the importer built. The
+ * same std module reached from different folder depths
+ * (bench/maturita/std/csv.n3 vs bench/maturita/moduli/std/csv.n3,
+ * both falling back to the real std/csv.n3) is one module: dedup,
+ * cycle detection and diagnostics all use the resolved file. */
+static int gp_canonical_path(const char* path,char* out,size_t cap){
+#if defined(_WIN32)
+    return _fullpath(out,path,cap)!=NULL;
+#else
+    char resolved[4096];
+    if(!realpath(path,resolved))return 0;
+    if(strlen(resolved)>=cap)return 0;
+    memcpy(out,resolved,strlen(resolved)+1);return 1;
+#endif
+}
 static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int depth,const char* ns){
     if(depth>=12)gp_fail(p,"import depth exceeded");
-    /* Preserve GP01's import-once semantics for legacy unqualified cycles.
-       Only a new namespace identity participates in cycle detection. */
-    for(int i=0;i<p->files;++i)
-        if(!strcmp(p->filenames[i],path)&&!strcmp(p->file_ns[i],ns))return; /* once per namespace */
-    for(int i=0;i<p->import_stack_size;++i)
-        if(!strcmp(p->import_stack[i],path))gp_fail(p,"cyclic import");
-    if(p->files>=GP_MAXMOD)gp_fail(p,"too many imported modules");
-    int file_id=p->files++;
     if(strlen(path)>=GP_MAXPATH)gp_fail(p,"module path too long");
-    if(p->import_stack_size>=12)gp_fail(p,"import depth exceeded");
-    gp_copy_checked(p,p->import_stack[p->import_stack_size++],GP_MAXPATH,path);
-    gp_copy_checked(p,p->filenames[file_id],sizeof(p->filenames[0]),path);
-    gp_copy_checked(p,p->file_ns[file_id],sizeof(p->file_ns[0]),ns);
+    char resolved[GP_MAXPATH];
+    gp_copy_checked(p,resolved,sizeof(resolved),path);
     FILE* f=fopen(path,"rb");
     if(!f){
         /* Standard library lookup: import "std/x.n3" resolves, in order,
@@ -2603,22 +3424,52 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
         if(stdpart){
             char candidate[GP_MAXPATH];
             const char* home=getenv("NOD3_HOME");
-            if(home&&*home&&snprintf(candidate,sizeof(candidate),"%s/%s",home,stdpart+1)<(int)sizeof(candidate))
+            if(home&&*home&&snprintf(candidate,sizeof(candidate),"%s/%s",home,stdpart+1)<(int)sizeof(candidate)){
                 f=fopen(candidate,"rb");
+                if(f)gp_copy_checked(p,resolved,sizeof(resolved),candidate);
+            }
             char exedir[GP_MAXPATH];
             if(!f&&gp_exe_dir(exedir,sizeof(exedir))){
                 static const char* const exe_ups[]={"","../","../../"};
                 for(int u=0;!f&&u<3;++u)
-                    if(snprintf(candidate,sizeof(candidate),"%s/%s%s",exedir,exe_ups[u],stdpart+1)<(int)sizeof(candidate))
+                    if(snprintf(candidate,sizeof(candidate),"%s/%s%s",exedir,exe_ups[u],stdpart+1)<(int)sizeof(candidate)){
                         f=fopen(candidate,"rb");
+                        if(f)gp_copy_checked(p,resolved,sizeof(resolved),candidate);
+                    }
             }
             static const char* const ups[]={"","../","../../","../../../"};
             for(int u=0;!f&&u<4;++u)
-                if(snprintf(candidate,sizeof(candidate),"%s%s",ups[u],stdpart+1)<(int)sizeof(candidate))
+                if(snprintf(candidate,sizeof(candidate),"%s%s",ups[u],stdpart+1)<(int)sizeof(candidate)){
                     f=fopen(candidate,"rb");
+                    if(f)gp_copy_checked(p,resolved,sizeof(resolved),candidate);
+                }
         }
     }
     if(!f) {char msg[180];snprintf(msg,sizeof(msg),"cannot import source: %.140s",path);gp_fail(p,msg);}
+    /* Dedup/cycle on the resolved file identity (see above).
+       Preserve GP01's import-once semantics for legacy unqualified
+       cycles: only a new namespace identity participates in cycle
+       detection. Diagnostics name the file that exists. */
+    char identity[1024];
+    if(!gp_canonical_path(resolved,identity,sizeof(identity)))
+        gp_copy_checked(p,identity,sizeof(identity),resolved);
+    for(int i=0;i<p->files;++i)
+        if(!strcmp(p->file_identity[i],identity)&&
+           !strcmp(p->file_ns[i],ns)){fclose(f);return;}
+    for(int i=0;i<p->import_stack_size;++i)
+        if(!strcmp(p->import_stack[i],identity)){
+            fclose(f);gp_fail(p,"cyclic import");}
+    if(p->files>=GP_MAXMOD){fclose(f);
+        gp_fail(p,"too many imported modules");}
+    if(p->import_stack_size>=12){fclose(f);
+        gp_fail(p,"import depth exceeded");}
+    int file_id=p->files++;
+    gp_copy_checked(p,p->import_stack[p->import_stack_size++],
+                    sizeof(p->import_stack[0]),identity);
+    gp_copy_checked(p,p->filenames[file_id],sizeof(p->filenames[0]),resolved);
+    gp_copy_checked(p,p->file_identity[file_id],
+                    sizeof(p->file_identity[0]),identity);
+    gp_copy_checked(p,p->file_ns[file_id],sizeof(p->file_ns[0]),ns);
     if(fseek(f,0,SEEK_END)!=0){fclose(f);gp_fail(p,"cannot seek module");}
     long length=ftell(f);if(length<0||length>GP_MAXSOURCE||ctx->total_bytes+(size_t)length>32u*1024u*1024u){fclose(f);gp_fail(p,"module size limit exceeded");}
     ctx->total_bytes+=(size_t)length;
@@ -2664,7 +3515,7 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
         char full[GP_MAXPATH];
         if(!strncmp(rel,"pkg:",4)){
             /* M11 package import, resolved by gp_resolve_package. */
-            int rc=gp_resolve_package(path,rel,full,sizeof(full));
+            int rc=gp_resolve_package(resolved,rel,full,sizeof(full));
             if(rc<=0){
                 p->ts=ts;p->size=size;p->pos=off+1;
                 char msg[200];
@@ -2681,11 +3532,11 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
             if(rel[0]=='.' || strchr(rel,'\\') || strchr(rel,':') || rel[0]=='/' ||
                strstr(rel,"..") || strstr(rel,"//") || strcmp(rel+strlen(rel)-3,".n3"))gp_fail(p,"unsafe import path");
             for(const char* x=rel;*x;++x)if(!gp_ident_continue((unsigned char)*x)&&*x!='/'&&*x!='.'&&*x!='-')gp_fail(p,"invalid import path");
-            const char* slash=strrchr(path,'/'),*back=strrchr(path,'\\');
+            const char* slash=strrchr(resolved,'/'),*back=strrchr(resolved,'\\');
             if(!slash || (back && back>slash))slash=back;
-            size_t prefix=slash?(size_t)(slash-path)+1:0;
+            size_t prefix=slash?(size_t)(slash-resolved)+1:0;
             if(prefix+strlen(rel)>=GP_MAXPATH)gp_fail(p,"import path too long");
-            memcpy(full,path,prefix);gp_copy_checked(p,full+prefix,sizeof(full)-prefix,rel);
+            memcpy(full,resolved,prefix);gp_copy_checked(p,full+prefix,sizeof(full)-prefix,rel);
         }
         const char* child_ns=ns;char qualified_ns[64];
         if(named){
@@ -2737,6 +3588,20 @@ typedef struct {char ns[64],name[64],mangled[64];} GPNamespaceSymbol;
  *   x += e;       -> x = x + (e);   (also -= *= /= %=, r.f op= e,
  *                    a[i] op= e with i a single ident/number/string
  *                    token -> set(a,i,get(a,i) op (e)))
+ *   a[i] = v;     -> set(a,(i),(v));  (also m[k]=v, a[i][j]=v ->
+ *                    set(a[i],(j),(v)); statement only, container,
+ *                    index and value each evaluated once, in order)
+ *   for i, x in xs { body }   list: i=index, x=element (len re-read
+ *   for k, v in m { body }    map: k=key, v=get(m,k), keys snapshot
+ *                    at loop start, values read live; one form, the
+ *                    runtime type of the iterable decides)
+ *   let x = expr?; / return expr?; / x = expr?; / expr?;
+ *                 -> result propagation (blocco A2, below)
+ *   if cond { } / while cond { } / else if cond { }
+ *                 -> if (cond) { } (parentheses optional; the
+ *                    parenthesized form is the core, so both
+ *                    spellings emit identical core tokens and the
+ *                    count-loop/bounds proofs see the same shape)
  * Sugar statements tick the agent ops budget as their desugaring. */
 typedef struct { GPToken* ts; int n, cap; } GPSugarBuf;
 typedef struct { GPParser* p; GPSugarBuf out, synth; int serial, map_serial; } GPSugar;
@@ -2753,6 +3618,7 @@ static void gp_sugar_push(GPSugar* g, GPToken tok){
 }
 static void gp_sugar_emit(GPSugar* g,const GPToken* tmpl,const char* s,int kind){
     GPToken tok=*tmpl;gp_copy_checked(g->p,tok.s,sizeof(tok.s),s);tok.kind=kind;
+    tok.synthetic=1;tok.local_call=0;
     gp_sugar_push(g,tok);
 }
 static void gp_sugar_synth_push(GPSugar* g, GPToken tok){
@@ -2767,6 +3633,7 @@ static void gp_sugar_synth_push(GPSugar* g, GPToken tok){
 }
 static void gp_sugar_synth(GPSugar* g,const GPToken* tmpl,const char* s,int kind){
     GPToken tok=*tmpl;gp_copy_checked(g->p,tok.s,sizeof(tok.s),s);tok.kind=kind;
+    tok.synthetic=1;tok.local_call=0;
     gp_sugar_synth_push(g,tok);
 }
 static int gp_sugar_is(GPSugar* g,int pos,int end,const char* s){
@@ -2812,6 +3679,186 @@ static int gp_sugar_rhs_end(GPSugar* g,int pos,int end){
     }
     return -1;
 }
+/* Blocco A2: result propagation '?', statement forms only:
+ *   let x [: t] = expr?;   var x = expr?;   x = expr?;
+ *   return expr?;          expr?;
+ * desugar to
+ *   let __forN_q = (expr);
+ *   if (type(__forN_q) != "map" or
+ *       type(__forN_q["ok"]) != "bool") {
+ *       assert(false, "? requires result map"); }
+ *   if (not __forN_q["ok"]) { return __forN_q; }
+ *   let x [: t] = __forN_q["value"];   (etc.)
+ * The error map is returned unaltered (same map, like ok_then);
+ * a non-result operand is a defined runtime error, never a
+ * silent nil. '?' anywhere else (call argument, binary operand,
+ * index/field/compound assignment target) is a compile error
+ * with a hint: evaluation order there could not be preserved
+ * by a token desugaring. The enclosing function must return a
+ * result map (or any): returning the error map from an int
+ * function is the usual return type mismatch. Inside a lambda,
+ * '?' returns from the lambda. */
+static void gp_sugar_emit_seq(GPSugar* g,const GPToken* tmpl,
+                              const char* const* toks){
+    for(int i=0;toks[i];++i){
+        const char* s=toks[i];
+        int kind=s[0]=='"'?GP_STRING:
+            (gp_ident_start((unsigned char)s[0])?GP_IDENT:GP_PUNCT);
+        gp_sugar_emit(g,tmpl,s,kind);
+    }
+}
+static void gp_sugar_result_guard(GPSugar* g,const GPToken* tmpl,
+                                  const char* q){
+    const char* seq1[]={"if","(","type","(",NULL};
+    const char* seq2[]={")","!=","\"map\"","or","type","(",NULL};
+    const char* seq3[]={"[","\"ok\"","]",")","!=","\"bool\"",")","{",
+        "assert","(","false",",","\"? requires result map\"",")",";",
+        "}","if","(","not",NULL};
+    const char* seq4[]={"[","\"ok\"","]",")","{","return",NULL};
+    const char* seq5[]={";","}",NULL};
+    gp_sugar_emit_seq(g,tmpl,seq1);
+    gp_sugar_emit(g,tmpl,q,GP_IDENT);
+    gp_sugar_emit_seq(g,tmpl,seq2);
+    gp_sugar_emit(g,tmpl,q,GP_IDENT);
+    gp_sugar_emit_seq(g,tmpl,seq3);
+    gp_sugar_emit(g,tmpl,q,GP_IDENT);
+    gp_sugar_emit_seq(g,tmpl,seq4);
+    gp_sugar_emit(g,tmpl,q,GP_IDENT);
+    gp_sugar_emit_seq(g,tmpl,seq5);
+}
+
+/* Bare if/while condition: find the body '{' of
+ *   if cond { ... }   while cond { ... }   else if cond { ... }
+ * starting at the keyword token kw, or return -1 for the core
+ * parenthesized form if (cond) { ... } (left untouched). The
+ * condition is everything up to the first '{' at bracket depth 0
+ * that cannot start a map literal or a lambda body:
+ *   - '{' after an operator (==, and, not, +, =, ...) or as the
+ *     whole condition when map-shaped ({} or {"k": v}) is a map
+ *     literal and is skipped whole; records have no literal form
+ *     (ctor Player(...)), so {name: v} is a defined error, never
+ *     a silent record;
+ *   - fn(params) [-> type] { ... } in the condition is a lambda
+ *     and is skipped whole (a lambda inside call parens is at
+ *     depth > 0 anyway);
+ *   - a leading '(' is the core form only when its match is
+ *     followed by '{'; if (a) or (b) { } is a bare condition
+ *     whose first operand is parenthesized.
+ * Defined errors (never a guess): empty condition, ';'/'}'/'else'
+ * or end of input before the body (no single-statement body),
+ * assignment/compound-assignment in the condition, a statement
+ * keyword inside the condition, unterminated map/lambda/'('. */
+static int gp_sugar_cond_body(GPSugar* g,int kw,int end){
+    GPParser* p=g->p;
+    const char* word=p->ts[kw].s;
+    char msg[320];
+    if(kw+1<end&&!strcmp(p->ts[kw+1].s,"(")){
+        int close=gp_sugar_match(g,kw+1,end);
+        if(close<0){p->pos=kw+1;
+            snprintf(msg,sizeof(msg),
+                "unterminated '(' in '%.8s' condition",word);
+            gp_fail(p,msg);}
+        if(close+1<end&&!strcmp(p->ts[close+1].s,"{"))return -1;
+    }
+    int depth=0;
+    for(int j=kw+1;j<end;++j){
+        const char* s=p->ts[j].s;
+        if(depth>0){
+            if(!strcmp(s,"(")||!strcmp(s,"[")||!strcmp(s,"{"))depth++;
+            else if(!strcmp(s,")")||!strcmp(s,"]")||!strcmp(s,"}"))depth--;
+            continue;
+        }
+        if(!strcmp(s,"fn")&&j+1<end&&!strcmp(p->ts[j+1].s,"(")){
+            int close=gp_sugar_match(g,j+1,end);
+            if(close<0){p->pos=j;
+                gp_fail(p,"unterminated lambda parameters in condition");}
+            int k=close+1;
+            if(k+1<end&&!strcmp(p->ts[k].s,"->"))k+=2;
+            if(k>=end||strcmp(p->ts[k].s,"{")){p->pos=j;
+                gp_fail(p,"lambda in condition expects a '{' body");}
+            int bclose=gp_sugar_match(g,k,end);
+            if(bclose<0){p->pos=k;
+                gp_fail(p,"unterminated lambda body in condition");}
+            j=bclose;continue;
+        }
+        if(!strcmp(s,"{")){
+            const char* prev=j>kw+1?p->ts[j-1].s:word;
+            int maplit=!strcmp(prev,"=")||!strcmp(prev,"==")||
+                !strcmp(prev,"!=")||!strcmp(prev,"<")||!strcmp(prev,">")||
+                !strcmp(prev,"<=")||!strcmp(prev,">=")||
+                !strcmp(prev,"and")||!strcmp(prev,"or")||
+                !strcmp(prev,"not")||!strcmp(prev,"!")||
+                !strcmp(prev,"+")||!strcmp(prev,"-")||!strcmp(prev,"*")||
+                !strcmp(prev,"/")||!strcmp(prev,"%")||
+                !strcmp(prev,"&&")||!strcmp(prev,"||");
+            if(j==kw+1){
+                if(j+1<end&&!strcmp(p->ts[j+1].s,"}"))maplit=1;
+                else if(j+2<end&&p->ts[j+1].kind==GP_STRING&&
+                        !strcmp(p->ts[j+2].s,":"))maplit=1;
+                else if(j+2<end&&p->ts[j+1].kind==GP_IDENT&&
+                        !strcmp(p->ts[j+2].s,":")){
+                    p->pos=j;
+                    snprintf(msg,sizeof(msg),
+                        "no record literal in '%.8s' condition: construct "
+                        "records with Type(...) and maps with "
+                        "{\"key\": value} repair:{\"action\":\"hint\","
+                        "\"text\":\"if cond { ... }\"}",word);
+                    gp_fail(p,msg);
+                }else{p->pos=j;
+                    snprintf(msg,sizeof(msg),
+                        "'%.8s' expects a condition before '{' "
+                        "repair:{\"action\":\"hint\",\"text\":"
+                        "\"%.8s cond { ... } or %.8s (cond) { ... }\"}",
+                        word,word,word);
+                    gp_fail(p,msg);}
+            }
+            if(maplit){
+                int close=gp_sugar_match(g,j,end);
+                if(close<0){p->pos=j;
+                    gp_fail(p,"unterminated map literal in condition");}
+                j=close;continue;
+            }
+            return j;
+        }
+        if(!strcmp(s,"(")||!strcmp(s,"[")){depth++;continue;}
+        if(!strcmp(s,")")||!strcmp(s,"]")||!strcmp(s,"}")||
+           !strcmp(s,";")||!strcmp(s,"else")){
+            p->pos=j;
+            snprintf(msg,sizeof(msg),
+                "'%.8s' expects a '{' body after its condition "
+                "(no single-statement body) repair:{\"action\":"
+                "\"hint\",\"text\":\"%.8s cond { ... }\"}",word,word);
+            gp_fail(p,msg);
+        }
+        if(!strcmp(s,"=")||gp_sugar_compound_op(s)){
+            p->pos=j;
+            snprintf(msg,sizeof(msg),
+                "assignment is not a '%.8s' condition repair:"
+                "{\"action\":\"hint\",\"text\":\"use '==' to compare\"}",
+                word);
+            gp_fail(p,msg);
+        }
+        if(!strcmp(s,"if")||!strcmp(s,"while")||!strcmp(s,"for")||
+           !strcmp(s,"let")||!strcmp(s,"var")||!strcmp(s,"return")||
+           !strcmp(s,"break")||!strcmp(s,"continue")){
+            /* 'type' is NOT here: type(x) is a builtin call and a
+             * common condition (if type(v) == "map" { }). */
+            p->pos=j;
+            snprintf(msg,sizeof(msg),
+                "expected a condition expression in '%.8s', not '%.8s'",
+                word,s);
+            gp_fail(p,msg);
+        }
+    }
+    p->pos=kw;
+    snprintf(msg,sizeof(msg),
+        "'%.8s' expects a '{' body after its condition "
+        "(no single-statement body) repair:{\"action\":\"hint\","
+        "\"text\":\"%.8s cond { ... }\"}",word,word);
+    gp_fail(p,msg);
+    return -1;
+}
+
 static void gp_sugar_range(GPSugar* g,int begin,int end,int depth){
     GPParser* p=g->p;
     if(depth>GP_MAXDEPTH){p->pos=begin<end?begin:0;
@@ -2819,38 +3866,175 @@ static void gp_sugar_range(GPSugar* g,int begin,int end,int depth){
     int i=begin;
     while(i<end){
         GPToken* t=&p->ts[i];
-        /* for x in xs { body } */
+        /* result propagation expr?; (blocco A2, see above) */
+        if(!strcmp(t->s,"?")){
+            p->pos=i;
+            gp_fail(p,"'?' propagates a result only as a whole "
+                "statement right-hand side repair:{\"action\":"
+                "\"hint\",\"text\":\"let x = expr?; or return "
+                "expr?;\"}");
+        }
+        if(gp_sugar_stmt_start(g)){
+            int semi=-1,d=0;
+            for(int j=i;j<end;++j){
+                const char* s=p->ts[j].s;
+                if(!strcmp(s,"(")||!strcmp(s,"["))d++;
+                else if(!strcmp(s,")")||!strcmp(s,"]")){
+                    if(!d)break;
+                    d--;
+                }else if(!strcmp(s,"{")){
+                    if(!d){
+                        const char* prev=j>i?p->ts[j-1].s:"";
+                        int maplit=!strcmp(prev,"=")||
+                            !strcmp(prev,"(")||!strcmp(prev,",")||
+                            !strcmp(prev,"[")||!strcmp(prev,":")||
+                            !strcmp(prev,"return")||!strcmp(prev,"+")||
+                            !strcmp(prev,"-")||!strcmp(prev,"*")||
+                            !strcmp(prev,"/")||!strcmp(prev,"%")||
+                            !strcmp(prev,"==")||!strcmp(prev,"!=")||
+                            !strcmp(prev,"<")||!strcmp(prev,">")||
+                            !strcmp(prev,"<=")||!strcmp(prev,">=")||
+                            !strcmp(prev,"and")||!strcmp(prev,"or")||
+                            !strcmp(prev,"not")||!strcmp(prev,"!");
+                        if(!maplit)break;
+                    }
+                    d++;
+                }else if(!strcmp(s,"}")){
+                    if(!d)break;
+                    d--;
+                }else if(!strcmp(s,";")&&!d){semi=j;break;}
+            }
+            if(semi>i+1&&!strcmp(p->ts[semi-1].s,"?")){
+                int head_end=-1,rhs_begin=-1,form=0;
+                /* form: 1 let/var, 2 return, 3 assign, 4 bare */
+                if((!strcmp(t->s,"let")||!strcmp(t->s,"var"))&&
+                   i+2<semi&&p->ts[i+1].kind==GP_IDENT){
+                    int eq=i+2;
+                    if(!strcmp(p->ts[eq].s,":")&&eq+2<semi&&
+                       p->ts[eq+1].kind==GP_IDENT)eq+=2;
+                    if(eq<semi-1&&!strcmp(p->ts[eq].s,"=")){
+                        form=1;head_end=eq;rhs_begin=eq+1;
+                    }
+                }else if(!strcmp(t->s,"return")&&i+1<semi-1){
+                    form=2;rhs_begin=i+1;
+                }else if(t->kind==GP_IDENT&&!gp_reserved(t->s)&&
+                         i+2<semi&&!strcmp(p->ts[i+1].s,"=")){
+                    form=3;rhs_begin=i+2;
+                }else if(strcmp(t->s,"if")&&strcmp(t->s,"while")&&
+                         strcmp(t->s,"for")&&strcmp(t->s,"else")&&
+                         strcmp(t->s,"fn")&&strcmp(t->s,"type")&&
+                         strcmp(t->s,"break")&&
+                         strcmp(t->s,"continue")){
+                    int bad=0,dd=0;
+                    for(int j=i;j<semi-1&&!bad;++j){
+                        const char* s=p->ts[j].s;
+                        if(!strcmp(s,"(")||!strcmp(s,"[")||
+                           !strcmp(s,"{"))dd++;
+                        else if(!strcmp(s,")")||!strcmp(s,"]")||
+                                !strcmp(s,"}"))dd--;
+                        else if(!dd&&(!strcmp(s,"=")||
+                                 gp_sugar_compound_op(s)))bad=1;
+                    }
+                    if(!bad){form=4;rhs_begin=i;}
+                }
+                if(form&&rhs_begin<semi-1){
+                    char q[64];
+                    snprintf(q,sizeof(q),"__for%d_q",g->serial++);
+                    gp_sugar_emit(g,t,"let",GP_IDENT);
+                    gp_sugar_emit(g,t,q,GP_IDENT);
+                    gp_sugar_emit(g,t,"=",GP_PUNCT);
+                    gp_sugar_emit(g,t,"(",GP_PUNCT);
+                    gp_sugar_range(g,rhs_begin,semi-1,depth+1);
+                    gp_sugar_emit(g,t,")",GP_PUNCT);
+                    gp_sugar_emit(g,t,";",GP_PUNCT);
+                    gp_sugar_result_guard(g,t,q);
+                    if(form==1){
+                        for(int j=i;j<=head_end;++j)
+                            gp_sugar_push(g,p->ts[j]);
+                    }else if(form==2){
+                        gp_sugar_emit(g,t,"return",GP_IDENT);
+                    }else if(form==3){
+                        gp_sugar_push(g,p->ts[i]);
+                        gp_sugar_emit(g,t,"=",GP_PUNCT);
+                    }
+                    gp_sugar_emit(g,t,q,GP_IDENT);
+                    gp_sugar_emit(g,t,"[",GP_PUNCT);
+                    gp_sugar_emit(g,t,"\"value\"",GP_STRING);
+                    gp_sugar_emit(g,t,"]",GP_PUNCT);
+                    gp_sugar_emit(g,t,";",GP_PUNCT);
+                    i=semi+1;continue;
+                }
+            }
+        }
+        /* bare if/while: if cond { } -> if (cond) { } (see
+         * gp_sugar_cond_body). Statement position only, plus the
+         * 'else if' chain; the body brace and its contents are
+         * then processed by this same loop. */
+        if((!strcmp(t->s,"if")||!strcmp(t->s,"while"))&&
+           (gp_sugar_stmt_start(g)||
+            (!strcmp(t->s,"if")&&g->out.n&&
+             !strcmp(g->out.ts[g->out.n-1].s,"else")))){
+            int body=gp_sugar_cond_body(g,i,end);
+            if(body>0){
+                gp_sugar_push(g,*t);
+                gp_sugar_emit(g,&p->ts[i+1],"(",GP_PUNCT);
+                gp_sugar_range(g,i+1,body,depth+1);
+                gp_sugar_emit(g,&p->ts[body],")",GP_PUNCT);
+                i=body;continue;
+            }
+        }
+        /* for x in xs { body } / for a, b in xs { body } */
         if(!strcmp(t->s,"for")&&gp_sugar_stmt_start(g)){
+            int pair=i+4<end&&!strcmp(p->ts[i+2].s,",");
+            int in_at=pair?i+4:i+2;
             if(i+3>=end||p->ts[i+1].kind!=GP_IDENT||
-               gp_reserved(p->ts[i+1].s)||gp_builtin(p->ts[i+1].s)||
-               strcmp(p->ts[i+2].s,"in")){
+               (gp_reserved(p->ts[i+1].s)&&!gp_builtin(p->ts[i+1].s))||
+               (pair&&(p->ts[i+3].kind!=GP_IDENT||
+                       (gp_reserved(p->ts[i+3].s)&&
+                        !gp_builtin(p->ts[i+3].s))))||
+               in_at>=end||strcmp(p->ts[in_at].s,"in")){
                 p->pos=i;
                 gp_fail(p,"expected 'for x in xs { ... }' repair:"
-                    "{\"action\":\"hint\",\"text\":\"for x in xs { ... }\"}");
+                    "{\"action\":\"hint\",\"text\":"
+                    "\"for x in xs { ... } or for i, x in xs { ... }\"}");
+            }
+            if(pair&&!strcmp(p->ts[i+1].s,p->ts[i+3].s)){
+                p->pos=i+3;
+                gp_fail(p,"for pair variables must differ");
             }
             char varname[64];gp_copy_checked(p,varname,sizeof(varname),p->ts[i+1].s);
+            char varname2[64]="";
+            if(pair)gp_copy_checked(p,varname2,sizeof(varname2),p->ts[i+3].s);
+            int iter_at=in_at+1;
             int d=0,body=-1;
-            for(int j=i+3;j<end;++j){
+            for(int j=iter_at;j<end;++j){
                 const char* s=p->ts[j].s;
+                if(!strcmp(s,"{")&&!d&&j==iter_at){
+                    int mclose=gp_sugar_match(g,j,end);
+                    if(mclose<0)break;
+                    j=mclose;continue; /* map-literal iterable */
+                }
                 if(!strcmp(s,"(")||!strcmp(s,"["))d++;
                 else if(!strcmp(s,")")||!strcmp(s,"]")){if(!d)break;d--;}
                 else if(!strcmp(s,"{")&&!d){body=j;break;}
                 else if(!strcmp(s,";")&&!d)break;
             }
-            if(body<0||body==i+3){p->pos=i;
+            if(body<0||body==iter_at){p->pos=i;
                 gp_fail(p,"for expects an iterable and a { } body");}
             int close=gp_sugar_match(g,body,end);
             if(close<0){p->pos=body;gp_fail(p,"unterminated for body");}
-            char seq[64],idx[64];
+            char seq[64],idx[64],keysname[64],flagname[64];
             snprintf(seq,sizeof(seq),"__for%d_s",g->serial);
             snprintf(idx,sizeof(idx),"__for%d_i",g->serial);
+            snprintf(keysname,sizeof(keysname),"__for%d_k",g->serial);
+            snprintf(flagname,sizeof(flagname),"__for%d_m",g->serial);
             g->serial++;
             gp_sugar_emit(g,t,"{",GP_PUNCT);
             gp_sugar_emit(g,t,"let",GP_IDENT);
             gp_sugar_emit(g,t,seq,GP_IDENT);
             gp_sugar_emit(g,t,"=",GP_PUNCT);
             gp_sugar_emit(g,t,"(",GP_PUNCT);
-            gp_sugar_range(g,i+3,body,depth+1);
+            gp_sugar_range(g,iter_at,body,depth+1);
             gp_sugar_emit(g,t,")",GP_PUNCT);
             gp_sugar_emit(g,t,";",GP_PUNCT);
             gp_sugar_emit(g,t,"var",GP_IDENT);
@@ -2859,6 +4043,51 @@ static void gp_sugar_range(GPSugar* g,int begin,int end,int depth){
             gp_sugar_emit(g,t,"-",GP_PUNCT);
             gp_sugar_emit(g,t,"1",GP_NUMBER);
             gp_sugar_emit(g,t,";",GP_PUNCT);
+            if(pair){
+                /* var __k=nil; var __m=false;
+                 * if(type(__s)=="map"){__m=true;__k=keys(__s);}
+                 * else{__k=__s;}  (list: __k aliases __s, len is
+                 * re-read; map: __k is the keys snapshot) */
+                gp_sugar_emit(g,t,"var",GP_IDENT);
+                gp_sugar_emit(g,t,keysname,GP_IDENT);
+                gp_sugar_emit(g,t,"=",GP_PUNCT);
+                gp_sugar_emit(g,t,"nil",GP_IDENT);
+                gp_sugar_emit(g,t,";",GP_PUNCT);
+                gp_sugar_emit(g,t,"var",GP_IDENT);
+                gp_sugar_emit(g,t,flagname,GP_IDENT);
+                gp_sugar_emit(g,t,"=",GP_PUNCT);
+                gp_sugar_emit(g,t,"false",GP_IDENT);
+                gp_sugar_emit(g,t,";",GP_PUNCT);
+                gp_sugar_emit(g,t,"if",GP_IDENT);
+                gp_sugar_emit(g,t,"(",GP_PUNCT);
+                gp_sugar_emit(g,t,"type",GP_IDENT);
+                gp_sugar_emit(g,t,"(",GP_PUNCT);
+                gp_sugar_emit(g,t,seq,GP_IDENT);
+                gp_sugar_emit(g,t,")",GP_PUNCT);
+                gp_sugar_emit(g,t,"==",GP_PUNCT);
+                gp_sugar_emit(g,t,"\"map\"",GP_STRING);
+                gp_sugar_emit(g,t,")",GP_PUNCT);
+                gp_sugar_emit(g,t,"{",GP_PUNCT);
+                gp_sugar_emit(g,t,flagname,GP_IDENT);
+                gp_sugar_emit(g,t,"=",GP_PUNCT);
+                gp_sugar_emit(g,t,"true",GP_IDENT);
+                gp_sugar_emit(g,t,";",GP_PUNCT);
+                gp_sugar_emit(g,t,keysname,GP_IDENT);
+                gp_sugar_emit(g,t,"=",GP_PUNCT);
+                gp_sugar_emit(g,t,"keys",GP_IDENT);
+                gp_sugar_emit(g,t,"(",GP_PUNCT);
+                gp_sugar_emit(g,t,seq,GP_IDENT);
+                gp_sugar_emit(g,t,")",GP_PUNCT);
+                gp_sugar_emit(g,t,";",GP_PUNCT);
+                gp_sugar_emit(g,t,"}",GP_PUNCT);
+                gp_sugar_emit(g,t,"else",GP_IDENT);
+                gp_sugar_emit(g,t,"{",GP_PUNCT);
+                gp_sugar_emit(g,t,keysname,GP_IDENT);
+                gp_sugar_emit(g,t,"=",GP_PUNCT);
+                gp_sugar_emit(g,t,seq,GP_IDENT);
+                gp_sugar_emit(g,t,";",GP_PUNCT);
+                gp_sugar_emit(g,t,"}",GP_PUNCT);
+            }
             gp_sugar_emit(g,t,"while",GP_IDENT);
             gp_sugar_emit(g,t,"(",GP_PUNCT);
             gp_sugar_emit(g,t,idx,GP_IDENT);
@@ -2867,7 +4096,7 @@ static void gp_sugar_range(GPSugar* g,int begin,int end,int depth){
             gp_sugar_emit(g,t,"<",GP_PUNCT);
             gp_sugar_emit(g,t,"len",GP_IDENT);
             gp_sugar_emit(g,t,"(",GP_PUNCT);
-            gp_sugar_emit(g,t,seq,GP_IDENT);
+            gp_sugar_emit(g,t,pair?keysname:seq,GP_IDENT);
             gp_sugar_emit(g,t,")",GP_PUNCT);
             gp_sugar_emit(g,t,")",GP_PUNCT);
             gp_sugar_emit(g,t,"{",GP_PUNCT);
@@ -2877,6 +4106,58 @@ static void gp_sugar_range(GPSugar* g,int begin,int end,int depth){
             gp_sugar_emit(g,t,"+",GP_PUNCT);
             gp_sugar_emit(g,t,"1",GP_NUMBER);
             gp_sugar_emit(g,t,";",GP_PUNCT);
+            if(pair){
+                /* var a=nil; var b=nil;
+                 * if(__m){a=__k[__i];b=get(__s,a);}
+                 * else{a=__i;b=__s[__i];} */
+                gp_sugar_emit(g,t,"var",GP_IDENT);
+                gp_sugar_push(g,p->ts[i+1]);
+                gp_sugar_emit(g,t,"=",GP_PUNCT);
+                gp_sugar_emit(g,t,"nil",GP_IDENT);
+                gp_sugar_emit(g,t,";",GP_PUNCT);
+                gp_sugar_emit(g,t,"var",GP_IDENT);
+                gp_sugar_push(g,p->ts[i+3]);
+                gp_sugar_emit(g,t,"=",GP_PUNCT);
+                gp_sugar_emit(g,t,"nil",GP_IDENT);
+                gp_sugar_emit(g,t,";",GP_PUNCT);
+                gp_sugar_emit(g,t,"if",GP_IDENT);
+                gp_sugar_emit(g,t,"(",GP_PUNCT);
+                gp_sugar_emit(g,t,flagname,GP_IDENT);
+                gp_sugar_emit(g,t,")",GP_PUNCT);
+                gp_sugar_emit(g,t,"{",GP_PUNCT);
+                gp_sugar_push(g,p->ts[i+1]);
+                gp_sugar_emit(g,t,"=",GP_PUNCT);
+                gp_sugar_emit(g,t,keysname,GP_IDENT);
+                gp_sugar_emit(g,t,"[",GP_PUNCT);
+                gp_sugar_emit(g,t,idx,GP_IDENT);
+                gp_sugar_emit(g,t,"]",GP_PUNCT);
+                gp_sugar_emit(g,t,";",GP_PUNCT);
+                gp_sugar_push(g,p->ts[i+3]);
+                gp_sugar_emit(g,t,"=",GP_PUNCT);
+                gp_sugar_emit(g,t,"get",GP_IDENT);
+                gp_sugar_emit(g,t,"(",GP_PUNCT);
+                gp_sugar_emit(g,t,seq,GP_IDENT);
+                gp_sugar_emit(g,t,",",GP_PUNCT);
+                gp_sugar_push(g,p->ts[i+1]);
+                gp_sugar_emit(g,t,")",GP_PUNCT);
+                gp_sugar_emit(g,t,";",GP_PUNCT);
+                gp_sugar_emit(g,t,"}",GP_PUNCT);
+                gp_sugar_emit(g,t,"else",GP_IDENT);
+                gp_sugar_emit(g,t,"{",GP_PUNCT);
+                gp_sugar_push(g,p->ts[i+1]);
+                gp_sugar_emit(g,t,"=",GP_PUNCT);
+                gp_sugar_emit(g,t,idx,GP_IDENT);
+                gp_sugar_emit(g,t,";",GP_PUNCT);
+                gp_sugar_push(g,p->ts[i+3]);
+                gp_sugar_emit(g,t,"=",GP_PUNCT);
+                gp_sugar_emit(g,t,seq,GP_IDENT);
+                gp_sugar_emit(g,t,"[",GP_PUNCT);
+                gp_sugar_emit(g,t,idx,GP_IDENT);
+                gp_sugar_emit(g,t,"]",GP_PUNCT);
+                gp_sugar_emit(g,t,";",GP_PUNCT);
+                gp_sugar_emit(g,t,"}",GP_PUNCT);
+                (void)varname;(void)varname2;
+            }else{
             gp_sugar_emit(g,t,"var",GP_IDENT);
             gp_sugar_emit(g,t,varname,GP_IDENT);
             gp_sugar_emit(g,t,"=",GP_PUNCT);
@@ -2885,6 +4166,7 @@ static void gp_sugar_range(GPSugar* g,int begin,int end,int depth){
             gp_sugar_emit(g,t,idx,GP_IDENT);
             gp_sugar_emit(g,t,"]",GP_PUNCT);
             gp_sugar_emit(g,t,";",GP_PUNCT);
+            }
             gp_sugar_range(g,body+1,close,depth+1);
             gp_sugar_emit(g,t,"}",GP_PUNCT);
             gp_sugar_emit(g,t,"}",GP_PUNCT);
@@ -2998,6 +4280,79 @@ static void gp_sugar_range(GPSugar* g,int begin,int end,int depth){
                 gp_sugar_synth(g,t,";",GP_PUNCT);
                 gp_sugar_synth(g,t,"}",GP_PUNCT);
                 i=close+1;continue;
+            }
+        }
+        /* index assignment a[i] = v; / m[k] = v; / a[i][j] = v;
+         * (also f()[i]=v, r.f[i]=v, (a)[i]=v) statement only ->
+         * set(container,(key),(value)); container, key and value
+         * each evaluated once, in that order. Field assignment on a
+         * chain a[i].f = v; -> { let __forN_t=(a[i]); __forN_t.f=(v); }
+         * (plain r.f = v stays core, keeping its static checks). */
+        if(gp_sugar_stmt_start(g)&&i+1<end&&
+           ((t->kind==GP_IDENT&&!gp_reserved(t->s))||
+            !strcmp(t->s,"("))){
+            int pos=i,last_open=-1,last_close=-1,field_at=-1,ok=1;
+            if(!strcmp(t->s,"(")){
+                int close=gp_sugar_match(g,pos,end);
+                if(close<0)ok=0;else pos=close+1;
+            }else pos=i+1;
+            while(ok&&pos<end){
+                if(!strcmp(p->ts[pos].s,"[")){
+                    int close=gp_sugar_match(g,pos,end);
+                    if(close<0||close==pos+1){ok=0;break;}
+                    last_open=pos;last_close=close;field_at=-1;
+                    pos=close+1;
+                }else if(!strcmp(p->ts[pos].s,".")&&pos+1<end&&
+                         p->ts[pos+1].kind==GP_IDENT){
+                    field_at=pos;last_open=-1;pos+=2;
+                }else if(!strcmp(p->ts[pos].s,"(")){
+                    int close=gp_sugar_match(g,pos,end);
+                    if(close<0){ok=0;break;}
+                    last_open=-1;field_at=-1;pos=close+1;
+                }else break;
+            }
+            if(ok&&pos<end&&!strcmp(p->ts[pos].s,"=")&&
+               (last_open>0||(field_at>i+1))){
+                int semi=gp_sugar_rhs_end(g,pos+1,end);
+                if(semi<0||semi==pos+1){p->pos=i;
+                    gp_fail(p,"index assignment expects an expression "
+                        "and ';'");}
+                if(last_open>0){
+                    gp_sugar_emit(g,t,"set",GP_IDENT);
+                    gp_sugar_emit(g,t,"(",GP_PUNCT);
+                    gp_sugar_range(g,i,last_open,depth+1);
+                    gp_sugar_emit(g,t,",",GP_PUNCT);
+                    gp_sugar_emit(g,t,"(",GP_PUNCT);
+                    gp_sugar_range(g,last_open+1,last_close,depth+1);
+                    gp_sugar_emit(g,t,")",GP_PUNCT);
+                    gp_sugar_emit(g,t,",",GP_PUNCT);
+                    gp_sugar_emit(g,t,"(",GP_PUNCT);
+                    gp_sugar_range(g,pos+1,semi,depth+1);
+                    gp_sugar_emit(g,t,")",GP_PUNCT);
+                    gp_sugar_emit(g,t,")",GP_PUNCT);
+                    gp_sugar_emit(g,t,";",GP_PUNCT);
+                }else{
+                    char tmp[64];
+                    snprintf(tmp,sizeof(tmp),"__for%d_t",g->serial++);
+                    gp_sugar_emit(g,t,"{",GP_PUNCT);
+                    gp_sugar_emit(g,t,"let",GP_IDENT);
+                    gp_sugar_emit(g,t,tmp,GP_IDENT);
+                    gp_sugar_emit(g,t,"=",GP_PUNCT);
+                    gp_sugar_emit(g,t,"(",GP_PUNCT);
+                    gp_sugar_range(g,i,field_at,depth+1);
+                    gp_sugar_emit(g,t,")",GP_PUNCT);
+                    gp_sugar_emit(g,t,";",GP_PUNCT);
+                    gp_sugar_emit(g,t,tmp,GP_IDENT);
+                    gp_sugar_emit(g,t,".",GP_PUNCT);
+                    gp_sugar_push(g,p->ts[field_at+1]);
+                    gp_sugar_emit(g,t,"=",GP_PUNCT);
+                    gp_sugar_emit(g,t,"(",GP_PUNCT);
+                    gp_sugar_range(g,pos+1,semi,depth+1);
+                    gp_sugar_emit(g,t,")",GP_PUNCT);
+                    gp_sugar_emit(g,t,";",GP_PUNCT);
+                    gp_sugar_emit(g,t,"}",GP_PUNCT);
+                }
+                i=semi+1;continue;
             }
         }
         /* compound assignment, statement position only */
@@ -3125,10 +4480,10 @@ static void gp_sugar_script_wrap(GPParser* p){
     const char* head[]={"fn","main","(",")","{",NULL};
     for(int i=0;head[i];++i){GPToken tok=tmpl;
         gp_copy_checked(p,tok.s,sizeof(tok.s),head[i]);
-        tok.kind=i<2?GP_IDENT:GP_PUNCT;out[n++]=tok;}
+        tok.kind=i<2?GP_IDENT:GP_PUNCT;tok.synthetic=1;tok.local_call=0;out[n++]=tok;}
     for(int i=0;i<ns;++i)out[n++]=stmts[i];
     {GPToken tok=tmpl;gp_copy_checked(p,tok.s,sizeof(tok.s),"}");
-     tok.kind=GP_PUNCT;out[n++]=tok;}
+     tok.kind=GP_PUNCT;tok.synthetic=1;tok.local_call=0;out[n++]=tok;}
     p->ts=out;p->size=n;
 }
 static void gp_desugar_sugar(GPParser* p){
@@ -3143,8 +4498,1102 @@ static void gp_desugar_sugar(GPParser* p){
 }
 static void gp_desugar_closures(GPParser* p);
 #include "nod3_capabilities.h"
+/* ---- MATURITA2 blocco D: capability reachability, anchored roots,
+ * static map-key typo check ---------------------------------------
+ * Capability enforcement (nod3_capabilities.h) scans every token of
+ * every imported module, so importing json/csv for parsing alone
+ * forced a file_write declaration for dead std code (bytes.n3
+ * write_bytes_file): the declaration had to widen beyond what the
+ * program can actually do. The cure is reachability, not trust:
+ * effect builtins inside functions that cannot be reached from
+ * main/script top level (call graph over name references, function
+ * values included, qualified aliases resolved, same-name ambiguity
+ * resolved conservatively) are renamed around the capability pass
+ * and restored after it. A reachable imported effect is still a
+ * compile error unless the main file declared it; an imported
+ * module still cannot declare capabilities/intent/native itself.
+ * With no main and no script statements every function counts as
+ * reachable (a library checked standalone stays strict).
+ *
+ * Anchored roots: `capabilities file_read "./data";` anchors the
+ * root to the main source directory captured at compile time;
+ * plain "data" keeps the historical cwd-relative meaning. Paths
+ * are still written root-relative ("data/x.txt", "./data/x.txt"
+ * also accepted). After the capability pass an anchored root is
+ * stored as "@/data": the General emitter interprets it, other
+ * backends lexically never match it and deny (fail closed,
+ * declared divergence) instead of silently using the cwd. */
+static int gp_d_is(GPParser* p,int at,const char* s){
+    return at>=0&&at<p->size&&!strcmp(p->ts[at].s,s);
+}
+static int gp_d_match(GPParser* p,int at){
+    const char* open=p->ts[at].s;
+    const char* close=!strcmp(open,"(")?")":
+        !strcmp(open,"[")?"]":!strcmp(open,"{")?"}":NULL;
+    if(!close)return -1;
+    int depth=0;
+    for(int i=at;i<p->size;++i){
+        if(!strcmp(p->ts[i].s,open))depth++;
+        else if(!strcmp(p->ts[i].s,close)){depth--;if(!depth)return i;}
+    }
+    return -1;
+}
+/* String literal content when it is a plain identifier-like key. */
+static int gp_d_key(const GPToken* t,char* out,size_t cap){
+    if(t->kind!=GP_STRING)return 0;
+    size_t n=strlen(t->s);
+    if(n<3||n-2>=cap)return 0;
+    for(size_t i=1;i+1<n;++i){
+        unsigned char ch=(unsigned char)t->s[i];
+        if(!gp_ident_continue(ch))return 0;
+        out[i-1]=(char)ch;
+    }
+    out[n-2]=0;return 1;
+}
+#define GP_D_MAXKEYS 24
+typedef struct{char keys[GP_D_MAXKEYS][64];int n,known;} GpDKeys;
+typedef struct{
+    char name[64];int file,decl_begin,decl_end,body_begin,body_end;
+    char params[GP_MAXARGS][64],ptypes[GP_MAXARGS][64];int nparams;
+    char ret[64];int reachable;GpDKeys summary;
+} GpDFn;
+typedef struct{char name[64];char fields[GP_MAXFIELDS][64];int nfields;
+    int decl_begin,decl_end;} GpDType;
+static void gp_d_keys_add(GpDKeys* k,const char* key){
+    for(int i=0;i<k->n;++i)if(!strcmp(k->keys[i],key))return;
+    if(k->n>=GP_D_MAXKEYS){k->known=0;return;}
+    snprintf(k->keys[k->n++],64,"%.63s",key);
+}
+static int gp_d_keys_has(const GpDKeys* k,const char* key){
+    for(int i=0;i<k->n;++i)if(!strcmp(k->keys[i],key))return 1;
+    return 0;
+}
+static void gp_d_keys_union(GpDKeys* dst,const GpDKeys* src){
+    for(int i=0;i<src->n;++i)gp_d_keys_add(dst,src->keys[i]);
+}
+/* Did-you-mean over a closed key/field set. Returns 1 + suggestion
+ * only for typo-shaped misses (edit distance, or prefix drift of
+ * at most 2: "okay" -> "ok"); a distant absent key is a deliberate
+ * nil probe and stays legal. */
+static int gp_d_suggest(const char* key,char fields[][64],int n,
+                        char out[64]){
+    GpSuggest best;best.name[0]=0;best.dist=99;best.prefix=-1;
+    for(int i=0;i<n;++i)gp_suggest_consider(&best,key,fields[i]);
+    if(!best.name[0]){
+        size_t lk=strlen(key);
+        for(int i=0;i<n;++i){
+            size_t lf=strlen(fields[i]);
+            size_t diff=lk>lf?lk-lf:lf-lk;
+            if(diff&&diff<=2&&
+               !strncmp(key,fields[i],lk<lf?lk:lf)){
+                snprintf(best.name,sizeof(best.name),"%s",fields[i]);
+                break;
+            }
+        }
+    }
+    if(!best.name[0])return 0;
+    snprintf(out,64,"%.63s",best.name);return 1;
+}
+/* Collect top-level fn/type declarations (boundary tracking like
+ * the script wrap: a lambda after '=' is not a declaration). */
+static int gp_d_collect(GPParser* p,GpDFn** fns_out,int* nf_out,
+                        GpDType** types_out,int* nt_out){
+    GpDFn* fns=(GpDFn*)gp_temp(p,(size_t)(GP_MAXFUNC+16)*sizeof(GpDFn));
+    GpDType* types=(GpDType*)gp_temp(p,(size_t)(GP_MAXTYPE+16)*sizeof(GpDType));
+    int nf=0,nt=0,depth=0,boundary=1;
+    memset(fns,0,(size_t)(GP_MAXFUNC+16)*sizeof(GpDFn));
+    memset(types,0,(size_t)(GP_MAXTYPE+16)*sizeof(GpDType));
+    for(int i=0;i<p->size;){
+        GPToken* t=&p->ts[i];
+        if(depth==0&&boundary&&t->kind==GP_IDENT&&
+           !strcmp(t->s,"fn")&&i+2<p->size&&
+           p->ts[i+1].kind==GP_IDENT&&gp_d_is(p,i+2,"(")){
+            int close=gp_d_match(p,i+2);
+            if(close>0){
+                int j=close+1;char ret[64];snprintf(ret,sizeof(ret),"any");
+                if(gp_d_is(p,j,"->")&&j+1<p->size){
+                    snprintf(ret,sizeof(ret),"%.63s",p->ts[j+1].s);j+=2;
+                }
+                if(gp_d_is(p,j,"{")){
+                    int body_close=gp_d_match(p,j);
+                    if(body_close>0&&nf<GP_MAXFUNC+16){
+                        GpDFn* f=&fns[nf++];
+                        snprintf(f->name,sizeof(f->name),"%.63s",p->ts[i+1].s);
+                        f->file=t->file_id;f->decl_begin=i;
+                        f->decl_end=body_close+1;f->body_begin=j+1;
+                        f->body_end=body_close;
+                        snprintf(f->ret,sizeof(f->ret),"%s",ret);
+                        int expect_param=1;
+                        for(int k=i+3;k<close;++k){
+                            if(expect_param&&p->ts[k].kind==GP_IDENT&&
+                               f->nparams<GP_MAXARGS){
+                                snprintf(f->params[f->nparams],64,"%.63s",
+                                         p->ts[k].s);
+                                snprintf(f->ptypes[f->nparams],64,"any");
+                                if(gp_d_is(p,k+1,":")&&k+2<close)
+                                    snprintf(f->ptypes[f->nparams],64,"%.63s",p->ts[k+2].s);
+                                f->nparams++;expect_param=0;
+                            }else if(gp_d_is(p,k,","))expect_param=1;
+                        }
+                        i=body_close+1;boundary=1;continue;
+                    }
+                }
+            }
+        }
+        if(depth==0&&boundary&&t->kind==GP_IDENT&&
+           !strcmp(t->s,"type")&&i+2<p->size&&
+           p->ts[i+1].kind==GP_IDENT&&gp_d_is(p,i+2,"{")){
+            int close=gp_d_match(p,i+2);
+            if(close>0&&nt<GP_MAXTYPE+16){
+                GpDType* ty=&types[nt++];
+                snprintf(ty->name,sizeof(ty->name),"%.63s",p->ts[i+1].s);
+                ty->decl_begin=i;ty->decl_end=close+1;
+                int expect_field=1;
+                for(int k=i+3;k<close;++k){
+                    if(expect_field&&p->ts[k].kind==GP_IDENT&&
+                       ty->nfields<GP_MAXFIELDS){
+                        snprintf(ty->fields[ty->nfields++],64,"%.63s",
+                                 p->ts[k].s);
+                        expect_field=0;
+                    }else if(gp_d_is(p,k,";"))expect_field=1;
+                }
+                i=close+1;boundary=1;continue;
+            }
+        }
+        if(!strcmp(t->s,"{")){depth++;boundary=0;}
+        else if(!strcmp(t->s,"}")){depth--;if(depth<0)depth=0;
+            boundary=depth==0;}
+        else boundary=depth==0&&!strcmp(t->s,";");
+        i++;
+    }
+    *fns_out=fns;*nf_out=nf;*types_out=types;*nt_out=nt;
+    return nf;
+}
+static int gp_d_in_decl(GpDFn* fns,int nf,GpDType* types,int nt,int at){
+    for(int i=0;i<nf;++i)
+        if(at>=fns[i].decl_begin&&at<fns[i].decl_end)return 1;
+    for(int i=0;i<nt;++i)
+        if(at>=types[i].decl_begin&&at<types[i].decl_end)return 1;
+    return 0;
+}
+static void gp_d_mark(GpDFn* f,int* changed){
+    if(!f->reachable){f->reachable=1;*changed=1;}
+}
+/* One name reference: resolve qualified Alias.name through the
+ * alias table, unqualified names to the same namespace first, then
+ * plain (namespace "") imports, else every same-named function. */
+static void gp_d_reference(GPParser* p,GpDFn* fns,int nf,int at,
+                           int* changed){
+    GPToken* t=&p->ts[at];
+    if(t->kind!=GP_IDENT)return;
+    if(at>0&&(!strcmp(p->ts[at-1].s,"let")||
+              !strcmp(p->ts[at-1].s,"var")||
+              !strcmp(p->ts[at-1].s,"fn")||
+              !strcmp(p->ts[at-1].s,"type")))return;
+    if(gp_d_is(p,at+1,":"))return;
+    if(at>0&&gp_d_is(p,at-1,".")){
+        if(at>=2&&p->ts[at-2].kind==GP_IDENT){
+            for(int a=0;a<p->alias_count;++a){
+                GPImportAlias* alias=&p->aliases[a];
+                if(alias->owner_file!=t->file_id||
+                   strcmp(alias->alias,p->ts[at-2].s))continue;
+                for(int i=0;i<nf;++i)
+                    if(!strcmp(fns[i].name,t->s)&&
+                       fns[i].file>=0&&fns[i].file<p->files&&
+                       !strcmp(p->file_ns[fns[i].file],alias->target_ns))
+                        gp_d_mark(&fns[i],changed);
+                return;
+            }
+        }
+        return; /* record field */
+    }
+    const char* ns=(t->file_id>=0&&t->file_id<p->files)?
+        p->file_ns[t->file_id]:"";
+    int same=0,plain=0;
+    for(int i=0;i<nf;++i){
+        if(strcmp(fns[i].name,t->s))continue;
+        const char* fns_ns=(fns[i].file>=0&&fns[i].file<p->files)?
+            p->file_ns[fns[i].file]:"";
+        if(!strcmp(fns_ns,ns))same=1;
+        if(!fns_ns[0])plain=1;
+    }
+    for(int i=0;i<nf;++i){
+        if(strcmp(fns[i].name,t->s))continue;
+        const char* fns_ns=(fns[i].file>=0&&fns[i].file<p->files)?
+            p->file_ns[fns[i].file]:"";
+        if(same?!strcmp(fns_ns,ns):plain?!fns_ns[0]:1)
+            gp_d_mark(&fns[i],changed);
+    }
+}
+static void gp_d_cap_reachability(GPParser* p){
+    GpDFn* fns;GpDType* types;int nf,nt;
+    gp_d_collect(p,&fns,&nf,&types,&nt);
+    int has_main=0,script=0;
+    for(int i=0;i<nf;++i)if(!strcmp(fns[i].name,"main"))has_main=1;
+    /* Script statements: root tokens outside fn/type declarations
+     * and outside capabilities/intent/native/graph declarations. */
+    for(int i=0;i<p->size&&!script;++i){
+        if(gp_d_in_decl(fns,nf,types,nt,i))continue;
+        GPToken* t=&p->ts[i];
+        if(t->kind==GP_IDENT&&(!strcmp(t->s,"capabilities")||
+           !strcmp(t->s,"intent")||!strcmp(t->s,"native")||
+           !strcmp(t->s,"graph"))){
+            while(i<p->size&&!gp_d_is(p,i,";"))i++;
+            continue;
+        }
+        if(t->file_id==0)script=1;
+    }
+    if(!has_main&&!script){
+        for(int i=0;i<nf;++i)fns[i].reachable=1;
+    }else{
+        int changed=1;
+        for(int i=0;i<nf;++i)
+            if(!strcmp(fns[i].name,"main"))fns[i].reachable=1;
+        if(script)for(int i=0;i<p->size;++i){
+            if(gp_d_in_decl(fns,nf,types,nt,i))continue;
+            gp_d_reference(p,fns,nf,i,&changed);
+        }
+        while(changed){
+            changed=0;
+            for(int i=0;i<nf;++i)if(fns[i].reachable)
+                for(int at=fns[i].body_begin;at<fns[i].body_end;++at)
+                    gp_d_reference(p,fns,nf,at,&changed);
+        }
+    }
+    for(int i=0;i<nf;++i)if(!fns[i].reachable){
+        for(int at=fns[i].body_begin;at<fns[i].body_end;++at){
+            GPToken* t=&p->ts[at];
+            if(t->kind!=GP_IDENT||!gp_d_is(p,at+1,"("))continue;
+            if(at>0&&gp_d_is(p,at-1,"."))continue;
+            if(t->local_call)continue; /* shadowed: not the builtin */
+            if(!gp_cap_required(t->s))continue;
+            char renamed[1024];
+            snprintf(renamed,sizeof(renamed),"__capdead_%.63s",t->s);
+            gp_copy_checked(p,t->s,sizeof(t->s),renamed);
+        }
+    }
+}
+static int gp_d_root_under(const char* path,const char* root){
+    if(!strcmp(root,"."))return path[0]!=0;
+    size_t rl=strlen(root);
+    return !strncmp(path,root,rl)&&(path[rl]=='/'||path[rl]==0);
+}
+static void gp_d_cap_srcdir(GPParser* p,int decl_at){
+    const char* source=p->files>0?p->filenames[0]:"";
+    char full[4096]; /* realpath needs a PATH_MAX buffer */
+#if defined(_WIN32)
+    DWORD n=GetFullPathNameA(source,sizeof(full),full,NULL);
+    if(!n||n>=sizeof(full)){p->pos=decl_at;
+        gp_fail(p,"anchored capability root (\"./...\") requires a "
+            "resolvable main source path repair:{\"action\":\"hint\","
+            "\"text\":\"use a plain cwd-relative root instead\"}");}
+#else
+    if(!realpath(source,full)){p->pos=decl_at;
+        gp_fail(p,"anchored capability root (\"./...\") requires a "
+            "resolvable main source path repair:{\"action\":\"hint\","
+            "\"text\":\"use a plain cwd-relative root instead\"}");}
+#endif
+    char* slash=strrchr(full,'/');
+    char* back=strrchr(full,'\\');
+    if(!slash||(back&&back>slash))slash=back;
+    if(slash){
+        if(slash==full)slash[1]=0;else *slash=0;
+    }else snprintf(full,sizeof(full),".");
+    gp_copy_checked(p,p->cap_srcdir,sizeof(p->cap_srcdir),full);
+}
+static void gp_d_cap_preprocess(GPParser* p){
+    /* Anchored roots in the main-file declaration: strip "./" so
+     * the capability pass validates the plain root, remember which
+     * roots were anchored. */
+    int depth=0,decl_at=-1,counts[2]={0,0};
+    char anchored_roots[2][GP_CAP_MAXROOTS][256];
+    memset(anchored_roots,0,sizeof(anchored_roots));
+    for(int i=0;i<p->size;++i){
+        GPToken* t=&p->ts[i];
+        if(!strcmp(t->s,"{"))depth++;
+        else if(!strcmp(t->s,"}"))depth--;
+        else if(depth==0&&t->kind==GP_IDENT&&
+                !strcmp(t->s,"capabilities")&&t->file_id==0){
+            decl_at=i;
+            int j=i+1;
+            while(j<p->size&&!gp_d_is(p,j,";")){
+                if(p->ts[j].kind==GP_IDENT&&
+                   (!strcmp(p->ts[j].s,"file_read")||
+                    !strcmp(p->ts[j].s,"file_write"))&&
+                   j+1<p->size&&p->ts[j+1].kind==GP_STRING){
+                    int kind=!strcmp(p->ts[j].s,"file_write")?1:0;
+                    char* lit=p->ts[j+1].s;
+                    size_t len=strlen(lit);
+                    int anchored=len>=5&&lit[0]=='"'&&
+                        lit[1]=='.'&&lit[2]=='/';
+                    if(anchored){
+                        /* "./data" -> "data"; "./." -> "." */
+                        memmove(lit+1,lit+3,len-3);
+                        lit[len-2]=0;
+                        if(counts[kind]<GP_CAP_MAXROOTS){
+                            p->cap_anchor[kind][counts[kind]]=1;
+                            snprintf(anchored_roots[kind][counts[kind]],
+                                256,"%s",lit+1);
+                            size_t rl=strlen(anchored_roots[kind][counts[kind]]);
+                            if(rl&&anchored_roots[kind][counts[kind]][rl-1]=='"')
+                                anchored_roots[kind][counts[kind]][rl-1]=0;
+                        }
+                    }
+                    counts[kind]++;
+                    j+=2;
+                }else j++;
+            }
+            break;
+        }
+    }
+    int any_anchor=0;
+    for(int kind=0;kind<2;++kind)
+        for(int i=0;i<GP_CAP_MAXROOTS;++i)
+            if(p->cap_anchor[kind][i])any_anchor=1;
+    if(any_anchor){
+        gp_d_cap_srcdir(p,decl_at>=0?decl_at:0);
+        /* Canonical path form has no "./": strip it from literal
+         * path arguments under an anchored root so intent literal
+         * validation and runtime agree. */
+        for(int i=0;i+2<p->size;++i){
+            GPToken* t=&p->ts[i];
+            if(t->kind!=GP_IDENT||!gp_d_is(p,i+1,"("))continue;
+            if(i>0&&gp_d_is(p,i-1,"."))continue;
+            if(t->local_call)continue; /* shadowed: not the builtin */
+            int kind=gp_cap_path_kind(t->s);
+            if(kind<0)continue;
+            int args_at[2]={i+2,-1};
+            if(!strcmp(t->s,"try_rename")||!strcmp(t->s,"try_gfx_save")){
+                int close=gp_d_match(p,i+1),d=0;
+                for(int j=i+2;close>0&&j<close;++j){
+                    if(gp_d_is(p,j,"(")||gp_d_is(p,j,"[")||
+                       gp_d_is(p,j,"{"))d++;
+                    else if(gp_d_is(p,j,")")||gp_d_is(p,j,"]")||
+                            gp_d_is(p,j,"}"))d--;
+                    else if(d==0&&gp_d_is(p,j,",")){args_at[1]=j+1;break;}
+                }
+                if(!strcmp(t->s,"try_gfx_save"))args_at[0]=-1;
+            }
+            for(int a=0;a<2;++a){
+                int at=args_at[a];
+                if(at<0||at>=p->size||p->ts[at].kind!=GP_STRING)continue;
+                char* lit=p->ts[at].s;size_t len=strlen(lit);
+                if(len<5||lit[0]!='"'||lit[1]!='.'||lit[2]!='/')continue;
+                char path[512];
+                if(len-4>=sizeof(path))continue;
+                memcpy(path,lit+3,len-4);path[len-4]=0;
+                int under=0;
+                for(int r=0;r<GP_CAP_MAXROOTS;++r)
+                    if(p->cap_anchor[kind][r]&&
+                       gp_d_root_under(path,anchored_roots[kind][r]))
+                        under=1;
+                if(!under)continue;
+                memmove(lit+1,lit+3,len-3);
+                lit[len-2]=0;
+            }
+        }
+    }
+    gp_d_cap_reachability(p);
+}
+static void gp_d_cap_postprocess(GPParser* p){
+    for(int i=0;i<p->size;++i){
+        char* s=p->ts[i].s;
+        if(!strncmp(s,"__capdead_",10))
+            memmove(s,s+10,strlen(s+10)+1);
+    }
+    for(int kind=0;kind<2;++kind)
+        for(int i=0;i<p->cap_nroots[kind]&&i<GP_CAP_MAXROOTS;++i)
+            if(p->cap_anchor[kind][i]){
+                char* root=p->cap_roots[kind][i];
+                size_t len=strlen(root);
+                if(len+3<256){
+                    memmove(root+2,root,len+1);
+                    root[0]='@';root[1]='/';
+                }
+            }
+}
+static int gp_d_any_anchor(GPParser* p,int kind){
+    for(int i=0;i<GP_CAP_MAXROOTS;++i)
+        if(p->cap_anchor[kind][i])return 1;
+    return 0;
+}
+
+/* ---- static map-key typo check ----------------------------------
+ * A map whose key set is statically closed (map literal, map() +
+ * set() with literal keys, a result map from a try builtin or a function
+ * whose returns all build the same key set, schema_validate
+ * included) makes a near-miss read provably a typo: it always
+ * yields nil. That read is a compile error with did-you-mean and
+ * a rename repair. A distant absent key stays legal nil probing
+ * (has() is the explicit form), dynamic/escaped maps are never
+ * checked, and runtime semantics do not change: absent key = nil,
+ * present-with-nil is distinguished by has(). Record values are
+ * closed by type: unknown .field, or ["field"] indexing, is an
+ * error with the field suggestion; .field on a known map is an
+ * error pointing at ["field"]. */
+typedef struct{
+    GpDKeys keys;int closed,has_origin,escape_at,is_map;
+    char record[64];int record_annotated,map_annotated;
+} GpDGroup;
+typedef struct{char name[64];int group;char annotation[64];} GpDVar;
+typedef struct{
+    GPParser* p;GpDFn* fns;int nf;GpDType* types;int nt;
+    GpDVar* vars;int nv,maxv;GpDGroup* groups;int ng;
+    int begin,end,pseudo;
+} GpDScope;
+static GpDType* gp_d_find_type(GpDScope* sc,const char* name){
+    for(int i=0;i<sc->nt;++i)
+        if(!strcmp(sc->types[i].name,name))return &sc->types[i];
+    return NULL;
+}
+static GpDFn* gp_d_find_fn(GpDScope* sc,const char* name){
+    for(int i=0;i<sc->nf;++i)
+        if(!strcmp(sc->fns[i].name,name))return &sc->fns[i];
+    return NULL;
+}
+static int gp_d_var(GpDScope* sc,const char* name,int create){
+    for(int i=0;i<sc->nv;++i)
+        if(!strcmp(sc->vars[i].name,name))return i;
+    if(!create||sc->nv>=sc->maxv)return -1;
+    int at=sc->nv++;
+    memset(&sc->vars[at],0,sizeof(GpDVar));
+    snprintf(sc->vars[at].name,64,"%.63s",name);
+    sc->vars[at].group=sc->ng++;
+    GpDGroup* g=&sc->groups[sc->vars[at].group];
+    memset(g,0,sizeof(GpDGroup));
+    g->escape_at=1<<30;
+    return at;
+}
+static int gp_d_skip(GpDScope* sc,int at){
+    return sc->pseudo&&gp_d_in_decl(sc->fns,sc->nf,sc->types,sc->nt,at);
+}
+typedef struct{
+    GpDKeys keys;int closed,is_map,alias_var;
+    char record[64];
+} GpDOrigin;
+static void gp_d_result_keys(GpDKeys* k){
+    k->n=0;k->known=1;
+    gp_d_keys_add(k,"ok");gp_d_keys_add(k,"value");
+    gp_d_keys_add(k,"error");
+}
+static int gp_d_expr_end(GPParser* p,int begin,int limit){
+    int depth=0;
+    for(int i=begin;i<limit;++i){
+        const char* s=p->ts[i].s;
+        if(!strcmp(s,"(")||!strcmp(s,"[")||!strcmp(s,"{"))depth++;
+        else if(!strcmp(s,")")||!strcmp(s,"]")||!strcmp(s,"}")){
+            if(!depth)return i;
+            depth--;
+        }else if(!depth&&(!strcmp(s,";")||!strcmp(s,",")))return i;
+    }
+    return limit;
+}
+static GpDOrigin gp_d_classify(GpDScope* sc,int begin,int end){
+    GPParser* p=sc->p;
+    GpDOrigin o;memset(&o,0,sizeof(o));o.alias_var=-1;
+    while(begin+1<end&&gp_d_is(p,begin,"(")&&
+          gp_d_match(p,begin)==end-1){begin++;end--;}
+    if(begin>=end)return o;
+    if(end==begin+1&&p->ts[begin].kind==GP_IDENT){
+        int v=gp_d_var(sc,p->ts[begin].s,0);
+        if(v>=0){
+            GpDGroup* g=&sc->groups[sc->vars[v].group];
+            o.keys=g->keys;o.closed=g->closed;o.is_map=g->is_map;
+            o.alias_var=v;
+            snprintf(o.record,sizeof(o.record),"%s",g->record);
+        }
+        return o;
+    }
+    if(gp_d_is(p,begin,"{")&&gp_d_match(p,begin)==end-1){
+        /* map literal: string keys at depth 1 followed by ':' */
+        o.closed=1;o.is_map=1;o.keys.known=1;
+        int depth=0;
+        for(int i=begin;i<end;++i){
+            const char* s=p->ts[i].s;
+            if(!strcmp(s,"{")||!strcmp(s,"[")||!strcmp(s,"("))depth++;
+            else if(!strcmp(s,"}")||!strcmp(s,"]")||!strcmp(s,")"))depth--;
+            else if(depth==1&&gp_d_is(p,i,":")){
+                char key[64];
+                if(i-1<begin||!gp_d_key(&p->ts[i-1],key,sizeof(key))){
+                    o.closed=0;o.keys.known=0;return o;
+                }
+                gp_d_keys_add(&o.keys,key);
+            }
+        }
+        return o;
+    }
+    if(p->ts[begin].kind==GP_IDENT&&gp_d_is(p,begin+1,"(")&&
+       gp_d_match(p,begin+1)==end-1){
+        const char* name=p->ts[begin].s;
+        if(gp_d_var(sc,name,0)>=0)return o; /* shadowed builtin: local */
+        if(!strcmp(name,"map")&&end==begin+3){
+            o.closed=1;o.is_map=1;o.keys.known=1;return o;
+        }
+        if(!strcmp(name,"set")&&begin+4<end&&
+           p->ts[begin+2].kind==GP_IDENT&&gp_d_is(p,begin+3,",")){
+            int v=gp_d_var(sc,p->ts[begin+2].s,0);
+            int key_end=gp_d_expr_end(p,begin+4,end-1);
+            char key[64];
+            if(v>=0&&key_end==begin+5&&
+               gp_d_key(&p->ts[begin+4],key,sizeof(key))){
+                GpDGroup* g=&sc->groups[sc->vars[v].group];
+                o.keys=g->keys;o.closed=g->closed;o.is_map=1;
+                o.alias_var=v;
+                gp_d_keys_add(&o.keys,key);
+                return o;
+            }
+            return o;
+        }
+        if(!strncmp(name,"try_",4)&&
+           strcmp(name,"try_sqlite_available")){
+            o.closed=1;o.is_map=1;gp_d_result_keys(&o.keys);return o;
+        }
+        GpDType* ty=gp_d_find_type(sc,name);
+        if(ty){snprintf(o.record,sizeof(o.record),"%s",ty->name);
+            return o;}
+        GpDFn* f=gp_d_find_fn(sc,name);
+        if(f){
+            if(f->summary.known){
+                o.keys=f->summary;o.closed=1;o.is_map=1;
+            }
+            if(gp_d_find_type(sc,f->ret))
+                snprintf(o.record,sizeof(o.record),"%s",f->ret);
+            else if(!strcmp(f->ret,"map"))o.is_map=1;
+            return o;
+        }
+    }
+    return o;
+}
+static void gp_d_merge_origin(GpDScope* sc,int v,GpDOrigin* o,int at){
+    GpDGroup* g=&sc->groups[sc->vars[v].group];
+    if(o->alias_var>=0&&o->alias_var!=v&&
+       sc->vars[o->alias_var].group!=sc->vars[v].group){
+        /* alias: one object, one group */
+        int from=sc->vars[o->alias_var].group;
+        int to=sc->vars[v].group;
+        GpDGroup* fg=&sc->groups[from];
+        gp_d_keys_union(&g->keys,&fg->keys);
+        g->closed=(g->closed||!g->has_origin)&&
+                  (fg->closed||!fg->has_origin);
+        g->has_origin=g->has_origin||fg->has_origin;
+        if(fg->escape_at<g->escape_at)g->escape_at=fg->escape_at;
+        g->is_map=g->is_map||fg->is_map;
+        if(!g->record[0])memcpy(g->record,fg->record,sizeof(g->record));
+        for(int i=0;i<sc->nv;++i)
+            if(sc->vars[i].group==from)sc->vars[i].group=to;
+        return;
+    }
+    if(!g->has_origin){
+        g->keys=o->keys;g->closed=o->closed;g->has_origin=1;
+        g->is_map=g->is_map||o->is_map;
+        if(o->record[0]&&!g->record[0])
+            snprintf(g->record,sizeof(g->record),"%s",o->record);
+    }else if(o->closed){
+        gp_d_keys_union(&g->keys,&o->keys);
+        g->is_map=g->is_map||o->is_map;
+        if(o->record[0]&&strcmp(g->record,o->record)&&
+           !g->record_annotated)g->record[0]=0;
+    }else if(at<g->escape_at)g->escape_at=at;
+}
+static void gp_d_annotate(GpDScope* sc,int v,const char* type){
+    if(!type||!type[0])return;
+    snprintf(sc->vars[v].annotation,64,"%.63s",type);
+    GpDGroup* g=&sc->groups[sc->vars[v].group];
+    if(!strcmp(type,"map")){g->is_map=1;g->map_annotated=1;}
+    else if(gp_d_find_type(sc,type)){
+        snprintf(g->record,sizeof(g->record),"%s",type);
+        g->record_annotated=1;
+    }
+}
+static void gp_d_collect_scope(GpDScope* sc,GpDFn* self){
+    GPParser* p=sc->p;
+    if(self)for(int i=0;i<self->nparams;++i){
+        int v=gp_d_var(sc,self->params[i],1);
+        if(v>=0){
+            gp_d_annotate(sc,v,self->ptypes[i]);
+            GpDGroup* g=&sc->groups[sc->vars[v].group];
+            g->has_origin=1;g->closed=0;
+            g->escape_at=sc->begin;
+        }
+    }
+    for(int i=sc->begin;i<sc->end;++i){
+        if(gp_d_skip(sc,i))continue;
+        GPToken* t=&p->ts[i];
+        if(t->kind==GP_IDENT&&(!strcmp(t->s,"let")||!strcmp(t->s,"var"))&&
+           i+1<sc->end&&p->ts[i+1].kind==GP_IDENT){
+            int v=gp_d_var(sc,p->ts[i+1].s,1);
+            int j=i+2;char type[64];type[0]=0;
+            if(gp_d_is(p,j,":")&&j+1<sc->end){
+                snprintf(type,sizeof(type),"%.63s",p->ts[j+1].s);j+=2;
+            }
+            if(v>=0){
+                gp_d_annotate(sc,v,type);
+                if(gp_d_is(p,j,"=")){
+                    int end=gp_d_expr_end(p,j+1,sc->end);
+                    GpDOrigin o=gp_d_classify(sc,j+1,end);
+                    gp_d_merge_origin(sc,v,&o,i);
+                }
+            }
+            continue;
+        }
+        if(t->kind==GP_IDENT&&!strcmp(t->s,"for")&&i+1<sc->end&&
+           p->ts[i+1].kind==GP_IDENT){
+            int v=gp_d_var(sc,p->ts[i+1].s,1);
+            if(v>=0){
+                GpDGroup* g=&sc->groups[sc->vars[v].group];
+                if(i<g->escape_at)g->escape_at=i;
+            }
+            if(gp_d_is(p,i+2,",")&&i+3<sc->end&&
+               p->ts[i+3].kind==GP_IDENT){
+                int v2=gp_d_var(sc,p->ts[i+3].s,1);
+                if(v2>=0){
+                    GpDGroup* g=&sc->groups[sc->vars[v2].group];
+                    if(i<g->escape_at)g->escape_at=i;
+                }
+            }
+            continue;
+        }
+        /* assignment name = expr; (statement position) */
+        if(t->kind==GP_IDENT&&gp_d_is(p,i+1,"=")&&
+           (i==sc->begin||gp_d_is(p,i-1,";")||gp_d_is(p,i-1,"{")||
+            gp_d_is(p,i-1,"}")||gp_d_is(p,i-1,"else"))){
+            int v=gp_d_var(sc,t->s,1);
+            if(v>=0){
+                int end=gp_d_expr_end(p,i+2,sc->end);
+                GpDOrigin o=gp_d_classify(sc,i+2,end);
+                gp_d_merge_origin(sc,v,&o,i);
+            }
+            continue;
+        }
+        /* set(m,"k",v) adds a key; set(m,dynamic,v) escapes */
+        if(t->kind==GP_IDENT&&!strcmp(t->s,"set")&&
+           gp_d_var(sc,"set",0)<0&&
+           gp_d_is(p,i+1,"(")&&i+3<sc->end&&
+           p->ts[i+2].kind==GP_IDENT&&gp_d_is(p,i+3,",")){
+            int v=gp_d_var(sc,p->ts[i+2].s,0);
+            if(v>=0){
+                GpDGroup* g=&sc->groups[sc->vars[v].group];
+                int key_end=gp_d_expr_end(p,i+4,sc->end);
+                char key[64];
+                if(key_end==i+5&&gp_d_key(&p->ts[i+4],key,sizeof(key)))
+                    gp_d_keys_add(&g->keys,key);
+                else if(i<g->escape_at)g->escape_at=i;
+                g->is_map=1;
+            }
+            continue;
+        }
+        /* m["k"] = v / m["k"] += v adds; m[dynamic] = v escapes */
+        if(t->kind==GP_IDENT&&gp_d_is(p,i+1,"[")&&i+3<sc->end&&
+           gp_d_is(p,i+3,"]")&&
+           (gp_d_is(p,i+4,"=")||gp_d_is(p,i+4,"+=")||
+            gp_d_is(p,i+4,"-=")||gp_d_is(p,i+4,"*=")||
+            gp_d_is(p,i+4,"/=")||gp_d_is(p,i+4,"%="))){
+            int v=gp_d_var(sc,t->s,0);
+            if(v>=0){
+                GpDGroup* g=&sc->groups[sc->vars[v].group];
+                char key[64];
+                if(gp_d_key(&p->ts[i+2],key,sizeof(key)))
+                    gp_d_keys_add(&g->keys,key);
+                else if(i<g->escape_at)g->escape_at=i;
+            }
+            continue;
+        }
+    }
+}
+static int gp_d_pure_call(GpDScope* sc,const char* name,int arg){
+    if(gp_d_var(sc,name,0)>=0)return 0; /* shadowed: not the builtin */
+    if(!strcmp(name,"print")||!strcmp(name,"str")||
+       !strcmp(name,"type")||!strcmp(name,"len")||
+       !strcmp(name,"keys"))return 1;
+    if((!strcmp(name,"get")||!strcmp(name,"has")||
+        !strcmp(name,"set"))&&arg==0)return 1;
+    return 0;
+}
+static void gp_d_escape_scan(GpDScope* sc){
+    GPParser* p=sc->p;
+    /* lambda parameters shadow outer names */
+    for(int i=sc->begin;i<sc->end;++i){
+        if(gp_d_skip(sc,i))continue;
+        if(p->ts[i].kind==GP_IDENT&&!strcmp(p->ts[i].s,"fn")&&
+           gp_d_is(p,i+1,"(")){
+            int close=gp_d_match(p,i+1);
+            if(close<0)continue;
+            int expect_param=1;
+            for(int k=i+2;k<close;++k){
+                if(expect_param&&p->ts[k].kind==GP_IDENT){
+                    int v=gp_d_var(sc,p->ts[k].s,0);
+                    if(v>=0){
+                        GpDGroup* g=&sc->groups[sc->vars[v].group];
+                        if(i<g->escape_at)g->escape_at=i;
+                    }
+                    expect_param=0;
+                }else if(gp_d_is(p,k,","))expect_param=1;
+            }
+        }
+    }
+    typedef struct{char call[64];int arg,kind;} GpDFrame;
+    GpDFrame stack[128];int sp=0;
+    for(int i=sc->begin;i<sc->end;++i){
+        if(gp_d_skip(sc,i))continue;
+        GPToken* t=&p->ts[i];
+        if(gp_d_is(p,i,"(")||gp_d_is(p,i,"[")||gp_d_is(p,i,"{")){
+            if(sp<128){
+                stack[sp].call[0]=0;stack[sp].arg=0;
+                stack[sp].kind=t->s[0];
+                if(t->s[0]=='('&&i>sc->begin&&
+                   p->ts[i-1].kind==GP_IDENT)
+                    snprintf(stack[sp].call,64,"%.63s",p->ts[i-1].s);
+                sp++;
+            }
+            continue;
+        }
+        if(gp_d_is(p,i,")")||gp_d_is(p,i,"]")||gp_d_is(p,i,"}")){
+            if(sp>0)sp--;
+            continue;
+        }
+        if(gp_d_is(p,i,",")&&sp>0&&stack[sp-1].kind=='('){
+            stack[sp-1].arg++;continue;
+        }
+        if(t->kind!=GP_IDENT)continue;
+        int v=gp_d_var(sc,t->s,0);
+        if(v<0)continue;
+        GpDGroup* g=&sc->groups[sc->vars[v].group];
+        if(!g->closed&&!g->record[0]&&!g->is_map)continue;
+        /* declaration / field / annotation / access / assignment */
+        if(i>sc->begin&&(!strcmp(p->ts[i-1].s,"let")||
+           !strcmp(p->ts[i-1].s,"var")||gp_d_is(p,i-1,".")||
+           gp_d_is(p,i-1,":")))continue;
+        if(gp_d_is(p,i+1,"[")||gp_d_is(p,i+1,"."))continue;
+        if(gp_d_is(p,i+1,"=")||gp_d_is(p,i+1,"+=")||
+           gp_d_is(p,i+1,"-=")||gp_d_is(p,i+1,"*=")||
+           gp_d_is(p,i+1,"/=")||gp_d_is(p,i+1,"%="))continue;
+        if(gp_d_is(p,i+1,"(")){ /* called as a value: escapes */
+            if(i<g->escape_at)g->escape_at=i;
+            continue;
+        }
+        /* bare occurrence: allowed only in pure/read positions */
+        int allowed=0;
+        if(sp>0&&stack[sp-1].kind=='('&&
+           gp_d_pure_call(sc,stack[sp-1].call,stack[sp-1].arg))
+            allowed=1;
+        else if(sp>0&&stack[sp-1].kind=='[')allowed=0;
+        else if(i>sc->begin&&!strcmp(p->ts[i-1].s,"return")&&
+                gp_d_is(p,i+1,";"))allowed=1;
+        else if(i>sc->begin&&gp_d_is(p,i-1,"=")&&
+                (gp_d_is(p,i+1,";")||gp_d_is(p,i+1,",")))allowed=1;
+        else if((i>sc->begin&&(gp_d_is(p,i-1,"==")||
+                  gp_d_is(p,i-1,"!=")))||
+                gp_d_is(p,i+1,"==")||gp_d_is(p,i+1,"!="))allowed=1;
+        else if(i>sc->begin&&(!strcmp(p->ts[i-1].s,"not")||
+                gp_d_is(p,i-1,"!")||!strcmp(p->ts[i-1].s,"in")))
+            allowed=1;
+        else if((i>sc->begin&&((gp_d_is(p,i-1,"(")&&i>=sc->begin+2&&
+                  (!strcmp(p->ts[i-2].s,"if")||
+                   !strcmp(p->ts[i-2].s,"while")))||
+                  !strcmp(p->ts[i-1].s,"if")||
+                  !strcmp(p->ts[i-1].s,"while")))&&
+                (gp_d_is(p,i+1,")")||gp_d_is(p,i+1,"{")||
+                 !strcmp(p->ts[i+1].s,"and")||
+                 !strcmp(p->ts[i+1].s,"or")))allowed=1;
+        if(!allowed&&i<g->escape_at)g->escape_at=i;
+    }
+}
+static GpDKeys gp_d_summary(GpDScope* sc){
+    GPParser* p=sc->p;
+    GpDKeys out;memset(&out,0,sizeof(out));
+    int seen=0;
+    for(int i=sc->begin;i<sc->end;++i){
+        if(gp_d_skip(sc,i))continue;
+        if(p->ts[i].kind==GP_IDENT&&!strcmp(p->ts[i].s,"fn")&&
+           gp_d_is(p,i+1,"(")){
+            /* lambda body: its returns are not this function's */
+            int close=gp_d_match(p,i+1);
+            if(close>0){
+                int j=close+1;
+                if(gp_d_is(p,j,"->"))j+=2;
+                if(gp_d_is(p,j,"{")){
+                    int body_close=gp_d_match(p,j);
+                    if(body_close>0){i=body_close;continue;}
+                }
+            }
+        }
+        if(p->ts[i].kind!=GP_IDENT||strcmp(p->ts[i].s,"return"))
+            continue;
+        int end=gp_d_expr_end(p,i+1,sc->end);
+        if(end==i+1){out.known=0;return out;}
+        GpDOrigin o=gp_d_classify(sc,i+1,end);
+        if(!o.closed){out.known=0;return out;}
+        if(!seen){out=o.keys;out.known=1;seen=1;}
+        else{
+            GpDKeys inter;memset(&inter,0,sizeof(inter));
+            inter.known=1;
+            for(int k=0;k<out.n;++k)
+                if(gp_d_keys_has(&o.keys,out.keys[k]))
+                    gp_d_keys_add(&inter,out.keys[k]);
+            out=inter;
+        }
+        i=end;
+    }
+    if(!seen)out.known=0;
+    return out;
+}
+static void gp_d_fail_key(GPParser* p,const char* var,const char* key,
+                          GpDKeys* keys,int at){
+    char sugg[64];
+    if(!gp_d_suggest(key,keys->keys,keys->n,sugg))return;
+    char msg[1024];p->pos=at;
+    snprintf(msg,sizeof(msg),
+        "unknown map key '%.63s' on '%.63s', did you mean '%.63s'? "
+        "(absent key reads as nil; use has(%.63s,\"%.63s\") to probe) "
+        "repair:{\"action\":\"replace_token\",\"find\":\"\\\"%.63s\\\"\","
+        "\"text\":\"\\\"%.63s\\\"\"}",
+        key,var,sugg,var,key,key,sugg);
+    gp_fail(p,msg);
+}
+static void gp_d_fail_dot_map(GPParser* p,const char* var,
+                              const char* field,GpDKeys* keys,int at){
+    char sugg[64];const char* use=field;
+    if(keys&&!gp_d_keys_has(keys,field)&&
+       gp_d_suggest(field,keys->keys,keys->n,sugg))use=sugg;
+    char msg[1024];p->pos=at;
+    if(use!=field)
+        snprintf(msg,sizeof(msg),
+            "field access '.%.63s' on map '%.63s', did you mean "
+            "'%.63s'? use %.63s[\"%.63s\"] "
+            "repair:{\"action\":\"replace_token\",\"find\":\".%.63s\","
+            "\"text\":\"[\\\"%.63s\\\"]\"}",
+            field,var,use,var,use,field,use);
+    else
+        snprintf(msg,sizeof(msg),
+            "field access '.%.63s' on map '%.63s': use %.63s[\"%.63s\"] "
+            "repair:{\"action\":\"replace_token\",\"find\":\".%.63s\","
+            "\"text\":\"[\\\"%.63s\\\"]\"}",
+            field,var,var,field,field,field);
+    gp_fail(p,msg);
+}
+static void gp_d_fail_record_index(GPParser* p,const char* var,
+                                   GpDType* ty,const char* key,int at){
+    char sugg[64];const char* use=NULL;
+    for(int i=0;i<ty->nfields;++i)
+        if(!strcmp(ty->fields[i],key))use=key;
+    if(!use&&gp_d_suggest(key,ty->fields,ty->nfields,sugg))use=sugg;
+    char msg[1024];p->pos=at;
+    if(use)
+        snprintf(msg,sizeof(msg),
+            "indexing record '%.63s' (%.63s) with [\"%.63s\"], "
+            "did you mean %.63s.%.63s? "
+            "repair:{\"action\":\"replace_token\","
+            "\"find\":\"[\\\"%.63s\\\"]\",\"text\":\".%.63s\"}",
+            var,ty->name,key,var,use,key,use);
+    else
+        snprintf(msg,sizeof(msg),
+            "indexing record '%.63s' (%.63s) with [\"%.63s\"]: "
+            "records use .field access "
+            "repair:{\"action\":\"hint\",\"text\":\"use %.63s.<field>\"}",
+            var,ty->name,key,var);
+    gp_fail(p,msg);
+}
+static void gp_d_read_scan(GpDScope* sc){
+    GPParser* p=sc->p;
+    for(int i=sc->begin;i<sc->end;++i){
+        if(gp_d_skip(sc,i))continue;
+        GPToken* t=&p->ts[i];
+        if(t->kind!=GP_IDENT)continue;
+        /* get(m,"k") / has(m,"k") */
+        if((!strcmp(t->s,"get")||!strcmp(t->s,"has"))&&
+           gp_d_is(p,i+1,"(")&&i+5<sc->end&&
+           p->ts[i+2].kind==GP_IDENT&&gp_d_is(p,i+3,",")&&
+           gp_d_is(p,i+5,")")){
+            char key[64];
+            int v=gp_d_var(sc,p->ts[i+2].s,0);
+            if(v>=0&&gp_d_key(&p->ts[i+4],key,sizeof(key))){
+                GpDGroup* g=&sc->groups[sc->vars[v].group];
+                GpDType* ty=g->record[0]?
+                    gp_d_find_type(sc,g->record):NULL;
+                if(ty&&(g->record_annotated||i<g->escape_at))
+                    gp_d_fail_record_index(p,p->ts[i+2].s,ty,key,i+4);
+                else if(g->closed&&i<g->escape_at&&
+                        !gp_d_keys_has(&g->keys,key))
+                    gp_d_fail_key(p,p->ts[i+2].s,key,&g->keys,i+4);
+            }
+            continue;
+        }
+        int v=gp_d_var(sc,t->s,0);
+        if(v>=0&&!(i>sc->begin&&gp_d_is(p,i-1,"."))){
+            GpDGroup* g=&sc->groups[sc->vars[v].group];
+            /* m["k"] read (not creation m["k"] = v) */
+            if(gp_d_is(p,i+1,"[")&&i+3<sc->end&&gp_d_is(p,i+3,"]")){
+                char key[64];
+                int write=gp_d_is(p,i+4,"=");
+                if(!write&&gp_d_key(&p->ts[i+2],key,sizeof(key))){
+                    GpDType* ty=g->record[0]?
+                        gp_d_find_type(sc,g->record):NULL;
+                    if(ty&&(g->record_annotated||i<g->escape_at))
+                        gp_d_fail_record_index(p,t->s,ty,key,i+2);
+                    else if(g->closed&&i<g->escape_at&&
+                            !gp_d_keys_has(&g->keys,key))
+                        gp_d_fail_key(p,t->s,key,&g->keys,i+2);
+                }
+                continue;
+            }
+            /* m.field */
+            if(gp_d_is(p,i+1,".")&&i+2<sc->end&&
+               p->ts[i+2].kind==GP_IDENT){
+                const char* field=p->ts[i+2].s;
+                GpDType* ty=g->record[0]?
+                    gp_d_find_type(sc,g->record):NULL;
+                if(ty&&(g->record_annotated||i<g->escape_at)){
+                    int found=0;
+                    for(int k=0;k<ty->nfields;++k)
+                        if(!strcmp(ty->fields[k],field))found=1;
+                    if(!found){
+                        char sugg[64];char msg[1024];p->pos=i+2;
+                        if(gp_d_suggest(field,ty->fields,
+                                        ty->nfields,sugg))
+                            snprintf(msg,sizeof(msg),
+                                "unknown record field '%.63s' on %.63s, "
+                                "did you mean '%.63s'? "
+                                "repair:{\"action\":\"replace_token\","
+                                "\"find\":\"%.63s\",\"text\":\"%.63s\"}",
+                                field,ty->name,sugg,field,sugg);
+                        else
+                            snprintf(msg,sizeof(msg),
+                                "unknown record field '%.63s' on %.63s "
+                                "repair:{\"action\":\"hint\",\"text\":"
+                                "\"check the field name against the "
+                                "type declaration\"}",
+                                field,ty->name);
+                        gp_fail(p,msg);
+                    }
+                }else if((g->is_map||g->closed)&&
+                         (g->map_annotated||i<g->escape_at)){
+                    gp_d_fail_dot_map(p,t->s,field,
+                        g->closed?&g->keys:NULL,i+2);
+                }
+                continue;
+            }
+        }
+        /* direct call result: f(...)["k"] / f(...).field */
+        if(gp_d_is(p,i+1,"(")&&
+           !(i>sc->begin&&gp_d_is(p,i-1,"."))){
+            int close=gp_d_match(p,i+1);
+            if(close<0||close+1>=sc->end)continue;
+            GpDOrigin o;
+            if(gp_d_is(p,close+1,"[")&&close+3<sc->end&&
+               gp_d_is(p,close+3,"]")){
+                char key[64];
+                if(!gp_d_key(&p->ts[close+2],key,sizeof(key)))
+                    continue;
+                o=gp_d_classify(sc,i,close+1);
+                if(o.record[0]){
+                    GpDType* ty=gp_d_find_type(sc,o.record);
+                    if(ty)gp_d_fail_record_index(p,t->s,ty,key,close+2);
+                }else if(o.closed&&!gp_d_keys_has(&o.keys,key)){
+                    char label[80];
+                    snprintf(label,sizeof(label),"%.63s()",t->s);
+                    gp_d_fail_key(p,label,key,&o.keys,close+2);
+                }
+            }else if(gp_d_is(p,close+1,".")&&close+2<sc->end&&
+                     p->ts[close+2].kind==GP_IDENT){
+                const char* field=p->ts[close+2].s;
+                o=gp_d_classify(sc,i,close+1);
+                if(o.record[0]){
+                    GpDType* ty=gp_d_find_type(sc,o.record);
+                    if(ty){
+                        int found=0;
+                        for(int k=0;k<ty->nfields;++k)
+                            if(!strcmp(ty->fields[k],field))found=1;
+                        if(!found){
+                            char sugg[64];char msg[1024];
+                            p->pos=close+2;
+                            if(gp_d_suggest(field,ty->fields,
+                                            ty->nfields,sugg))
+                                snprintf(msg,sizeof(msg),
+                                    "unknown record field '%.63s' on "
+                                    "%.63s, did you mean '%.63s'? "
+                                    "repair:{\"action\":"
+                                    "\"replace_token\",\"find\":"
+                                    "\"%.63s\",\"text\":\"%.63s\"}",
+                                    field,ty->name,sugg,field,sugg);
+                            else
+                                snprintf(msg,sizeof(msg),
+                                    "unknown record field '%.63s' on "
+                                    "%.63s",field,ty->name);
+                            gp_fail(p,msg);
+                        }
+                    }
+                }else if(o.is_map||o.closed){
+                    gp_d_fail_dot_map(p,t->s,field,
+                        o.closed?&o.keys:NULL,close+2);
+                }
+            }
+        }
+    }
+}
+static void gp_d_analyze(GPParser* p,GpDFn* fns,int nf,
+                         GpDType* types,int nt,GpDFn* self,
+                         int pseudo,int read_check,
+                         GpDKeys* summary_out){
+    GpDScope sc;memset(&sc,0,sizeof(sc));
+    sc.p=p;sc.fns=fns;sc.nf=nf;sc.types=types;sc.nt=nt;
+    sc.pseudo=pseudo;
+    sc.begin=self?self->body_begin:0;
+    sc.end=self?self->body_end:p->size;
+    int decls=16;
+    for(int i=sc.begin;i<sc.end;++i){
+        if(gp_d_skip(&sc,i))continue;
+        if(p->ts[i].kind==GP_IDENT&&
+           (!strcmp(p->ts[i].s,"let")||!strcmp(p->ts[i].s,"var")||
+            !strcmp(p->ts[i].s,"for")))decls++;
+    }
+    if(self)decls+=self->nparams;
+    if(decls>512){ /* conservative: skip huge scopes */
+        if(summary_out)memset(summary_out,0,sizeof(GpDKeys));
+        return;
+    }
+    sc.maxv=decls+16;
+    sc.vars=(GpDVar*)calloc((size_t)sc.maxv,sizeof(GpDVar));
+    sc.groups=(GpDGroup*)calloc((size_t)sc.maxv,sizeof(GpDGroup));
+    if(!sc.vars||!sc.groups)gp_fail(p,"out of memory in key check");
+    gp_d_collect_scope(&sc,self);
+    gp_d_escape_scan(&sc);
+    if(summary_out)*summary_out=gp_d_summary(&sc);
+    if(read_check)gp_d_read_scan(&sc);
+    free(sc.vars);free(sc.groups);
+}
+static void gp_d_key_check(GPParser* p){
+    GpDFn* fns;GpDType* types;int nf,nt;
+    gp_d_collect(p,&fns,&nf,&types,&nt);
+    /* Return-key summaries to a fixpoint (result_ok -> parse_json
+     * -> schema_from_json chains), then one checked pass. */
+    for(int iter=0;iter<12;++iter){
+        int changed=0;
+        for(int i=0;i<nf;++i){
+            GpDKeys summary;
+            gp_d_analyze(p,fns,nf,types,nt,&fns[i],0,0,&summary);
+            if(summary.known!=fns[i].summary.known||
+               summary.n!=fns[i].summary.n||
+               memcmp(summary.keys,fns[i].summary.keys,
+                      sizeof(summary.keys))){
+                fns[i].summary=summary;changed=1;
+            }
+        }
+        if(!changed)break;
+    }
+    int has_main=0;
+    for(int i=0;i<nf;++i){
+        if(!strcmp(fns[i].name,"main"))has_main=1;
+        gp_d_analyze(p,fns,nf,types,nt,&fns[i],0,1,NULL);
+    }
+    if(!has_main) /* script top level */
+        gp_d_analyze(p,fns,nf,types,nt,NULL,1,1,NULL);
+}
+
 static void gp_rewrite_namespaces(GPParser* p){
+    gp_mark_local_calls(p);
+    gp_d_cap_preprocess(p);
     gp_capabilities_process(p);
+    gp_d_cap_postprocess(p);
     GPNamespaceSymbol* definitions=(GPNamespaceSymbol*)gp_temp(p,
         (size_t)(GP_MAXFUNC+GP_MAXGRAPH+GP_MAXTYPE)*sizeof(GPNamespaceSymbol));
     int nd=0,brace=0;
@@ -3210,6 +5659,7 @@ static void gp_rewrite_namespaces(GPParser* p){
         p->ts[write++]=tok;
     }
     p->size=write;
+    gp_d_key_check(p);
     gp_desugar_sugar(p);
     gp_desugar_closures(p);
 }

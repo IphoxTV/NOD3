@@ -49,6 +49,7 @@
 # "unsupported_byte" here, because the value cannot exist as a NOD3
 # string. The bytes and their hash are still verifiable here.
 
+import "bytes.n3";
 import "hash.n3";
 import "sort.n3";
 

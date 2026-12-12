@@ -34,6 +34,8 @@
 #include "nod3_ir83_network.h"
 #include "nod3_ir84_bytes.h"
 #include "nod3_ir85_agent.h"
+#include "nod3_ir86_native_json.h"
+#include "nod3_ir87_native_hash.h"
 
 static int n43_supported_value_type(int t){
  return t==T_INT||t==T_BOOL||t==T_STR||t==N3T_NUM||
@@ -85,10 +87,17 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
     m->count<1||
     m->count>(n3ir75_unwind_active?N3IR31_MAX_FUNCTIONS:16)||
     m->main_index<0||
-    m->return_types[m->main_index]!=T_INT){
+    /* maturita2 B: General main may return int/num/nil/any (the
+     * frontend already restricts main to those); the exit-code
+     * conversion in the return emitter mirrors General exactly:
+     * nil -> 0, integer number 0..255 -> that code, else exit 2. */
+    (m->return_types[m->main_index]!=T_INT&&
+     m->return_types[m->main_index]!=N3T_NUM&&
+     m->return_types[m->main_index]!=N3T_NIL&&
+     m->return_types[m->main_index]!=N3T_ANY)){
   snprintf(error,capacity,
    n3ir75_unwind_active?
-   "native-unwind: 1..256 funcs, literal slots 2048; legacy GP35 fixed-file IR not supported":
+   "native-unwind: 1..1024 funcs, literal slots 2048; legacy GP35 fixed-file IR not supported":
    "native-tagged: 1..16 funcs, literal slots 32(default)/48(try)/512(atomic or lock or system or network); legacy GP35 fixed-file IR not supported");
   return 0;
  }
@@ -164,7 +173,9 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
           (o.arg==N3B_SLICE&&o.value==3)||
           (o.arg==N3B_STR&&o.value==1)||
           ((o.arg==N3B_READ_TEXT||o.arg==N3B_FILE_EXISTS||
-             o.arg==N3B_TRY_READ_TEXT||o.arg==N3B_TRY_PARSE_INT)&&o.value==1)||
+             o.arg==N3B_TRY_READ_TEXT||o.arg==N3B_TRY_PARSE_INT||
+             o.arg==N3B_JSON_PARSE)&&o.value==1)||
+          (o.arg==N3B_HASH&&o.value>=0&&o.value<=4)||
           ((o.arg==N3B_WRITE_TEXT||o.arg==N3B_APPEND_TEXT||
              o.arg==N3B_TRY_WRITE_TEXT||
              o.arg==N3B_TRY_CLAIM_FILE_LOCK||
@@ -397,6 +408,8 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  case N3B_TRY_READ_TEXT:n65_emit_try_read(c,m);break;
  case N3B_TRY_WRITE_TEXT:n65_emit_try_write(c,m);break;
  case N3B_TRY_PARSE_INT:n66_emit_try_parse_int(c,m);break;
+ case N3B_JSON_PARSE:n86_emit_json_parse(c,m);break;
+ case N3B_HASH:n87_emit_hash(c,m,(int)o.value);break;
  case N3B_READ_STDIN:n67_emit_stdin(c);break;
  case N3B_ENV:n68_emit_env(c);break;
  case N3B_ARGS:n69_emit_args(c,args_calls,args_count);break;
@@ -508,8 +521,11 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
    return 0;
   }
   for(int fn=0;fn<m->count;fn++){
-   if(align_to((uint32_t)(m->functions[fn].vars*8+48),16)>240u){
-    fprintf(stderr,"[NOD3 IR75] function %d frame exceeds 240 bytes\n",fn);
+   /* maturita2 B: frames above 240 bytes (more than 24 locals,
+    * e.g. gestionale esegui_autotest) use the split-allocation
+    * prologue below; vars<=64 bounds the frame at 560 bytes. */
+   if(align_to((uint32_t)(m->functions[fn].vars*8+48),16)>560u){
+    fprintf(stderr,"[NOD3 IR75] function %d frame exceeds 560 bytes\n",fn);
     return 0;
    }
   }
@@ -571,9 +587,27 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
    const unsigned char pro[]={
     0x53,0x57,0x41,0x54,0x55,0x41,0x55,
     0x48,0x81,0xEC
-   };seq(c,pro,sizeof(pro));u32(c,frame);
+   };
    const unsigned char fp[]={0x48,0x8D,0xAC,0x24};
-   seq(c,fp,sizeof(fp));u32(c,frame);
+   if(frame<=240u){
+    seq(c,pro,sizeof(pro));u32(c,frame);
+    seq(c,fp,sizeof(fp));u32(c,frame);
+   }else{
+    /* maturita2 B split allocation: UWOP_SET_FPREG encodes the
+     * frame offset in a nibble (offset*16, max 240), so a single
+     * alloc+lea cannot describe frames above 240 bytes. Allocate
+     * 240, establish RBP at the frame top (lea rbp,[rsp+240]),
+     * then allocate the rest below it. RBP, local/param offsets,
+     * the GC stack-top bound and the epilogue are exactly as in
+     * the small-frame shape; only the prologue bytes and the
+     * UNWIND_INFO record (image_pe) grow. Unwind simulation:
+     * RSP+=frame-240, SET_FPREG RSP=RBP-240 (same value),
+     * RSP+=240, five pops: back at the return address. */
+    seq(c,pro,sizeof(pro));u32(c,240u);
+    seq(c,fp,sizeof(fp));u32(c,240u);
+    const unsigned char rest[]={0x48,0x81,0xEC};
+    seq(c,rest,sizeof(rest));u32(c,frame-240u);
+   }
   }else{
    const unsigned char pro[]={
     0x53,0x57,0x41,0x54,0x55,0x48,0x89,0xE5,
@@ -706,6 +740,8 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
     n85_charge_print_text(c);
     emit8(c,0x58);n43_print_string(c);break;
    case I85_TICK:
+    /* Statement line for the agent trace (blocco C). */
+    emit8(c,0xB9);u32(c,(uint32_t)o.line); /* mov ecx,line */
     n85_patch_call(c,N85_PATCH_CALL_TICK);break;
    case I31_PRINT:
    case I38_PRINT:
@@ -753,13 +789,40 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
     n43_emit_u64(c,N43_NIL);store(c,o.arg);break;
    case I31_RETURN:
     emit8(c,0x58);
-    n43_checked_value(c,m->return_types[fn]);
     if(c->in_main){
-     n42_to_signed_integer(c);
-     const unsigned char limit[]={0x48,0x3D,0xFF,0,0,0};
-     seq(c,limit,sizeof(limit));failure(c,0x87);
-     exit_process(c,0);
+     /* maturita2 B: main exit-code conversion, General-identical.
+      * int/num: checked integer 0..255. nil: 0. any: nil -> 0,
+      * integer number 0..255 -> code, anything else (bool/str/
+      * list/map/record/fn tags are non-finite NaN patterns, so the
+      * integer check rejects them) -> failure exit 2. */
+     const int main_type=m->return_types[fn];
+     if(main_type==N3T_NIL){
+      n43_checked_value(c,N3T_NIL);
+      const unsigned char zero[]={0x31,0xC0}; /* xor eax,eax */
+      seq(c,zero,sizeof(zero));
+      exit_process(c,0);
+     }else if(main_type==N3T_ANY){
+      emit8(c,0x49);emit8(c,0xBA);u64(c,N43_NIL); /* mov r10,NIL */
+      const unsigned char cmp[]={0x4C,0x39,0xD0}; /* cmp rax,r10 */
+      seq(c,cmp,sizeof(cmp));
+      const size_t nil_zero=jcc(c,0x84); /* je */
+      n42_to_signed_integer(c);
+      const unsigned char limit[]={0x48,0x3D,0xFF,0,0,0};
+      seq(c,limit,sizeof(limit));failure(c,0x87);
+      exit_process(c,0);
+      rel(c,nil_zero,c->n);
+      const unsigned char zero[]={0x31,0xC0}; /* xor eax,eax */
+      seq(c,zero,sizeof(zero));
+      exit_process(c,0);
+     }else{
+      n43_checked_value(c,main_type);
+      n42_to_signed_integer(c);
+      const unsigned char limit[]={0x48,0x3D,0xFF,0,0,0};
+      seq(c,limit,sizeof(limit));failure(c,0x87);
+      exit_process(c,0);
+     }
     }else{
+     n43_checked_value(c,m->return_types[fn]);
      n85_agent_return(c);
      if(n3ir75_unwind_active){
       /* LEA RSP,[RBP] is a valid Win64 epilogue opener, MOV is not. */

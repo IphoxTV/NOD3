@@ -82,9 +82,12 @@ fn weekday_from_days(z: int) -> int {
 }
 
 # Epoch seconds -> list(year, month, day, hour, minute, second), UTC.
-fn epoch_to_civil(epoch: int) -> list {
-    let days: int = dt_floor_div(epoch, 86400);
-    let secs: int = epoch - days * 86400;
+# Accepts num: now_epoch() is fractional, the fraction is floored
+# (format_iso(now_epoch()) is the common pattern, not a type error).
+fn epoch_to_civil(epoch: num) -> list {
+    let whole: int = floor(epoch);
+    let days: int = dt_floor_div(whole, 86400);
+    let secs: int = whole - days * 86400;
     let date: list = civil_from_days(days);
     return list(date[0], date[1], date[2], floor(secs / 3600),
                 floor(secs / 60) % 60, secs % 60);
@@ -129,7 +132,7 @@ fn dt_pad(value: int, width: int) -> str {
 # Epoch seconds -> "YYYY-MM-DDTHH:MM:SSZ". Years outside 0000..9999
 # still print (unpadded sign/extra digits) but parse_iso will not
 # read them back; that asymmetry is declared.
-fn format_iso(epoch: int) -> str {
+fn format_iso(epoch: num) -> str {
     let c: list = epoch_to_civil(epoch);
     let sep: list = split("- T : Z", byte_char(32));
     return dt_pad(c[0], 4) + sep[0] + dt_pad(c[1], 2) + sep[0] +
