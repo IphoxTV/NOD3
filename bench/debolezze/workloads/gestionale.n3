@@ -1,0 +1,42 @@
+import "std/idiom.n3";
+import "std/json.n3";
+import "std/csv.n3";
+import "std/cli.n3";
+import "std/text.n3";
+# Gestionale-ish: invoice rows, group totals, JSON export, CSV
+# round-trip, CLI parse. Construction included.
+fn main() -> int {
+    let opts = cli_parse(args(), ["cliente"], ["dettaglio"]);
+    if (not opts["ok"]) { print("cli-fail"); return 1; }
+    var n: int = 20000;
+    let rows: list = list();
+    var x: int = 987654321;
+    var i: int = 0;
+    while (i < n) {
+        x = (x * 1664525 + 1013904223) % 2147483648;
+        push(rows, {"id": i, "cliente": "cli-" + str(i % 200),
+                    "categoria": i % 12, "importo": x % 5000,
+                    "pagata": x % 3 != 0});
+        i = i + 1;
+    }
+    let pagate: list = filter_list(rows, fn(r) { return r["pagata"]; });
+    let ordinate: list = sort_desc_by(pagate, fn(r) { return r["importo"]; });
+    let totale: num = sum_field(pagate, "importo");
+    let out = to_json({"totale": totale, "righe": ordinate});
+    if (not out["ok"]) { print("json-fail"); return 1; }
+    let csv_rows: list = list(list("id", "cliente", "importo"));
+    i = 0;
+    while (i < 2000) {
+        let r = ordinate[i];
+        push(csv_rows, list(str(r["id"]), upper(r["cliente"]),
+                            str(r["importo"])));
+        i = i + 1;
+    }
+    let csv = to_csv(csv_rows);
+    if (not csv["ok"]) { print("csv-fail"); return 1; }
+    let back = parse_csv(csv["value"]);
+    if (not back["ok"]) { print("csv-parse-fail"); return 1; }
+    print(len(pagate), totale, ordinate[0]["id"], len(out["value"]),
+          len(back["value"]));
+    return 0;
+}

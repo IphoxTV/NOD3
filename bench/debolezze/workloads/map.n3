@@ -1,0 +1,21 @@
+import "std/list.n3";
+# map_list, 1-arg capturing closure, repeated passes.
+fn main() -> int {
+    var n: int = 100000;
+    let a: list = args();
+    if (len(a) > 0) { let r: map = try_parse_int(a[0]); if (r["ok"]) { n = r["value"]; } }
+    let xs: list = list();
+    var i: int = 0;
+    while (i < n) { push(xs, i % 1000); i = i + 1; }
+    var k: int = 3;
+    var total: int = 0;
+    var pass: int = 0;
+    while (pass < 4) {
+        let ys: list = map_list(xs, fn(x) { return x * 2 + k; });
+        total = total + ys[pass] + ys[n - 1];
+        k = k + 1;
+        pass = pass + 1;
+    }
+    print(total);
+    return 0;
+}

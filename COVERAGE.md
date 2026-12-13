@@ -210,8 +210,9 @@ via `NOD3_CACHE_HOME`); tools other than nod3.py/fmt/pkg/lint not
 verified one by one in installed mode; CTest registers
 `install_layout` but current CI does not run ctest.
 
-**Residual weaknesses, ordered by impact** (diagnosis/proposed shape
-in the front reports; none applied by this synthesis):
+**Residual weaknesses, ordered by impact — as diagnosed at audit2,
+before leve 1–5** (current state in "Leve 1–5" below; the 1.28 µs
+and 173 MB figures are historical, not current):
 
 1. **Closure call cost ≈ 1.28 µs/call** (`bench/audit2_perf/REPORT.md`):
    tree walk with a closure visit +336 ms over the plain recursive
@@ -277,6 +278,66 @@ in the front reports; none applied by this synthesis):
 estimated tokens), full spec 13,218 → 13,375 B (added names only);
 the 56 idiom names required in core by the test_b4 gate are the
 ~700 B floor against deeper cuts. The new fresh-context run
-(8 sealed tasks) is prepared and **pending, not yet scored**: no
-first-shot or token outcome may be quoted from it; the only scored
-answers are the author's non-independent reference dry-run.
+(8 sealed tasks, run1) was executed and scored 2026-12-13: NOD3
+8/8 first-shot, Python 8/8, zero repair; estimated tokens cold
+12,233 vs 2,583 (4.7×), shared-prefix-once 3,917 vs 2,107 (1.86×);
+same Muse Spark family, operator-attested, not an external model.
+
+## Leve 1–5 (2026-12-13): applied, with attribution and boundary
+
+Source: `bench/debolezze/REPORT.md` (same-session interleaved A/B,
+byte-identical stdout; absolute numbers are session/load-bound).
+
+1. **Closure call** — arity-specialised dispatch (≤8 args, no
+   per-call argument list; shared desugar, General + PE64 IR79;
+   >8 legacy): sort 0.502×, map 0.571×, filter 0.604×, tree
+   0.641×, no-closure control 1.002×. Tree-minus-plain attribution:
+   0.60 → 0.18 µs/call overhead in that session (audit2's 1.28 µs
+   was a heavier-load session, not current); the argument list was
+   ~70% of the overhead. Boundary: dispatch + lambda remain real
+   calls (enter/roots/checks); inlining dispatch needs per-backend
+   codegen, not done.
+2. **Internal primitives** `__json_write`/`__upper`/`__parse_int_or`
+   behind existing std wrappers, zero new public builtins (92-name
+   surface unchanged), PE64 mirror: json_write 0.303× audit2 shape
+   (0.127× pure), upper 0.091× (0.032× pure), csv_roundtrip 0.840×
+   (`parse_csv`/`to_csv` still interpreted), parse_int 0.471× pure.
+   Boundary: memory/agent accounting and resource-error crossing
+   points shift (declared); undocumented std helpers removed;
+   per-backend byte quirks replicated, not unified.
+3. **Compile time** — default stays `-O2` (`-O1` measured, rejected
+   as default: tight loop ~2× slower GCC; opt-in `--opt1`); cached
+   runtime PCH keyed by SHA-256 over headers/pack defines/compiler/
+   flags, plain-compile fallback on any failure, `NOD3_NO_PCH=1`.
+   Runner: hello GCC 756→525 ms, hello_std 853→647, rows
+   3,294→2,936; largest TUs save 5–10%, within noise. Boundary: no
+   PCH on Windows/MSVC, macOS not executed; large-program compile
+   is now dominated by optimising generated code — import
+   tree-shaking remains open.
+4. **Compiler peak memory** — interned token text, `GPToken`
+   1,048→32 B, calloc/released collect tables: stmt8000
+   173.3→9.4 MiB RSS (0.054×), 252.7→35.4 ms; large801
+   123.0→11.2 MiB; hello 13.3→3.3 MiB. ~173 MB is no longer
+   current. Boundary: distinct strings retained for the whole
+   compilation; calloc saving measured on Linux/glibc; Windows/
+   MSVC not executed; `GPParser` keeps ~5.2 MB virtual fixed-cap
+   tables (touched pages only).
+5. **Trusted FFI narrowed** — 302 known libc/libm prototypes
+   (libraries `c`/`m`/`msvcrt`/`ucrtbase` only): wrong declared
+   signature is a compile error naming both signatures (before:
+   `strlen->str`/`stdin()` segfault, negative `strcmp` read as
+   4294967295, `sinf` garbage); calls adapted to the true signature
+   (int32 sign-extension, float, opaque handle, int range check).
+   No measured overhead (44.1→44.1 ms, 900k calls). Boundary:
+   unknown libraries/symbols remain trusted as declared (wrong
+   signature can still crash, as in C); no denylist (bypassable);
+   `str` passes NOD3 string storage address; Windows/macOS not
+   executed for this lever.
+
+Remaining residuals: non-inlined closure dispatch, interpreted
+`parse_csv`/`to_csv`, large std-graph compile time without
+tree-shaking, trusted FFI for unknown symbols, lexical-only
+symlinks, generic runtime errors for `for x in m` / `s[0]` on
+variables, no import did-you-mean. PE64 evidence is the Unicorn
+emulator where declared, never real Windows; native IR79 parity
+on Linux is SKIPPED, not PASS.

@@ -1,0 +1,18 @@
+# Control: same tree, plain recursive walk, no closure call.
+fn build(d: int, v: int) -> list {
+    if (d == 0) { return list(v, nil, nil); }
+    return list(v, build(d - 1, (v * 2 + 1) % 1000),
+                   build(d - 1, (v * 2 + 2) % 1000));
+}
+fn walk(node: any) -> int {
+    if (node == nil) { return 0; }
+    return node[0] + walk(node[1]) + walk(node[2]);
+}
+fn main() -> int {
+    var d: int = 17;
+    let a: list = args();
+    if (len(a) > 0) { let r: map = try_parse_int(a[0]); if (r["ok"]) { d = r["value"]; } }
+    let tree: list = build(d, 1);
+    print(walk(tree));
+    return 0;
+}

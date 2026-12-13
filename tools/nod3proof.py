@@ -132,7 +132,7 @@ E_BUILTINS = frozenset(
     "print str type list map push get set len has assert read_text "
     "write_text try_read_text try_write_text split join lower contains "
     "slice keys range sqrt abs floor ceil args file_exists env "
-    "append_text read_stdin gc memory_used try_parse_int __json_parse __hash "
+    "append_text read_stdin gc memory_used try_parse_int __json_parse __json_write __upper __parse_int_or __hash "
     "try_write_text_atomic try_claim_file_lock try_list_dir try_mkdir "
     "try_remove_dir try_remove_file try_rename try_stat try_set_env "
     "try_cwd now_epoch monotonic sleep_ms getpid try_run exit "
@@ -1097,7 +1097,7 @@ V_HOST = {"try_tcp_connect": 0, "try_tcp_listen": 0,
 V_KNOWN = set(V_CATEGORIES) | set(
     "print str type list map push get set len has assert split join "
     "lower contains slice keys range sqrt abs floor ceil args gc "
-    "memory_used try_parse_int __json_parse __hash now_epoch monotonic sleep_ms exit sin "
+    "memory_used try_parse_int __json_parse __json_write __upper __parse_int_or __hash now_epoch monotonic sleep_ms exit sin "
     "cos tan asin acos atan atan2 sinh cosh tanh log log10 exp pow "
     "try_sqlite_available try_sqlite_exec try_sqlite_query "
     "try_sqlite_close try_arr_create try_arr_op try_arr_stats "

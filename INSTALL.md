@@ -115,6 +115,14 @@ install) it falls back to the per-user cache
 `~/.cache/nod3`; `%LOCALAPPDATA%\nod3\cache` on Windows).
 Default `nod3 build` output is `./<stem>` in the current
 directory when installed (`build_general/<stem>` in a checkout).
+Program builds default to `-O2` with a cached precompiled runtime
+header (GCC/Clang PCH in the same cache directory, keyed by the
+headers, pack defines, compiler and flags; a read-only prefix
+uses the per-user cache above, and any PCH failure falls back to
+a plain compile; `NOD3_NO_PCH=1` disables it). `nod3 build/run
+--opt1` compiles faster at the cost of slower tight numeric
+loops; `--debug` is `-g -O0`. The manual `cc` line below does
+not use the PCH.
 
 Or drive the compiler directly, no Python involved:
 

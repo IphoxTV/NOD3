@@ -1,0 +1,17 @@
+import "std/text.n3";
+# ~1.06 MB built once, upper x10.
+fn main() -> int {
+    let s: str = repeat_str(
+        "the quick brown fox jumps over the lazy dog 0123456789 ",
+        20000);
+    var total: int = 0;
+    var r: int = 0;
+    while (r < 10) {
+        let u: str = upper(s);
+        total = total + len(u);
+        if (slice(u, r, r + 1) == "T") { total = total + 1; }
+        r = r + 1;
+    }
+    print(total);
+    return 0;
+}

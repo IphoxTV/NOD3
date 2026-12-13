@@ -1,0 +1,19 @@
+import "std/idiom.n3";
+# group_by key closure over map rows.
+fn main() -> int {
+    var n: int = 60000;
+    let a: list = args();
+    if (len(a) > 0) { let r: map = try_parse_int(a[0]); if (r["ok"]) { n = r["value"]; } }
+    let rows: list = list();
+    var i: int = 0;
+    while (i < n) { push(rows, {"grp": i % 50, "val": i % 1000}); i = i + 1; }
+    var total: int = 0;
+    var pass: int = 0;
+    while (pass < 3) {
+        let g: map = group_by(rows, fn(p) { return p["grp"]; });
+        total = total + len(keys(g)) + len(g["7"]) + len(g["49"]);
+        pass = pass + 1;
+    }
+    print(total);
+    return 0;
+}

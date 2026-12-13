@@ -1,0 +1,23 @@
+import "std/json.n3";
+# 2,000 records built once, to_json x30: writer attribution
+# without construction noise (audit2 json_write includes it).
+fn main() -> int {
+    let items: list = list();
+    var x: int = 12345;
+    var i: int = 0;
+    while (i < 2000) {
+        x = (x * 1664525 + 1013904223) % 2147483648;
+        push(items, {"id": i, "name": "item-" + str(i),
+                     "val": x % 1000, "ok": true});
+        i = i + 1;
+    }
+    let doc: map = {"items": items};
+    var total: int = 0;
+    var r: int = 0;
+    while (r < 30) {
+        total = total + len(to_json(doc)["value"]);
+        r = r + 1;
+    }
+    print(total);
+    return 0;
+}

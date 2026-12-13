@@ -19,6 +19,12 @@ check caches successful validations (see HELP['check']);
 build/run/test cache the compiled program under build_general/.cache/
 keyed by the generated C + runtime header + flags: an unchanged
 program skips the C compiler entirely (--no-cache to force).
+Program builds default to -O2 with a cached precompiled runtime
+header (GCC/Clang PCH in the same cache, keyed by headers + pack
+defines + compiler + flags; any PCH failure falls back to a plain
+compile, NOD3_NO_PCH=1 disables it). --opt1 trades runtime speed
+on tight numeric loops for a faster compile (bench/debolezze
+leva 3); --debug is -g -O0.
 The NOD3 compiler itself is built once into build_general/ and reused
 until its sources change. A C11 compiler is required for build/run:
 cc/gcc/clang on Unix, cl (MSVC) or gcc/clang on Windows.
@@ -41,6 +47,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -95,12 +102,14 @@ HELP = {
              "check is cached keyed by compiler+source+transitive imports\n"
              "(--no-cache forces; failures are never cached). Extra files\n"
              "are rejected: run check once per file, or use 'test'.",
-    "build": "usage: nod3.py build <program.n3> [-o <output>] [--debug] [--no-cache]\n"
+    "build": "usage: nod3.py build <program.n3> [-o <output>] [--debug|--opt1] [--no-cache]\n"
              "Compile to build_general/<stem> in a checkout, ./<stem> when\n"
-             "installed (or -o path; parent dirs are created). --debug uses\n"
-             "-g -O0 instead of -O2 (for gdb/lldb). Unchanged programs are\n"
-             "served from the program cache (see module docstring).",
-    "run": "usage: nod3.py run [--debug] [--no-cache] <program.n3> [--] [args...]\n"
+             "installed (or -o path; parent dirs are created). Default is\n"
+             "-O2 plus a cached precompiled runtime header; --opt1 compiles\n"
+             "faster but tight numeric loops can run ~2x slower; --debug\n"
+             "uses -g -O0 (for gdb/lldb). Unchanged programs are served\n"
+             "from the program cache (see module docstring).",
+    "run": "usage: nod3.py run [--debug|--opt1] [--no-cache] <program.n3> [--] [args...]\n"
            "Build (cached when unchanged) and run; everything after the\n"
            "program path is passed to the program. Put tool flags before\n"
            "the program path.",
@@ -157,18 +166,22 @@ def needs_dl(source: Path) -> bool:
 
 
 def cc_compile(cc: list[str], source: Path, output: Path, debug: bool = False,
-               fast: bool = False, pch: Path | None = None) -> int:
+               fast: bool = False, pch_args: list[str] | None = None,
+               opt1: bool = False, capture: bool = False):
     if Path(cc[0]).name.lower() in ("cl", "cl.exe"):
-        opt = ["/Od", "/Zi"] if debug else ["/O2"]
+        # MSVC: no PCH (unproven on Windows, leva 3); /O1 is the
+        # literal --opt1 mapping (minimise size there).
+        opt = ["/Od", "/Zi"] if debug else ["/O1"] if opt1 else ["/O2"]
         cmd = cc + ["/nologo", *opt, "/std:c11", f"/I{ROOT / 'include'}",
                     str(source), f"/Fe:{output}"]
     else:
         # fast = REPL/debugger inner loop: -O0 and no -g (nothing
         # here is debugged with gdb; that is what --debug is for).
-        opt = ["-O0", "-g"] if debug else ["-O0"] if fast else ["-O2"]
+        opt = (["-O0", "-g"] if debug else ["-O0"] if fast
+               else ["-O1"] if opt1 else ["-O2"])
         cmd = cc + [*opt, "-std=c11", "-Wall", "-Wextra"]
-        if pch is not None:
-            cmd += ["-include-pch", str(pch)]
+        if pch_args:
+            cmd += pch_args
         cmd += [f"-I{ROOT / 'include'}", str(source), "-o", str(output)]
         if os.name != "nt":
             cmd.append("-lm")
@@ -176,27 +189,69 @@ def cc_compile(cc: list[str], source: Path, output: Path, debug: bool = False,
                 cmd.append("-ldl")
         else:
             cmd.append("-lws2_32")  # M10 sockets (MSVC: runtime pragma)
+    if capture:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        return proc.returncode, proc.stdout, proc.stderr
     return subprocess.run(cmd).returncode
 
 
 _PCH_LOCK = threading.Lock()
 _ENSURE_LOCK = threading.Lock()
+_CC_FAMILY: dict[str, str | None] = {}
 
 
-def _fast_pch(cc: list[str], generated: Path) -> Path | None:
-    """Clang precompiled header for the General runtime (blocco C).
+def _cc_family(cc: list[str]) -> str | None:
+    """'gcc' / 'clang' / None, from --version (cc may be either)."""
+    name = Path(cc[0]).name.lower()
+    if name.startswith("clang"):
+        return "clang"
+    if name.startswith(("gcc", "g++")):
+        return "gcc"
+    if cc[0] not in _CC_FAMILY:
+        family = None
+        try:
+            out = subprocess.run(cc + ["--version"], capture_output=True,
+                                 text=True, timeout=10).stdout.lower()
+            if "clang" in out:
+                family = "clang"
+            elif "gcc" in out or "gnu" in out:
+                family = "gcc"
+        except (OSError, subprocess.SubprocessError):
+            pass
+        _CC_FAMILY[cc[0]] = family
+    return _CC_FAMILY[cc[0]]
 
-    The runtime header is ~166 KB in every generated TU; at -O0
-    parsing/codegen of it dominates a REPL eval / debugger build
-    (measured interleaved: gcc -O0 -g ~620 ms, clang -O0 ~255 ms,
-    clang -O0 -include-pch ~135 ms for a hello program; at -O2
-    PCH gains nothing, codegen dominates, so this is fast-only).
-    GCC PCH was measured slower than no PCH and is not used.
-    The PCH is keyed by the runtime + pack headers and by the
-    NOD3_PACK_* defines the generated C carries, built once into
-    the build cache, and any failure falls back to a plain compile
-    (a .failed marker keyed the same way stops retry storms)."""
-    if os.name == "nt" or Path(cc[0]).name.lower() not in ("clang", "clang.exe"):
+
+def _runtime_pch(cc: list[str], generated: Path, opt: str,
+                 cache: Path) -> list[str] | None:
+    """Extra cc args using a cached precompiled General runtime
+    header, or None for a plain compile (leva 3).
+
+    The runtime header (~200 KB, all static) is re-optimised in
+    every generated TU: measured interleaved, GCC -O2 hello
+    579 ms plain vs 388 ms with PCH, loop 664 vs 454 ms, rows
+    (225 KB generated) 2915 vs 2737 ms; Clang -O2 hello 441 vs
+    347 ms. The executable is unchanged (same size/output); only
+    header parsing is skipped. -O1 was rejected as the default:
+    it compiles ~30% faster but a tight numeric loop runs ~2x
+    slower under GCC (262 vs 135 ms), so it stays opt-in
+    (--opt1). GCC PCH at -O0 was measured slower than plain
+    (blocco C) and is not used; the fast REPL path keeps Clang.
+
+    Keyed by every include/*.h byte, the NOD3_PACK_* defines the
+    generated C carries, the optimisation level, the compiler
+    binary (resolved path + mtime + size) and the platform, so a
+    stale PCH cannot be served after any of those change. Built
+    to a per-process temp name and os.replace()d into place, so
+    concurrent builds never see a partial PCH. Any failure
+    (unwritable cache, PCH build error) returns None and the
+    caller compiles plainly; a .failed marker keyed the same way
+    stops retry storms. NOD3_NO_PCH=1 disables. Windows/MSVC and
+    non-GCC/Clang compilers get no PCH."""
+    if os.name == "nt" or os.environ.get("NOD3_NO_PCH"):
+        return None
+    family = _cc_family(cc)
+    if family is None or (family == "gcc" and opt == "-O0"):
         return None
     try:
         head = generated.read_bytes()[:4096]
@@ -204,47 +259,64 @@ def _fast_pch(cc: list[str], generated: Path) -> Path | None:
         return None
     defines = sorted(set(re.findall(rb"#define (NOD3_PACK_[A-Z]+) 1", head)))
     h = hashlib.sha256()
-    for name in ("nod3_general_runtime.h", "nod3_pack_native.h",
-                 "nod3_pack_tls.h", "nod3_pack_sqlite.h",
-                 "nod3_pack_graphics.h", "nod3_pack_array.h"):
-        header = ROOT / "include" / name
-        if header.exists():
+    try:
+        for header in sorted((ROOT / "include").glob("*.h")):
+            h.update(header.name.encode())
             h.update(header.read_bytes())
+    except OSError:
+        return None
     for d in defines:
         h.update(d)
+    resolved = shutil.which(cc[0]) or cc[0]
     try:
-        st = Path(cc[0]).stat() if os.sep in cc[0] else None
-        h.update(f"{cc[0]}|{st.st_mtime if st else 0}|{st.st_size if st else 0}".encode())
+        st = Path(resolved).stat()
+        identity = f"{resolved}|{st.st_mtime}|{st.st_size}"
     except OSError:
-        pass
+        identity = resolved
+    h.update(f"{family}|{opt}|-std=c11 -Wall -Wextra|{identity}|"
+             f"{sys.platform}".encode())
     key = h.hexdigest()[:16]
-    pch = CACHE / f"pch-{key}.pch"
+    if family == "clang":
+        pch = cache / f"pch-{key}.pch"
+        args = ["-include-pch", str(pch)]
+    else:
+        # GCC finds <header>.gch in -I dirs before the header
+        # itself; the directory holds only that one file.
+        pch_dir = cache / f"pch-{key}"
+        pch = pch_dir / "nod3_general_runtime.h.gch"
+        args = [f"-I{pch_dir}"]
     if pch.exists():
-        return pch
-    if (CACHE / f"pch-{key}.failed").exists():
+        return args
+    if (cache / f"pch-{key}.failed").exists():
         return None
     with _PCH_LOCK:
         if pch.exists():
-            return pch
-        tmp = CACHE / f".pch-{key}.{os.getpid()}.{threading.get_ident()}.tmp"
-        cmd = cc + ["-O0", "-std=c11", "-Wall", "-Wextra",
+            return args
+        uniq = f"{os.getpid()}.{threading.get_ident()}"
+        tmp_dir = cache / f".pch-{key}.{uniq}.tmp"
+        tmp = (tmp_dir / "runtime.pch" if family == "clang"
+               else tmp_dir / "nod3_general_runtime.h.gch")
+        cmd = cc + [opt, "-std=c11", "-Wall", "-Wextra",
                     *[f"-D{d.decode()}=1" for d in defines],
                     f"-I{ROOT / 'include'}", "-x", "c-header",
                     str(ROOT / "include" / "nod3_general_runtime.h"),
                     "-o", str(tmp)]
         try:
+            tmp_dir.mkdir(parents=True, exist_ok=True)
             rc = subprocess.run(cmd, capture_output=True).returncode
+            if rc == 0 and tmp.exists():
+                pch.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(tmp, pch)
+                return args
         except OSError:
-            rc = 1
-        if rc != 0 or not tmp.exists():
-            tmp.unlink(missing_ok=True)
-            try:
-                (CACHE / f"pch-{key}.failed").write_text("pch build failed\n")
-            except OSError:
-                pass
-            return None
-        os.replace(tmp, pch)
-        return pch
+            pass
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        try:
+            (cache / f"pch-{key}.failed").write_text("pch build failed\n")
+        except OSError:
+            pass
+        return None
 
 
 def ensure_compiler() -> int:
@@ -279,7 +351,8 @@ def _ensure_compiler_locked() -> int:
 
 def build_program(source: Path, debug: bool = False,
                   use_cache: bool = True,
-                  fast: bool = False) -> tuple[int, Path | None, bool]:
+                  fast: bool = False,
+                  opt1: bool = False) -> tuple[int, Path | None, bool]:
     """Compile source; return (rc, exe_path, from_cache).
 
     The cache key hashes the generated C (which inlines the source and
@@ -290,15 +363,25 @@ def build_program(source: Path, debug: bool = False,
     fast=True is the REPL/debugger inner loop (blocco C): -O0, no
     -g, and clang with a cached runtime PCH when CC is unset and
     clang is available (both are supported C11 compilers; the
-    regression suite runs under each). An explicit CC is always
-    respected and never gets the PCH. Any fast-path compile
-    failure retries once with the plain default compiler, so the
-    fast path can only ever cost time, never correctness."""
+    regression suite runs under each). Normal builds are -O2
+    (opt1=True: -O1) with the same PCH cache for GCC/Clang
+    (leva 3, see _runtime_pch); --debug gets no PCH. An explicit
+    CC is always respected. Any compile failure with a PCH
+    retries once without it, and any fast-path failure then
+    retries with the plain default compiler, so the PCH/fast
+    paths can only ever cost time, never correctness."""
     if ensure_compiler() != 0:
         return 2, None, False
-    CACHE.mkdir(parents=True, exist_ok=True)
+    cache = CACHE
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        # Read-only prefix/cache (installed layout normally falls
+        # back to the per-user cache before this): build in a
+        # temp dir instead of failing; nothing is cached.
+        cache = Path(tempfile.mkdtemp(prefix="nod3-cache-"))
     # Unique per call: --jobs threads share this process (and pid).
-    tmp_dir = CACHE / (f".tmp{os.getpid()}.{threading.get_ident()}"
+    tmp_dir = cache / (f".tmp{os.getpid()}.{threading.get_ident()}"
                        f".{threading.get_native_id()}")
     tmp_dir.mkdir(exist_ok=True)
     tmp_c = tmp_dir / f"{source.stem}.c"
@@ -331,30 +414,45 @@ def build_program(source: Path, debug: bool = False,
     for header in sorted((ROOT / "include").glob("*.h")):
         h.update(header.name.encode())
         h.update(header.read_bytes())
-    mode = "debug" if debug else "fast" if fast else "opt"
+    mode = ("debug" if debug else "fast" if fast
+            else "opt1" if opt1 else "opt")
     h.update(f"{cc[0]}|{mode}|{os.name}".encode())
     key = h.hexdigest()[:16]
-    generated = CACHE / f"{source.stem}-{key}.c"
-    program = CACHE / f"{source.stem}-{key}{EXE}"
+    generated = cache / f"{source.stem}-{key}.c"
+    program = cache / f"{source.stem}-{key}{EXE}"
     os.replace(tmp_c, generated)
     shutil.rmtree(tmp_dir, ignore_errors=True)
     if use_cache and program.exists():
         return 0, program, True
-    tmp_exe = CACHE / (f".{source.stem}-{key}.{os.getpid()}"
+    tmp_exe = cache / (f".{source.stem}-{key}.{os.getpid()}"
                        f".{threading.get_ident()}{EXE}")
-    pch = _fast_pch(cc, generated) if fast else None
-    rc = cc_compile(cc, generated, tmp_exe, debug=debug, fast=fast,
-                    pch=pch)
+    opt = "-O0" if fast else "-O1" if opt1 else "-O2"
+    pch_args = None if debug else _runtime_pch(cc, generated, opt, cache)
+    if pch_args:
+        # Captured so a corrupt-PCH error is not shown when the
+        # plain retry below succeeds; warnings replay on success.
+        rc, out, err = cc_compile(cc, generated, tmp_exe, debug=debug,
+                                  fast=fast, pch_args=pch_args,
+                                  opt1=opt1, capture=True)
+        if rc == 0:
+            sys.stdout.write(out or "")
+            sys.stderr.write(err or "")
+    else:
+        rc = cc_compile(cc, generated, tmp_exe, debug=debug, fast=fast,
+                        opt1=opt1)
+    if rc != 0 and pch_args:
+        # A stale/corrupt PCH must never be the reason a build
+        # fails: retry the identical compile without it.
+        tmp_exe.unlink(missing_ok=True)
+        rc = cc_compile(cc, generated, tmp_exe, debug=debug, fast=fast,
+                        opt1=opt1)
     if rc != 0 and fast:
         # Fast path must never be the reason a build fails: retry
-        # plain (no PCH), then with the default compiler.
-        tmp_exe.unlink(missing_ok=True)
-        rc = cc_compile(cc, generated, tmp_exe, fast=True)
-        if rc != 0:
-            fallback = find_cc()
-            if fallback and fallback != cc:
-                tmp_exe.unlink(missing_ok=True)
-                rc = cc_compile(fallback, generated, tmp_exe, fast=True)
+        # with the default compiler.
+        fallback = find_cc()
+        if fallback and fallback != cc:
+            tmp_exe.unlink(missing_ok=True)
+            rc = cc_compile(fallback, generated, tmp_exe, fast=True)
     if rc != 0:
         tmp_exe.unlink(missing_ok=True)
         return rc, None, False
@@ -401,40 +499,48 @@ def wasm_build(source: Path, output: Path | None = None) -> int:
 
 def parse_build_flags(args: list[str], command: str,
                       allow_output: bool) -> tuple[Path | None, Path | None,
-                                                    bool, bool, int | None]:
-    """(source, output, debug, use_cache, error_rc) for build/wasm."""
+                                                    bool, bool, bool,
+                                                    int | None]:
+    """(source, output, debug, use_cache, opt1, error_rc)."""
     source = output = None
     debug = False
     use_cache = True
+    opt1 = False
     i = 0
     while i < len(args):
         a = args[i]
         if a in ("-o", "--output") and allow_output:
             if output is not None or i + 1 >= len(args):
-                return None, None, debug, use_cache, usage_error(
+                return None, None, debug, use_cache, opt1, usage_error(
                     f"{a} needs exactly one output path", command)
             output = Path(args[i + 1])
             i += 2
         elif a == "--debug" and command == "build":
             debug = True
             i += 1
+        elif a == "--opt1" and command == "build":
+            opt1 = True
+            i += 1
         elif a == "--no-cache" and command == "build":
             use_cache = False
             i += 1
         elif a.startswith("-") and a != "-":
-            return None, None, debug, use_cache, usage_error(
+            return None, None, debug, use_cache, opt1, usage_error(
                 f"unknown option {a!r}", command)
         elif source is None:
             source = Path(a)
             i += 1
         else:
-            return None, None, debug, use_cache, usage_error(
+            return None, None, debug, use_cache, opt1, usage_error(
                 f"unexpected extra argument {a!r} (one program at a time)",
                 command)
     if source is None:
-        return None, None, debug, use_cache, usage_error(
+        return None, None, debug, use_cache, opt1, usage_error(
             "missing program path", command)
-    return source, output, debug, use_cache, None
+    if debug and opt1:
+        return None, None, debug, use_cache, opt1, usage_error(
+            "--debug and --opt1 are mutually exclusive", command)
+    return source, output, debug, use_cache, opt1, None
 
 
 def check_source(source: Path, command: str) -> int | None:
@@ -446,12 +552,13 @@ def check_source(source: Path, command: str) -> int | None:
 
 
 def cmd_build(args: list[str]) -> int:
-    source, output, debug, use_cache, err = parse_build_flags(args, "build", True)
+    source, output, debug, use_cache, opt1, err = parse_build_flags(args, "build", True)
     if err is not None:
         return err
     if (err := check_source(source, "build")) is not None:
         return err
-    rc, program, cached = build_program(source, debug, use_cache)
+    rc, program, cached = build_program(source, debug, use_cache,
+                                        opt1=opt1)
     if rc != 0:
         return rc
     # Default output: build_general/ in a checkout (as before), the
@@ -475,12 +582,18 @@ def cmd_build(args: list[str]) -> int:
 def cmd_run(args: list[str]) -> int:
     debug = False
     use_cache = True
-    while args and args[0] in ("--debug", "--no-cache"):
+    opt1 = False
+    while args and args[0] in ("--debug", "--no-cache", "--opt1"):
         if args[0] == "--debug":
             debug = True
+        elif args[0] == "--opt1":
+            opt1 = True
         else:
             use_cache = False
         args = args[1:]
+    if debug and opt1:
+        return usage_error("--debug and --opt1 are mutually exclusive",
+                           "run")
     if not args:
         return usage_error("missing program path", "run")
     source, rest = Path(args[0]), args[1:]
@@ -488,7 +601,8 @@ def cmd_run(args: list[str]) -> int:
         rest = rest[1:]
     if (err := check_source(source, "run")) is not None:
         return err
-    rc, program, _ = build_program(source, debug, use_cache)
+    rc, program, _ = build_program(source, debug, use_cache,
+                                   opt1=opt1)
     if rc != 0:
         return rc
     return subprocess.run([str(program), *rest]).returncode
@@ -781,7 +895,7 @@ def main(argv: list[str]) -> int:
     if head == "fmt":
         return cmd_fmt(rest)
     # wasm
-    source, output, _, _, err = parse_build_flags(rest, "wasm", True)
+    source, output, _, _, _, err = parse_build_flags(rest, "wasm", True)
     if err is not None:
         return err
     if (err := check_source(source, "wasm")) is not None:

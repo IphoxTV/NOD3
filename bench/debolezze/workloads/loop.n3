@@ -1,0 +1,11 @@
+# Tight arithmetic loop, no std import.
+fn main() -> int {
+    var s: int = 0;
+    var i: int = 0;
+    while (i < 20000000) {
+        s = (s + i * 3) % 1000000007;
+        i = i + 1;
+    }
+    print(s);
+    return 0;
+}

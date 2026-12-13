@@ -132,8 +132,20 @@ N3G_COLD void* n3g_native_open(const char* lib){
 #elif defined(__wasi__)
         (void)cand; handle=NULL;
 #else
-        const char* fmt[]={"lib%s.so","lib%s.so.3","lib%s.so.0",
-                           "lib%s.so.6","lib%s.so.1","lib%s.so.2",NULL};
+        /* Leva5: versioned sonames before the unversioned .so.
+         * The packs declare versioned system libraries
+         * (libssl.so.3, libsqlite3.so.0, docs/native.md); trying
+         * libssl.so first let a dev symlink or an LD_LIBRARY_PATH
+         * copy shadow the declared system version. The unversioned
+         * name is still tried last, so a library that only ships
+         * libfoo.so keeps loading. Relative order of the versions
+         * is unchanged. POSIX dlopen by base name searches the
+         * loader path (DT_RPATH, LD_LIBRARY_PATH, cache, default
+         * dirs), never the cwd unless the environment puts it
+         * there; that environment influence is declared in
+         * docs/native.md (Windows restricts to System32 + app dir). */
+        const char* fmt[]={"lib%s.so.3","lib%s.so.0","lib%s.so.6",
+                           "lib%s.so.1","lib%s.so.2","lib%s.so",NULL};
         for(int i=0;fmt[i]&&!handle;++i){
             snprintf(cand,sizeof(cand),fmt[i],lib);
             handle=n3g_native_open_candidate(cand);
@@ -188,6 +200,44 @@ N3G_COLD void* n3g_native_resolve(const char* lib,const char* symbol){
         n3g_error(buf);
     }
     return fn;
+}
+
+
+/* Leva5 boundary helpers for typed native declarations.
+ *
+ * n3g_native_str_return: validate and copy a returned C string with
+ * a BOUNDED scan. The old wrapper ran strlen() first and checked
+ * the length afterwards, so a non-terminated buffer was read until
+ * its first NUL however far away (or a segfault at a page edge)
+ * before the 1 MiB check could fire; it also copied twice
+ * (n3g_copy then n3g_str). Here at most 1 MiB + 1 bytes are read,
+ * and the copy is single. A bogus pointer still faults on the
+ * first byte: that is the declared trusted-FFI boundary, narrowed
+ * for known libc/libm symbols by the compile-time signature table
+ * (src/nod3_capabilities.h), not eliminated for unknown symbols. */
+N3G_COLD N3GValue n3g_native_str_return(const char* s,const char* name){
+    if(!s){
+        char buf[160];
+        snprintf(buf,sizeof(buf),"native_null_return: %.100s",name);
+        n3g_error(buf);
+    }
+    size_t n=0;
+    while(n<=1048576u&&s[n])++n;
+    if(n>1048576u)n3g_error("native str return too large");
+    return n3g_str_wrap(n3g_copy_len_interned(s,n));
+}
+/* Known-signature adaptation: a declared int argument bound for a
+ * C int / unsigned int parameter is range-checked instead of
+ * silently truncated by the cast. */
+N3G_COLD int n3g_native_i32(double v){
+    if(!(v>=-2147483648.0&&v<=2147483647.0))
+        n3g_error("native int argument out of range for C int parameter");
+    return (int)v;
+}
+N3G_COLD unsigned int n3g_native_u32(double v){
+    if(!(v>=0.0&&v<=4294967295.0))
+        n3g_error("native int argument out of range for C unsigned int parameter");
+    return (unsigned int)v;
 }
 
 #endif /* NOD3_PACK_NATIVE_H */

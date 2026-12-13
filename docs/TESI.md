@@ -527,8 +527,8 @@ differenziale 47 righe PASS, regressione generale 100 check PASS,
 parità General 74/74 PASS e native IR79 74 SKIPPED (Linux,
 dichiarato — SKIPPED non è PASS), consistency PASS.
 
-Debolezze residue ordinate per impatto (diagnosi e forma di patch
-proposta nel report, niente applicato: richiedono src/runtime):
+Debolezze residue ordinate per impatto **all'audit2, prima delle
+leve 1–5** (stato attuale nella sezione leve in fondo):
 
 1. **Costo chiamata closure** (sort, tree, ogni API a callback):
    visita tree con closure +336 ms sulla visita ricorsiva semplice
@@ -628,7 +628,7 @@ in 0,02 s; ~120 lambda annidate **segfault** (frame stack ~68 KB) →
 rifiuto definito `lambda nesting limit` (limite 64); else-if ×2000,
 call-chain ×2000, `not`/`-` ×2000 OOM (>512 MB) prima del rifiuto →
 rifiuto definito ≤0,1 s; programma valido da 8000 statement 2,32 s /
-peak ~353 MB → 0,31–0,38 s / **peak ~173 MB**. Il limite effettivo
+peak ~353 MB → 0,31–0,38 s / **peak ~173 MB** (valore pre-Leva 4; vedi sezione leve in fondo). Il limite effettivo
 parentesi era già ~39, invariato; i nuovi limiti (lambda >64,
 call-chain >128) rifiutano solo casi patologici prima accettati,
 stessa decisione su entrambi i backend; nessun cambio di semantica
@@ -659,7 +659,7 @@ Windows+unified; SKIPPED non è PASS), consistency PASS, fuzz parser
 30/30 su GCC e Clang, ASAN+UBSAN `--check` su tutti
 `examples/general/*.n3` 0 report.
 
-Residui dichiarati per severità: (1) **media — `native fn` è FFI
+Residui dichiarati per severità **all'audit2, prima delle leve 1–5** (stato attuale in fondo): (1) **media — `native fn` è FFI
 fidata**: con `capabilities native` si dichiara `system` da libc e
 si esegue (per design, codice nativo arbitrario); una firma
 dichiarata sbagliata (`strlen -> str`) **segfaulta** invece di un
@@ -723,8 +723,8 @@ nella lega di C restano il vantaggio misurato; words/map/rows sono
 arrivati a ~pari totale dopo le cure std (rapporti interleaved,
 startup incluso, idiomatico dichiarato); upper/json_write/csv/
 sort_closure/tree restano sotto, con causa radice nominata e
-ordinata (closure call 1,28 µs, std interpretata, compile time
-header runtime). C: resta il riferimento di prestazioni grezze e
+ordinata all'audit2 (closure call 1,28 µs, std interpretata, compile time
+header runtime; leve 1–3 applicate dopo, vedi fondo). C: resta il riferimento di prestazioni grezze e
 dimensione; il divario sulle forme a closure/struttura è il residuo
 vero, non il loop scalare. sqlite3 CLI: nel workload dichiarato
 (20k insert + groupby, script generato per la CLI, `executemany` per
@@ -737,3 +737,66 @@ prebuilt. Sicurezza: i bug ostili veri erano nel compilatore
 (desugar senza guardie), curati con rifiuti definiti; il residuo
 strutturale è la FFI fidata. Token: core più piccolo del 5,7% in
 stima byte/4, pavimento dei 56 nomi idiom dichiarato, e il run fresco nuovo è 8/8 primo colpo come Python ma a 4,7× token a freddo / 1,86× prefisso-una-volta (stessa famiglia, operator-attested).
+
+### Leve debolezze 1–5 (2026-12-13): risultati, attribuzione, confine
+
+Fonte unica: `bench/debolezze/REPORT.md` (A/B stessa sessione,
+interleaved, stdout byte-identico; numeri assoluti legati alla
+sessione/load, non mescolare tra sessioni).
+
+1. **Closure call**: dispatch per arità ≤8 senza lista argomenti
+   allocata per chiamata (desugar condiviso General/PE64; >8 legacy).
+   Sort 343,1→172,2 ms (0,502×), map 0,571×, filter 0,604×, tree
+   0,641×, controllo senza closure 1,002×. Attribuzione tree−plain:
+   overhead 0,60→0,18 µs/chiamata in quella sessione (il vecchio
+   1,28 µs era sessione audit2 sotto carico maggiore, non attuale);
+   la lista argomenti era ~70% dell'overhead. Confine: dispatch e
+   lambda restano chiamate reali con enter/roots/check; inline del
+   dispatch richiederebbe codegen per backend, non fatto.
+2. **Primitive interne** `__json_write`/`__upper`/`__parse_int_or`
+   dietro le wrapper std esistenti, zero nuovi builtin pubblici
+   (superficie 92 invariata), specchio PE64 IR79. json_write audit2
+   118,5→35,9 ms (0,303×; puro 0,127×), upper 61,3→5,6 (0,091×;
+   puro 0,032×), csv_roundtrip 0,840× (resta `parse_csv`/`to_csv`
+   interpretati), parse_int puro 0,471×. Confine: accounting
+   memoria/ops e punti di crossing delle risorse si spostano
+   (dichiarato in REPORT); helper std non documentati rimossi;
+   quirk byte per backend replicati, non unificati.
+3. **Compile time**: default resta `-O2` (`-O1` misurato e rifiutato
+   come default: loop numerico ~2× più lento GCC, sort +29%; opt-in
+   `--opt1`). PCH runtime in cache con chiave SHA-256 su header/
+   pack/compilatore/flag, fallback plain su ogni errore,
+   `NOD3_NO_PCH=1`. Runner A/B: hello GCC 756→525 ms, hello_std
+   853→647, rows 3.294→2.936; sui TU più grandi risparmio 5–10%,
+   entro rumore (gestionale GCC). Confine: niente PCH su
+   Windows/MSVC, macOS non eseguito; compile dei programmi grandi
+   dominato dall'ottimizzazione del codice generato, tree-shaking
+   import resta la leva aperta.
+4. **Peak memoria compilatore**: testo token internato, `GPToken`
+   1.048→32 B; tabelle collect calloc/rilasciate. stmt8000
+   173,3→9,4 MiB RSS (0,054×) e 252,7→35,4 ms; large801
+   123,0→11,2 MiB; hello 13,3→3,3 MiB. Il vecchio ~173 MB non è più
+   il valore attuale. Confine: stringhe distinte trattenute per
+   tutta la compilazione; risparmio calloc misurato Linux/glibc;
+   Windows/MSVC non eseguito; `GPParser` mantiene ~5,2 MB virtuali
+   di tabelle a cap fisso (pagine toccate solo).
+5. **FFI fidata ristretta**: tabella 302 prototipi libc/libm noti
+   (solo lib `c`/`m`/`msvcrt`/`ucrtbase`): firma dichiarata errata
+   = errore di compilazione con entrambe le firme (prima:
+   `strlen->str` e `stdin()` segfault, `strcmp` negativo
+   4294967295, `sinf` garbage); adattamento alla vera firma
+   (sign-extend int32, float, handle opaco, range-check int).
+   Overhead nullo misurato (44,1→44,1 ms, 900k chiamate).
+   Confine strutturale residuo: librerie/simboli sconosciuti restano
+   fidati come dichiarati (firma errata può ancora crashare, come
+   in C); niente denylist (bypassabile, falsa sicurezza); `str`
+   passa l'indirizzo dello storage NOD3. Windows/macOS non eseguiti
+   per questa leva.
+
+Residui veri dopo le leve: dispatch closure non inline (~0,18
+µs/chiamata in sessione leva1), `parse_csv`/`to_csv` interpretati,
+compile time dei grandi grafi std senza tree-shaking, FFI fidata
+per simboli sconosciuti, symlink lexical-only, ergonomica runtime
+generica (`for x in m`, `s[0]` variabili), nessun did-you-mean su
+import. Prove native PE64 = emulatore Unicorn dove dichiarato,
+mai Windows vero; native IR79 in parità su Linux = SKIPPED, non PASS.

@@ -940,7 +940,7 @@ toccate, decisioni 1.0 invariate.
 - **Sicurezza/ergonomia** (`bench/audit2_sec/REPORT.md`): bug veri
   nel desugar senza guardie curati (segfault ~120 lambda annidate,
   OOM/timeout su nesting ostile, peak programma valido 8000
-  statement ~353 → ~173 MB, 2,32 → 0,31–0,38 s); rifiuti definiti
+  statement ~353 → ~173 MB pre-Leva 4, 2,32 → 0,31–0,38 s); rifiuti definiti
   ≤0,1 s; 19/20 errori tipici fermati da `--check`, 11 con repair
   meccanico; gate GCC+Clang, fuzz 600 0 crash, ASAN+UBSAN puliti.
 - **Token** (`bench/audit2_token/README.md`, metodo `ceil(byte/4)`,
@@ -953,9 +953,9 @@ toccate, decisioni 1.0 invariate.
   (1,86×), output 7.668 vs 4.923 B. Stessa famiglia Muse Spark,
   operator-attested, non modello esterno.
 
-Debolezze residue ordinate per impatto (prossimi passi tecnici, in
-questo ordine; diagnosi e forma proposta nei report, niente
-applicato dalla sintesi):
+Debolezze residue ordinate per impatto **come diagnosticate
+all'audit2, prima delle leve 1–5** (stato attuale nella sezione
+leve in fondo; 1,28 µs e ~173 MB sono storici, non attuali):
 
 1. **Closure call ~1,28 µs/chiamata** (+336 ms / 262.143 chiamate
    tree; sort comparator costante +230 ms / ~780k confronti):
@@ -985,3 +985,44 @@ applicato dalla sintesi):
 
 Prossimo passo di misura LLM: stesso protocollo con modello di
 altra famiglia / utente vero; il run stessa-famiglia è chiuso.
+
+## Leve debolezze 1–5 applicate (2026-12-13)
+
+Fonte: `bench/debolezze/REPORT.md` (A/B stessa sessione interleaved,
+stdout byte-identico; assoluti legati a sessione/load).
+
+1. **Closure call**: dispatch per arità ≤8 senza lista argomenti
+   (desugar condiviso General/PE64, >8 legacy). Sort 0,502×, map
+   0,571×, filter 0,604×, tree 0,641×, controllo 1,002×;
+   attribuzione tree−plain 0,60→0,18 µs/chiamata in sessione (il
+   1,28 µs audit2 era carico maggiore, non attuale). Confine:
+   dispatch/lambda restano chiamate reali; inline per backend non fatto.
+2. **Primitive interne** `__json_write`/`__upper`/`__parse_int_or`,
+   zero nuovi builtin pubblici (92 invariati), specchio PE64:
+   json_write 0,303× (puro 0,127×), upper 0,091× (puro 0,032×),
+   csv 0,840× (`parse_csv`/`to_csv` ancora interpretati),
+   parse_int puro 0,471×. Confine: accounting/crossing risorse
+   spostati e dichiarati; helper std non documentati rimossi.
+3. **Compile time**: default `-O2` (`-O1` rifiutato come default,
+   loop ~2× lento GCC; opt-in `--opt1`); PCH runtime in cache
+   chiave SHA-256, fallback plain, `NOD3_NO_PCH=1`. Hello GCC
+   756→525 ms, rows 3.294→2.936; TU grandi 5–10% entro rumore.
+   Confine: niente PCH Windows/MSVC, macOS non eseguito;
+   tree-shaking import resta aperto.
+4. **Peak compilatore**: token internati, `GPToken` 1.048→32 B:
+   stmt8000 173,3→9,4 MiB (0,054×), large801 123,0→11,2 MiB,
+   hello 13,3→3,3 MiB. ~173 MB non è più attuale. Confine:
+   stringhe distinte trattenute; calloc misurato Linux/glibc;
+   Windows/MSVC non eseguito.
+5. **FFI fidata ristretta**: 302 prototipi libc/libm noti
+   (`c`/`m`/`msvcrt`/`ucrtbase`): firma errata = errore compile
+   (prima segfault/garbage, `strcmp` negativo 4294967295);
+   adattamento vera firma; overhead nullo (44,1→44,1 ms/900k).
+   Confine: simboli/librerie sconosciuti restano fidati (crash
+   possibile come in C); niente denylist; Windows/macOS non eseguiti.
+
+Residui: dispatch non inline, `parse_csv`/`to_csv` interpretati,
+compile grandi grafi std, FFI sconosciuta fidata, symlink
+lexical-only, ergonomica runtime generica, niente did-you-mean.
+PE64 = emulatore Unicorn dove dichiarato, non Windows vero;
+parità native IR79 su Linux SKIPPED, non PASS.

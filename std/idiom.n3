@@ -115,15 +115,11 @@ fn join_str(xs: list, sep: str) -> str {
     return join(parts, sep);
 }
 fn parse_int_or(s: str, fallback: int) -> int {
-    # Fast path first: most machine-generated fields carry no
-    # surrounding space, and trim() slices even when it then
-    # returns its input. A spaced input fails here and takes the
-    # original trim path, so results are identical.
-    let r: map = try_parse_int(s);
-    if (r["ok"]) { return r["value"]; }
-    let t: map = try_parse_int(trim(s));
-    if (t["ok"]) { return t["value"]; }
-    return fallback;
+    # Native runtime parse (internal primitive __parse_int_or, no
+    # new public builtin; debolezze leva 2): exactly
+    # try_parse_int(s), else try_parse_int(trim(s)), else fallback,
+    # without allocating a result map per call.
+    return __parse_int_or(s, fallback);
 }
 # 1-byte string at i (bytes, like len/slice), "" when out of range:
 # the defined form of slice(s, i, i + 1) without the bounds trap.

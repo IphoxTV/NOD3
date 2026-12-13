@@ -82,36 +82,9 @@ fn pad_right(s: str, width: int, ch: str) -> str {
 
 # ASCII upper-case (mirror of the lower() builtin, which had no
 # counterpart); non-ASCII bytes pass through, like lower().
-# 26 replace passes (split/join in C); A-Z never re-matches a-z.
-fn upper_chunk(s: str) -> str {
-    let lo: str = "abcdefghijklmnopqrstuvwxyz";
-    let hi: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    var out: str = s;
-    var j: int = 0;
-    while (j < 26) {
-        out = replace(out, slice(lo, j, j + 1), slice(hi, j, j + 1));
-        j = j + 1;
-    }
-    return out;
-}
-
-# Long inputs go through 32 KiB chunks: each replace pass on the
-# whole string materialises one split piece per occurrence of the
-# letter (tens of thousands of live pieces per pass on a 1 MB
-# text, with the GC churn that implies), while a chunk bounds the
-# piece lists. The transform is per byte and a-z are single bytes
-# that never occur inside a UTF-8 multibyte sequence, so chunk
-# boundaries cannot change the result (audit2: bench/audit2_perf).
+# Native runtime pass (internal primitive __upper, no new public
+# builtin; debolezze leva 2): the former 26 replace() passes in
+# 32 KiB chunks cost ~26 C scans of the whole string.
 fn upper(s: str) -> str {
-    let n: int = len(s);
-    if (n <= 32768) { return upper_chunk(s); }
-    let chunks: list = list();
-    var base: int = 0;
-    while (base < n) {
-        var end: int = base + 32768;
-        if (end > n) { end = n; }
-        push(chunks, upper_chunk(slice(s, base, end)));
-        base = end;
-    }
-    return join(chunks, "");
+    return __upper(s);
 }

@@ -1,0 +1,14 @@
+import "std/idiom.n3";
+# 300k parse_int_or calls: valid, spaced and invalid forms.
+fn main() -> int {
+    var total: int = 0;
+    var i: int = 0;
+    while (i < 100000) {
+        total = total + parse_int_or(str(i % 1000), -1);
+        total = total + parse_int_or("  " + str(i % 500) + " ", -1);
+        total = total + parse_int_or("x" + str(i % 10), 3);
+        i = i + 1;
+    }
+    print(total);
+    return 0;
+}
