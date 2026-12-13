@@ -35,6 +35,7 @@ REPL, not a fast one.
 from __future__ import annotations
 
 import contextlib
+import math
 import io
 import os
 import re
@@ -283,7 +284,7 @@ def main(argv: list[str]) -> int:
                 print(f"nod3repl: invalid --timeout {args[i+1]!r}",
                       file=sys.stderr)
                 return 2
-            if timeout <= 0:
+            if not math.isfinite(timeout) or timeout <= 0:
                 print("nod3repl: --timeout must be > 0", file=sys.stderr)
                 return 2
             i += 2

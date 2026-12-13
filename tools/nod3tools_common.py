@@ -51,7 +51,7 @@ _TOKEN_RE = re.compile(r"""
       (?P<ws>[ \t\r\n]+)
     | (?P<comment>\#[^\n]*|//[^\n]*)
     | (?P<string>"(?:\\.|[^"\\\n])*")
-    | (?P<number>(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?)
+    | (?P<number>0[xX][0-9A-Fa-f]+|(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?)
     | (?P<ident>[A-Za-z_][A-Za-z0-9_]*)
     | (?P<symbol>==|!=|<=|>=|&&|\|\||\+=|-=|\*=|/=|%=|->|.)
     """, re.VERBOSE)
@@ -148,6 +148,9 @@ def tokenize(source: str, _base: int = 0, _line: int = 1,
     literal part). A malformed f-string falls back to plain
     tokenization and the compiler reports the error."""
     toks: list[Tok] = []
+    if source.startswith("\ufeff"):
+        source = source[1:]
+        _base += 1
     line = _line
     line_start = _line_start
     pos = 0

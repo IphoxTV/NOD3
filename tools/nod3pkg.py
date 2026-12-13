@@ -77,6 +77,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import urllib.parse
 import zipfile
 # http.server / urllib.request are imported lazily by serve / HTTP
@@ -86,9 +87,9 @@ from pathlib import Path
 
 MANIFEST = "nod3-package.json"
 LOCKFILE = "nod3.lock.json"
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
-SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
+VERSION_RE = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)\Z")
+SHA_RE = re.compile(r"^[0-9a-f]{64}\Z")
 MAX_FILES = 256
 MAX_FILE_BYTES = 8 * 1024 * 1024      # compiler per-module source cap
 MAX_TOTAL_BYTES = 32 * 1024 * 1024    # compiler total import cap
@@ -115,6 +116,11 @@ MAX_BUNDLE_UNCOMPRESSED = 1024 * 1024 * 1024
 RESOLVE_NODE_BUDGET = 10000
 JSON_MODE = False
 LAST_WARNINGS: list[str] = []
+
+
+def _clean_text(text: object) -> str:
+    return "".join(ch if ch == "\t" or ord(ch) >= 32 and ord(ch) != 127
+                   else "?" for ch in str(text))
 
 
 def warn(message: str) -> None:
@@ -193,7 +199,7 @@ def _constraint_clauses(text: object, what: str) -> list[tuple[str, tuple]]:
         part = raw.strip()
         if part in ("*", "x", "X"):
             continue
-        m = re.match(r"^(>=|<=|>|<|==|=|\^|~)?\s*(\d+\.\d+\.\d+)$", part)
+        m = re.match(r"^(>=|<=|>|<|==|=|\^|~)?\s*([0-9]+\.[0-9]+\.[0-9]+)\Z", part)
         if not m:
             raise PkgError(
                 f"invalid constraint clause {part!r} for {what}: expected "
@@ -238,6 +244,8 @@ def safe_relpath(path: object, what: str = "file path") -> str:
         raise PkgError(f"invalid {what}: {path!r}")
     if "\\" in path or ":" in path or path.startswith("/") or "//" in path:
         raise PkgError(f"unsafe {what}: {path!r}")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        raise PkgError(f"unsafe {what}: {path!r} (control character)")
     parts = path.split("/")
     if any(p in ("", ".", "..") for p in parts):
         raise PkgError(f"unsafe {what}: {path!r}")
@@ -471,11 +479,12 @@ class Package:
                 f"{self.source}: archive manifest has no per-file hashes; "
                 "repack with `nod3pkg pack`")
         listing = self.file_list()
-        lowered = [rel.lower() for rel in listing]
+        lowered = [unicodedata.normalize("NFC", rel).lower()
+                   for rel in listing]
         if len(lowered) != len(set(lowered)):
             raise PkgError(
-                f"{self.source}: case-insensitive file collision "
-                "in package files")
+                f"{self.source}: case/normalisation-insensitive "
+                "file collision in package files")
         if len(listing) > MAX_FILES:
             raise PkgError(f"{self.source}: over {MAX_FILES} files")
         if self.manifest["entry"] not in listing:
@@ -1227,7 +1236,12 @@ def _verify_project(project: Path, vendor: bool) -> int:
 # a local file: this authenticates the registry to whoever holds the
 # key, it is not a public PKI (declared in PACKAGES.md).
 
-IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}\Z")
+GEN_RESERVED = {"fn", "let", "var", "if", "else", "while", "return",
+                "true", "false", "nil", "and", "or", "not", "break",
+                "continue", "for", "type", "capabilities", "native",
+                "intent", "port", "prove", "seek", "clock", "in",
+                "app", "void", "import", "graph", "as", "main"}
 GEN_TYPES = {"int", "num", "bool", "str", "list", "map", "any", "nil"}
 REGISTRY_INDEX = "index.json"
 
@@ -2394,7 +2408,7 @@ def _deprecated_warnings(index: dict,
         info = index["packages"].get(name, {}).get(
             chosen[name].version, {})
         if info.get("deprecated"):
-            message = info.get("deprecation_message", "")
+            message = _clean_text(info.get("deprecation_message", ""))
             warn(f"{name} {chosen[name].version} is deprecated"
                  + (f": {message}" if message else ""))
 
@@ -2742,7 +2756,7 @@ def cmd_registry_search(args: argparse.Namespace) -> int:
         if item["deprecated"]:
             flags += " deprecated"
         human.append(f"{item['name']} {item['latest']} - "
-                     f"{item['description'] or '(no description)'}"
+                     f"{_clean_text(item['description']) or '(no description)'}"
                      f"{flags}")
     if not results:
         human.append(f"no packages match {args.query!r}")
@@ -2785,7 +2799,7 @@ def cmd_registry_info(args: argparse.Namespace) -> int:
         human.append(f"{args.name} {v['version']}{flags} "
                      f"files={v['files']} deps: {deps}")
         if v["description"]:
-            human.append(f"  {v['description']}")
+            human.append(f"  {_clean_text(v['description'])}")
         human.append(f"  graph={str(v['graph_hash'])[:16]}... "
                      f'import "pkg:{args.name}";')
     return emit({"registry": _registry_label(args), "verified": verified,
@@ -3201,7 +3215,9 @@ def _gen_literal(value: object) -> str:
     if isinstance(value, (int, float)):
         return repr(value)
     if isinstance(value, str):
-        return json.dumps(value)
+        # NOD3 strings are UTF-8 bytes with only \\, \", \n, \r, \t
+        # escapes: json.dumps' \uXXXX form is not valid NOD3.
+        return json.dumps(value, ensure_ascii=False)
     raise PkgError(f"gen: test expect must be a number/bool/string, "
                    f"got {type(value).__name__}")
 
@@ -3260,8 +3276,9 @@ def cmd_gen(args: argparse.Namespace) -> int:
             raise PkgError(f"gen: bad function entry: {fn!r}")
         fname = fn.get("name")
         if not isinstance(fname, str) or not IDENT_RE.match(fname) \
-                or fname in seen:
-            raise PkgError(f"gen: invalid/duplicate function {fname!r}")
+                or fname in seen or fname in GEN_RESERVED:
+            raise PkgError(f"gen: invalid/duplicate/reserved "
+                           f"function {fname!r}")
         seen.add(fname)
         params = fn.get("params", [])
         if not isinstance(params, list):
@@ -3811,7 +3828,7 @@ def main(argv: list[str]) -> int:
     if getattr(args, "registry", None) is None and \
             args.fn not in (cmd_install, cmd_registry_use,
                             cmd_registry_fingerprint,
-                            cmd_registry_init) and \
+                            cmd_registry_init, cmd_gen) and \
             hasattr(args, "registry"):
         print("nod3pkg: --registry DIR|URL is required (or record "
               "one with `registry use URL --key KEY.pub`, or set "

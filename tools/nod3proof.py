@@ -16,7 +16,7 @@ module (each pinned by SHA-256 in the proof):
     gp_cap_required() in src/nod3_capabilities.h exactly;
   * intent agent, when present, is well-formed (clauses, ranges,
     defaults, host allowlist) and coherent: capabilities required,
-    native/graphics/process refused, rooted file access, network
+    native/graphics/process/thread refused, rooted file access, network
     requires a host clause -- the gp_agent_validate() rules;
   * literal (or literal-concatenated) file paths sit under a declared
     root of the right kind; literal TCP/HTTPS hosts are in the
@@ -115,6 +115,10 @@ for _n in ("try_tcp_connect", "try_tcp_send", "try_tcp_recv",
 for _n in ("try_gfx_open", "try_gfx_draw", "try_gfx_present",
            "try_gfx_close"):
     E_EFFECTS[_n] = ("graphics",)
+for _n in ("try_thread_spawn", "try_thread_join", "try_thread_cancel",
+           "try_thread_channel", "try_thread_send", "try_thread_recv",
+           "try_thread_close"):
+    E_EFFECTS[_n] = ("thread",)
 # Path-argument positions (kind, arg indexes); try_cwd has none.
 E_PATH_ARGS = {n: ("file_read", (0,)) for n in
                ("read_text", "try_read_text", "try_read_bytes",
@@ -143,9 +147,12 @@ E_BUILTINS = frozenset(
     "try_sqlite_exec try_sqlite_query try_sqlite_close try_gfx_open "
     "try_gfx_draw try_gfx_present try_gfx_save try_gfx_close "
     "try_arr_create try_arr_op try_arr_stats try_arr_shape try_arr_get "
-    "try_arr_close try_tcp_send_bytes try_tcp_recv_bytes".split())
+    "try_arr_close try_tcp_send_bytes try_tcp_recv_bytes "
+    "try_thread_spawn try_thread_join try_thread_cancel "
+    "try_thread_channel try_thread_send try_thread_recv "
+    "try_thread_close".split())
 E_CAPS = ("file_read", "file_write", "env", "process", "network",
-          "stdin", "native", "graphics")
+          "stdin", "native", "graphics", "thread")
 E_KEYWORDS = frozenset(
     "fn let var if else while return true false nil and or not break "
     "continue for type in capabilities native intent import as".split())
@@ -162,7 +169,85 @@ class ETok:
         return f"<{self.kind}:{self.val}@{self.line}>"
 
 
+def e_fstring(text, i, line, label):
+    """Tokens for the f-string at text[i] (f"...") and the index past
+    it. Audit fresco: interpolation is code -- an effect call inside
+    f"{read_text(...)}" must be seen by the effect scan, not hidden
+    inside a string token. Literal parts become str tokens, each
+    interpolation is parenthesised, parts joined with '+', so a
+    literal-only f-string folds like a plain literal and an
+    interpolated one is dynamic."""
+    n, j, parts, cur = len(text), i + 2, [], []
+    esc = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"',
+           "{": "{", "}": "}"}
+    while True:
+        if j >= n or text[j] == "\n":
+            raise Reject("lex", f"{label}:{line}: unterminated f-string")
+        c = text[j]
+        if c == '"':
+            j += 1
+            break
+        if c == "\\":
+            e = text[j + 1] if j + 1 < n else ""
+            if e not in esc:
+                raise Reject("lex",
+                             f"{label}:{line}: unsupported escape")
+            cur.append(esc[e]); j += 2; continue
+        if c == "{" and text[j + 1:j + 2] == "{":
+            cur.append("{"); j += 2; continue
+        if c == "}" and text[j + 1:j + 2] == "}":
+            cur.append("}"); j += 2; continue
+        if c == "{":
+            if cur:
+                parts.append(("str", "".join(cur))); cur = []
+            depth, k = 1, j + 1
+            while k < n and depth:
+                if text[k:k + 2] == 'f"':
+                    _t, k = e_fstring(text, k, line, label)
+                    continue
+                if text[k] == '"':
+                    k += 1
+                    while k < n and text[k] not in '"\n':
+                        k += 2 if text[k] == "\\" else 1
+                    k += 1
+                    continue
+                if text[k] == "{":
+                    depth += 1
+                elif text[k] == "}":
+                    depth -= 1
+                    if not depth:
+                        break
+                k += 1
+            if depth:
+                raise Reject("lex",
+                             f"{label}:{line}: unterminated f-string")
+            parts.append(("expr", text[j + 1:k]))
+            j = k + 1
+            continue
+        cur.append(c); j += 1
+    if cur or not parts:
+        parts.append(("str", "".join(cur)))
+    if len(parts) == 1 and parts[0][0] == "str":
+        return [ETok("str", parts[0][1], line)], j
+    toks = [ETok("pun", "(", line)]
+    for idx, (kind, val) in enumerate(parts):
+        if idx:
+            toks.append(ETok("pun", "+", line))
+        if kind == "str":
+            toks.append(ETok("str", val, line))
+        else:
+            toks.append(ETok("pun", "(", line))
+            for t in e_lex(val, label):
+                t.line = line
+                toks.append(t)
+            toks.append(ETok("pun", ")", line))
+    toks.append(ETok("pun", ")", line))
+    return toks, j
+
+
 def e_lex(text: str, label: str) -> list:
+    if text.startswith("\ufeff"):
+        text = text[1:]
     toks, i, line, n = [], 0, 1, len(text)
     two = ("->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=")
     while i < n:
@@ -174,6 +259,10 @@ def e_lex(text: str, label: str) -> list:
         if c == "#" or text.startswith("//", i):
             while i < n and text[i] != "\n":
                 i += 1
+            continue
+        if c == "f" and text[i + 1:i + 2] == '"':
+            ftoks, i = e_fstring(text, i, line, label)
+            toks.extend(ftoks)
             continue
         if c == '"':
             j, out = i + 1, []
@@ -200,6 +289,11 @@ def e_lex(text: str, label: str) -> list:
             toks.append(ETok("id", text[i:j], line)); i = j; continue
         if c.isdigit():
             j = i
+            if text[i:i + 2] in ("0x", "0X"):
+                j = i + 2
+                while j < n and text[j] in "0123456789abcdefABCDEF":
+                    j += 1
+                toks.append(ETok("num", text[i:j], line)); i = j; continue
             while j < n and (text[j].isdigit() or text[j] == "."):
                 j += 1
             if j < n and text[j] in "eE":
@@ -444,6 +538,18 @@ def e_parse_decls(toks, label):
     return intent, caps
 
 
+def e_host_ok(host):
+    """Hostname or IP literal only: "*" is not a wildcard in the
+    runtime allowlist (exact match), so accepting it would prove a
+    host clause that can never match anything."""
+    if host.startswith((".", "-")) or host.endswith((".", "-")):
+        return False
+    if ".." in host or "//" in host:
+        return False
+    return all(ch.isascii() and (ch.isalnum() or ch in "._-:")
+               for ch in host)
+
+
 def e_parse_intent(toks, i, label):
     line = toks[i].line
     j = i + 1
@@ -468,9 +574,11 @@ def e_parse_intent(toks, i, label):
                 raise Reject("intent-wellformed",
                              f"{label}:{line}: too many hosts (max 8)")
             if j >= len(toks) or toks[j].kind != "str" or \
-                    not (1 <= len(toks[j].val) <= 125):
+                    not (1 <= len(toks[j].val) <= 125) or \
+                    not e_host_ok(toks[j].val):
                 raise Reject("intent-wellformed",
-                             f"{label}:{line}: host must be a string literal")
+                             f"{label}:{line}: host must be a hostname/IP "
+                             "literal (no wildcard, scheme or port)")
             if toks[j].val in intent["hosts"]:
                 raise Reject("intent-wellformed",
                              f"{label}:{line}: duplicate host")
@@ -1002,7 +1110,7 @@ def e_claim(source: pathlib.Path, std_root: pathlib.Path):
                      "no capabilities declaration: legacy full access "
                      "is outside the subset, no proof")
     if intent is not None:
-        bad = [c for c in ("native", "graphics", "process")
+        bad = [c for c in ("native", "graphics", "process", "thread")
                if c in caps["declared"]]
         if bad:
             raise Reject("agent-coherence",
@@ -1080,6 +1188,10 @@ V_CATEGORIES = {
     "try_gfx_open": ["graphics"], "try_gfx_draw": ["graphics"],
     "try_gfx_present": ["graphics"], "try_gfx_close": ["graphics"],
     "try_gfx_save": ["file_write", "graphics"],
+    "try_thread_spawn": ["thread"], "try_thread_join": ["thread"],
+    "try_thread_cancel": ["thread"], "try_thread_channel": ["thread"],
+    "try_thread_send": ["thread"], "try_thread_recv": ["thread"],
+    "try_thread_close": ["thread"],
 }
 V_PATH = {}
 for _k in ("read_text", "try_read_text", "try_read_bytes", "file_exists",
@@ -1107,16 +1219,89 @@ V_TOKEN_RE = re.compile(r"""
     | (?P<nl>\n)
     | (?P<comment>\#[^\n]*|//[^\n]*)
     | (?P<str>"(?:\\.|[^"\\\n])*")
-    | (?P<num>[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?)
+    | (?P<num>0[xX][0-9A-Fa-f]+|[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?)
     | (?P<id>[A-Za-z_][A-Za-z0-9_]*)
     | (?P<pun>->|==|!=|<=|>=|\+=|-=|\*=|/=|%=|[(){}[\];,.:=<>+\-*/%])
     """, re.VERBOSE)
 
 
+def v_fstring(text, i, line, label):
+    """Verifier-side f-string scan (audit fresco): same contract as
+    the emitter's, independently written -- interpolation tokens are
+    emitted so effect/host/path scans see inside f"...{...}"."""
+    n, j, segments, buf = len(text), i + 2, [], ""
+    table = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"',
+             "{": "{", "}": "}"}
+    while True:
+        if j >= n or text[j] == "\n":
+            raise Reject("verify-lex",
+                         f"{label}:{line}: unterminated f-string")
+        ch = text[j]
+        if ch == '"':
+            j += 1
+            break
+        if ch == "\\":
+            e = text[j + 1] if j + 1 < n else ""
+            if e not in table:
+                raise Reject("verify-lex",
+                             f"{label}:{line}: bad escape")
+            buf += table[e]; j += 2; continue
+        if text[j:j + 2] in ("{{", "}}"):
+            buf += ch; j += 2; continue
+        if ch == "{":
+            if buf:
+                segments.append(("str", buf)); buf = ""
+            depth, k = 1, j + 1
+            while k < n and depth:
+                if text[k:k + 2] == 'f"':
+                    _t, k = v_fstring(text, k, line, label)
+                    continue
+                if text[k] == '"':
+                    k += 1
+                    while k < n and text[k] not in '"\n':
+                        k += 2 if text[k] == "\\" else 1
+                    k += 1
+                    continue
+                depth += (text[k] == "{") - (text[k] == "}")
+                if depth:
+                    k += 1
+            if depth:
+                raise Reject("verify-lex",
+                             f"{label}:{line}: unterminated f-string")
+            segments.append(("expr", text[j + 1:k]))
+            j = k + 1
+            continue
+        buf += ch; j += 1
+    if buf or not segments:
+        segments.append(("str", buf))
+    if len(segments) == 1 and segments[0][0] == "str":
+        return [("str", segments[0][1], line)], j
+    out = [("pun", "(", line)]
+    for idx, (kind, val) in enumerate(segments):
+        if idx:
+            out.append(("pun", "+", line))
+        if kind == "str":
+            out.append(("str", val, line))
+        else:
+            out.append(("pun", "(", line))
+            out.extend((k2, v2, line) for k2, v2, _l in
+                       v_lex(val, label))
+            out.append(("pun", ")", line))
+    out.append(("pun", ")", line))
+    return out, j
+
+
 def v_lex(text, label):
+    if text.startswith("\ufeff"):
+        text = text[1:]
     toks, line, pos = [], 1, 0
-    for m in V_TOKEN_RE.finditer(text):
-        if m.start() != pos:
+    while pos < len(text):
+        if text[pos:pos + 2] == 'f"':
+            ftoks, pos = v_fstring(text, pos, line, label)
+            toks.extend(ftoks)
+            continue
+        m = V_TOKEN_RE.match(text, pos)
+        if m is None:
             raise Reject("verify-lex",
                          f"{label}:{line}: bad character "
                          f"{text[pos]!r}")
@@ -1142,8 +1327,6 @@ def v_lex(text, label):
             toks.append(("str", "".join(out), line))
         else:
             toks.append((kind, m.group(), line))
-    if pos != len(text):
-        raise Reject("verify-lex", f"{label}:{line}: trailing garbage")
     return toks
 
 
@@ -1329,6 +1512,15 @@ def v_decls(toks, label):
     return intent, caps
 
 
+def v_host_ok(host):
+    if host[:1] in (".", "-") or host[-1:] in (".", "-"):
+        return False
+    if ".." in host or "//" in host:
+        return False
+    return all(ord(ch) < 128 and (ch.isalnum() or ch in "._-:")
+               for ch in host)
+
+
 def v_intent(toks, i, label):
     line, j = toks[i][2], i + 1
     if j >= len(toks) or toks[j][1] != "agent":
@@ -1349,6 +1541,7 @@ def v_intent(toks, i, label):
             if len(out["hosts"]) >= 8 or j >= len(toks) or \
                     toks[j][0] != "str" or \
                     not (1 <= len(toks[j][1]) <= 125) or \
+                    not v_host_ok(toks[j][1]) or \
                     toks[j][1] in out["hosts"]:
                 raise Reject("verify-decls",
                              f"{label}:{line}: bad/duplicate host")
@@ -1379,7 +1572,7 @@ def v_caps(toks, i, label):
     if j < len(toks) and toks[j][1] == ";":
         return {"declared": [], "roots": roots, "rootless": []}, j + 1
     valid = {"file_read", "file_write", "env", "process", "network",
-             "stdin", "native", "graphics"}
+             "stdin", "native", "graphics", "thread"}
     while True:
         if j >= len(toks) or toks[j][0] != "id" or toks[j][1] not in valid:
             raise Reject("verify-decls",
@@ -1778,9 +1971,9 @@ def v_claim(source, std_root):
                      "no capabilities declaration (legacy full access)")
     if intent is not None:
         if any(c in caps["declared"]
-               for c in ("native", "graphics", "process")):
+               for c in ("native", "graphics", "process", "thread")):
             raise Reject("verify-decls", "agent refuses "
-                         "native/graphics/process")
+                         "native/graphics/process/thread")
         if any(c in caps["rootless"]
                for c in ("file_read", "file_write")):
             raise Reject("verify-decls", "agent file access unrooted")
