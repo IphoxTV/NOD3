@@ -50,6 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from nod3tools_common import (SHOW_PRELUDE, brace_matches,
+                              create_temp_sibling,
                               classify_braces, tokenize)
 import nod3 as runner
 
@@ -303,8 +304,12 @@ def main(argv: list[str]) -> int:
               f"{', '.join(map(str, sorted(near)))})",
               file=sys.stderr)
         return 4
-    tmp = source_path.parent / \
-        f".nod3dbg-{os.getpid()}-{source_path.stem}.n3"
+    tmp = create_temp_sibling(source_path.parent, ".nod3dbg-")
+    if tmp is None:
+        print("nod3dbg: cannot create temp file next to "
+              f"{source_path} (directory not writable?)",
+              file=sys.stderr)
+        return 2
     try:
         tmp.write_text(instrumented_src, encoding="utf-8")
         first = run_once(tmp, prog_args, timeout)

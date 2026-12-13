@@ -95,6 +95,11 @@ def parse_version(text: object, what: str = "version") -> tuple[int, int, int]:
     if not isinstance(text, str):
         raise PkgError(f"{what} must be a string, got {type(text).__name__}")
     m = VERSION_RE.match(text)
+    if m and any(len(g) > 18 for g in m.groups()):
+        # A 5000-digit component crashed int() with a traceback
+        # (Python conversion limit) instead of a defined refusal.
+        raise PkgError(f"invalid {what} {text[:32]!r}...: "
+                       "version component over 18 digits")
     if not m:
         raise PkgError(
             f"invalid {what} {text!r}: expected MAJOR.MINOR.PATCH "
@@ -237,7 +242,8 @@ def _read_manifest_bytes(raw: bytes, origin: str) -> dict:
         raise PkgError(f"{origin}: manifest over {MAX_MANIFEST_BYTES} bytes")
     try:
         data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError,
+            RecursionError) as exc:
         raise PkgError(f"{origin}: malformed manifest JSON: {exc}") from exc
     return validate_manifest(data, origin)
 
@@ -329,8 +335,17 @@ class Package:
                 raise PkgError(f"{self.source}: file too large: {rel!r}")
             return self._zip.read(rel)
         path = self.source / rel
-        if path.is_symlink():
-            raise PkgError(f"{self.source}: symlink refused: {rel!r}")
+        # Every component, not just the final file: a symlinked
+        # subdirectory (link -> /elsewhere) with an explicit
+        # files entry "link/secret.n3" packed files from outside
+        # the package. The package root itself is the caller's
+        # explicit path and may be a symlink.
+        cursor = self.source
+        for part in rel.split("/"):
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise PkgError(
+                    f"{self.source}: symlink refused: {rel!r}")
         if not path.is_file():
             raise PkgError(f"{self.source}: missing file {rel!r}")
         if path.stat().st_size > MAX_FILE_BYTES:
@@ -407,8 +422,16 @@ def cmd_pack(args: argparse.Namespace) -> int:
     manifest = pkg.packed_manifest(files)
     out = Path(args.output) if args.output else Path(
         f"{pkg.name}-{pkg.version}.nod3pkg")
-    if out.resolve() == (source / out.name).resolve() and source.is_dir():
-        pass  # packing into the source dir is fine; *.nod3pkg is excluded
+    if out.is_symlink():
+        raise PkgError(f"refusing to pack over symlink {out}")
+    if source.is_dir():
+        # Packing into the source dir as *.nod3pkg is fine (excluded
+        # from the file list); packing over a listed package file
+        # would destroy the source being packed.
+        for rel in list(files) + [MANIFEST]:
+            if out.resolve() == (source / rel).resolve():
+                raise PkgError(
+                    f"refusing to pack over package file {rel!r}")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
         # Fixed timestamps: packing the same tree twice is byte-identical.
         stamp = zipfile.ZipInfo(MANIFEST, date_time=(1980, 1, 1, 0, 0, 0))
@@ -453,6 +476,9 @@ def _scan_pool(from_dir: Path | None) -> list[Package]:
     if not from_dir.is_dir():
         raise PkgError(f"--from directory not found: {from_dir}")
     for entry in sorted(from_dir.iterdir()):
+        if entry.is_symlink():
+            raise PkgError(
+                f"--from pool entry is a symlink, refusing: {entry}")
         if entry.is_file() and entry.suffix == ".nod3pkg":
             pool.append(Package(entry))
         elif entry.is_dir() and (entry / MANIFEST).is_file():
@@ -545,19 +571,32 @@ def resolve(roots: list[Package], root_deps: dict[str, str],
 
     # Cycle detection over the chosen graph (compiler import cycles are
     # also rejected, but a package cycle is refused here, up front).
-    visiting: list[str] = []
-
-    def visit(name: str) -> None:
-        if name in visiting:
-            cycle = visiting[visiting.index(name):] + [name]
-            raise PkgError("dependency cycle: " + " -> ".join(cycle))
-        visiting.append(name)
-        for dep in sorted(chosen[name].manifest["dependencies"]):
-            visit(dep)
-        visiting.pop()
-
-    for name in sorted(chosen):
-        visit(name)
+    # Iterative DFS: a dependency chain longer than the Python
+    # recursion limit crashed with a traceback, not a refusal.
+    done: set[str] = set()
+    for root_name in sorted(chosen):
+        if root_name in done:
+            continue
+        stack: list[tuple[str, bool]] = [(root_name, False)]
+        path: list[str] = []
+        while stack:
+            name, closing = stack.pop()
+            if closing:
+                path.pop()
+                done.add(name)
+                continue
+            if name in path:
+                cycle = path[path.index(name):] + [name]
+                raise PkgError(
+                    "dependency cycle: " + " -> ".join(cycle))
+            if name in done:
+                continue
+            path.append(name)
+            stack.append((name, True))
+            for dep in sorted(
+                    chosen[name].manifest["dependencies"],
+                    reverse=True):
+                stack.append((dep, False))
     return chosen
 
 
@@ -565,6 +604,20 @@ def _install_tree(project: Path, vendor: bool,
                   chosen: dict[str, Package],
                   graph_hashes: dict[str, str] | None = None) -> dict:
     dest_root = _packages_dir(project, vendor)
+    # A symlinked vendor/ (or .nod3/, .nod3/packages/) redirected
+    # the whole install outside the project, and a symlinked
+    # lockfile was overwritten through the link. Refuse both,
+    # like the existing per-package dest symlink refusal.
+    cursor = project
+    for part in dest_root.relative_to(project).parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise PkgError(
+                f"refusing to install through symlink {cursor}")
+    if (project / LOCKFILE).is_symlink():
+        raise PkgError(
+            f"refusing to overwrite lockfile symlink "
+            f"{project / LOCKFILE}")
     dest_root.mkdir(parents=True, exist_ok=True)
     # Stage everything first (hash verification included); only when
     # every package staged cleanly do we swap directories in, so a
@@ -594,22 +647,29 @@ def _install_tree(project: Path, vendor: bool,
                 raise PkgError(f"refusing install outside {dest_root}: {name}")
             if dest.is_symlink():
                 raise PkgError(f"refusing to replace symlink {dest}")
+            if dest.is_file():
+                raise PkgError(
+                    f"refusing to replace non-directory {dest}")
             if dest.exists():
                 shutil.rmtree(dest)
             shutil.move(str(stage), str(dest))
     lock = {"version": 1, "packages": {}}
     lock_path = project / LOCKFILE
     if lock_path.is_file():
+        # Same validation as list/verify: hostile entries are not
+        # carried forward into the new lockfile.
         try:
-            old = json.loads(lock_path.read_text(encoding="utf-8"))
-            if isinstance(old, dict) and isinstance(old.get("packages"), dict):
-                lock["packages"] = old["packages"]
-        except json.JSONDecodeError:
-            raise PkgError(f"{lock_path}: malformed existing lockfile; "
-                           "fix or delete it, refusing to overwrite blindly")
+            lock["packages"] = _load_lock(project)["packages"]
+        except PkgError as exc:
+            raise PkgError(f"{exc}; fix or delete the lockfile, "
+                           "refusing to overwrite blindly")
     for name in sorted(chosen):
         pkg = chosen[name]
-        manifest = pkg.packed_manifest(pkg.verified_files())
+        # Reuse the staged manifest: re-running verified_files()
+        # here re-read and re-hashed every package (2x install I/O)
+        # and, worse, recorded hashes of whatever the source had
+        # become after the swap, not of the tree just installed.
+        manifest = staged[name][1]
         lock["packages"][name] = {
             "version": pkg.version,
             "entry": manifest["entry"],
@@ -679,10 +739,31 @@ def _load_lock(project: Path) -> dict:
         raise PkgError(f"no lockfile {lock_path}: nothing installed here")
     try:
         lock = json.loads(lock_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise PkgError(f"{lock_path}: malformed lockfile: {exc}") from exc
     if not isinstance(lock, dict) or not isinstance(lock.get("packages"), dict):
         raise PkgError(f"{lock_path}: malformed lockfile shape")
+    # Names/locations are joined into paths by list/verify: a
+    # hostile lockfile ("../../x", installed_in "/etc") must not
+    # turn verification into reading outside the project.
+    for name, info in lock["packages"].items():
+        if not NAME_RE.match(name) or not isinstance(info, dict):
+            raise PkgError(f"{lock_path}: malformed lockfile entry "
+                           f"{name!r}")
+        if info.get("installed_in", ".nod3/packages") not in (
+                "vendor", ".nod3/packages"):
+            raise PkgError(f"{lock_path}: bad installed_in for "
+                           f"{name!r}")
+        parse_version(info.get("version"),
+                      f"{lock_path} {name} version")
+        files = info.get("files", {})
+        if not isinstance(files, dict):
+            raise PkgError(f"{lock_path}: bad files for {name!r}")
+        for rel, digest in files.items():
+            safe_relpath(rel, f"{lock_path} {name} file")
+            if not isinstance(digest, str) or not SHA_RE.match(digest):
+                raise PkgError(f"{lock_path}: bad sha256 for "
+                               f"{name} {rel!r}")
     return lock
 
 
@@ -788,7 +869,7 @@ def _load_index(registry: Path) -> dict:
         return {"version": 1, "packages": {}}
     try:
         index = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError, RecursionError) as exc:
         raise PkgError(f"{path}: malformed registry index: {exc}")
     if not isinstance(index, dict) or \
             not isinstance(index.get("packages"), dict):
@@ -813,6 +894,8 @@ def verify_registry(registry: Path, key_path: Path) -> dict:
     computed: dict[tuple[str, str], str] = {}
 
     def graph_of(name: str, version: str, stack: tuple) -> str:
+        if len(stack) > 512:
+            raise PkgError("registry dependency chain too deep")
         if (name, version) in computed:
             return computed[(name, version)]
         if (name, version) in stack:
@@ -841,7 +924,14 @@ def verify_registry(registry: Path, key_path: Path) -> dict:
         for version in sorted(index["packages"][name]):
             info = index["packages"][name][version]
             graph_of(name, version, ())
-            archive = registry / info.get("archive", "")
+            archive_name = info.get("archive", "")
+            if not isinstance(archive_name, str) or \
+                    "/" in archive_name or "\\" in archive_name or \
+                    archive_name in ("", ".", ".."):
+                raise PkgError(
+                    f"registry archive name unsafe for "
+                    f"{name} {version}: {archive_name!r}")
+            archive = registry / archive_name
             if not archive.is_file():
                 raise PkgError(f"registry archive missing: {archive}")
             if archive.stat().st_size > MAX_ARCHIVE_BYTES:
@@ -867,11 +957,18 @@ def verify_registry(registry: Path, key_path: Path) -> dict:
 
 def cmd_registry_keygen(args: argparse.Namespace) -> int:
     key_path = Path(args.key)
-    if key_path.exists():
+    if key_path.exists() or key_path.is_symlink():
         raise PkgError(f"key file already exists: {key_path} "
                        "(refusing to overwrite a signing key)")
     key_path.parent.mkdir(parents=True, exist_ok=True)
-    key_path.write_text(secrets.token_hex(32) + "\n", encoding="utf-8")
+    try:
+        fd = os.open(key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                     0o600)
+    except FileExistsError:
+        raise PkgError(f"key file already exists: {key_path} "
+                       "(refusing to overwrite a signing key)")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(secrets.token_hex(32) + "\n")
     try:
         os.chmod(key_path, 0o600)
     except OSError:
@@ -912,6 +1009,10 @@ def _publish(pkg: Package, registry: Path, key_path: Path) -> dict:
                  for dep, ver in sorted(resolved.items())}
     archive_name = f"{pkg.name}-{pkg.version}.nod3pkg"
     archive_path = registry / archive_name
+    if archive_path.is_symlink() or \
+            (registry / (REGISTRY_INDEX + ".tmp")).is_symlink():
+        raise PkgError(
+            f"refusing to publish through a symlink in {registry}")
     manifest = pkg.packed_manifest(files)
     with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
         stamp = zipfile.ZipInfo(MANIFEST, date_time=(1980, 1, 1, 0, 0, 0))
@@ -962,6 +1063,10 @@ def cmd_registry_verify(args: argparse.Namespace) -> int:
 def _gen_literal(value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, float) and value != value or \
+            isinstance(value, float) and value in (float("inf"),
+                                                   float("-inf")):
+        raise PkgError("gen: test expect must be finite")
     if isinstance(value, (int, float)):
         return repr(value)
     if isinstance(value, str):
@@ -977,7 +1082,7 @@ def cmd_gen(args: argparse.Namespace) -> int:
     schema_path = Path(args.schema)
     try:
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError, RecursionError) as exc:
         raise PkgError(f"{schema_path}: cannot read schema: {exc}")
     if not isinstance(schema, dict):
         raise PkgError("gen: schema must be a JSON object")
@@ -1005,6 +1110,12 @@ def cmd_gen(args: argparse.Namespace) -> int:
     if not isinstance(functions, list) or not functions:
         raise PkgError("gen: functions must be a non-empty list")
     seen = set()
+    # Intent/doc are prose placed in #-comments: a newline in them
+    # injected arbitrary top-level code into the generated module
+    # (past the body import/capabilities refusal). Flatten them.
+    def _comment(text: str) -> str:
+        return " ".join(text.splitlines())
+    intent = _comment(intent)
     module_lines = [f"# {name} {version} - generated by nod3pkg gen "
                     "from a schema/intent.", f"# Intent: {intent}"]
     for dep in sorted(deps):
@@ -1050,7 +1161,7 @@ def cmd_gen(args: argparse.Namespace) -> int:
         if not isinstance(doc, str):
             raise PkgError(f"gen: {fname} doc must be a string")
         if doc:
-            module_lines.append(f"# {doc}")
+            module_lines.append(f"# {_comment(doc)}")
         module_lines.append(
             f"fn {fname}({', '.join(sig_parts)}) -> {returns} {{")
         if expr:
@@ -1094,6 +1205,11 @@ def cmd_gen(args: argparse.Namespace) -> int:
         raise PkgError(f"gen: output directory not empty: {out} "
                        "(--force to overwrite generated files)")
     out.mkdir(parents=True, exist_ok=True)
+    for generated in ("main.n3", "test.n3", "SPEC.md", MANIFEST):
+        if (out / generated).is_symlink():
+            raise PkgError(
+                f"gen: refusing to write through symlink "
+                f"{out / generated}")
     (out / "main.n3").write_text("\n".join(module_lines) + "\n",
                                  encoding="utf-8")
     (out / "test.n3").write_text("\n".join(test_lines) + "\n",

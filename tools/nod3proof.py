@@ -313,15 +313,25 @@ def e_resolve_import(spec, importing_dir, std_root, label, line):
             spec.startswith("/") or "\\" in spec or ":" in spec:
         raise Reject("imports-pinned-by-hash",
                      f"{label}:{line}: import {spec!r} outside subset")
+    # Mirror the compiler exactly (verified empirically): a short
+    # import resolves <importer>/std/<name>.n3 BEFORE the real std
+    # dir, so a project-local std/ shadow is the file that will
+    # compile and the file this proof must pin. The old order
+    # certified the stock module while the compiler built the
+    # shadow (effects=0 for a shadow calling try_read_text).
+    # Quoted paths are importer-relative, with a std/-component
+    # fallback to the real std dir; no ROOT/spec or basename
+    # fallback exists in the compiler.
     candidates = []
     if "/" not in spec and not spec.endswith(".n3"):
+        candidates.append(importing_dir / "std" / (spec + ".n3"))
         candidates.append(std_root / (spec + ".n3"))
     else:
         candidates.append(importing_dir / spec)
-        candidates.append(ROOT / spec)
-        if spec.startswith("std/"):
-            candidates.append(std_root / spec[4:])
-        candidates.append(std_root / pathlib.PurePosixPath(spec).name)
+        parts = spec.split("/")
+        if "std" in parts:
+            candidates.append(
+                std_root / "/".join(parts[parts.index("std") + 1:]))
     for cand in candidates:
         if cand.is_file():
             return cand.resolve()
@@ -1257,14 +1267,18 @@ def v_load(source, std_root):
                     raise Reject("verify-imports",
                                  f"{label}:{line}: import {ispec!r} "
                                  "outside subset")
+                # Same resolution as the compiler: local std/
+                # shadow first for short imports, importer-
+                # relative quoted paths, std/-component fallback.
                 if "/" not in ispec and not ispec.endswith(".n3"):
-                    cands = [std_root / (ispec + ".n3")]
+                    cands = [path.parent / "std" / (ispec + ".n3"),
+                             std_root / (ispec + ".n3")]
                 else:
-                    cands = [path.parent / ispec, ROOT / ispec]
-                    if ispec.startswith("std/"):
-                        cands.append(std_root / ispec[4:])
-                    cands.append(std_root /
-                                 pathlib.PurePosixPath(ispec).name)
+                    cands = [path.parent / ispec]
+                    parts = ispec.split("/")
+                    if "std" in parts:
+                        cands.append(std_root / "/".join(
+                            parts[parts.index("std") + 1:]))
                 target = next((c.resolve() for c in cands if c.is_file()),
                               None)
                 if target is None:

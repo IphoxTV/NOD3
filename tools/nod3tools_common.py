@@ -10,11 +10,35 @@ source instrumentation on top of tokens.
 """
 from __future__ import annotations
 
+import os
 import re
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def create_temp_sibling(directory: Path, prefix: str,
+                        suffix: str = ".n3") -> Path | None:
+    """Create a fresh empty temp file inside `directory` (so relative
+    imports resolve) with an unguessable name and O_EXCL: a planted
+    symlink at a predictable .nod3*-<pid> name must never redirect
+    a tool's temp write onto a victim file. None when the directory
+    is not writable."""
+    for _ in range(16):
+        candidate = directory / \
+            f"{prefix}{secrets.token_hex(8)}{suffix}"
+        try:
+            fd = os.open(candidate,
+                         os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+        os.close(fd)
+        return candidate
+    return None
 
 KEYWORDS = {
     "fn", "let", "var", "if", "else", "while", "return", "true",

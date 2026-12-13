@@ -34,9 +34,12 @@ MAX_SNAPSHOT_FILE = 1_000_000
 
 def tree_state(workdir: Path):
     files = {}
-    dirs = sorted(str(d.relative_to(workdir))
-                  for d in workdir.rglob("*") if d.is_dir())
+    # Never follow symlinks: a link inside the workdir must not
+    # pull outside file contents into the snapshot (or make the
+    # final-state hash describe files the agent never owned).
     for path in sorted(workdir.rglob("*")):
+        if path.is_symlink():
+            continue
         if path.is_file():
             data = path.read_bytes()
             files[str(path.relative_to(workdir))] = {
@@ -73,6 +76,19 @@ def intent_quotas(prog: Path, overrides=None):
     for key, value in (overrides or {}).items():
         if value is not None:
             result[key] = value
+    # Bounds: snapshot quotas are untrusted input on replay; a
+    # negative wall_seconds crashed subprocess, a huge one removed
+    # the timeout the supervisor exists to enforce.
+    bounds = {"cpu_seconds": (1, 3600), "memory_mb": (16, 65536),
+              "file_mb": (1, 1024), "wall_seconds": (1, 3600)}
+    for key, (lo, hi) in bounds.items():
+        try:
+            value = float(result[key])
+        except (TypeError, ValueError):
+            value = lo
+        result[key] = min(hi, max(lo, value))
+        if key != "wall_seconds":
+            result[key] = int(result[key])
     return result
 
 
@@ -143,7 +159,8 @@ def cmd_run(ns):
     args = ns.args[1:] if ns.args[:1] == ["--"] else ns.args
     initial = tree_state(workdir)
     initial_dirs = sorted(str(d.relative_to(workdir))
-                          for d in workdir.rglob("*") if d.is_dir())
+                          for d in workdir.rglob("*")
+                          if d.is_dir() and not d.is_symlink())
     audit = workdir / ".nod3-audit.jsonl"
     if audit.exists():
         audit.unlink()
@@ -174,8 +191,24 @@ def cmd_run(ns):
     return proc.returncode
 
 
+def _safe_snapshot_rel(rel) -> bool:
+    return (isinstance(rel, str) and rel and
+            not rel.startswith(("/", "\\")) and
+            ":" not in rel.split("/")[0] and
+            all(part not in ("", ".", "..")
+                for part in rel.replace("\\", "/").split("/")))
+
+
 def cmd_replay(ns):
     snap = json.loads(Path(ns.snapshot).read_text())
+    # Snapshot paths are untrusted: "../x" in initial/initial_dirs
+    # wrote attacker-chosen bytes outside the replay temp dir.
+    for rel in list(snap.get("initial_dirs", [])) + \
+            list(snap.get("initial", {})):
+        if not _safe_snapshot_rel(rel):
+            print(json.dumps({"divergence": "unsafe_snapshot_path",
+                              "file": rel}))
+            return 1
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         for rel in snap.get("initial_dirs", []):

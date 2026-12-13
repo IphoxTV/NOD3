@@ -15,6 +15,7 @@ One command on Linux, macOS and Windows:
 
 Extra arguments are rejected, never silently ignored (a second file
 passed to check/build/fmt is a usage error, rc 2, not a false green).
+check caches successful validations (see HELP['check']);
 build/run/test cache the compiled program under build_general/.cache/
 keyed by the generated C + runtime header + flags: an unchanged
 program skips the C compiler entirely (--no-cache to force).
@@ -53,9 +54,11 @@ COMPILER_SOURCES = [ROOT / "src" / "nod3c.c",
                     ROOT / "include" / "nod3_live_studio.h"]
 COMMANDS = ("check", "build", "run", "test", "fmt", "wasm", "pkg")
 HELP = {
-    "check": "usage: nod3.py check <program.n3>\n"
-             "Validate one program (fast, no C compiler). Extra files are\n"
-             "rejected: run check once per file, or use 'test' for suites.",
+    "check": "usage: nod3.py check [--no-cache] <program.n3>\n"
+             "Validate one program (fast, no C compiler). A successful\n"
+             "check is cached keyed by compiler+source+transitive imports\n"
+             "(--no-cache forces; failures are never cached). Extra files\n"
+             "are rejected: run check once per file, or use 'test'.",
     "build": "usage: nod3.py build <program.n3> [-o <output>] [--debug] [--no-cache]\n"
              "Compile to build_general/<stem> (or -o path; parent dirs are\n"
              "created). --debug uses -g -O0 instead of -O2 (for gdb/lldb).\n"
@@ -437,7 +440,79 @@ def cmd_run(args: list[str]) -> int:
     return subprocess.run([str(program), *rest]).returncode
 
 
+_IMPORT_RE = re.compile(
+    r'\bimport\s+(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))'
+    r'\s*(?:as\s+[A-Za-z_][A-Za-z0-9_]*)?\s*;')
+# Constructs whose check outcome can depend on state outside the
+# source+import bytes (capability roots/cwd, agent budgets, native
+# libraries, graph modules): never serve those from cache.
+_CHECK_BYPASS_RE = re.compile(
+    r'\b(capabilities|intent)\b|\bnative\s+fn\b|\bgraph\s+"')
+
+
+def _check_cache_key(source: Path) -> str | None:
+    """Key for a successful --check, or None to bypass the cache.
+
+    Hashes the compiler binary, the source path as passed (it is
+    echoed in the OK line) and the resolved path+bytes of the
+    source and every transitively imported module. Resolution
+    mirrors the frontend for the forms it accepts: `import name;`
+    is <importer>/std/name.n3 then $NOD3_HOME/std/name.n3 (the
+    wrapper pins NOD3_HOME=ROOT, ahead of any cwd fallback);
+    `import "rel.n3";` is importer-relative, with the std/
+    component falling back to ROOT. Anything else (pkg:, missing
+    file, bypass construct above) returns None: the real check
+    runs and its result is not cached. Import-looking text in
+    comments/strings can only cause a bypass or an extra hashed
+    file, never a stale hit."""
+    try:
+        h = hashlib.sha256()
+        h.update(NOD3C.read_bytes())
+        h.update(str(source).encode())
+        seen: set[Path] = set()
+        stack = [source.resolve()]
+        while stack:
+            path = stack.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            if len(seen) > 256:
+                return None
+            data = path.read_bytes()
+            h.update(str(path).encode())
+            h.update(data)
+            text = data.decode("utf-8", errors="replace")
+            code = re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
+            code = re.sub(r"(?m)(#|//).*$", "", code)
+            if _CHECK_BYPASS_RE.search(code):
+                return None
+            for quoted, short in _IMPORT_RE.findall(text):
+                if short:
+                    cands = [path.parent / "std" / f"{short}.n3",
+                             ROOT / "std" / f"{short}.n3"]
+                elif quoted.startswith("pkg:"):
+                    return None
+                else:
+                    cands = [path.parent / quoted]
+                    if quoted.startswith("std/"):
+                        cands.append(ROOT / quoted)
+                    elif "/std/" in quoted:
+                        cands.append(ROOT / "std" /
+                                     quoted.split("/std/", 1)[1])
+                target = next((c for c in cands if c.is_file()), None)
+                if target is None:
+                    return None
+                stack.append(target.resolve())
+        return h.hexdigest()[:32]
+    except OSError:
+        return None
+
+
 def cmd_check(args: list[str]) -> int:
+    use_cache = True
+    if "--no-cache" in args:
+        use_cache = False
+        args = [a for a in args if a != "--no-cache"]
     if len(args) != 1:
         extra = f" {args[1]!r}" if len(args) > 1 else ""
         return usage_error(
@@ -448,7 +523,31 @@ def cmd_check(args: list[str]) -> int:
         return err
     if ensure_compiler() != 0:
         return 2
-    return subprocess.run([str(NOD3C), "--check", str(source)], env=ENV).returncode
+    # Import-heavy checks dominate the repair loop (idiom ~285 ms,
+    # web ~1.2 s median on the shared VM vs ~12 ms bare); a repeat
+    # check of unchanged bytes is served from cache. Only success
+    # is cached, so repair errors are always fresh.
+    key = _check_cache_key(source) if use_cache else None
+    entry = CACHE / f"check-{key}.ok" if key else None
+    if entry is not None and entry.is_file():
+        try:
+            sys.stdout.write(entry.read_text())
+            return 0
+        except OSError:
+            pass
+    proc = subprocess.run([str(NOD3C), "--check", str(source)],
+                          env=ENV, capture_output=True, text=True)
+    sys.stdout.write(proc.stdout or "")
+    sys.stderr.write(proc.stderr or "")
+    if entry is not None and proc.returncode == 0:
+        try:
+            CACHE.mkdir(parents=True, exist_ok=True)
+            tmp = CACHE / f".check-{key}.{os.getpid()}.tmp"
+            tmp.write_text(proc.stdout or "")
+            os.replace(tmp, entry)
+        except OSError:
+            pass
+    return proc.returncode
 
 
 def discover_tests(paths: list[Path]) -> tuple[list[Path], int | None]:

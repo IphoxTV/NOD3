@@ -43,7 +43,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nod3tools_common import SHOW_PRELUDE, tokenize
+from nod3tools_common import (SHOW_PRELUDE,
+                              create_temp_sibling, tokenize)
 import nod3 as runner
 
 META_HELP = """commands:
@@ -66,8 +67,10 @@ class Session:
         self.last_stdout = ""
         self.errors = 0
         # Session file lives in the cwd so relative imports resolve
-        # the way the user typed them.
-        self.path = Path.cwd() / f".nod3repl-{os.getpid()}.n3"
+        # the way the user typed them. O_EXCL + unguessable name:
+        # a planted symlink must not redirect session writes.
+        self.path = create_temp_sibling(Path.cwd(), ".nod3repl-") \
+            or Path.cwd() / f".nod3repl-{os.getpid()}.n3"
 
     def assemble(self, extra_decl: str | None = None,
                  extra_stmt: str | None = None) -> tuple[str, int]:
@@ -129,7 +132,13 @@ class Session:
         return out
 
     def _run(self, source: str, chunk_line: int) -> tuple[bool, str]:
-        self.path.write_text(source, encoding="utf-8")
+        try:
+            self.path.write_text(source, encoding="utf-8")
+        except OSError as e:
+            print(f"error: cannot write session file: {e}",
+                  file=sys.stderr)
+            self.errors += 1
+            return False, ""
         err = io.StringIO()
         try:
             with contextlib.redirect_stderr(err):

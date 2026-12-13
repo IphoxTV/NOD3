@@ -50,7 +50,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nod3tools_common import (ROOT, Tok, brace_matches, classify_braces,
+from nod3tools_common import (ROOT, Tok, brace_matches,
+                              create_temp_sibling, classify_braces,
                               decode_string, fn_spans, tokenize)
 
 # builtin -> capability categories (LLM_SPEC.md, Capabilities)
@@ -144,13 +145,21 @@ def parse_imports(toks: list[Tok]) -> list[Import]:
 def resolve_import(source: Path, target: str) -> Path | None:
     if target.startswith("pkg:"):
         return None
+    # Mirror the compiler (verified empirically): a short import
+    # resolves <importer>/std/<name>.n3 BEFORE $NOD3_HOME/std, and
+    # a quoted path is importer-relative with a std/-component
+    # fallback to the real std dir. The old order read the wrong
+    # module when a project shadowed a std name locally.
     candidates = []
     if "/" in target or target.endswith(".n3"):
-        candidates += [source.parent / target, ROOT / target,
-                       ROOT / "std" / Path(target).name]
+        candidates.append(source.parent / target)
+        parts = target.split("/")
+        if "std" in parts:
+            candidates.append(
+                ROOT / "std" / "/".join(parts[parts.index("std") + 1:]))
     else:
-        candidates += [ROOT / "std" / f"{target}.n3",
-                       source.parent / f"{target}.n3"]
+        candidates += [source.parent / "std" / f"{target}.n3",
+                       ROOT / "std" / f"{target}.n3"]
     for c in candidates:
         if c.is_file():
             return c.resolve()
@@ -238,12 +247,13 @@ def run_check(path: Path, toks: list[Tok]) -> Finding | None:
     target = path
     wrapper: Path | None = None
     if not is_root_program(toks):
-        # Unique per thread: --jobs lints files concurrently and
-        # two same-stem files in one directory must not collide.
-        wrapper = path.parent / (
-            f".nod3lint-{os.getpid()}-{threading.get_ident()}"
-            f"-{path.stem}.n3")
+        # O_EXCL temp sibling: --jobs lints concurrently, and a
+        # planted symlink at a predictable name must not redirect
+        # the wrapper write onto another file.
+        wrapper = create_temp_sibling(path.parent, ".nod3lint-")
         try:
+            if wrapper is None:
+                raise OSError("directory not writable")
             wrapper.write_text(
                 f'import "{path.name}";\n'
                 'capabilities file_read ".", file_write ".", env, '

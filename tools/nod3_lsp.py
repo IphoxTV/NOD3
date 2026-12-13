@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import nod3_agent  # noqa: E402  (apply_repair)
 import nod3fmt  # noqa: E402  (format_src)
+from nod3tools_common import create_temp_sibling  # noqa: E402
 
 NOD3C = ROOT / "build_general" / "nod3c"
 ERROR_RE = re.compile(
@@ -50,10 +51,19 @@ def check_diagnostics(uri, text):
                             "python3 tools/nod3.py check <file> once"}]
     path = uri_to_path(uri)
     if path is not None and path.parent.is_dir():
-        tmp = path.parent / f".nod3-lsp-{os.getpid()}-{path.name}"
+        tmp = create_temp_sibling(path.parent, ".nod3-lsp-")
     else:
-        tmp = ROOT / "build_general" / f".nod3-lsp-{os.getpid()}-untitled.n3"
-        tmp.parent.mkdir(exist_ok=True)
+        tmp = None
+    if tmp is None:
+        (ROOT / "build_general").mkdir(exist_ok=True)
+        tmp = create_temp_sibling(ROOT / "build_general",
+                                  ".nod3-lsp-")
+    if tmp is None:
+        return [{"range": {"start": {"line": 0, "character": 0},
+                           "end": {"line": 0, "character": 1}},
+                 "severity": 1, "source": "nod3-lsp",
+                 "message": "check failed to run: no writable "
+                            "temp directory"}]
     try:
         tmp.write_text(text)
         env = {**os.environ, "NOD3_HOME": str(ROOT)}
