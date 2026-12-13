@@ -1,0 +1,7 @@
+import idiom;
+let rows = [["a", 3], ["b", 1], ["a", 2]];
+let totals = group_sum(rows, 0, 1);
+print(totals["a"], totals["b"], join_str(sort_str(keys(totals)), ","));
+print(sum_by(rows, 1), count_where(rows, fn(r) { return r[1] > 1; }), col(rows, 0)[1]);
+print(chars("ab")[1], lines("x\ny\n")[1], words(" a  b ")[0], trim(" z "));
+print(map_list([1, 2], fn(x) { return x + 1; })[1], filter_list([1, 2, 3], fn(x) { return x > 1; })[0]);

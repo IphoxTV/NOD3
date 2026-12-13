@@ -505,6 +505,27 @@ N3G_COLD void* n3g_malloc(size_t count) {
 #endif
     return p;
 }
+/* Locked snapshot of the charged total for budget pre-checks
+ * outside the allocator (try_read_text / try_read_bytes reserve
+ * space before allocating, memory_used reports it). Workers update
+ * n3g_total_allocation under the allocator lock in n3g_malloc, so
+ * an unlocked read here is a data race while any worker is alive
+ * (TSan: read in the budget check vs write in n3g_malloc). The
+ * snapshot is advisory -- the authoritative cap check stays inside
+ * n3g_malloc under the same lock -- so a stale-by-one-allocation
+ * value only changes which defined error a borderline read gets,
+ * never the budget itself. Non-thread programs read it plainly,
+ * exactly as before. */
+static inline size_t n3g_total_allocation_snapshot(void){
+#if defined(NOD3_PACK_THREAD)
+    n3g_alloc_lock();
+    size_t total=n3g_total_allocation;
+    n3g_alloc_unlock();
+    return total;
+#else
+    return n3g_total_allocation;
+#endif
+}
 /* Maturita2 A: stored-length strings. Every N3G_STRING value points
    at bytes preceded by this 8-byte header in the same allocation:
    len is O(1), hash is computed lazily once and cached (map keys).
@@ -1633,6 +1654,21 @@ static inline N3GValue n3g_list_get_i(N3GValue collection,N3GI64 index){
         n3g_error("list index out of bounds");
     return collection.as.list->data[(size_t)index.i];
 }
+/* Perf residui follow-up: element load straight into an int context
+ * (var aik: int = A[i]) or into int arithmetic (C[i] + aik*B[j]).
+ * Exactly list_get_i followed by the same extraction the boxed path
+ * applied (check_int: "type mismatch: expected int"; from_number:
+ * "expected a number", fractional/past-bound values flow through
+ * the pair as a double), in the same order: index/bounds errors
+ * first, element-type errors second. */
+static inline long long n3g_list_get_i_int(N3GValue collection,
+                                           N3GI64 index){
+    return n3g_check_int_i64(n3g_list_get_i(collection,index));
+}
+static inline N3GI64 n3g_list_get_i_pair(N3GValue collection,
+                                         N3GI64 index){
+    return n3g_i64_from_number(n3g_list_get_i(collection,index));
+}
 /* Blocco D: get/set with a proved-integer index on a collection of
  * unknown kind (the closure-cell shape get(cell,0)/set(cell,0,v),
  * where cell is itself get(__env,k) so the frontend cannot prove
@@ -1660,6 +1696,52 @@ static inline N3GValue n3g_b_set_i(N3GValue collection,N3GI64 index,
     return n3g_b_set(collection,
                      n3g_num(index.exact?(double)index.i:index.d),
                      value);
+}
+/* Perf residui follow-up: set with a proved-integer index on a
+ * statically-known list (the matmul C[i*n+j]=... shape, which used
+ * to box the index and go through generic n3g_b_set). Same body as
+ * n3g_b_set_i, including the generic fallback for a non-list or a
+ * non-exact index, so every error message and its precedence are
+ * unchanged; the _num/_d forms additionally take the value unboxed
+ * (kind-3 pair / scalar double) instead of a boxed n3g_num(...)
+ * temporary. The finite check runs first, exactly where boxing the
+ * value argument used to raise "non-finite numeric result" (before
+ * any index/bounds error); a kind-3 pair is finite by construction,
+ * so that branch is only a precedence guard. */
+static inline N3GValue n3g_list_set_i(N3GValue collection,N3GI64 index,
+                                      N3GValue value){
+    return n3g_b_set_i(collection,index,value);
+}
+static inline N3GValue n3g_list_set_i_num(N3GValue collection,
+                                          N3GI64 index,N3GI64 value){
+    double d=n3g_i64_double(value);
+    if(!isfinite(d))n3g_error("non-finite numeric result");
+    if(collection.kind==N3G_LIST&&index.exact){
+        if(index.i<0||index.i>10000000)
+            n3g_error("invalid index");
+        if((size_t)index.i>=collection.as.list->len)
+            n3g_error("list index out of bounds");
+        collection.as.list->data[(size_t)index.i]=n3g_num(d);
+        return collection;
+    }
+    return n3g_b_set(collection,
+                     n3g_num(index.exact?(double)index.i:index.d),
+                     n3g_num(d));
+}
+static inline N3GValue n3g_list_set_i_d(N3GValue collection,
+                                        N3GI64 index,double value){
+    if(!isfinite(value))n3g_error("non-finite numeric result");
+    if(collection.kind==N3G_LIST&&index.exact){
+        if(index.i<0||index.i>10000000)
+            n3g_error("invalid index");
+        if((size_t)index.i>=collection.as.list->len)
+            n3g_error("list index out of bounds");
+        collection.as.list->data[(size_t)index.i]=n3g_num(value);
+        return collection;
+    }
+    return n3g_b_set(collection,
+                     n3g_num(index.exact?(double)index.i:index.d),
+                     n3g_num(value));
 }
 static inline int n3g_has_b(N3GValue map,N3GValue key){
     if(map.kind!=N3G_MAP)n3g_error("has requires map and key");
@@ -1750,6 +1832,17 @@ static size_t n3g_gc_collect(void){
 #ifdef N3G_EMBEDDED_ARENA_BYTES
     return 0; /* arena profile: gc() is a defined no-op */
 #else
+#if defined(NOD3_PACK_THREAD)
+    /* Paused while any worker is alive (docs/thread.md): the sweep
+     * rewrites the registry and the charged total without the
+     * allocator lock, which is sound only because no worker can be
+     * allocating then -- a new worker needs a live thread to spawn
+     * it, and with none alive the caller is the only NOD3 thread.
+     * Existing callers (gc(), the statement tick) already check;
+     * keeping the guard here too makes the invariant local to the
+     * collector instead of a caller convention. */
+    if(n3g_thread_gc_paused())return 0;
+#endif
     if(n3g_gc_gen==UINT32_MAX){
         /* Generation wrap (4 billion collections): reset marks
            once so mark==0 new objects cannot alias the gen. */
@@ -3473,9 +3566,12 @@ N3G_COLD N3GValue n3g_try_read_bytes(const char* path){
     if(len<0){fclose(f);return n3g_io_result(0,n3g_nil(),"seek_failed");}
     if((unsigned long)len>N3G_BYTES_MAX){fclose(f);
         return n3g_io_result(0,n3g_nil(),"too_large");}
-    /* List storage is 16 bytes per element; reserve result-map space. */
-    const size_t available=n3g_total_allocation<=N3G_MAX_ALLOC?
-        N3G_MAX_ALLOC-n3g_total_allocation:0u;
+    /* List storage is 16 bytes per element; reserve result-map space.
+     * Locked snapshot: workers charge the total under the allocator
+     * lock, an unlocked read races them (see the snapshot helper). */
+    const size_t total=n3g_total_allocation_snapshot();
+    const size_t available=total<=N3G_MAX_ALLOC?
+        N3G_MAX_ALLOC-total:0u;
     const size_t need=(size_t)len*sizeof(N3GValue)+2048u;
     if(need>available){fclose(f);
         return n3g_io_result(0,n3g_nil(),"memory_budget");}
@@ -4475,13 +4571,7 @@ N3G_COLD N3GValue n3g_builtin_inner(const char* name,int argc,...) {
 #endif
     return n3g_num((double)n3g_gc_collect());}
     if(!strcmp(name,"memory_used")){if(argc!=0)n3g_error("memory_used arity");
-#if defined(NOD3_PACK_THREAD)
-    n3g_alloc_lock();
-    {double used=(double)n3g_total_allocation;
-     n3g_alloc_unlock();return n3g_num(used);}
-#else
-    return n3g_num((double)n3g_total_allocation);
-#endif
+    return n3g_num((double)n3g_total_allocation_snapshot());
     }
     if(!strcmp(name,"args")) {if(argc!=0)n3g_error("args arity");
 #if defined(NOD3_PACK_THREAD)
@@ -4693,9 +4783,12 @@ size_t cap=1024*1024;char* s=n3g_str_alloc(cap);size_t i=0;int c;
         if(len<0){fclose(f);return n3g_io_result(0,n3g_nil(),"seek_failed");}
         if(len>4*1024*1024){fclose(f);return n3g_io_result(0,n3g_nil(),"too_large");}
         /* Preserve the fallible-I/O contract when the data cannot fit in
-         * the managed heap. Reserve space for the structured error map. */
-        const size_t available=n3g_total_allocation<=N3G_MAX_ALLOC?
-            N3G_MAX_ALLOC-n3g_total_allocation:0u;
+         * the managed heap. Reserve space for the structured error map.
+         * Locked snapshot: workers charge the total under the
+         * allocator lock, an unlocked read races them. */
+        const size_t total=n3g_total_allocation_snapshot();
+        const size_t available=total<=N3G_MAX_ALLOC?
+            N3G_MAX_ALLOC-total:0u;
         const size_t reserve=2048u;
         if((size_t)len+1u>available || available<reserve ||
            (size_t)len+1u>available-reserve){

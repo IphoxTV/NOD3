@@ -9,21 +9,27 @@ is in `NOD3_1_0_RELEASE_GATES.md`; declared semantics, ceilings and
 divergences are in `TARGETS.md`; zone coverage is in `COVERAGE.md`.
 
 Update 2026-12-13 (evidence only, decisions below unchanged and
-still open): CI run #33 is green at head `d97985d`, so checklist
-items 3–4 (Windows parity + CI matrix) have a green run at that
-head; the parity corpus is now 74 cases and the general regression 100 checks (`make test` PASS 2026-12-13 from a clean copy; dated 90/90 lines below are historical). Item 16 (clean-Windows
+still open): head `e51ef03`, CI run #48 is green (Linux GCC/Clang,
+Windows MSVC + PE64 parity; macOS non-blocking), so checklist
+items 3-4 (Windows parity + CI matrix) have a green run at this
+head over the 78-case parity corpus; the general regression is 100
+checks and there are 99 public builtins (dated 90/90, 69/74-case and
+90-builtin lines below are historical; reproducible current numbers
+in `bench/numeri/README.md`). Boundary: CI #48 ran the uploaded
+workflow (matrix + regression + blocco A/B + Windows parity). The
+local `.github/workflows/ci.yml` adds a `linux-extended` job for
+the pack/registry/agent/tooling/thread/FFI/GUI/ML/web suites, but
+it is **not uploaded** -- the GitHub integration has no `workflows`
+permission and uploading needs Dario via browser -- so those suites
+still have local Linux evidence only. Item 16 (clean-Windows
 acceptance), the license/contract/visibility decisions, and a
-truly external LLM run remain owed. Residual-limit lines below
-that say mobile/embedded are "not covered" or that there is no
-REPL/formatter/LSP are superseded by `COVERAGE.md` (partial rows
-with dated evidence). Fronte C (2026-12-13) likewise supersedes
-residual item 1 and the SQLite/ML parts of section E below: IR79
-Unicode `try_*` file paths and the `try_sqlite_*`/`try_arr_*`
-packs are implemented on both backends (74-case manifest, all
-`identical`; PE64 emulator-verified only, real Windows and the
-real `winsqlite3.dll` still unverified, so item 16 and the
-clean-Windows evidence remain owed). No decision below is taken:
-license/visibility/IR80-promotion remain Dario's, and IR80
+truly external LLM run remain owed. Residual lines below are
+corrected inline where Fronte C / sistema / blocchi A-E superseded
+them (IR79 Unicode `try_*` paths, `try_sqlite_*`/`try_arr_*` and
+thread pack on both backends -- PE64 emulator-verified, real
+Windows still unverified; Android partial without device/store;
+REPL/formatter/LSP exist as declared minima). No decision below is
+taken: license/visibility/IR80-promotion remain Dario's, and IR80
 promotion is no longer needed for filenames.
 
 ## Evidence checklist
@@ -34,20 +40,20 @@ exists but its evidence does not yet: a SKIP is never counted as PASS.
 
 | # | Evidence | State at M13 | Where |
 |---|---|---|---|
-| 1 | General regression | PASS locally, 90/90 | `tests/general_regression.py` |
-| 2 | Parity corpus, General | PASS locally, 69/69 at M14 Blocco C (68/68 at M13) | `tests/parity/manifest.json`, `tests/parity/run_parity.py` |
-| 3 | Parity corpus, PE64 IR79 runtime | **Owed**: native compile of all 68 cases under ASan/UBSan passes locally and the M13 new cases (binary/server, math, domain errors, sort, test framework) pass in the Unicorn PE emulator (dirty 0xAA stack, objdump 0 bad opcodes); runtime parity for M13 cases has not run on Windows yet (last green Windows parity was M12, CI run #20: 52 PASS + 1 declared divergence) | Windows CI job |
-| 4 | CI matrix (Linux GCC, Linux Clang, macOS, Windows MSVC) | **Owed for M13**: one milestone run after upload; macOS non-blocking by Dario's decision, Linux/Windows blocking | `.github/workflows/ci.yml` |
-| 5 | Consistency anti-drift | PASS locally (90 builtins at M14 Blocco C, identical in General/IR37/LLM_SPEC/arity/grammar, limits vs code, cited files) | `tests/check_consistency.py` |
+| 1 | General regression | PASS, 100 checks; green in CI #48 at `e51ef03` (dated 90/90 below is historical) | `tests/general_regression.py` |
+| 2 | Parity corpus, General | PASS locally, 80/80 (integration gate 2026-12-13; dated 69/69 below is historical) | `tests/parity/manifest.json`, `tests/parity/run_parity.py` |
+| 3 | Parity corpus, PE64 IR79 runtime | **Green in CI #48 at `e51ef03`** (Windows MSVC job, 78-case corpus); local Linux native arm remains SKIPPED, not PASS, and emulator evidence is not real-Windows evidence | Windows CI job |
+| 4 | CI matrix (Linux GCC, Linux Clang, macOS, Windows MSVC) | **Green: run #48 at `e51ef03`**; macOS non-blocking by Dario's decision, Linux/Windows blocking. The local `linux-extended` job is not uploaded (no `workflows` permission; Dario/browser) and has no run yet | `.github/workflows/ci.yml` |
+| 5 | Consistency anti-drift | PASS locally and in CI #48 Linux GCC job (99 builtins current; 90 at M14 Blocco C, identical in General/IR37/LLM_SPEC/arity/grammar, limits vs code, cited files) | `tests/check_consistency.py` |
 | 6 | Parser fuzz | PASS locally: base 600 cases + extended 3,000 cases, 0 crash/timeout | `tests/fuzz_parser.py`, `tests/fuzz_extended.py` |
 | 7 | Runtime input fuzz (JSON/CSV/regex/encoding/format/datetime) | PASS locally: 600 deterministic inputs, defined errors only | `tests/fuzz_extended.py` |
 | 8 | HTTP response fuzz | PASS locally: 200 random responses from a local fixture, defined results only | `tests/fuzz_extended.py`, `tests/network_integration.py` |
-| 9 | Package hostile cases | PASS locally, 34/34 | `tests/package_integration.py` |
+| 9 | Package hostile cases | PASS locally, 84/84 package + 42/42 registry HTTP (2026-12-13; dated 34/34 is historical); not in uploaded CI, in local `linux-extended` job | `tests/package_integration.py` |
 | 10 | Large program beyond old limits | PASS locally (801 functions) | `tests/large_program.py` |
 | 11 | Native compile ASan/UBSan, all parity cases | PASS locally, 68/68 (compile only; runtime is item 3) | local gate, `ROADMAP.md` M13 entry |
 | 12 | WASM parity | **PASS locally, not in CI** (M13 blocco 3, re-run M14 Blocco C): wasi-sdk 25.0 outside the repo + Node WASI, 60 PASS / 0 FAIL / 9 declared SKIPPED of 69 (sqlite pack skipped: no dlopen in WASI; ML array pack PASS); two latent bugs found+fixed (wasi `_POSIX_C_SOURCE`, 8 MiB stack). Without a toolchain it is still SKIP with evidence, not PASS | `tests/wasm_parity.py`, `tools/wasm_target.py`, `TARGETS.md` |
 | 13 | LLM benchmark | Measured but **not independent** (author had project context); fresh-context external run owed. NOD3 13/15 first-shot pass, 15/15 after 1 repair; Python 14/15, 15/15 after 1 repair; NOD3 source 1.89x Python bytes plus 23,270-byte spec | `bench/llm/README.md` |
-| 14 | Runtime benchmark | fib(25) / loop 10M tracked per milestone, no codegen regression M8–M14 (fib(25) 0.013 s, loop 10M 0.082 s, `--check` 0.002 s at M14 Blocco C) | `bench/benchmark.py`, `ROADMAP.md` |
+| 14 | Runtime benchmark | fib(25) / loop 10M tracked per milestone, no codegen regression M8–M14 (fib(25) 0.013 s, loop 10M 0.082 s, `--check` 0.002 s at M14 Blocco C; current reproducible numbers in `bench/numeri/` (2026-12-13 run under load, caveat declared there)) | `bench/benchmark.py`, `ROADMAP.md` |
 | 15 | Docs coherence | PASS locally at M13 blocco 3 (counts/states aligned; consistency gate green) | `TARGETS.md`, `COVERAGE.md`, `LLM_SPEC.md`, `std/README.md`, `BUILDING.md`, `PACKAGES.md` |
 | 16 | Clean-Windows acceptance | **Owed**: procedure below, not yet executed on a clean machine | this document |
 | 17 | Coverage declaration | Done M12, honest matrix incl. not-covered/blocked zones | `COVERAGE.md` |
@@ -60,8 +66,10 @@ measured, and the decisions below taken by Dario.
 ## Residual limits and divergences (complete list at M13 blocco 3)
 
 Semantic divergences General vs IR79 (normative text in `TARGETS.md`):
-1. Unicode filenames: IR79 rejects non-ASCII paths; General opens
-   UTF-8 everywhere; IR80 is the unpromoted native fix.
+1. Unicode filenames: closed for IR79 `try_*` file paths (Fronte C,
+   WinAPI-W UTF-8, emulator-verified; real Windows unverified);
+   residual ANSI surface is item 6. IR80 promotion no longer needed
+   for filenames.
 2. args/env encoding: native Windows ANSI vs General raw bytes;
    ASCII agrees.
 3. GC triggering observable via `gc()`/`memory_used()` values/timing.
@@ -76,34 +84,37 @@ Semantic divergences General vs IR79 (normative text in `TARGETS.md`):
    overflow behaviour identical; round before printing/comparing).
 
 Capability/coverage residuals (detail in `COVERAGE.md`):
-- HTTPS/TLS + SQLite + native declarations + event loop: M14
-  capability packs on General (system OpenSSL/libsqlite3 loaded at
-  runtime, defined unavailable errors, PE64 compile-time rejection
-  as declared divergence). Local Linux evidence only; Windows/macOS
-  pack evidence still owed (section E).
+- HTTPS/TLS + native declarations + event loop: M14 capability
+  packs on General (system OpenSSL loaded at runtime, defined
+  unavailable errors, PE64 compile-time rejection as declared
+  divergence). SQLite and ML arrays run on both backends since
+  Fronte C (PE64 emulator-verified). Local Linux evidence only for
+  the packs; Windows/macOS pack evidence still owed (section E).
 - WASM: execution proven locally (item 12) but toolchain not
   vendored and no CI job; WASI surface has no
   sockets/processes/file-lock by design.
-- No UDP, IPv6 literals, threads (cooperative tasks instead,
-  `std/task.n3`), GUI widgets (software framebuffer canvas
-  instead, `std/graphics.n3`), TLS web server (`std/web.n3` is
-  HTTP; HTTPS pack is client-only). ML/data science is partial
-  since M14 Blocco C (dense array pack, `docs/ml.md`); mobile
-  and embedded/realtime remain not covered with measured
-  boundaries (`docs/mobile.md`, `docs/embedded.md`).
-- Packages: offline only, no registry; compiler does not re-verify
+- No UDP, IPv6 literals, TLS web server (`std/web.n3` is HTTP;
+  HTTPS pack is client-only). Real threads exist (copy-semantics,
+  both backends; PE64 emulator-verified), GUI widgets-as-data and
+  native windows exist (blocco A/sistema), ML/data science is
+  partial (dense array pack + matmul, `docs/ml.md`), mobile is
+  partial (Android APK/AAB proven, no device run, no iOS, no
+  store/firma -- Dario's decision), embedded/realtime remains not
+  covered with measured boundaries (`docs/embedded.md`).
+- Packages: signed self-hosted read-only HTTP registry exists (no public/central registry, publish local, plain HTTP = trusted LAN); compiler does not re-verify
   hashes at import (`nod3pkg verify --project` does).
 - Capabilities are opt-in: no declaration = legacy full access;
   file roots are lexical, symlinks not resolved.
-- Native ceilings below General (256 functions, 24 params,
+- Native ceilings below General (1024 functions since maturita2 B, 24 params,
   2048 literal slots — `TARGETS.md` table); IR80 also
   rejects the M9/M10 system/network builtins.
 - Text-only I/O (NUL rejected), byte-string semantics, recursion
   ≤256, 64 MiB heap budget, SHA-256/SHA-1/FNV native both backends
   (hash-native), regex subset with
   step budget, JSON depth ≤64, HTTP body ≤256 KiB; trig |x|≤1e7.
-- No REPL/debugger/profiler/formatter/LSP (`std/test.n3` unit-test
-  framework exists since M13 blocco 3).
+- REPL (`tools/nod3repl.py`), self-hosted formatter, minimal LSP
+  and task step debugger exist as declared minima; no full
+  debugger/profiler (`std/test.n3` unit-test framework since M13).
 
 ## Decisions reserved to Dario (none taken here)
 
@@ -132,7 +143,7 @@ Capability/coverage residuals (detail in `COVERAGE.md`):
   later does not revoke rights already granted under it.
 
 ### C. Frozen public contract
-- Freezing means: the 90 builtins, language syntax/semantics,
+- Freezing means: the 99 builtins (current count; 90 at M12), language syntax/semantics,
   `LLM_SPEC.md` surface, std module signatures, package format and
   capability names become compatibility promises; breaking changes
   then need a major version and migration notes.
@@ -193,10 +204,12 @@ Still owed before any 1.0 claim on these surfaces:
 - macOS evidence: `libssl.dylib` is deprecated/absent on modern
   macOS (Homebrew OpenSSL under `/opt/homebrew` is tried); system
   `libsqlite3.dylib` and dlopen paths unproven there.
-- PE64 surface: none, by declared divergence. A native HTTPS
-  (Schannel/WinHTTP) or SQLite (`winsqlite3.dll`) surface is a
+- PE64 surface: SQLite/ML/thread packs run on IR79 since Fronte
+  C/Blocco C (emulator-verified, real Windows unverified); HTTPS
+  and native declarations remain General-only by declared
+  divergence. A native HTTPS (Schannel/WinHTTP) surface is a
   separate milestone with emulator + Windows CI evidence, not a
-  relabeling of the General packs.
+  relabeling of the General pack.
 - The amalgamation remains deliberately not vendored (~10.5 MB,
   ~38 s compile; M13 evidence and decision in `docs/sqlite.md`).
 
@@ -212,13 +225,14 @@ Still owed before any 1.0 claim on these surfaces:
   Remaining decision: add wasi-sdk to CI (download/cache ~114 MB,
   one more job) or keep WASM a locally-proven, non-CI target; and
   whether WASM is in the 1.0 scope at all.
-- Mobile/embedded scope (M14 Blocco C): both remain not covered
-  with measured boundaries. Decisions: install an Android NDK /
-  iOS SDK and prove cross-compilation + device run (mobile), or
-  declare mobile out of scope and keep WASM as the bridge;
-  commission a freestanding subset profile with arena allocator
-  and bare-metal evidence (embedded), or declare embedded out of
-  scope permanently. Neither was faked in M14.
+- Mobile/embedded scope: mobile is partial since blocchi D/E
+  (Android APK/AAB + platform API proven with declared toolchain,
+  store-preparable; no device/emulator run, no iOS, release
+  unsigned by design). Remaining decisions are Dario's: device
+  evidence, signing/store publication, iOS. Embedded remains not
+  covered with measured boundaries; commissioning a freestanding
+  subset profile or declaring it out of scope is still open.
+  Neither was faked.
 - Each can be: done before 1.0, declared out of 1.0 scope, or left
   as a post-1.0 milestone. The matrix in `COVERAGE.md` must match
   whichever is chosen.

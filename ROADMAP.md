@@ -1167,5 +1167,29 @@ guard `gp_d_is`, caso 924 ora errore definito. Screenshot
 store PNG: render deterministico rigenerabile, test e
 store-check lo rigenerano se assente (clone fresco senza
 binario). Carico GitHub in batch sequenziali sopra `8d9d23e`;
-CI sul nuovo head dal parent. Niente licenza/visibilita',
-niente firma/pubblicazione store.
+head risultante `e51ef03`, **CI run #48 verde** (Linux GCC/Clang,
+Windows MSVC + parita' PE64 78 casi; macOS non bloccante).
+Niente licenza/visibilita', niente firma/pubblicazione store.
+
+## Documentazione verita'/numeri + workflow esteso locale (2026-12-13)
+Allineati `docs/TESI.md`, `COVERAGE.md`, `TARGETS.md`,
+`RELEASE_GATE.md` e questa roadmap allo stato `e51ef03`/CI #48:
+rimossi i claim correnti stale (CI #33/`d97985d`, spec
+13.375+4.345, parita' 74, SQLite/Unicode General-only, niente
+thread/widget/REPL, pacchetti solo offline, tetto 256 funzioni);
+la storia datata resta con la sua data. Numeri correnti
+riproducibili in `bench/numeri/` (`bench/numeri/run_numeri.py` + `bench/numeri/results.json`
++ README con attribuzione/confine; run 2026-12-13 con loadavg
+sopra le CPU, warning dichiarato: valori assoluti non
+confrontabili con le misure scariche storiche). Spec corrente
+14.262+4.312 byte, builtin 99, parita' 80 casi (integrazione pacchetto pubblico/residui, CI parent dovuta).
+`.github/workflows/ci.yml` locale esteso con job
+`linux-extended` (pacchetti/registro/agent/tooling/install,
+pack M14, web/network, sistema thread/FFI/GUI/ML, fuzz extended,
+large, idee, proof, path SKIP dichiarati WASM/Android): **non
+caricato** -- l'integrazione GitHub non ha il permesso
+`workflows`, serve Dario via browser; CI #48 non e' evidenza per
+quel job, le suite estese restano a evidenza locale Linux finche'
+il file non sale e una run non lo esegue verde. Residui noti
+fuori ownership di questo batch: README cita ancora CI #33 e le
+vecchie dimensioni spec (segnalato in TARGETS doc debt).

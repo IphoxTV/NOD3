@@ -1,0 +1,8 @@
+fn fib(n) { if (n < 2) { return n; } return fib(n - 1) + fib(n - 2); }
+fn main() -> int {
+    var n: int = 28;
+    let a: list = args();
+    if (len(a) > 0) { let r: map = try_parse_int(a[0]); if (r["ok"]) { n = r["value"]; } }
+    print(fib(n));
+    return 0;
+}

@@ -62,7 +62,8 @@ TARGETS.md divergence 9). PE64 evidence is the Unicorn emulator
 with a cooperative guest-thread scheduler
 (`tests/parity/pe64_emu_parity.py` cases `thread_pack`,
 `thread_channel`, `thread_copy_cancel`, `thread_worker_error`,
-all `identical`): that proves the blob logic and WinAPI surface,
+`thread_alloc_concat`, `thread_file_io`, all `identical`): that
+proves the blob logic and WinAPI surface,
 not true parallel execution, preemption, or real Windows, which
 remains unverified. CI47 (2026-12-13) proved the gap matters:
 real Windows faulted 0xC0000005 on all four thread cases while
@@ -75,6 +76,39 @@ for unaligned RIP-relative movdqa/movaps targets. WASI / the embedded-arena prof
 `thread_unavailable`. POSIX generated C carries a
 `NOD3-LINK: pthread` marker; `tools/nod3.py` adds `-pthread`, and
 manual compiles need it too. Windows needs nothing extra.
+
+PE64 allocator race, fixed 2026-12-13: the managed allocator used
+to update its allocation-list head and charged total with plain
+read-modify-write sequences at every inline allocation site, so
+workers allocating concurrently (or a worker and main) could
+orphan blocks from the list — leaked, never swept — and overshoot
+the 64 MiB allocation budget while `memory_used()` undercounted.
+In thread programs the allocator emitter now reserves the charge
+atomically (`lock xadd`, rolled back on budget/OOM failure) and
+publishes the block with a CAS loop on the head; the General
+backend was already mutex-guarded, including the budget pre-checks
+in `try_read_text` / `try_read_bytes`. The same audit closed the
+process-global `F34_COUNT` scratch races: string concat and every
+file-I/O builtin (`read_text`/`write_text`/`append_text`,
+`try_read_text`/`try_write_text`, `try_read_bytes`/
+`try_write_bytes`, `read_stdin`, `try_write_text_atomic`) keep
+their length / bytes-read-written count in a per-thread stack slot
+of the call frame in thread programs, `print` and the `assert`
+failure message (the remaining `F34_COUNT` users) are serialized
+by the print lock, and `try_list_dir`'s scratch stays io-locked.
+Non-thread programs emit byte-identical PEs to before both fixes.
+Evidence, measurements, the exact sequences and the full
+`F34_COUNT` audit are in `bench/thread-race/`. Real residuals,
+declared: true preemption inside these sequences is proven by the
+pthread model in `bench/thread-race/model.c` plus emitted-bytes
+inspection, not by the cooperative emulator, and real Windows
+execution remains unverified; `memory_used()` is a plain aligned
+load that transiently includes in-flight reservations (exact
+whenever no allocation is in flight); concurrent I/O on the
+*same* file is ordinary OS semantics with no extra synchronization
+(distinct files are the sound pattern; concurrent atomic writes to
+one destination resolve last-rename-wins through the
+`CREATE_NEW` temp-name retry).
 
 ## Memory model: copies, not shared heap
 
@@ -140,9 +174,11 @@ not a limitation to work around:
   `try_poll`, `try_claim_file_lock`. `try_run` and `try_set_env`
   are the same error while any worker is alive (fork and the env
   table are not safe then), from any thread. File I/O, `env`,
-  time, `sleep_ms`, `print` (whole lines are atomic) work in
-  workers. `args()` returns a fresh copy per call in thread
-  programs, so mutating it is thread-local.
+  time, `sleep_ms`, `print` (whole lines are atomic; the `assert`
+  failure message shares that lock) work in workers, and main may
+  do file I/O / `read_stdin()` while workers run. `args()` returns
+  a fresh copy per call in thread programs, so mutating it is
+  thread-local.
 - The other capability packs — native FFI, HTTPS, SQLite, graphics,
   dense arrays — keep process-global state and **cannot be combined
   with threads**: the frontend refuses a program that uses both, by

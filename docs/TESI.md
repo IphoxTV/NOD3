@@ -1,20 +1,25 @@
 # Tesi NOD3 contro le famiglie di codice — prove locali
 
-> **Errata 2026-12-13 (i numeri sotto restano la misura del
-> 2026-12-12, non sono stati rimisurati):** alcune sconfitte
+> **Stato corrente 2026-12-13 (i numeri sotto restano la misura del
+> 2026-12-12, non sono stati rimisurati in questa sede):** head
+> `e51ef03`, CI run #48 verde (matrice Linux GCC/Clang, Windows MSVC
+> + parità PE64; macOS non bloccante) — supera il "nessun push/CI"
+> qui sotto e la precedente errata CI #33/`d97985d`. Alcune sconfitte
 > dichiarate qui sono state nel frattempo ridotte — mobile è
-> partial (APK Android provato, run su device non verificato, niente
-> iOS), esiste un REPL (`tools/nod3repl.py`), il web pack ha
-> WebSocket RFC 6455, e la spec corrente è `LLM_SPEC.md` 13.375 byte
-> + `LLM_SPEC_CORE.md` 4.345 byte (qui: 14.026; core ridotto da
-> 4.607 byte nell'audit2, sezione finale). Stato corrente per
-> zona: `COVERAGE.md`. CI run #33 verde a head `d97985d` supera il
-> "nessun push/CI" qui sotto. **Audit fresco 2026-12-13 (audit2):
-> sezione finale di questo documento** — prestazioni idiomatiche vs
+> partial (APK/AAB Android provati, run su device/emulatore non
+> verificato, niente iOS, niente firma/store), esiste un REPL
+> (`tools/nod3repl.py`), il web pack ha WebSocket RFC 6455, thread
+> veri su entrambi i backend (PE64: prova emulatore, Windows vero
+> non verificato). Spec corrente: `LLM_SPEC.md` 14.262 byte +
+> `LLM_SPEC_CORE.md` 4.312 byte; builtin pubblici 99; casi parità
+> 78. Numeri correnti riproducibili, con attribuzione/confine e
+> avviso di carico macchina: `bench/numeri/README.md`
+> (`python3 bench/numeri/run_numeri.py`). Stato corrente per zona:
+> `COVERAGE.md`. **Audit fresco 2026-12-13 (audit2): sezione finale
+> di questo documento** — prestazioni idiomatiche vs
 > Python/Node/C/sqlite3 CLI, installazione autosufficiente,
 > sicurezza/ergonomia errori, token a freddo; ogni numero con
-> attribuzione e confine, run fresco LLM nuovo scorato 8/8 (stessa famiglia) e non
-> ancora scorato.
+> attribuzione e confine.
 
 Data: 2026-12-12, Linux locale. Nessun push/CI. Metodo: per ogni famiglia,
 punto di forza reale, tesi NOD3 a modo nostro, prova eseguita, verdetto
@@ -41,14 +46,14 @@ solo in questo documento. Numeri sotto: mediane di processo completo
 | Famiglia | Forza reale | Tesi NOD3 | Prova locale | Verdetto |
 |---|---|---|---|---|
 | Python | ecosistema, REPL, data science, scripting | spec verificabile + permessi + exe singolo; non inseguire PyPI | loop 10M 0,082 s vs Python 0,996 s; hello 0,0010 vs 0,0278 s; data/schema/CSV 0,0015 vs 0,045 s | **Battiamo** su avvio/prestazioni/sicurezza; **perdiamo** ecosistema/REPL/ML maturo |
-| JavaScript/Node | async, web full-stack, JSON, npm | task deterministici + schema/repairs + niente runtime da spedire | loop 0,082 vs Node 0,103 s; hello 0,0010 vs 0,0936 s; JSON+schema repairs=3 | **Battiamo** avvio/determinismo; **pari** loop; **perdiamo** browser/npm/HTTP2/WS |
-| Go | goroutine, binario singolo, stdlib rete, build rapida | task cooperativi deterministici + capability nel sorgente | 1000 task×10 yield 0,067 s, 11.000 step, tempo virtuale; exe hello 21.544 B | **Pari/battiamo** determinismo e sicurezza dichiarata; **perdiamo** parallelismo vero e maturità rete. Go assente: nessun tempo comparativo |
+| JavaScript/Node | async, web full-stack, JSON, npm | task deterministici + schema/repairs + niente runtime da spedire | loop 0,082 vs Node 0,103 s; hello 0,0010 vs 0,0936 s; JSON+schema repairs=3 | **Battiamo** avvio/determinismo; **pari** loop; **perdiamo** browser/npm/HTTP2 (WS RFC 6455 aggiunto 2026-12-13, vedi errata) |
+| Go | goroutine, binario singolo, stdlib rete, build rapida | task cooperativi deterministici + capability nel sorgente | 1000 task×10 yield 0,067 s, 11.000 step, tempo virtuale; exe hello 21.544 B | **Pari/battiamo** determinismo e sicurezza dichiarata; **perdiamo** maturità rete (thread veri aggiunti 2026-12-13, copy-semantics, vedi errata). Go assente: nessun tempo comparativo |
 | Rust | sicurezza memoria senza GC, prestazioni, tipi | sicurezza diversa: permessi + errori-valore + tipi annotati, senza borrow checker nella spec | hostile rifiutato a compile-time `capability not declared: network`; traversal `capability_denied`; loop 0,082 s | **Battiamo** costo cognitivo/LLM e sandbox; **perdiamo** prestazioni, zero-cost, garanzie statiche. Rust assente |
 | Java/C# | enterprise, JIT, IDE, librerie | un file sorgente, spec 3,5k token, exe senza VM/runtime installato | hello 0,0010 s, exe 21.544 B; check hello mediano ~0,0017 s | **Battiamo** distribuzione/avvio/contesto LLM; **perdiamo** tooling, librerie, JIT long-running. Java/.NET assenti |
 | C/C++ | prestazioni massime, hardware, ubiquità | C11 generato + FFI tipizzata dichiarata: raggiungere C senza scrivere C | loop NOD3 0,082 s vs C 0,0066 s; exe loop 64.616 vs 15.968 B; `c_hypot(3,4)=5` | **Perdiamo** prestazioni grezze (~13× su questo loop); **battiamo** sicurezza d'uso e generazione LLM |
 | Lua | piccolo, embeddabile, avvio istantaneo | piccolo ma autonomo: non ospite-embed, programma con permessi ed exe | hello 0,0010 s, exe 21.544 B, spec 14.026 B | **Pari** avvio/dimensione attesi; **battiamo** autonomia/sandbox; **perdiamo** embedding maturo. Lua assente |
 | PHP/Ruby | web produttivo, convenzioni, metaprogrammazione | convenzione unica: schema-dati + repairs + web pack, niente magia runtime | data proof repairs=3 in 0,0015 s; web M14 ~1900–2900 req/s dichiarato in COVERAGE | **Battiamo** prevedibilità per LLM; **perdiamo** ecosistema web/CMS/gemme. PHP/Ruby assenti |
-| Swift/Kotlin | mobile nativo, UI dichiarativa | UI come dati verificabile headless, stessa descrizione ovunque | `hit play`, UI+exact 0,0015 s; mobile resta not covered in COVERAGE | **Battiamo** testabilità UI; **perdiamo** mobile/store/API native. Swift/Kotlin assenti |
+| Swift/Kotlin | mobile nativo, UI dichiarativa | UI come dati verificabile headless, stessa descrizione ovunque | `hit play`, UI+exact 0,0015 s; mobile partial in COVERAGE dal 2026-12-13 (errata) | **Battiamo** testabilità UI; **perdiamo** mobile/store/API native. Swift/Kotlin assenti |
 | SQL | dati dichiarativi, query ottimizzate | query come dati vincolati: injection impossibile per costruzione nel db tabellare; SQLite pack quando serve SQL vero | injection_rows=1 count=2; sqlite3 bound 1/2 | **Pari** sicurezza se SQL parametrizzato; **battiamo** impossibilità strutturale nel nostro db; **perdiamo** ottimizzatore/joins/scala SQL |
 | Shell/Bash | glue sistema, pipeline | glue tipizzata senza shell: argv come lista, timeout, permessi process | `glue 0 3` in 0,0033 s vs Bash pipeline 0,0045 s | **Pari/battiamo** sicurezza e portabilità; **perdiamo** brevità interattiva e ubiquità Unix |
 | WASM | portabilità browser/sandbox | stesso sorgente: exe nativo, C11, WASI; permessi nel sorgente prima del sandbox ospite | evidenza esistente COVERAGE: WASI 60 PASS/0 FAIL/9 skip; hello exe 21.544 B | **Pari** portabilità calcolo; **perdiamo** browser/DOM e toolchain WASM non vendorizzata |
@@ -156,7 +161,7 @@ Forza reale: UI nativa moderna, store, API piattaforma, tooling mobile.
 Tesi: UI come dati puri, hit-test e rendering verificabili headless prima
 di qualsiasi finestra; stessa descrizione per test, framebuffer e futuri
 backend. Prova: `ui_exact.n3` stampa `hit play exact 0.3` in 0,0015 s.
-Mobile resta **not covered**: niente NDK/SDK, packaging, store, lifecycle.
+Mobile era **not covered** a questa data: niente NDK/SDK, packaging, store, lifecycle. Superato 2026-12-13: partial, APK/AAB provati senza run device/store (errata in testa, `COVERAGE.md`).
 Swift/Kotlin assenti. Verdetto: battiamo testabilità della descrizione UI;
 perdiamo mobile vero, senza attenuanti.
 

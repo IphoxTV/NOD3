@@ -1,0 +1,33 @@
+# Web: two routes, JSON + text. Second arg = max requests (0 = forever),
+# so the guide can run it finitely. No TLS server: put a reverse proxy
+# in front for HTTPS (declared limit, see COVERAGE.md).
+import "std/web.n3";
+capabilities network, file_read ".";
+
+fn main() -> int {
+    let argv = args();
+    var port_num: int = 8080;
+    var max_requests: int = 0;
+    if (len(argv) >= 1) {
+        let p = try_parse_int(argv[0]);
+        if (p["ok"]) { port_num = p["value"]; }
+    }
+    if (len(argv) >= 2) {
+        let p2 = try_parse_int(argv[1]);
+        if (p2["ok"]) { max_requests = p2["value"]; }
+    }
+    let webapp = web_app();
+    web_route(webapp, "GET", "/", fn(req: map) -> map {
+        return web_text(200, "hello from nod3\n");
+    });
+    web_route(webapp, "GET", "/api/ping", fn(req: map) -> map {
+        var body = map();
+        body["pong"] = true;
+        return web_json(200, body);
+    });
+    print("listening", port_num);
+    let served = web_serve(webapp, "127.0.0.1", port_num, max_requests, 5000);
+    if (served["ok"] == false) { print("error", served["error"]); return 1; }
+    print("served", served["value"]["served"]);
+    return 0;
+}

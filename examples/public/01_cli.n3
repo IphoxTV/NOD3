@@ -1,0 +1,21 @@
+# CLI: count lines/words/bytes of a file. Permissions declared in source:
+# this program may only read under the current directory.
+capabilities file_read ".";
+
+fn main() -> int {
+    let argv = args();
+    if (len(argv) != 1) {
+        print("usage: 01_cli <file>");
+        return 2;
+    }
+    let r = try_read_text(argv[0]);
+    if (r["ok"] == false) {
+        print("error", r["error"]);
+        return 1;
+    }
+    let text = r["value"];
+    print("file", argv[0]);
+    print("lines", len(split(text, "\n")) - 1);
+    print("bytes", len(text));
+    return 0;
+}

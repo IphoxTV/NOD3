@@ -1,0 +1,4 @@
+import idiom;
+type P{name:str;hp:num;}
+fn heal(p,n){p.hp+=n;return p.hp;}
+let p=P("A",90);let f=fn(x){return x*2;};print(heal(p,10),f(3));

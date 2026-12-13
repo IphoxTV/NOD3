@@ -1,7 +1,10 @@
 # Installing NOD3
 
 There is **no published binary release and no package-manager
-install yet** (no license file either — see `RELEASE_GATE.md`).
+install yet** (no license file either — license and publication
+are the maintainer's open decisions, see `RELEASE_GATE.md` and
+`docs/public-package.md`). Guided first programs:
+`examples/public/README.md` (verified output).
 What exists now is a self-contained **installed layout** you can
 build from source, plus the machinery to produce a **prebuilt
 bundle** of that layout for the current platform

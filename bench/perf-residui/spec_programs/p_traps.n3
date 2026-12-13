@@ -1,0 +1,21 @@
+# traps from LLM_SPEC_CORE: missing key=nil, has() probe, / float, % int,
+# let snapshot vs var reference capture, f-string, result ?, sort import
+import sort;
+let m = {"a": 1};
+print(m["zz"], has(m, "zz"), 7 / 2, 7 % 3, type(3));
+let k = 1;
+let snap = fn() { return k; };
+var k2 = 1;
+let cell = fn() { return k2; };
+k2 = 99;
+print(snap(), cell());
+let xs = sort_num([3, 1, 2]);
+print(xs[0], xs[1], xs[2], f"n={len(xs)} {{ok}}");
+let r = try_parse_int("42");
+print(r["ok"], r["value"]);
+fn unwrap() { let v = try_parse_int("7")?; return v + 1; }
+print(unwrap());
+print(split("a,,b", ",")[1] == "", join(["x", "y"], "-"), slice("hello", 0, 2));
+for i, x in [10, 20] { print(i, x); }
+for key, v in m { print(key, v); }
+print(1 == 1.0, [1] == [1], "b" > "a", not false, -5 % 3);

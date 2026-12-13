@@ -4,6 +4,14 @@ Status: declared 2026-12-11 (M4, steps 1-3). This document names **one**
 reference language and **one** official native profile, so "parity" has a
 referent. Everything else is historical or experimental.
 
+Current state 2026-12-13: head `e51ef03`, CI run #48 green (Linux
+GCC/Clang, Windows MSVC + PE64 parity over the 78-case corpus; macOS
+non-blocking). The local `.github/workflows/ci.yml` additionally
+defines a `linux-extended` job that is **not uploaded** (no
+`workflows` permission in the GitHub integration; upload needs
+Dario via browser), so CI #48 is not evidence for the extended
+suites. Reproducible current numbers: `bench/numeri/README.md`.
+
 ## Declared targets
 
 | Target | Role | Entry point |
@@ -11,7 +19,7 @@ referent. Everything else is historical or experimental.
 | **General C11** | The language. Reference semantics; portable to Linux/macOS/Windows via any C11 compiler. | `nod3c --general source.n3 program.c`, then `cc program.c` |
 | **PE64 IR79** | Official native target: tagged values + auto-GC + ASLR + unwind, direct Win64 PE, no C compiler needed. | `nod3c_unified --ir79-native-auto-gc-aslr-unwind source.n3 program.exe` |
 | PE64 IR80 | Experimental historical profile: strict UTF-8→UTF-16 WinAPI-W file paths (now also in IR79, Fronte C) but rejects the M9/M10 system/network builtins. Not the contract. | `--ir80-native-unicode-files` |
-| WebAssembly/WASI | General C11 compiled to wasm32-wasip1 (M11): same language, WASI preview 1 surface limits declared below. Not a parity-proven target until `tests/wasm_parity.py` runs green with a real toolchain. | `python tools/nod3.py wasm program.n3` |
+| WebAssembly/WASI | General C11 compiled to wasm32-wasip1 (M11): same language, WASI preview 1 surface limits declared below. Execution proven locally with wasi-sdk 25.0 + Node WASI (dated run below); not a CI job, toolchain not vendored. | `python tools/nod3.py wasm program.n3` |
 | Legacy GP36 / IR42 / IR43 / IR74-76 / IR59 | Frozen historical profiles. Byte-identity and old receipts are preserved; new semantics work does **not** go here. | various `--irNN-*` flags |
 
 General and the IR37 native lowering are two body-compilers over a shared
@@ -394,11 +402,14 @@ the usual host/port/timeout validation), `try_run` returns
 filename encoding). M14 packs on WASI: `try_poll` is
 `network_unsupported`, HTTPS/SQLite/native declarations report
 their defined unavailable errors (no dynamic loading in preview 1).
-The corpus has since grown to 74 cases (Fronte C added
-`unicode_file_ops`, `sqlite_errors`, `ml_ops_errors`); the WASM
-evidence above is the dated 69-case run and a 74-case WASM re-run
-(with the new unicode/sqlite cases excluded on the same declared
-grounds) is still owed — not claimed here.
+The corpus has since grown to 78 cases (Fronte C added
+`unicode_file_ops`, `sqlite_errors`, `ml_ops_errors`; Blocco C added
+the thread cases); the WASM evidence above is the dated 69-case run
+and a 78-case WASM re-run (with the new unicode/sqlite/thread cases
+excluded on the same declared grounds) is still owed — not claimed
+here. The local workflow's `linux-extended` job runs
+`tests/wasm_parity.py` without a toolchain, which is a declared
+SKIP, not evidence.
 
 ## IR80 promotion: residual decision (M11)
 
@@ -553,10 +564,11 @@ and the fuzzers to runtime-input and HTTP-response surfaces
   6 M14 Blocco C array, 2 binary-TCP and 7 thread-pack builtins.
   Historical reports keep their dated counts; history is not
   renumbered.
-- README still describes IR79 as "opt-in experimental" (its historical
-  sections predate M4); this document is normative for target status.
-  Rewriting README's current-facing head is doc debt, not a semantic
-  question.
+- README's current-facing head still cites CI run #33 / `d97985d` and
+  the older spec sizes (13,375 + 4,345 bytes) as of 2026-12-13; the
+  current state is head `e51ef03`, CI #48, spec 14,262 + 4,312 bytes
+  (`bench/numeri/README.md`). This document is normative for target
+  status until README is aligned.
 
 
 ## Agent intent on PE64 IR79 (SUPERARE2 blocco 4, 2026-12-12)

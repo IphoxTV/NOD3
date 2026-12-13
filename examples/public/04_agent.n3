@@ -1,0 +1,30 @@
+# Agent: an unsupervised automation under declared intent + budgets.
+# It may read only examples/public/data, write only examples/public, no network.
+# Exceeding a budget or a root is a mechanical refusal, not a prompt.
+import "std/csv.n3";
+import "std/format.n3";
+intent agent, time_ms 5000, ops 2000000, memory_kb 16384, output_bytes 4096, seed 42;
+capabilities file_read "examples/public/data", file_write "examples/public";
+
+fn main() -> int {
+    let r = try_read_text("examples/public/data/sales.csv");
+    if (r["ok"] == false) { print("error", r["error"]); return 1; }
+    let rows = parse_csv(r["value"])["value"];
+    var total = 0;
+    for i, row in rows {
+        if (i == 0) { continue; }
+        total += parse_num(row[1])["value"];
+    }
+    let report = "total=" + str(total) + "\n";
+    let w = try_write_text("examples/public/agent-report.txt", report);
+    if (w["ok"] == false) { print("error", w["error"]); return 1; }
+    print("wrote examples/public/agent-report.txt", report);
+    # Proof the boundary is real: pass any path outside the declared
+    # root as argv[0] (a literal would be refused at compile time).
+    let argv = args();
+    if (len(argv) >= 1) {
+        let denied = try_read_text(argv[0]);
+        print("outside-root read ok:", denied["ok"], denied["error"]);
+    }
+    return 0;
+}

@@ -1,0 +1,12 @@
+fn main() -> int {
+    var n: int = 2000000;
+    let a: list = args();
+    if (len(a) > 0) { let r: map = try_parse_int(a[0]); if (r["ok"]) { n = r["value"]; } }
+    var k: int = 3;
+    let f = fn(x) { return x * 2 + k; };
+    var s: int = 0;
+    var i: int = 0;
+    while (i < n) { s = (s + f(i % 1000)) % 1000000007; i = i + 1; }
+    print(s);
+    return 0;
+}

@@ -1,14 +1,19 @@
 # NOD3
 
-A small general-purpose language that compiles to a **single native
-executable** — no interpreter, no runtime to install next to your
-program. It is built for the scripting/data zone (text, JSON/CSV,
-files, CLI tools, HTTP, an embedded store) and for programs written
-or reviewed by an LLM: the whole language fits in a short spec
-(`LLM_SPEC_CORE.md`, 4,345 bytes; full spec `LLM_SPEC.md`,
-13,375 bytes), errors
-are values, and a program can declare the permissions it needs in
-its own source.
+**Programs written by models, running on their own — fast, and under
+control.** NOD3 is a small general-purpose language that compiles to
+a **single native executable**: no interpreter, no runtime to install
+next to your program, ~1–2 ms startup. It is built for the
+scripting/data zone (text, JSON/CSV, files, CLI tools, HTTP, an
+embedded store) and for programs written or reviewed by an LLM: the
+whole language fits in a short spec (`LLM_SPEC_CORE.md`, 4,312
+bytes; full spec `LLM_SPEC.md`, 14,262 bytes), errors are values
+with machine-readable repairs, and a program declares in its own
+source what it is allowed to touch — intent, capability roots,
+budgets, audit/replay for unsupervised agent runs. The control is
+mechanical, not a prompt: a read outside the declared root is
+refused by the compiled program itself (try `examples/public/`,
+four guided examples with verified output).
 
 ```nod3
 import "std/json.n3";
@@ -23,11 +28,14 @@ fn main() {
 
 - Version `2.3.0-rc.7-dev`. This is a **release candidate under
   active development, not a 1.0** and not yet a public release:
-  there is **no license file yet** (default copyright applies) and
-  the 1.0 decisions (license, frozen contract, clean-Windows
-  acceptance) are still open — see `RELEASE_GATE.md`.
-- CI run #33 is green at head `d97985d` (Linux GCC/Clang, Windows
-  MSVC + PE64 parity; macOS job non-blocking).
+  there is **no license file yet** (default copyright applies;
+  choosing a license and making the repository public are the
+  maintainer's decisions, deliberately not taken here) and the
+  remaining 1.0 decisions are listed in `RELEASE_GATE.md`.
+- CI run #48 is green 4/4 at head `e51ef03` (Linux GCC/Clang,
+  Windows MSVC + PE64 parity incl. native threads, macOS executed).
+  Regression 100/100, General↔PE64 parity with no divergences
+  (maintainer-attested state, 2026-12-13; see `COVERAGE.md`).
 - What is covered, partial, or not covered — zone by zone, with
   evidence and limits — is declared in `COVERAGE.md`. Ceilings and
   backend divergences are normative in `TARGETS.md`. If this README
@@ -50,12 +58,10 @@ python3 tools/nod3.py run examples/general/mod_main.n3
 
 The first run also builds the NOD3 compiler itself (one C11 file,
 `src/nod3c.c`) into `build_general/`; later runs reuse it and cache
-unchanged programs. Verified from a clean copy with no
-`build_general/` present (Linux, GCC 13.3, Python 3.12,
-2026-12-13): the command above prints exactly that line. First-run
-wall time depends on your machine — compiling the compiler is
-roughly 13 s of CPU; on a throttled shared VM it took ~100 s of
-wall clock, and a warm re-run ~2.5 s.
+unchanged programs. Verified again from a clean copy with no `build_general/` present
+(Linux, Python 3.12, 2026-12-13, public-package pass): the command
+above prints exactly that line; first run 13.4 s of CPU (86 s wall
+on a throttled shared 1.5-CPU VM), warm re-runs reuse the cache.
 
 Your own program, anywhere on disk:
 
@@ -105,6 +111,12 @@ library). In exchange the prefix is ~2 MB and produced executables
 ship with no runtime. The Windows `build.bat install` path mirrors
 the layout but was not executed on Windows for this change; see
 `INSTALL.md`.
+
+## Guided examples
+
+`examples/public/` — CLI, data, web, agent — each with the exact
+command and the output verified by running it (2026-12-13, clean
+copy): see `examples/public/README.md`.
 
 ## A serious demo: logvault
 
@@ -159,7 +171,12 @@ logvault, 40,000 log lines / 1.88 MB corpus, medians
 Micro-benchmarks (`COVERAGE.md`, SUPERARE2 blocco 1): loop 10M
 7.16 ms vs 6.75 ms for equivalent C; fib(25) 1.77 ms vs 1.43 ms C
 (startup included). NOD3 is close to C on these loops, not faster
-than C, and the fib target was not reached on that VM.
+than C, and the fib target was not reached on that VM. A larger
+workload — a management-style app (`bench/maturita/gestionale.n3`
+vs `bench/maturita/python/gestionale.py`, reports in
+`bench/maturita*/REPORT.md`) — is measured there with its frictions
+declared (e.g. source-token cost above the Python equivalent); it
+is a benchmark workload, not a shipped product.
 
 LLM code generation: the spec is a fixed context cost Python does
 not pay, and the fresh-context measurement so far is
@@ -246,7 +263,10 @@ new cases is Unicorn-emulator only, real Windows unverified).
 | `TARGETS.md` | Backend contract, ceilings, declared divergences |
 | `LLM_SPEC_CORE.md` / `LLM_SPEC.md` | The language spec (short / full) |
 | `std/README.md` | Standard library module map |
+| `examples/public/README.md` | Four guided examples (CLI/data/web/agent), verified output |
 | `demo/logvault/README.md` | Guided demo + measured comparison vs Python |
+| `CHANGELOG.md` / `CONTRIBUTING.md` / `SECURITY.md` | Version state, how to contribute, how to report |
+| `docs/public-package.md` | What this public package contains and what is still the maintainer's call |
 | `docs/TESI.md` | Comparative thesis vs other language families (Italian, dated measurements) |
 | `RELEASE_GATE.md` | 1.0 evidence checklist and the decisions still open |
 | `README_HISTORY.md` | Archived checkpoint log (pre-2026-12-13 README) |

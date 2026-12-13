@@ -1,0 +1,30 @@
+# Data: parse CSV, aggregate, emit JSON. Errors are values (["ok"] maps),
+# never exceptions.
+import "std/csv.n3";
+import "std/json.n3";
+import "std/format.n3";
+capabilities file_read "examples/public/data";
+
+fn main() -> int {
+    let r = try_read_text("examples/public/data/sales.csv");
+    if (r["ok"] == false) { print("error", r["error"]); return 1; }
+    let parsed = parse_csv(r["value"]);
+    if (parsed["ok"] == false) { print("error", parsed["error"]); return 1; }
+    var total = 0;
+    var count: int = 0;
+    var best_name = "";
+    var best = 0;
+    for i, row in parsed["value"] {
+        if (i == 0) { continue; }
+        let amount = parse_num(row[1])["value"];
+        total += amount;
+        count += 1;
+        if (amount > best) { best = amount; best_name = row[0]; }
+    }
+    var out = map();
+    out["count"] = count;
+    out["total"] = total;
+    out["best"] = best_name;
+    print(to_json(out)["value"]);
+    return 0;
+}

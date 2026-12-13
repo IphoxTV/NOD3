@@ -1,0 +1,138 @@
+{
+  "schema": 1,
+  "generated": "2026-12-13",
+  "environment": {
+    "platform": "Linux-7.0.0-56-generic-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "python": "3.12.3",
+    "node": "v24.22.1",
+    "cc": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+    "cpu_count": 4,
+    "loadavg_1_5_15_start": [
+      3.55,
+      3.0,
+      2.85
+    ],
+    "loadavg_1_5_15_end": [
+      3.34,
+      2.97,
+      2.84
+    ]
+  },
+  "method": {
+    "timing": "processo completo, avvio incluso, mediana",
+    "loop_bound": "da argv a runtime per ogni linguaggio",
+    "tokens": "stima ceil(byte/4), non misura di fatturazione",
+    "absent_tool": "null con motivo, nessun numero inventato"
+  },
+  "spec": {
+    "LLM_SPEC.md": {
+      "bytes": 14262,
+      "tokens_est_byte4": 3566
+    },
+    "LLM_SPEC_CORE.md": {
+      "bytes": 4312,
+      "tokens_est_byte4": 1078
+    }
+  },
+  "builtins_public": {
+    "count": 99,
+    "source": "src/nod3_general_frontend.h gp_builtins[] (stessa fonte di tests/check_consistency.py)"
+  },
+  "parity_manifest": {
+    "cases": 80,
+    "source": "tests/parity/manifest.json (conteggio; esecuzione: tests/parity/run_parity.py, PE64 su Windows CI)"
+  },
+  "compiler": {
+    "version": "NOD3 2.3.0-rc.7-dev (general C11; numerical core experimental)",
+    "built_in_this_run": false
+  },
+  "nod3_exe": {
+    "hello_bytes": 26168,
+    "loop_bytes": 95144,
+    "hello_build_s_nod3c_plus_cc_O2": 0.4699,
+    "boundary": "exe General C11 su questa piattaforma; dimensione PE64/altri OS non misurata qui"
+  },
+  "timings": {
+    "nod3": {
+      "hello": {
+        "median_s": 0.001,
+        "min_s": 0.0009,
+        "reps": 5,
+        "stdout": "hello"
+      },
+      "loop10m": {
+        "median_s": 0.0066,
+        "min_s": 0.0065,
+        "reps": 5,
+        "stdout": "50000005000000"
+      },
+      "fib25": {
+        "median_s": 0.0016,
+        "min_s": 0.0014,
+        "reps": 5,
+        "stdout": "75025"
+      }
+    },
+    "python": {
+      "hello": {
+        "median_s": 0.0277,
+        "min_s": 0.0254,
+        "reps": 5,
+        "stdout": "hello"
+      },
+      "loop10m": {
+        "median_s": 1.0412,
+        "min_s": 1.0117,
+        "reps": 5,
+        "stdout": "50000005000000"
+      },
+      "fib25": {
+        "median_s": 0.0396,
+        "min_s": 0.0384,
+        "reps": 5,
+        "stdout": "75025"
+      }
+    },
+    "node": {
+      "hello": {
+        "median_s": 0.0834,
+        "min_s": 0.081,
+        "reps": 5,
+        "stdout": "hello"
+      },
+      "loop10m": {
+        "median_s": 0.1035,
+        "min_s": 0.0988,
+        "reps": 5,
+        "stdout": "50000005000000"
+      },
+      "fib25": {
+        "median_s": 0.0848,
+        "min_s": 0.0798,
+        "reps": 5,
+        "stdout": "75025"
+      }
+    },
+    "c": {
+      "hello": {
+        "median_s": 0.0014,
+        "min_s": 0.0013,
+        "reps": 5,
+        "stdout": "hello"
+      },
+      "loop10m": {
+        "median_s": 0.0068,
+        "min_s": 0.0064,
+        "reps": 5,
+        "stdout": "50000005000000"
+      },
+      "fib25": {
+        "median_s": 0.0013,
+        "min_s": 0.0011,
+        "reps": 5,
+        "stdout": "75025"
+      }
+    }
+  }
+}

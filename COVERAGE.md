@@ -17,14 +17,24 @@ for both backends only after a green Windows parity run — see
 `RELEASE_GATE.md`). "Regression" = `tests/general_regression.py`
 (90 checks at M13 blocco 3; 100 checks verified 2026-12-13, `make test` PASS from a clean copy).
 
-Update 2026-12-13: CI run #33 is green at head `d97985d`, and the
-parity corpus has grown to 78 cases and the general regression to 100 checks (dated 90/90 and 69-case lines below are the evidence at their date). Rows below keep their dated
-evidence; where a row says "local Linux only" or "Windows evidence
-owed", that is the state at its measurement date — the green CI run
-covers the regression + Windows parity jobs in
-`.github/workflows/ci.yml`, not every pack/integration suite named
-in the rows. M14 pack evidence remains local Linux only unless a
-row says otherwise. Fronte C (2026-12-13) supersedes the rows below
+Update 2026-12-13 (current state): head `e51ef03`, CI run #48 green
+(Linux GCC/Clang, Windows MSVC + PE64 parity; macOS non-blocking),
+parity corpus 78 cases, general regression 100 checks, 99 public
+builtins, spec `LLM_SPEC.md` 14,262 bytes + `LLM_SPEC_CORE.md`
+4,312 bytes (dated 90/90, 69-case and smaller-spec lines below are
+the evidence at their date; reproducible current numbers with
+attribution/boundary in `bench/numeri/README.md`). Rows below keep
+their dated evidence; where a row says "local Linux only" or
+"Windows evidence owed", that is the state at its measurement date.
+Boundary of the green run: CI #48 executed the uploaded workflow
+(matrix build + general regression + blocco A/B + Windows parity),
+not every pack/integration suite named in the rows. The local
+`.github/workflows/ci.yml` now also defines a `linux-extended` job
+for those suites, but it is **not uploaded** (the GitHub integration
+has no `workflows` permission; upload needs Dario via browser), so
+extended-suite evidence remains local Linux only until that upload
+and a green run. M14 pack evidence likewise remains local Linux
+only unless a row says otherwise. Fronte C (2026-12-13) supersedes the rows below
 where they say native non-ASCII paths are rejected or that
 SQLite/ML are General-only: IR79 `try_*` file paths are WinAPI-W
 UTF-8 and `try_sqlite_*`/`try_arr_*` run on both backends;
@@ -45,14 +55,14 @@ scheduler for thread cases — real Windows unverified —
 | Dates / time | partial | `std/datetime.n3`, `now_epoch`, `monotonic`, `sleep_ms` | parity `std_datetime`, `system_env_time` | UTC civil math only: no timezones/DST database, no fractional seconds in ISO parse, years 0000–9999, no leap seconds |
 | Regex | partial | `std/regex.n3` | parity `std_regex`; fuzz input | Declared subset: no lazy quantifiers, backreferences, lookahead; byte semantics; step budget → `regex_limit` |
 | Hashing / encoding | partial | `std/hash.n3` (SHA-256, SHA-1, FNV-1a native both backends, hash-native internal primitive, zero new public builtin), `std/kit.n3` `sha256_bytes`/`hmac_sha256` native, `std/encoding.n3` (base64, hex) | parity `std_hash`, `std_encoding`; `bench/hash_native/test_hash_native.py` differential vs former std + Python hashlib/hmac, PE64 emulator parity, raw-byte ASan fuzz | Scalar SHA ~7-10x above hashlib (no SHA-NI/NEON); input must fit a string (≤4 MiB) or byte list (≤1M), no streaming API; no MD5/PBKDF2, no zlib/gzip; PE evidence emulator-only, real Windows unverified |
-| Filesystem | covered | `try_read_text`/`try_write_text_atomic`/`try_list_dir`/`try_mkdir`/`try_remove_*`/`try_rename`/`try_stat`, `try_read_bytes`/`try_write_bytes` (M13), `std/path.n3`, `std/fs.n3` glob | parity `file_roundtrip`, `system_fs`, `std_path`, `std_fs_glob`, `binary_bytes` | Binary I/O as list of num 0..255, cap 1,000,000 bytes (list entry cap); text read cap 4 MiB on both backends (M13); no recursive walk helper, no permissions/chmod, no symlinks API; native non-ASCII paths rejected (divergence 1) |
+| Filesystem | covered | `try_read_text`/`try_write_text_atomic`/`try_list_dir`/`try_mkdir`/`try_remove_*`/`try_rename`/`try_stat`, `try_read_bytes`/`try_write_bytes` (M13), `std/path.n3`, `std/fs.n3` glob | parity `file_roundtrip`, `system_fs`, `std_path`, `std_fs_glob`, `binary_bytes` | Binary I/O as list of num 0..255, cap 1,000,000 bytes (list entry cap); text read cap 4 MiB on both backends (M13); no recursive walk helper, no permissions/chmod, no symlinks API; IR79 `try_*` paths are WinAPI-W UTF-8 since Fronte C (emulator-verified, real Windows unverified) |
 | Process / environment | partial | `try_run` (argv, no shell, timeout, captured stdout), `env`/`try_set_env`, `try_cwd`, `getpid`, `exit` | parity `system_run`, `system_env_time`, `system_exit`, `env_lookup` | stdout capture ≤32 KiB, stdin null, stderr inherited (not captured); no pipes, no signals, no background jobs, no shell |
 | CLI tools | covered | `args()`, `std/cli.n3` `cli_parse`/`cli_help`, `read_stdin` | parity `llm_cli_args`, `std_cli`, `stdin_echo` | No subcommand framework, no completion generation; option forms are `--name value`, `--name=value`, `--flag`, `--` |
 | Networking TCP | partial | `try_tcp_connect/send/recv/close` + `try_tcp_listen/accept` server (M13) | parity `network_errors`, `network_tcp`, `network_server`, `network_server_errors`; `tests/network_integration.py` | No UDP, no IPv6 literals, payload ≤32 KiB/call, ≤16 handles (client+listener), backlog 16, no SO_REUSEADDR, DNS bounded by OS resolver |
 | HTTP client | partial | `std/http.n3` `http_get`/`http_post`, `std/https.n3` (M14) | parity `std_http`; hostile-response integration tests; `tests/m14_packs_integration.py` | http:// in http.n3, https:// in https.n3 (TLS row); body ≤256 KiB, POST body ~32 KiB, redirects ≤5, no cookies/auth helpers, no streaming |
 | TLS / HTTPS / crypto | partial | `std/https.n3` over system OpenSSL loaded at runtime (M14 pack, `docs/https.md`) | `tests/m14_packs_integration.py`: local TLS server, self-signed rejected without CA, success with declared CA, hostname mismatch, downgrade refusal | General only (PE64 rejects at compile time); absent libssl = `https_unavailable`; verification always on, no client certs, no HTTP/2; still no AES/RSA/signatures/secure-random surface. No home-grown TLS, nothing vendored/linked |
 | Database (embedded) | partial | `std/db.n3` tabular engine (own `NOD3DB1` format) | parity `std_db`; corruption/injection integration tests | Not SQL, not SQLite-format; ≤64 tables, ≤24 columns, ≤100k rows/table, scalar cells, single process, no indexes/joins; file ≤4 MiB both backends (M13) |
-| SQLite | partial | `std/sqlite.n3` over system libsqlite3 loaded at runtime (M14 pack, `docs/sqlite.md`) | parity `std_sqlite_pack` (declared divergence); `tests/m14_packs_integration.py`: injection, rollback, BLOB, real SQLite file | General only (PE64 rejects at compile time; `winsqlite3.dll` undocumented); absent library = `sqlite_unavailable`; amalgamation deliberately not vendored (~10.5 MB, ~38 s compile); ≤10000 rows/64 cols per query, params always bound; ATTACH/VACUUM INTO/load_extension denied (blocco C) |
+| SQLite | partial | `std/sqlite.n3` over system libsqlite3 loaded at runtime (M14 pack, `docs/sqlite.md`) | parity `std_sqlite_pack` (declared divergence); `tests/m14_packs_integration.py`: injection, rollback, BLOB, real SQLite file | Both backends since Fronte C (`try_sqlite_*` on PE64 IR79 too, emulator-verified; real Windows/`winsqlite3.dll` unverified); absent library = `sqlite_unavailable`; amalgamation deliberately not vendored (~10.5 MB, ~38 s compile); ≤10000 rows/64 cols per query, params always bound; ATTACH/VACUUM INTO/load_extension denied (blocco C) |
 | Packages / dependencies | partial | `tools/nod3pkg.py`, `import "pkg:name"`, semver+backtracking resolver, lockfile + SHA-256, signed registry (HMAC/Ed25519, graph hash, yank/deprecate, mirror bundle, verified cache), **self-hosted read-only HTTP registry** (`registry serve`, bearer token, signature verified before archive download), bundled libs `libs/` (textkit/statkit/datekit/tablekit) | parity `package_import`; `tests/package_integration.py`; `tests/registry_http_integration.py` 42/42 (build+serve+search/install/run, selective closure download, project config `registry use`, fingerprint, tampered archive/index over HTTP refused, publish-while-serving) | No public/central registry, no accounts, publish stays local (HTTP is read-only transport, never a trust root); plain HTTP = trusted LAN only (TLS via reverse proxy); one version per name per project, no prerelease semver, no revocation list (key custody is the root); install downloads/verifies exactly the chosen closure from the signed index (blocco D; `registry verify` remains the full-archive audit) |
 | Sandbox / capabilities | partial | `capabilities` declaration incl. `native` (M14), compile-time enforcement, lexical file roots, typed `native fn` declarations (`docs/native.md`) | regression hostile-sandbox checks; parity system/network cases; `tests/m14_packs_integration.py` compile-error cases | Opt-in: **no declaration = legacy full access** (except native declarations, which always require `capabilities native`); roots are lexical (symlinks not resolved outside agent mode); enforcement by reachability from main (dead imports do not force declaration, maturita2 D); `"./data"` roots anchor to source dir on General, fail closed on PE64 (declared divergence); native code trusted once declared; agent mode adds default-deny + budgets + audit/replay on General and PE64 IR79 (emulator-verified, stderr trace positions General-only, real Windows unverified); not an OS sandbox |
 | Concurrency / async | partial | `std/event.n3` event loop + `std/task.n3` cooperative tasks (both backends) + real OS threads `std/thread.n3` copy-semantics, channels, cooperative cancel, both backends (PE64 thread blob Blocco C, `docs/thread.md`) | task: `tests/m14_blocco_b_integration.py`; thread: `tests/sistema_thread_integration.py` (TSan/ASan), parity `thread_pack`/`thread_channel`/`thread_copy_cancel`/`thread_worker_error` identical, PE64 emulator cooperative scheduler | No shared mutable heap, GC paused while workers alive, no async/await syntax, no preemption in tasks; packs cannot combine with threads; PE64 thread evidence emulator-only, real Windows unverified |
@@ -94,10 +104,10 @@ scheduler for thread cases — real Windows unverified —
   from not-covered/partial-primitive to partial with running local
   evidence (`tests/m14_blocco_b_integration.py`,
   `bench/m14_blocco_b_bench.py` vs Python): own software framebuffer
-  (no SDL), cooperative tasks (no threads), and a pure-NOD3 web
+  (no SDL), cooperative tasks (real threads added later, sistema/Blocco C rows above), and a pure-NOD3 web
   backend (no framework install). Partial, not covered, until
   Windows/macOS evidence exists; the declared limits in each row
-  (no widgets, no preemption, no TLS server) are the price of not
+  (widgets-as-data added later; still no task preemption, no TLS server) are the price of not
   changing the language's nature.
 - M14 Blocco A moved TLS/HTTPS, SQLite, and concurrency/event-loop
   from not-covered/blocked to partial by actually running them green
