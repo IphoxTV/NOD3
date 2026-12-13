@@ -34,8 +34,20 @@ Type mapping (declared boundary, docs/native.md):
   T** -> out handle    void -> nil (return only)
 Sub-int types (short, char) map to i32: C passes/returns them in
 the low bits of the int register; this is the one approximation,
-declared here. Without a header there is nothing to verify
-against and the declaration stays trusted as written.
+declared here. Without a header, --audit is the mitigation surface:
+
+  python3 tools/nod3ffi.py --audit program.n3 [--strict] [--json]
+      Classify every declaration verified-known (compiler libc/libm
+      table) or unverified-trusted, probe symbol existence by
+      loading the library (initializers run, as at first native
+      call; --no-probe skips), and read the library file's ELF
+      .dynsym metadata WITHOUT loading it: a symbol that is a data
+      OBJECT there is not a function however it is declared, and
+      that is caught here instead of faulting at the call.
+      --strict exits 1 on any unverified declaration, missing
+      symbol, or object-as-function. At runtime, unverified calls
+      run inside a fault guard (native_call_fault, docs/native.md):
+      containment, not verification.
 """
 from __future__ import annotations
 
@@ -387,6 +399,316 @@ def check(header, program, lib):
     return 0
 
 
+KNOWN_LIBS = {"c", "m", "msvcrt", "ucrtbase"}
+DANGEROUS_SYMBOLS = {
+    "system", "popen", "execve", "execl", "execv", "execvp", "fork",
+    "dlopen", "dlsym", "mprotect", "mmap", "ptrace", "kill", "raise",
+    "abort", "exit", "_exit", "longjmp", "setjmp", "signal",
+}
+
+
+def known_symbols():
+    """The compiler's known libc/libm table (src/nod3_capabilities.h),
+    parsed, never duplicated: audit classification cannot drift from
+    what the compiler actually verifies. Empty when the header is
+    not next to the tool (installed layout keeps src/ out of the
+    prefix; then every declaration audits as unverified, the safe
+    direction)."""
+    header = (pathlib.Path(__file__).resolve().parent.parent /
+              "src" / "nod3_capabilities.h")
+    try:
+        text = header.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    m = re.search(r"gp_native_known_table\[\]=\{(.*?)NULL\};", text,
+                  flags=re.S)
+    if not m:
+        return set()
+    return {entry.split()[0] for entry in
+            re.findall(r'"([A-Za-z_]\w* [a-z]:[a-z.]*)"', m.group(1))}
+
+
+def probe_symbol(lib, symbol):
+    """Existence probe without calling anything: load the declared
+    library by the runtime's candidate order (docs/native.md) and
+    resolve the symbol. Returns (state, detail): present / missing
+    (library loaded, symbol absent -- the runtime would raise
+    native_symbol_unavailable) / not-probed (library itself not
+    found here; absence on this machine proves nothing about the
+    target). Loading runs the library's initializers, exactly as
+    the program's first native call would; --no-probe skips it."""
+    import ctypes
+    import os
+    import sys as _sys
+    if lib == "c":
+        candidates = [None]  # process symbols
+    elif _sys.platform.startswith("win"):
+        candidates = [f"{lib}.dll", f"lib{lib}.dll",
+                      f"lib{lib}-3-x64.dll", f"lib{lib}-3.dll"]
+    elif _sys.platform == "darwin":
+        candidates = [f"lib{lib}.dylib", f"lib{lib}.3.dylib",
+                      f"lib{lib}.0.dylib", f"/usr/lib/lib{lib}.dylib",
+                      f"/opt/homebrew/lib/lib{lib}.dylib",
+                      f"/usr/local/lib/lib{lib}.dylib"]
+    else:
+        candidates = [f"lib{lib}.so.3", f"lib{lib}.so.0",
+                      f"lib{lib}.so.6", f"lib{lib}.so.1",
+                      f"lib{lib}.so.2", f"lib{lib}.so"]
+        # The runtime loader follows LD_LIBRARY_PATH; ctypes does
+        # too, but only for names the loader searches -- mirror the
+        # declared candidates inside it explicitly so a custom
+        # library audits the same way it runs.
+        extra = []
+        for directory in os.environ.get("LD_LIBRARY_PATH", "").split(":"):
+            if directory:
+                extra += [f"{directory}/{c}" for c in candidates]
+        candidates = extra + candidates
+    handle = None
+    loaded = None
+    for cand in candidates:
+        try:
+            handle = ctypes.CDLL(cand)
+            loaded = cand or "<process>"
+            break
+        except OSError:
+            continue
+    if handle is None:
+        return "not-probed", f"library \"{lib}\" not found here"
+    try:
+        getattr(handle, symbol)
+    except AttributeError:
+        return "missing", f"symbol absent in {loaded}"
+    return "present", loaded
+
+
+
+ELF_SYMBOL_TYPES = {0: "NOTYPE", 1: "OBJECT", 2: "FUNC",
+                    3: "SECTION", 4: "FILE", 5: "COMMON",
+                    6: "TLS", 10: "GNU_IFUNC"}
+
+
+def locate_library_file(lib):
+    """Path of the declared library file on this machine, or None.
+    Search mirrors the runtime candidate order (docs/native.md):
+    LD_LIBRARY_PATH first, then the usual system directories.
+    Metadata only: the file is parsed, never loaded here."""
+    import ctypes.util
+    import os
+    import sys as _sys
+    if _sys.platform.startswith("win") or _sys.platform == "darwin":
+        return None        # PE/Mach-O metadata: not parsed, declared
+    names = [f"lib{lib}.so.3", f"lib{lib}.so.0", f"lib{lib}.so.6",
+             f"lib{lib}.so.1", f"lib{lib}.so.2", f"lib{lib}.so"]
+    found = ctypes.util.find_library(lib)
+    if found and found not in names:
+        names.append(found)
+    dirs = [d for d in os.environ.get("LD_LIBRARY_PATH", "")
+            .split(":") if d]
+    dirs += ["/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu",
+             "/lib/aarch64-linux-gnu", "/usr/lib/aarch64-linux-gnu",
+             "/lib64", "/usr/lib64", "/lib", "/usr/lib",
+             "/usr/local/lib"]
+    for directory in dirs:
+        for name in names:
+            path = pathlib.Path(directory) / name
+            if path.is_file():
+                return path
+    return None
+
+
+def elf_dynsym(path):
+    """{name: (type, size)} from an ELF file's .dynsym, parsed
+    directly (no loading, no initializer execution). Empty dict
+    when the file is not ELF or has no dynamic symbol table."""
+    import struct
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return {}
+    if len(data) < 64 or data[:4] != b"\x7fELF":
+        return {}
+    is64 = data[4] == 2
+    endian = "<" if data[5] == 1 else ">"
+    try:
+        if is64:
+            shoff = struct.unpack_from(endian + "Q", data, 0x28)[0]
+            shentsize, shnum, shstrndx = struct.unpack_from(
+                endian + "HHH", data, 0x3A)
+        else:
+            shoff = struct.unpack_from(endian + "I", data, 0x20)[0]
+            shentsize, shnum, shstrndx = struct.unpack_from(
+                endian + "HHH", data, 0x2E)
+        if not shoff or not shentsize or shstrndx >= shnum:
+            return {}
+
+        def section(i):
+            off = shoff + i * shentsize
+            if is64:
+                name, typ = struct.unpack_from(
+                    endian + "II", data, off)
+                addr, offset, size = struct.unpack_from(
+                    endian + "QQQ", data, off + 0x10)
+                _link_info = struct.unpack_from(
+                    endian + "IIQQ", data, off + 0x28)
+                link, entsize = _link_info[0], _link_info[3]
+            else:
+                name, typ = struct.unpack_from(
+                    endian + "II", data, off)
+                addr, offset, size = struct.unpack_from(
+                    endian + "III", data, off + 0x0C)
+                link, entsize = struct.unpack_from(
+                    endian + "II", data, off + 0x18)[0], \
+                    struct.unpack_from(endian + "I", data,
+                                       off + 0x24)[0]
+            return name, typ, offset, size, link, entsize
+
+        _, _, stroff, strsize, _, _ = section(shstrndx)
+        shstr = data[stroff:stroff + strsize]
+
+        def sec_name(name_off):
+            end = shstr.find(b"\0", name_off)
+            return shstr[name_off:end].decode("latin1")
+
+        symbols = {}
+        for i in range(shnum):
+            name_off, typ, offset, size, link, entsize = section(i)
+            if sec_name(name_off) != ".dynsym" or not entsize:
+                continue
+            _, _, dstroff, dstrsize, _, _ = section(link)
+            dynstr = data[dstroff:dstroff + dstrsize]
+            for at in range(offset, offset + size, entsize):
+                if is64:
+                    st_name, st_info = struct.unpack_from(
+                        endian + "IB", data, at)
+                    st_size = struct.unpack_from(
+                        endian + "Q", data, at + 0x10)[0]
+                else:
+                    st_name = struct.unpack_from(
+                        endian + "I", data, at)[0]
+                    st_size = struct.unpack_from(
+                        endian + "I", data, at + 0x08)[0]
+                    st_info = data[at + 0x0C]
+                if not st_name or st_name >= len(dynstr):
+                    continue
+                end = dynstr.find(b"\0", st_name)
+                name = dynstr[st_name:end].decode("latin1")
+                # Versioned names (foo@@GLIBC_2.2.5) alias the base.
+                name = name.split("@")[0]
+                symbols.setdefault(
+                    name, (ELF_SYMBOL_TYPES.get(st_info & 0xF,
+                                                str(st_info & 0xF)),
+                           st_size))
+        return symbols
+    except (struct.error, IndexError, OverflowError):
+        return {}
+
+
+def symbol_metadata(lib, symbol, cache):
+    """ELF metadata verdict for one declaration, no header needed:
+    present with symbol type/size, absent from .dynsym, or
+    not-probed (no library file found here / non-ELF platform)."""
+    if lib not in cache:
+        path = locate_library_file(lib)
+        cache[lib] = (path, elf_dynsym(path) if path else {})
+    path, symbols = cache[lib]
+    if path is None or not symbols:
+        return {"state": "not-probed", "library_file": None,
+                "symbol_type": None, "size": None}
+    if symbol not in symbols:
+        return {"state": "absent", "library_file": str(path),
+                "symbol_type": None, "size": None}
+    sym_type, size = symbols[symbol]
+    return {"state": "present", "library_file": str(path),
+            "symbol_type": sym_type, "size": size}
+
+
+def audit(program, as_json, strict, probe):
+    """Blocco B, no header available: classify every declaration as
+    verified-known (compiler table) or unverified-trusted, probe
+    symbol existence, and flag the shapes that fault or execute
+    when the promise is wrong. --strict is the CI gate: any
+    unverified declaration, missing symbol, or ELF-metadata
+    object-as-function exits 1. The runtime
+    fault guard (native_call_fault) is the last line, not a
+    substitute for this list being reviewed."""
+    decls = parse_nod3_decls(program)
+    known = known_symbols()
+    rows = []
+    problems = 0
+    metadata_cache = {}
+    for d in decls:
+        verified = d["lib"] in KNOWN_LIBS and d["symbol"] in known
+        risks = []
+        if not verified:
+            risks.append("unverified signature (trusted as written; "
+                         "runtime fault guard applies)")
+        if d["ret"] == "str":
+            risks.append("str return dereferences the returned "
+                         "pointer (bounded scan; wrong type faults)")
+        if "handle" in d["params"] or "out handle" in d["params"]:
+            risks.append("handle parameter is an unchecked pointer "
+                         "value")
+        if d["symbol"] in DANGEROUS_SYMBOLS:
+            risks.append("dangerous symbol name (arbitrary native "
+                         "effect by design when signature is right)")
+        state, detail = (probe_symbol(d["lib"], d["symbol"])
+                         if probe else ("not-probed", "--no-probe"))
+        metadata = symbol_metadata(d["lib"], d["symbol"],
+                                   metadata_cache)
+        if metadata["symbol_type"] in ("OBJECT", "TLS", "COMMON"):
+            risks.append("ELF metadata: symbol is a data "
+                         + metadata["symbol_type"] +
+                         " in the library, not a function; calling "
+                         "it as declared faults (runtime guard "
+                         "contains it as native_call_fault)")
+            problems += 1
+        elif metadata["state"] == "absent":
+            risks.append("ELF metadata: symbol absent from "
+                         ".dynsym of the library file found here")
+        if state == "missing":
+            problems += 1
+        if not verified:
+            problems += 1
+        rows.append({**d, "verified_known": verified,
+                     "probe": state, "probe_detail": detail,
+                     "metadata": metadata,
+                     "risks": risks})
+    if as_json:
+        print(json.dumps({"program": str(program),
+                          "declarations": rows,
+                          "unverified": sum(
+                              1 for r in rows
+                              if not r["verified_known"]),
+                          "missing_symbols": sum(
+                              1 for r in rows
+                              if r["probe"] == "missing")},
+                         indent=1, sort_keys=True))
+    else:
+        for r in rows:
+            where = f"{program}:{r['line']}"
+            cls = ("verified-known" if r["verified_known"]
+                   else "UNVERIFIED")
+            sig = ("(" + ", ".join(r["params"]) + f") -> {r['ret']}")
+            meta = r["metadata"]
+            meta_text = (f"metadata={meta['symbol_type']}"
+                         f"({meta['size']}B) in "
+                         f"{meta['library_file']}"
+                         if meta["state"] == "present" else
+                         f"metadata={meta['state']}")
+            print(f"{where}: {cls} {r['name']} {sig} from "
+                  f"\"{r['lib']}\" symbol \"{r['symbol']}\" "
+                  f"probe={r['probe']} ({r['probe_detail']}) "
+                  f"{meta_text}")
+            for risk in r["risks"]:
+                print(f"    risk: {risk}")
+        unverified = sum(1 for r in rows if not r["verified_known"])
+        missing = sum(1 for r in rows if r["probe"] == "missing")
+        print(f"nod3ffi audit: {len(rows)} declaration(s), "
+              f"{unverified} unverified, {missing} missing symbol(s)"
+              + ("; STRICT FAIL" if strict and problems else ""))
+    return 1 if strict and problems else 0
+
+
 def main(argv):
     args = argv[1:]
     lib = None
@@ -394,11 +716,19 @@ def main(argv):
     as_json = False
     positional = []
     mode = "generate"
+    strict = False
+    probe = True
     i = 0
     while i < len(args):
         a = args[i]
         if a == "--check":
             mode = "check"
+        elif a == "--audit":
+            mode = "audit"
+        elif a == "--strict":
+            strict = True
+        elif a == "--no-probe":
+            probe = False
         elif a == "--json":
             as_json = True
         elif a == "--lib" and i + 1 < len(args):
@@ -419,6 +749,12 @@ def main(argv):
                   "[--lib name]", file=sys.stderr)
             return 2
         return check(positional[0], positional[1], lib)
+    if mode == "audit":
+        if len(positional) != 1:
+            print("usage: nod3ffi.py --audit program.n3 "
+                  "[--strict] [--json] [--no-probe]", file=sys.stderr)
+            return 2
+        return audit(positional[0], as_json, strict, probe)
     if len(positional) != 1 or not lib:
         print("usage: nod3ffi.py header.h --lib name "
               "[--prefix p_] [--json]", file=sys.stderr)

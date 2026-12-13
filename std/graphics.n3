@@ -5,7 +5,11 @@
 # needs file_write. General C11 only (PE64 rejects try_gfx_*).
 #
 #   gfx_open(w, h, title, mode) -> result; mode "headless"|"window"|
-#     "auto"; value {handle, width, height, window, backend}
+#     "auto"; value {handle, width, height, window, backend,
+#     native_handle, native_aux} (backend "win32"|"cocoa"|"x11"|
+#     "headless"; native_* are trusted interop handles for typed
+#     native declarations, 0 headless; NOD3_GFX_HEADLESS=1 forces
+#     the headless fallback)
 #   gfx_draw(handle, commands) -> result; commands is a list of
 #     ["clear",r,g,b] ["rect",x,y,w,h,r,g,b] ["box",x,y,w,h,t,r,g,b]
 #     ["line",x1,y1,x2,y2,t,r,g,b] ["circle",cx,cy,rad,filled,r,g,b]
@@ -22,7 +26,8 @@
 #   gfx_draw_chunked(handle, commands) -> result; splits lists
 #     over the 10000-command batch limit (3D spans) into atomic
 #     batches; value is commands drawn. Backend is "win32" on
-#     Windows, "x11" on POSIX with a display, else "headless".
+#     Windows, "cocoa" on macOS with a GUI session, "x11" on
+#     Linux with a display, else "headless".
 #     Window events also include mouse motion as
 #     {kind:"mouse",button:0,down:false} and named keys Tab,
 #     BackSpace, Delete, Home, End, PageUp, PageDown.

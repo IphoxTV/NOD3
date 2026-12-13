@@ -79,8 +79,13 @@ enum {F43_FREE=770,F43_HEAD=771,F43_STACK_TOP=772,
  F83_SCRATCH,F83_LAST,F85_STATE=850,
  /* Fronte C: WinAPI-W file paths in IR79 + pack state/imports. */
  F88_STATE=860,F88_CREATEW,F88_MOVEW,F88_DELETEW,
- F88_LOADLIB,F88_GETPROC,F88_GETSYSDIR,F88_LAST};
+ F88_LOADLIB,F88_GETPROC,F88_GETSYSDIR,F88_LAST,
+ /* Blocco B: thread pack state/imports (try_thread_* on IR79). */
+ F90_STATE=870,F90_CREATE_THREAD,F90_WAIT,F90_GET_TID,
+ F90_ACQUIRE_SRW,F90_RELEASE_SRW,F90_SLEEP_COND,F90_WAKE_ALL,
+ F90_TICK64,F90_TLS_ALLOC,F90_TLS_GET,F90_TLS_SET,F90_LAST};
 #define N88_STATE_BYTES 8192u
+#define N90_STATE_BYTES 16384u
 static int n88_unicode_mode(void);
 
 enum {N82_IMPORT_MKDIR=1,N82_IMPORT_RMDIR=2,N82_IMPORT_FIND=4,
@@ -208,6 +213,7 @@ typedef struct {
  int native_lock_enabled,native_atomic_enabled; /* extra WinAPI, opt-in */
  int m9_imports; /* N82_IMPORT_* bitmask, opt-in per system builtin */
  int pack_enabled; /* Fronte C: pack blob used */
+ int thread_enabled; /* Blocco B: thread blob used */
  int m10_imports; /* N83_IMPORT_* bitmask, opt-in per network builtin */
  size_t n75_begin[N75_MAX_FRAMES],n75_end[N75_MAX_FRAMES];
  uint32_t n75_frame[N75_MAX_FRAMES];int n75_count; /* per-function x64 unwind */
@@ -1005,7 +1011,7 @@ static int image_pe(Compiler*c,const char*destination){
    (c->file_try_enabled!=0)+(c->process_env_enabled!=0)+
    (c->process_args_enabled!=0)+(c->native_lock_enabled!=0)+
    2*(c->native_atomic_enabled!=0)+4*(n88_unicode_mode()!=0)+
-   3*(c->pack_enabled!=0);
+   3*(c->pack_enabled!=0)+11*(c->thread_enabled!=0);
   /* M9: Find* is 3 functions, QPC 2, process spawn 6. */
   if(c->m9_imports&N82_IMPORT_MKDIR)imports++;
   if(c->m9_imports&N82_IMPORT_RMDIR)imports++;
@@ -1028,13 +1034,17 @@ static int image_pe(Compiler*c,const char*destination){
   "WSAStartup","getaddrinfo","freeaddrinfo","socket","connect","send",
   "recv","closesocket","setsockopt","getsockopt","ioctlsocket",
   "select","WSAGetLastError","bind","listen","accept","getsockname"};
- const char*names[48]={"GetStdHandle","WriteFile","ExitProcess",
+ const char*names[64]={"GetStdHandle","WriteFile","ExitProcess",
   "CreateFileA","ReadFile","CloseHandle","MoveFileExA","DeleteFileA",
   "GetFileSize","GetProcessHeap","HeapAlloc","HeapFree"};
  int last_error_index=-1,envvar_index=-1,cmdline_index=-1;
  int sleep_index=-1,flush_index=-1,pid_index=-1,utf8_index=-1;
  int createw_index=-1,movew_index=-1,deletew_index=-1;
  int loadlib_index=-1,getproc_index=-1,getsysdir_index=-1;
+#ifdef N3IR43_FEATURE
+ int thread_index[F90_LAST-F90_CREATE_THREAD];
+ for(int i=0;i<F90_LAST-F90_CREATE_THREAD;i++)thread_index[i]=-1;
+#endif
  int m9_index[F82_LAST-F82_MKDIR];
  for(int i=0;i<F82_LAST-F82_MKDIR;i++)m9_index[i]=-1;
 #ifdef N3IR43_FEATURE
@@ -1062,6 +1072,16 @@ static int image_pe(Compiler*c,const char*destination){
    loadlib_index=idx;names[idx++]="LoadLibraryExA";
    getproc_index=idx;names[idx++]="GetProcAddress";
    getsysdir_index=idx;names[idx++]="GetSystemDirectoryA";
+  }
+  if(c->thread_enabled){
+   static const char*const thread_names[11]={
+    "CreateThread","WaitForSingleObject","GetCurrentThreadId",
+    "AcquireSRWLockExclusive","ReleaseSRWLockExclusive",
+    "SleepConditionVariableSRW","WakeAllConditionVariable",
+    "GetTickCount64","TlsAlloc","TlsGetValue","TlsSetValue"};
+   for(int i=0;i<11;i++){
+    thread_index[i]=idx;names[idx++]=thread_names[i];
+   }
   }
   if(c->m9_imports&N82_IMPORT_MKDIR){
    m9_index[F82_MKDIR-F82_MKDIR]=idx;names[idx++]="CreateDirectoryA";}
@@ -1100,7 +1120,7 @@ static int image_pe(Compiler*c,const char*destination){
   if(idx!=imports){bad(c,"native optional IAT mismatch");return 0;}
  }
 #endif
- size_t hints[48];
+ size_t hints[64];
  for(int i=0;i<imports;i++)hints[i]=data_name(data,&used,names[i],1);
  size_t ws_hints[17];
  for(int i=0;i<ws_imports;i++)
@@ -1133,7 +1153,7 @@ static int image_pe(Compiler*c,const char*destination){
 #endif
 #ifdef N3IR43_FEATURE
  size_t n43_head_at=0,n43_stack_top_at=0,n59_auto_threshold_at=0;
- size_t n85_state_at=0,n88_state_at=0;
+ size_t n85_state_at=0,n88_state_at=0,n90_state_at=0;
  size_t n70_lock_handle_at=0,n82_scratch_at=0,n83_scratch_at=0;
 #endif
  if(c->text_enabled){
@@ -1194,6 +1214,12 @@ static int image_pe(Compiler*c,const char*destination){
     if(used+N88_STATE_BYTES>N_DATA){
      bad(c,"pack state exceeds image data");return 0;}
     n88_state_at=used;used+=N88_STATE_BYTES;
+   }
+   if(c->thread_enabled){
+    used=align_to((uint32_t)used,8);
+    if(used+N90_STATE_BYTES>N_DATA){
+     bad(c,"thread state exceeds image data");return 0;}
+    n90_state_at=used;used+=N90_STATE_BYTES;
    }
    if(n3ir59_auto_gc_active){
     /* N3TIR59 opt-in only: next safe-label collection trigger. */
@@ -1405,6 +1431,11 @@ static int image_pe(Compiler*c,const char*destination){
    off=iat+(size_t)getsysdir_index*8u;
   else if(c->pack_enabled&&f.kind==F88_STATE)
    off=n88_state_at;
+  else if(c->thread_enabled&&f.kind==F90_STATE)
+   off=n90_state_at;
+  else if(c->thread_enabled&&f.kind>=F90_CREATE_THREAD&&
+          f.kind<F90_LAST&&thread_index[f.kind-F90_CREATE_THREAD]>=0)
+   off=iat+(size_t)thread_index[f.kind-F90_CREATE_THREAD]*8u;
   else if(n3ir43_active&&f.kind==F82_SCRATCH&&
           (c->m9_imports&N82_IMPORT_FIND))
    off=n82_scratch_at;

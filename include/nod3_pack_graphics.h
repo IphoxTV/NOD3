@@ -18,11 +18,22 @@
  * in only under _WIN32. mode "window" fails with the defined
  * error window_unavailable when no backend/display is available;
  * mode "auto" falls back to headless and says so in the result
- * (backend field: "win32" / "x11" / "headless"); mode "headless"
- * never touches a display. macOS has no Cocoa backend (evaluated
- * via the objc runtime and rejected as too fragile without
- * headers/run-loop ownership, docs/graphics.md): headless works,
- * XQuartz libX11 would take the X11 path, untested.
+ * (backend field: "win32" / "cocoa" / "x11" / "headless");
+ * mode "headless" never touches a display, and the environment
+ * variable NOD3_GFX_HEADLESS=1 forces the headless fallback on
+ * every platform. macOS gets a real Cocoa window (blocco A):
+ * AppKit/CoreGraphics/libobjc are dlopened by framework path at
+ * runtime and driven through objc_msgSend with typed casts --
+ * no Objective-C compilation, no headers, nothing linked. The
+ * framebuffer is blitted as a CGImage into the content view's
+ * layer each present; events are polled non-blockingly from
+ * NSApplication (the app owns the frame loop, not [NSApp run]).
+ * A session with no GUI (CGSessionCopyCurrentDictionary NULL,
+ * or kCGSessionOnConsoleKey explicitly false, e.g. plain SSH)
+ * is the defined window_unavailable, checked before
+ * NSApplication is touched; so is opening from a non-main
+ * thread (AppKit is main-thread only), and that refusal is not
+ * cached, so a later open on the main thread can still work.
  *
  * Capability: `graphics` must be declared explicitly (like `native`,
  * legacy full access does NOT cover it: opening a window is an
@@ -45,8 +56,12 @@ typedef struct {
     void* display; unsigned long win; void* gc; void* image;
     unsigned long wm_delete; int depth;
     void* hwnd;                 /* Win32 HWND, else NULL */
+    void* ns_window;            /* Cocoa NSWindow, else NULL */
+    void* ns_view;              /* Cocoa content NSView */
+    int cocoa_visible;          /* close-event edge detect */
     unsigned char* xbuf;        /* BGRA32 copy for the blit */
-    /* Win32 event queue (WndProc -> present). kind 0 key,
+    /* Native event queue (Win32 WndProc / Cocoa pump ->
+       present). kind 0 key,
        1 mouse, 2 close. Overflow drops the newest event. */
     int ev_kind[N3G_GFX_EVENT_QUEUE];
     int ev_x[N3G_GFX_EVENT_QUEUE],ev_y[N3G_GFX_EVENT_QUEUE];
@@ -251,8 +266,528 @@ static N3GValue n3g_gfx_event(const char* kind){
     return e;
 }
 
+/* Shared native event queue: producers (Win32 WndProc, Cocoa
+ * event pump) enqueue; present drains into event maps. Overflow
+ * drops the newest event. kind 0 key, 1 mouse, 2 close. */
+#if defined(__GNUC__)||defined(__clang__)
+__attribute__((unused))
+#endif
+static void n3g_gfx_queue(N3Gfx* g,int kind,int x,int y,
+                          int button,int down,const char* key){
+    if(g->ev_count>=N3G_GFX_EVENT_QUEUE)return;
+    int at=(g->ev_head+g->ev_count)%N3G_GFX_EVENT_QUEUE;
+    g->ev_kind[at]=kind;g->ev_x[at]=x;g->ev_y[at]=y;
+    g->ev_button[at]=button;g->ev_down[at]=down;
+    if(key)snprintf(g->ev_key[at],sizeof(g->ev_key[at]),"%s",key);
+    else g->ev_key[at][0]=0;
+    g->ev_count++;
+}
+#if defined(__GNUC__)||defined(__clang__)
+__attribute__((unused))
+#endif
+static void n3g_gfx_drain_events(N3Gfx* g,N3GValue events){
+    while(g->ev_count>0){
+        int at=g->ev_head;
+        if(g->ev_kind[at]==0){
+            N3GValue e=n3g_gfx_event("key");
+            n3g_set(e,n3g_str("key"),
+                    n3g_str(n3g_copy(g->ev_key[at])));
+            n3g_set(e,n3g_str("down"),n3g_bool(g->ev_down[at]));
+            n3g_push(events,e);
+        }else if(g->ev_kind[at]==1){
+            N3GValue e=n3g_gfx_event("mouse");
+            n3g_set(e,n3g_str("x"),n3g_num(g->ev_x[at]));
+            n3g_set(e,n3g_str("y"),n3g_num(g->ev_y[at]));
+            n3g_set(e,n3g_str("button"),n3g_num(g->ev_button[at]));
+            n3g_set(e,n3g_str("down"),n3g_bool(g->ev_down[at]));
+            n3g_push(events,e);
+        }else{
+            n3g_push(events,n3g_gfx_event("close"));
+        }
+        g->ev_head=(g->ev_head+1)%N3G_GFX_EVENT_QUEUE;
+        g->ev_count--;
+    }
+}
+
+/* ---- Cocoa window backend (macOS, blocco A) ----------------------
+ * A real NSWindow driven from C11: AppKit, CoreGraphics and
+ * libobjc are dlopened by absolute framework path through the
+ * native pack loader (never linked, no Objective-C compilation,
+ * no SDK headers -- the same isolation rule as libX11). Every
+ * message goes through objc_msgSend cast to the exact typed
+ * signature, so struct arguments (NSRect) and returns (NSPoint)
+ * follow the platform ABI on both arm64 and x86_64.
+ *
+ * Drawing: each present converts the RGB framebuffer to RGBA,
+ * wraps it in a CGImage (data provider owns the copy) and sets
+ * it as the content view layer's contents. Events: present polls
+ * NSApplication's queue non-blockingly (distantPast), translates
+ * key/mouse events for whichever of our windows they target into
+ * the shared event queue, and re-sends mouse events so titlebar
+ * buttons and dragging keep working; key events are consumed
+ * (sending them on would just beep). The close button is
+ * detected by the isVisible edge (releasedWhenClosed is NO, so
+ * the object stays valid). No [NSApp run]: the NOD3 frame loop
+ * owns pacing, exactly like X11/Win32 present.
+ *
+ * Boundaries, declared: printable keys are ASCII (keyCode map
+ * for named keys, same names as X11/Win32); modifier-only
+ * presses and scroll-wheel events are not reported; the window
+ * is fixed-size at framebuffer points (Retina scales the
+ * layer); one NSApplication per process, created on first
+ * window; a session without a GUI (no session dictionary, or
+ * not on the console) is refused up front so "auto" can fall
+ * back instead of aborting inside AppKit. AppKit is
+ * main-thread only: open from another thread is the defined
+ * window_unavailable (not cached -- retry on the main thread
+ * works), present from another thread skips the blit and the
+ * event pump and only drains already-queued events, and close
+ * from another thread leaks the NSWindow rather than touching
+ * AppKit off-thread. Mouse coordinates are framebuffer pixels
+ * with (0,0) at the top-left, like X11/Win32. */
+#if defined(__APPLE__)&&!defined(__wasi__)
+#define N3G_GFX_BACKEND_NAME "cocoa"
+typedef struct { double x,y; } N3GCocoaPoint;
+typedef struct { double x,y,w,h; } N3GCocoaRect;
+typedef void* (*N3GObjcClass)(const char*);
+typedef void* (*N3GObjcSel)(const char*);
+typedef void* (*N3GMsgId)(void*,void*);
+typedef void* (*N3GMsgIdId)(void*,void*,void*);
+typedef void* (*N3GMsgIdCStr)(void*,void*,const char*);
+typedef void (*N3GMsgVoid)(void*,void*);
+typedef void (*N3GMsgVoidId)(void*,void*,void*);
+typedef void (*N3GMsgVoidLong)(void*,void*,long);
+typedef void (*N3GMsgVoidBool)(void*,void*,signed char);
+typedef signed char (*N3GMsgBool)(void*,void*);
+typedef signed char (*N3GMsgBoolId)(void*,void*,void*);
+typedef unsigned long (*N3GMsgULong)(void*,void*);
+typedef unsigned short (*N3GMsgUShort)(void*,void*);
+typedef const char* (*N3GMsgCStr)(void*,void*);
+typedef N3GCocoaPoint (*N3GMsgPoint)(void*,void*);
+typedef N3GCocoaPoint (*N3GMsgPointFrom)(void*,void*,
+                                         N3GCocoaPoint,void*);
+typedef void* (*N3GMsgWindowInit)(void*,void*,N3GCocoaRect,
+                                  unsigned long,long,signed char);
+typedef void* (*N3GMsgEvent)(void*,void*,unsigned long long,
+                             void*,void*,signed char);
+typedef void* (*N3GCGColorSpace)(void);
+typedef void (*N3GCGRelease)(void*);
+typedef void (*N3GCGDataRelease)(void*,const void*,size_t);
+typedef void* (*N3GCGProvider)(void*,const void*,size_t,
+                               N3GCGDataRelease);
+typedef void* (*N3GCGImage)(size_t,size_t,size_t,size_t,size_t,
+                            void*,unsigned int,void*,
+                            const double*,signed char,int);
+typedef void* (*N3GCGSession)(void);
+typedef void* (*N3GCFDictGet)(void*,void*);
+typedef signed char (*N3GCFBoolGet)(void*);
+typedef struct {
+    int tried,ok;
+    void* msg_send;
+    N3GObjcClass get_class;N3GObjcSel sel;
+    N3GCGColorSpace cg_colorspace;N3GCGRelease cg_release;
+    N3GCGRelease cg_provider_release;
+    N3GCGProvider cg_provider;N3GCGImage cg_image;
+    N3GCGSession cg_session;N3GCGRelease cf_release;
+    N3GCFDictGet cf_dict_get;N3GCFBoolGet cf_bool_get;
+    void* on_console_key; /* kCGSessionOnConsoleKey value */
+    void* app;void* colorspace;void* runloop_mode;
+    /* Classes */
+    void* cls_app, *cls_window, *cls_string, *cls_date, *cls_pool;
+    void* cls_thread;
+    /* Selectors */
+    void* s_shared_app,*s_set_policy,*s_finish_launching;
+    void* s_activate,*s_alloc,*s_init_window,*s_set_title;
+    void* s_set_released,*s_set_mouse_moved,*s_content_view;
+    void* s_set_wants_layer,*s_layer,*s_set_contents;
+    void* s_make_key,*s_center,*s_close,*s_release;
+    void* s_is_visible,*s_is_miniaturized,*s_string_utf8;
+    void* s_distant_past,*s_next_event,*s_send_event;
+    void* s_type,*s_window,*s_key_code,*s_characters;
+    void* s_utf8,*s_location,*s_convert_point,*s_drain;
+    void* s_is_main,*s_init,*s_retain,*s_responds,*s_activate_new;
+} N3GCocoa;
+static N3GCocoa n3g_cocoa;
+#define N3G_MSG(type) ((type)n3g_cocoa.msg_send)
+static void n3g_cocoa_free_data(void* info,const void* data,
+                                size_t size){
+    (void)info;(void)size;free((void*)data);
+}
+static int n3g_cocoa_is_main(void){
+    if(!n3g_cocoa.msg_send||!n3g_cocoa.cls_thread||
+       !n3g_cocoa.s_is_main)return 0;
+    return N3G_MSG(N3GMsgBool)(n3g_cocoa.cls_thread,
+                                n3g_cocoa.s_is_main)!=0;
+}
+static int n3g_cocoa_load(void){
+    if(n3g_cocoa.tried)return n3g_cocoa.ok;
+    void* objc=n3g_native_open_candidate("/usr/lib/libobjc.A.dylib");
+    if(!objc){n3g_cocoa.tried=1;return 0;}
+    n3g_cocoa.get_class=(N3GObjcClass)(void*)
+        n3g_native_sym(objc,"objc_getClass");
+    n3g_cocoa.sel=(N3GObjcSel)(void*)
+        n3g_native_sym(objc,"sel_registerName");
+    n3g_cocoa.msg_send=n3g_native_sym(objc,"objc_msgSend");
+    if(!n3g_cocoa.get_class||!n3g_cocoa.sel||
+       !n3g_cocoa.msg_send){n3g_cocoa.tried=1;return 0;}
+    n3g_cocoa.cls_thread=n3g_cocoa.get_class("NSThread");
+    n3g_cocoa.s_is_main=n3g_cocoa.sel("isMainThread");
+    if(!n3g_cocoa.cls_thread||!n3g_cocoa.s_is_main){
+        n3g_cocoa.tried=1;return 0;}
+    /* AppKit is main-thread only. Refuse before NSApplication
+       exists, and do not cache the refusal: a later open on the
+       main thread re-runs the load and can succeed. */
+    if(!n3g_cocoa_is_main())return 0;
+    n3g_cocoa.tried=1;
+    void* appkit=n3g_native_open_candidate(
+        "/System/Library/Frameworks/AppKit.framework/AppKit");
+    void* cg=n3g_native_open_candidate(
+        "/System/Library/Frameworks/CoreGraphics.framework/"
+        "CoreGraphics");
+    void* cf=n3g_native_open_candidate(
+        "/System/Library/Frameworks/CoreFoundation.framework/"
+        "CoreFoundation");
+    if(!appkit||!cg)return 0;
+    n3g_cocoa.cg_colorspace=(N3GCGColorSpace)(void*)
+        n3g_native_sym(cg,"CGColorSpaceCreateDeviceRGB");
+    n3g_cocoa.cg_release=(N3GCGRelease)(void*)
+        n3g_native_sym(cg,"CGImageRelease");
+    n3g_cocoa.cg_provider_release=(N3GCGRelease)(void*)
+        n3g_native_sym(cg,"CGDataProviderRelease");
+    n3g_cocoa.cg_provider=(N3GCGProvider)(void*)
+        n3g_native_sym(cg,"CGDataProviderCreateWithData");
+    n3g_cocoa.cg_image=(N3GCGImage)(void*)
+        n3g_native_sym(cg,"CGImageCreate");
+    n3g_cocoa.cg_session=(N3GCGSession)(void*)
+        n3g_native_sym(cg,"CGSessionCopyCurrentDictionary");
+    if(cf){
+        n3g_cocoa.cf_release=(N3GCGRelease)(void*)
+            n3g_native_sym(cf,"CFRelease");
+        n3g_cocoa.cf_dict_get=(N3GCFDictGet)(void*)
+            n3g_native_sym(cf,"CFDictionaryGetValue");
+        n3g_cocoa.cf_bool_get=(N3GCFBoolGet)(void*)
+            n3g_native_sym(cf,"CFBooleanGetValue");
+    }
+    /* kCGSessionOnConsoleKey is a CFStringRef constant: dlsym
+       yields the address of the variable, not the value. */
+    void** on_console=(void**)n3g_native_sym(
+        cg,"kCGSessionOnConsoleKey");
+    if(on_console)n3g_cocoa.on_console_key=*on_console;
+    if(!n3g_cocoa.cg_colorspace||!n3g_cocoa.cg_release||
+       !n3g_cocoa.cg_provider_release||!n3g_cocoa.cg_provider||
+       !n3g_cocoa.cg_image||!n3g_cocoa.cg_session)return 0;
+    /* No GUI session (SSH, launchd daemon): refuse before
+       AppKit aborts the process trying to reach WindowServer.
+       The session probe is required -- without it we cannot
+       tell, and guessing would risk the abort this check
+       exists to prevent, so absence is window_unavailable.
+       A dictionary that says explicitly not-on-console (SSH
+       while another user holds the GUI) is refused too; a
+       dictionary without the key keeps the previous behavior. */
+    {
+        void* session=n3g_cocoa.cg_session();
+        if(!session)return 0;
+        int on_console_session=1;
+        if(n3g_cocoa.cf_dict_get&&n3g_cocoa.cf_bool_get&&
+           n3g_cocoa.on_console_key){
+            void* value=n3g_cocoa.cf_dict_get(
+                session,n3g_cocoa.on_console_key);
+            if(value&&!n3g_cocoa.cf_bool_get(value))
+                on_console_session=0;
+        }
+        if(n3g_cocoa.cf_release)n3g_cocoa.cf_release(session);
+        if(!on_console_session)return 0;
+    }
+#define N3G_CLS(field,name) do{ \
+    n3g_cocoa.field=n3g_cocoa.get_class(name); \
+    if(!n3g_cocoa.field)return 0;}while(0)
+    N3G_CLS(cls_app,"NSApplication");
+    N3G_CLS(cls_window,"NSWindow");
+    N3G_CLS(cls_string,"NSString");
+    N3G_CLS(cls_date,"NSDate");
+    N3G_CLS(cls_pool,"NSAutoreleasePool");
+#undef N3G_CLS
+#define N3G_SEL(field,name) do{ \
+    n3g_cocoa.field=n3g_cocoa.sel(name); \
+    if(!n3g_cocoa.field)return 0;}while(0)
+    N3G_SEL(s_shared_app,"sharedApplication");
+    N3G_SEL(s_set_policy,"setActivationPolicy:");
+    N3G_SEL(s_finish_launching,"finishLaunching");
+    N3G_SEL(s_activate,"activateIgnoringOtherApps:");
+    N3G_SEL(s_alloc,"alloc");
+    N3G_SEL(s_init_window,"initWithContentRect:styleMask:"
+                           "backing:defer:");
+    N3G_SEL(s_set_title,"setTitle:");
+    N3G_SEL(s_set_released,"setReleasedWhenClosed:");
+    N3G_SEL(s_set_mouse_moved,"setAcceptsMouseMovedEvents:");
+    N3G_SEL(s_content_view,"contentView");
+    N3G_SEL(s_set_wants_layer,"setWantsLayer:");
+    N3G_SEL(s_layer,"layer");
+    N3G_SEL(s_set_contents,"setContents:");
+    N3G_SEL(s_make_key,"makeKeyAndOrderFront:");
+    N3G_SEL(s_center,"center");
+    N3G_SEL(s_close,"close");
+    N3G_SEL(s_release,"release");
+    N3G_SEL(s_is_visible,"isVisible");
+    N3G_SEL(s_is_miniaturized,"isMiniaturized");
+    N3G_SEL(s_string_utf8,"stringWithUTF8String:");
+    N3G_SEL(s_distant_past,"distantPast");
+    N3G_SEL(s_next_event,"nextEventMatchingMask:untilDate:"
+                         "inMode:dequeue:");
+    N3G_SEL(s_send_event,"sendEvent:");
+    N3G_SEL(s_type,"type");
+    N3G_SEL(s_window,"window");
+    N3G_SEL(s_key_code,"keyCode");
+    N3G_SEL(s_characters,"characters");
+    N3G_SEL(s_utf8,"UTF8String");
+    N3G_SEL(s_location,"locationInWindow");
+    N3G_SEL(s_convert_point,"convertPoint:fromView:");
+    N3G_SEL(s_drain,"drain");
+    N3G_SEL(s_init,"init");
+    N3G_SEL(s_retain,"retain");
+    N3G_SEL(s_responds,"respondsToSelector:");
+    N3G_SEL(s_activate_new,"activate");
+#undef N3G_SEL
+    n3g_cocoa.colorspace=n3g_cocoa.cg_colorspace();
+    if(!n3g_cocoa.colorspace)return 0;
+    /* NSDefaultRunLoopMode's value; retained for the process. */
+    void* pool=N3G_MSG(N3GMsgId)(N3G_MSG(N3GMsgId)(
+        n3g_cocoa.cls_pool,n3g_cocoa.s_alloc),n3g_cocoa.s_init);
+    n3g_cocoa.runloop_mode=N3G_MSG(N3GMsgIdCStr)(
+        n3g_cocoa.cls_string,n3g_cocoa.s_string_utf8,
+        "kCFRunLoopDefaultMode");
+    if(n3g_cocoa.runloop_mode)
+        N3G_MSG(N3GMsgId)(n3g_cocoa.runloop_mode,
+                          n3g_cocoa.s_retain);
+    n3g_cocoa.app=N3G_MSG(N3GMsgId)(n3g_cocoa.cls_app,
+                                    n3g_cocoa.s_shared_app);
+    if(n3g_cocoa.app){
+        /* NSApplicationActivationPolicyRegular = 0: a real app
+           that can take keyboard focus without a bundle. */
+        N3G_MSG(N3GMsgVoidLong)(n3g_cocoa.app,
+                                n3g_cocoa.s_set_policy,0);
+        N3G_MSG(N3GMsgVoid)(n3g_cocoa.app,
+                            n3g_cocoa.s_finish_launching);
+    }
+    if(pool)N3G_MSG(N3GMsgVoid)(pool,n3g_cocoa.s_drain);
+    if(!n3g_cocoa.app||!n3g_cocoa.runloop_mode)return 0;
+    n3g_cocoa.ok=1;return 1;
+}
+static void* n3g_cocoa_pool(void){
+    return N3G_MSG(N3GMsgId)(N3G_MSG(N3GMsgId)(
+        n3g_cocoa.cls_pool,n3g_cocoa.s_alloc),n3g_cocoa.s_init);
+}
+static int n3g_gfx_backend_open(N3Gfx* g,const char* title){
+    if(!n3g_cocoa_load())return 0;
+    /* Load may have succeeded earlier on the main thread; a
+       window created from a worker thread is still off-limits. */
+    if(!n3g_cocoa_is_main())return 0;
+    void* pool=n3g_cocoa_pool();
+    N3GCocoaRect rect;rect.x=0;rect.y=0;
+    rect.w=g->w;rect.h=g->h;
+    void* window=N3G_MSG(N3GMsgId)(n3g_cocoa.cls_window,
+                                   n3g_cocoa.s_alloc);
+    if(window){
+        /* titled|closable|miniaturizable, buffered, not deferred */
+        window=N3G_MSG(N3GMsgWindowInit)(window,
+            n3g_cocoa.s_init_window,rect,1UL|2UL|4UL,2,0);
+    }
+    void* view=NULL;void* layer=NULL;
+    if(window){
+        N3G_MSG(N3GMsgVoidBool)(window,n3g_cocoa.s_set_released,0);
+        void* name=N3G_MSG(N3GMsgIdCStr)(n3g_cocoa.cls_string,
+            n3g_cocoa.s_string_utf8,title);
+        if(name)N3G_MSG(N3GMsgVoidId)(window,
+                                      n3g_cocoa.s_set_title,name);
+        N3G_MSG(N3GMsgVoidBool)(window,
+                                n3g_cocoa.s_set_mouse_moved,1);
+        view=N3G_MSG(N3GMsgId)(window,n3g_cocoa.s_content_view);
+        if(view){
+            N3G_MSG(N3GMsgVoidBool)(view,
+                                    n3g_cocoa.s_set_wants_layer,1);
+            layer=N3G_MSG(N3GMsgId)(view,n3g_cocoa.s_layer);
+        }
+    }
+    if(!window||!view||!layer){
+        if(window){
+            N3G_MSG(N3GMsgVoid)(window,n3g_cocoa.s_close);
+            N3G_MSG(N3GMsgVoid)(window,n3g_cocoa.s_release);
+        }
+        if(pool)N3G_MSG(N3GMsgVoid)(pool,n3g_cocoa.s_drain);
+        return 0;
+    }
+    g->ns_window=window;g->ns_view=view;g->cocoa_visible=1;
+    g->window=1;
+    /* activateIgnoringOtherApps: is deprecated since macOS 14;
+       use -[NSApplication activate] where it exists. */
+    if(N3G_MSG(N3GMsgBoolId)(n3g_cocoa.app,n3g_cocoa.s_responds,
+                             n3g_cocoa.s_activate_new))
+        N3G_MSG(N3GMsgVoid)(n3g_cocoa.app,
+                            n3g_cocoa.s_activate_new);
+    else
+        N3G_MSG(N3GMsgVoidBool)(n3g_cocoa.app,
+                                n3g_cocoa.s_activate,1);
+    N3G_MSG(N3GMsgVoid)(window,n3g_cocoa.s_center);
+    N3G_MSG(N3GMsgVoidId)(window,n3g_cocoa.s_make_key,NULL);
+    if(pool)N3G_MSG(N3GMsgVoid)(pool,n3g_cocoa.s_drain);
+    return 1;
+}
+static void n3g_gfx_backend_close(N3Gfx* g){
+    if(!g->window)return;
+    if(!n3g_cocoa_is_main()){
+        /* Declared boundary: closing off the main thread leaks
+           the NSWindow instead of touching AppKit off-thread.
+           Close on the thread that opened the window. */
+        g->ns_window=NULL;g->ns_view=NULL;g->cocoa_visible=0;
+        g->window=0;return;
+    }
+    void* pool=n3g_cocoa_pool();
+    if(g->ns_window){
+        N3G_MSG(N3GMsgVoid)(g->ns_window,n3g_cocoa.s_close);
+        N3G_MSG(N3GMsgVoid)(g->ns_window,n3g_cocoa.s_release);
+    }
+    if(pool)N3G_MSG(N3GMsgVoid)(pool,n3g_cocoa.s_drain);
+    g->ns_window=NULL;g->ns_view=NULL;g->cocoa_visible=0;
+    g->window=0;
+}
+static const char* n3g_cocoa_key_name(unsigned short code){
+    switch(code){
+    case 123:return "Left";case 124:return "Right";
+    case 126:return "Up";case 125:return "Down";
+    case 53:return "Escape";case 36:return "Return";
+    case 76:return "Return";case 48:return "Tab";
+    case 51:return "BackSpace";case 117:return "Delete";
+    case 115:return "Home";case 119:return "End";
+    case 116:return "PageUp";case 121:return "PageDown";
+    case 49:return "space";
+    default:return NULL;
+    }
+}
+static void n3g_cocoa_translate(N3Gfx* g,void* event,
+                                unsigned long type){
+    /* NSEventType: leftDown 1 leftUp 2 rightDown 3 rightUp 4
+       moved 5 leftDragged 6 rightDragged 7 keyDown 10 keyUp 11
+       otherDown 25 otherUp 26 otherDragged 27 */
+    if(type==10||type==11){
+        unsigned short code=N3G_MSG(N3GMsgUShort)(event,
+            n3g_cocoa.s_key_code);
+        const char* name=n3g_cocoa_key_name(code);
+        char buf[2];buf[0]=0;buf[1]=0;
+        if(!name){
+            void* chars=N3G_MSG(N3GMsgId)(event,
+                                          n3g_cocoa.s_characters);
+            const char* utf8=chars?N3G_MSG(N3GMsgCStr)(chars,
+                n3g_cocoa.s_utf8):NULL;
+            if(utf8&&utf8[0]>=32&&utf8[0]<127&&!utf8[1]){
+                buf[0]=utf8[0];name=buf;
+            }
+        }
+        if(name)n3g_gfx_queue(g,0,0,0,0,type==10,name);
+        return;
+    }
+    int button=0,down=0,is_mouse=1;
+    if(type==1){button=1;down=1;}
+    else if(type==2){button=1;}
+    else if(type==3){button=3;down=1;}
+    else if(type==4){button=3;}
+    else if(type==25){button=2;down=1;}
+    else if(type==26){button=2;}
+    else if(type==5||type==6||type==7||type==27){button=0;}
+    else is_mouse=0;
+    if(!is_mouse)return;
+    N3GCocoaPoint point=N3G_MSG(N3GMsgPoint)(event,
+                                             n3g_cocoa.s_location);
+    if(g->ns_view)
+        point=N3G_MSG(N3GMsgPointFrom)(g->ns_view,
+            n3g_cocoa.s_convert_point,point,NULL);
+    /* View points have a bottom-left origin; framebuffer
+       pixels are top-left, so the top row is y in [h-1,h)
+       points and must map to pixel row 0, not 1. */
+    n3g_gfx_queue(g,1,(int)floor(point.x),
+                  (g->h-1)-(int)floor(point.y),button,down,NULL);
+}
+static void n3g_gfx_backend_present(N3Gfx* g,N3GValue events){
+    if(!n3g_cocoa_is_main()){
+        /* Declared boundary: off the main thread there is no
+           blit and no event pump, only the already-queued
+           events are drained. The frame hash is unaffected. */
+        n3g_gfx_drain_events(g,events);return;
+    }
+    void* pool=n3g_cocoa_pool();
+    /* Blit: RGB -> RGBA copy owned by the data provider. */
+    size_t n=(size_t)g->w*g->h;
+    unsigned char* rgba=(unsigned char*)malloc(n*4);
+    if(rgba){
+        for(size_t i=0;i<n;++i){
+            rgba[i*4+0]=g->rgb[i*3+0];
+            rgba[i*4+1]=g->rgb[i*3+1];
+            rgba[i*4+2]=g->rgb[i*3+2];
+            rgba[i*4+3]=255;
+        }
+        void* provider=n3g_cocoa.cg_provider(NULL,rgba,n*4,
+                                             n3g_cocoa_free_data);
+        void* image=NULL;
+        if(provider){
+            /* premultipliedLast | byteOrder32Big = RGBA bytes */
+            image=n3g_cocoa.cg_image((size_t)g->w,(size_t)g->h,
+                8,32,(size_t)g->w*4,n3g_cocoa.colorspace,
+                1u|(4u<<12),provider,NULL,0,0);
+        }
+        if(image){
+            void* layer=N3G_MSG(N3GMsgId)(g->ns_view,
+                                          n3g_cocoa.s_layer);
+            if(layer)N3G_MSG(N3GMsgVoidId)(layer,
+                n3g_cocoa.s_set_contents,image);
+            n3g_cocoa.cg_release(image);
+        }
+        if(provider)n3g_cocoa.cg_provider_release(provider);
+        else free(rgba);
+    }
+    /* Pump the application queue without blocking. */
+    int guard=0;
+    while(guard++<256){
+        void* past=N3G_MSG(N3GMsgId)(n3g_cocoa.cls_date,
+                                     n3g_cocoa.s_distant_past);
+        void* event=N3G_MSG(N3GMsgEvent)(n3g_cocoa.app,
+            n3g_cocoa.s_next_event,~0ULL,past,
+            n3g_cocoa.runloop_mode,1);
+        if(!event)break;
+        unsigned long type=N3G_MSG(N3GMsgULong)(event,
+                                                n3g_cocoa.s_type);
+        void* target=N3G_MSG(N3GMsgId)(event,n3g_cocoa.s_window);
+        for(int i=0;i<N3G_GFX_MAX;++i){
+            N3Gfx* owner=&n3g_gfx_table[i];
+            if(owner->window&&owner->ns_window&&
+               owner->ns_window==target){
+                n3g_cocoa_translate(owner,event,type);
+                break;
+            }
+        }
+        /* Mouse (and system) events go back to AppKit so the
+           titlebar, dragging and menus behave; keys are ours. */
+        if(type!=10&&type!=11)
+            N3G_MSG(N3GMsgVoidId)(n3g_cocoa.app,
+                                  n3g_cocoa.s_send_event,event);
+    }
+    /* Close-button edge: visible -> not visible (and not just
+       miniaturized) queues one close event for the owner. */
+    for(int i=0;i<N3G_GFX_MAX;++i){
+        N3Gfx* owner=&n3g_gfx_table[i];
+        if(!owner->window||!owner->ns_window)continue;
+        signed char visible=N3G_MSG(N3GMsgBool)(owner->ns_window,
+            n3g_cocoa.s_is_visible);
+        signed char mini=N3G_MSG(N3GMsgBool)(owner->ns_window,
+            n3g_cocoa.s_is_miniaturized);
+        if(owner->cocoa_visible&&!visible&&!mini){
+            n3g_gfx_queue(owner,2,0,0,0,0,NULL);
+            owner->cocoa_visible=0;
+        }else if(visible)owner->cocoa_visible=1;
+    }
+    if(pool)N3G_MSG(N3GMsgVoid)(pool,n3g_cocoa.s_drain);
+    n3g_gfx_drain_events(g,events);
+}
+#elif !defined(_WIN32)&&!defined(__wasi__)
 /* ---- X11 window backend (POSIX, runtime-loaded, isolated) -------- */
-#if !defined(_WIN32)&&!defined(__wasi__)
 typedef void* (*N3GXOpen)(const char*);
 typedef int (*N3GXInt)(void*);
 typedef unsigned long (*N3GXULong)(void*);
@@ -454,16 +989,6 @@ static void n3g_gfx_backend_present(N3Gfx* g,N3GValue events){
 #pragma comment(lib, "gdi32.lib")
 #endif
 #define N3G_GFX_BACKEND_NAME "win32"
-static void n3g_gfx_win_queue(N3Gfx* g,int kind,int x,int y,
-                              int button,int down,const char* key){
-    if(g->ev_count>=N3G_GFX_EVENT_QUEUE)return;
-    int at=(g->ev_head+g->ev_count)%N3G_GFX_EVENT_QUEUE;
-    g->ev_kind[at]=kind;g->ev_x[at]=x;g->ev_y[at]=y;
-    g->ev_button[at]=button;g->ev_down[at]=down;
-    if(key)snprintf(g->ev_key[at],sizeof(g->ev_key[at]),"%s",key);
-    else g->ev_key[at][0]=0;
-    g->ev_count++;
-}
 static const char* n3g_gfx_win_key_name(WPARAM vk){
     switch(vk){
     case VK_LEFT:return "Left";case VK_RIGHT:return "Right";
@@ -482,51 +1007,51 @@ static LRESULT CALLBACK n3g_gfx_win_proc(HWND hwnd,UINT msg,
     if(!g)return DefWindowProcW(hwnd,msg,wp,lp);
     switch(msg){
     case WM_CLOSE:
-        n3g_gfx_win_queue(g,2,0,0,0,0,NULL);return 0;
+        n3g_gfx_queue(g,2,0,0,0,0,NULL);return 0;
     case WM_DESTROY:
-        n3g_gfx_win_queue(g,2,0,0,0,0,NULL);return 0;
+        n3g_gfx_queue(g,2,0,0,0,0,NULL);return 0;
     case WM_PAINT:
         ValidateRect(hwnd,NULL);return 0;
     case WM_KEYDOWN:case WM_SYSKEYDOWN:{
         const char* name=n3g_gfx_win_key_name(wp);
-        if(name)n3g_gfx_win_queue(g,0,0,0,0,1,name);
+        if(name)n3g_gfx_queue(g,0,0,0,0,1,name);
         return 0;}
     case WM_KEYUP:case WM_SYSKEYUP:{
         const char* name=n3g_gfx_win_key_name(wp);
-        if(name)n3g_gfx_win_queue(g,0,0,0,0,0,name);
+        if(name)n3g_gfx_queue(g,0,0,0,0,0,name);
         return 0;}
     case WM_CHAR:
         if(wp>=32&&wp<127){
             char buf[2];buf[0]=(char)wp;buf[1]=0;
-            n3g_gfx_win_queue(g,0,0,0,0,1,wp==32?"space":buf);
+            n3g_gfx_queue(g,0,0,0,0,1,wp==32?"space":buf);
         }
         return 0;
     case WM_LBUTTONDOWN:
         SetCapture(hwnd);
-        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+        n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
                           1,1,NULL);return 0;
     case WM_MBUTTONDOWN:
         SetCapture(hwnd);
-        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+        n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
                           2,1,NULL);return 0;
     case WM_RBUTTONDOWN:
         SetCapture(hwnd);
-        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+        n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
                           3,1,NULL);return 0;
     case WM_LBUTTONUP:
         ReleaseCapture();
-        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+        n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
                           1,0,NULL);return 0;
     case WM_MBUTTONUP:
         ReleaseCapture();
-        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+        n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
                           2,0,NULL);return 0;
     case WM_RBUTTONUP:
         ReleaseCapture();
-        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+        n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
                           3,0,NULL);return 0;
     case WM_MOUSEMOVE:
-        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+        n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
                           0,0,NULL);return 0;
     default:
         return DefWindowProcW(hwnd,msg,wp,lp);
@@ -604,27 +1129,7 @@ static void n3g_gfx_backend_present(N3Gfx* g,N3GValue events){
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    while(g->ev_count>0){
-        int at=g->ev_head;
-        if(g->ev_kind[at]==0){
-            N3GValue e=n3g_gfx_event("key");
-            n3g_set(e,n3g_str("key"),
-                    n3g_str(n3g_copy(g->ev_key[at])));
-            n3g_set(e,n3g_str("down"),n3g_bool(g->ev_down[at]));
-            n3g_push(events,e);
-        }else if(g->ev_kind[at]==1){
-            N3GValue e=n3g_gfx_event("mouse");
-            n3g_set(e,n3g_str("x"),n3g_num(g->ev_x[at]));
-            n3g_set(e,n3g_str("y"),n3g_num(g->ev_y[at]));
-            n3g_set(e,n3g_str("button"),n3g_num(g->ev_button[at]));
-            n3g_set(e,n3g_str("down"),n3g_bool(g->ev_down[at]));
-            n3g_push(events,e);
-        }else{
-            n3g_push(events,n3g_gfx_event("close"));
-        }
-        g->ev_head=(g->ev_head+1)%N3G_GFX_EVENT_QUEUE;
-        g->ev_count--;
-    }
+    n3g_gfx_drain_events(g,events);
 }
 #else
 #define N3G_GFX_BACKEND_NAME "headless"
@@ -740,6 +1245,8 @@ N3G_COLD N3GValue n3g_try_gfx_open(N3GValue w_v,N3GValue h_v,
     g->rgb=(unsigned char*)malloc((size_t)w*h*3);
     if(!g->rgb)return n3g_io_result(0,n3g_nil(),"out_of_memory");
     memset(g->rgb,0,(size_t)w*h*3);
+    const char* force_headless=getenv("NOD3_GFX_HEADLESS");
+    if(force_headless&&!strcmp(force_headless,"1"))want_window=0;
     if(want_window&&!n3g_gfx_backend_open(g,title)){
         if(want_window==1){
             free(g->rgb);g->rgb=NULL;
@@ -756,6 +1263,26 @@ N3G_COLD N3GValue n3g_try_gfx_open(N3GValue w_v,N3GValue h_v,
     n3g_set(value,n3g_str("window"),n3g_bool(g->window));
     n3g_set(value,n3g_str("backend"),
             n3g_str(g->window?N3G_GFX_BACKEND_NAME:"headless"));
+    /* Trusted interop handles (0 headless): native_handle is
+       the HWND / NSWindow / X11 Window, native_aux the Cocoa
+       content NSView / X11 Display* / 0 on Win32. They exist so
+       a program can declare e.g. WGL/NSOpenGL/GLX through typed
+       native declarations against the real window; the pack
+       still owns the window's lifetime (gfx_close). */
+    double native_handle=0,native_aux=0;
+    if(g->window){
+#if defined(_WIN32)
+        native_handle=(double)(uintptr_t)g->hwnd;
+#elif defined(__APPLE__)&&!defined(__wasi__)
+        native_handle=(double)(uintptr_t)g->ns_window;
+        native_aux=(double)(uintptr_t)g->ns_view;
+#elif !defined(__wasi__)
+        native_handle=(double)g->win;
+        native_aux=(double)(uintptr_t)g->display;
+#endif
+    }
+    n3g_set(value,n3g_str("native_handle"),n3g_num(native_handle));
+    n3g_set(value,n3g_str("native_aux"),n3g_num(native_aux));
     return n3g_io_result(1,value,NULL);
 }
 N3G_COLD N3GValue n3g_try_gfx_draw(N3GValue handle_v,N3GValue commands){

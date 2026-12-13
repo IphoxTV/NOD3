@@ -1474,13 +1474,38 @@ static GPExpr gp_primary(GPParser* p,int level){
                      !strcmp(t->s,"__upper"))?1:2;
                 if(n!=want)gp_fail(p,"internal primitive arity");
                 char* prefix=gp_fmt(p,"(");int slots[GP_MAXARGS];
-                for(int i=0;i<n;++i){slots[i]=gp_slot(p);prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,",prefix,slots[i],gp_box(p,args[i]));}
+                /* Blocco D: __check's type literal is compile-time
+                   knowledge - do not materialize it into a tmp slot
+                   on every captured-variable write. */
+                const int nslots=!strcmp(t->s,"__check")?1:n;
+                for(int i=0;i<nslots;++i){slots[i]=gp_slot(p);prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,",prefix,slots[i],gp_box(p,args[i]));}
                 if(!strcmp(t->s,"__check")){
                     if(arg_end[1]!=arg_start[1]+1||
                        p->ts[arg_start[1]].kind!=GP_STRING)
                         gp_fail(p,"internal check expects type literal");
-                    out=gp_ex(gp_fmt(p,"%sn3g_check_value(n3g_tmp[%d],%s))",
-                        prefix,slots[0],p->ts[arg_start[1]].s),0,0);
+                    /* Direct typed check instead of the cold
+                       n3g_check_value strcmp dispatch (identical
+                       error messages); nominal/handle/i32/f32/bytes
+                       keep the generic path, "any" is identity. */
+                    const char* lit=p->ts[arg_start[1]].s;
+                    const char* helper=
+                        !strcmp(lit,"\"int\"")?"n3g_check_int":
+                        !strcmp(lit,"\"num\"")?"n3g_check_num":
+                        !strcmp(lit,"\"bool\"")?"n3g_check_bool":
+                        !strcmp(lit,"\"str\"")?"n3g_check_str":
+                        !strcmp(lit,"\"list\"")?"n3g_check_list":
+                        !strcmp(lit,"\"map\"")?"n3g_check_map":
+                        !strcmp(lit,"\"fn\"")?"n3g_check_fn":
+                        !strcmp(lit,"\"nil\"")?"n3g_check_nil":NULL;
+                    if(helper)
+                        out=gp_ex(gp_fmt(p,"%s%s(n3g_tmp[%d]))",
+                            prefix,helper,slots[0]),0,0);
+                    else if(!strcmp(lit,"\"any\""))
+                        out=gp_ex(gp_fmt(p,"%sn3g_tmp[%d])",
+                            prefix,slots[0]),0,0);
+                    else
+                        out=gp_ex(gp_fmt(p,"%sn3g_check_value(n3g_tmp[%d],%s))",
+                            prefix,slots[0],lit),0,0);
                 }else if(!strcmp(t->s,"__cap_check")){
                     if(arg_end[1]!=arg_start[1]+1||
                        p->ts[arg_start[1]].kind!=GP_NUMBER)
@@ -1614,6 +1639,16 @@ static GPExpr gp_primary(GPParser* p,int level){
                     out=gp_ex(gp_fmt(p,"%s%s(%s,%s))",prefix,
                         !strcmp(t->s,"has")?"n3g_has_b":"n3g_contains_b",
                         refs[0],refs[1]),2,0);
+                }else if(!strcmp(t->s,"get")&&n==2&&args[1].kind==3&&
+                         strcmp(gp_known_type(p,arg_start[0],arg_end[0]),"list")){
+                    /* Blocco D: integer index, collection kind not
+                       provable (closure cells): scalar index form,
+                       generic fallback inside for maps/errors. */
+                    char* prefix=gp_fmt(p,"(");
+                    char* coll=gp_sequence_left(p,&prefix,
+                        gp_ex(gp_box(p,args[0]),0,0),args[1]);
+                    out=gp_ex(gp_fmt(p,"%sn3g_get_i(%s,%s))",
+                        prefix,coll,args[1].code),0,0);
                 }else if(!strcmp(t->s,"get")&&n==2&&
                          (args[1].kind==3||
                           (args[1].kind==1&&args[1].is_int>=1))&&
@@ -1642,6 +1677,16 @@ static GPExpr gp_primary(GPParser* p,int level){
                                             :"n3g_list_get_d",
                             coll,idx),0,0);
                     }
+                }else if(!strcmp(t->s,"set")&&n==3&&args[1].kind==3&&
+                         arg_end[1]==arg_start[1]+1&&
+                         p->ts[arg_start[1]].kind==GP_NUMBER){
+                    char* prefix=gp_fmt(p,"(");
+                    int coll_slot=gp_slot(p),value_slot=gp_slot(p);
+                    prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,n3g_tmp[%d]=%s,",
+                        prefix,coll_slot,gp_box(p,args[0]),
+                        value_slot,gp_box(p,args[2]));
+                    out=gp_ex(gp_fmt(p,"%sn3g_b_set_i(n3g_tmp[%d],%s,n3g_tmp[%d]))",
+                        prefix,coll_slot,args[1].code,value_slot),0,0);
                 }else if(!strcmp(t->s,"assert")&&n==1&&args[0].kind==2){
                     out=gp_ex(gp_fmt(p,"((%s)?n3g_nil():(n3g_error(\"assertion failed\"),n3g_nil()))",
                         args[0].code),0,0);
@@ -2884,6 +2929,13 @@ static void gp_emit_native_wrapper(GPParser* p,int f){
         caller++;
      }}
     int discard=!strcmp(orig_ret,"nil");
+    /* Blocco B: unverified declarations (no known signature, no
+     * header check possible at compile time) run inside the fault
+     * guard; known libc/libm declarations skip it entirely. The
+     * guard covers the call and the return validation below
+     * (str bounded scan included), then disarms before bytes free. */
+    if(!known)
+        gp_emit(p,"N3G_NATIVE_GUARD_ARM(\"%s\");\n",fn->name);
     if(!discard)
         gp_emit(p,"%s n3g_native_result=n3g_native_fn(",
                 known?gp_native_known_ctype(known[0])
@@ -2976,6 +3028,8 @@ static void gp_emit_native_wrapper(GPParser* p,int f){
                   "(const char*)n3g_native_result,\"%s\");\n",
                 fn->name);
     }
+    if(!known)
+        gp_emit(p,"N3G_NATIVE_GUARD_DISARM();\n");
     for(int j=0;j<orig_nargs;++j){
         const char* type=decl?decl->orig_types[j]:fn->types[j];
         if(!(out_mask&(1<<j))&&!strcmp(type,"bytes"))
@@ -3235,12 +3289,18 @@ static void gp_generate(GPParser* p){
          if(fn->native_sig)
              gp_emit(p,"n3g_enter_depth_at(n3g_depth,\"%s\",\"%s\",%d);",
                      fn->name,escaped,body_tok->line);
+         else if(native_only)
+             gp_emit(p,"n3g_enter_native_at(\"%s\",\"%s\",%d);",
+                     fn->name,escaped,body_tok->line);
          else
-             gp_emit(p,native_only
-                       ?"n3g_enter_native_at(\"%s\",\"%s\",%d);"
-                       :"n3g_enter_at(\"%s\",\"%s\",%d);",
-                     fn->name,escaped,body_tok->line);}
-        if(!native_only)
+             /* Blocco D fused enter+roots (one frame write). */
+             gp_emit(p,"n3g_enter_roots_at(\"%s\",\"%s\",%d,%s,%d,%s,%d);",
+                     fn->name,escaped,body_tok->line,
+                     boxed_slots?"n3g_slots":"NULL",
+                     boxed_slots?fn->local_slots:0,
+                     p->fn_uses_boxed?"n3g_tmp":"NULL",
+                     p->fn_uses_boxed?p->fn_max_temp:0);}
+        if(!native_only&&fn->native_sig)
             gp_emit(p,"n3g_roots_register(%s,%d,%s,%d);",
                     boxed_slots?"n3g_slots":"NULL",
                     boxed_slots?fn->local_slots:0,
@@ -5775,8 +5835,10 @@ static void gp_d_escape_scan(GpDScope* sc){
                   !strcmp(p->ts[i-1].s,"if")||
                   !strcmp(p->ts[i-1].s,"while")))&&
                 (gp_d_is(p,i+1,")")||gp_d_is(p,i+1,"{")||
-                 !strcmp(p->ts[i+1].s,"and")||
-                 !strcmp(p->ts[i+1].s,"or")))allowed=1;
+                 /* gp_d_is, not strcmp on ts[i+1].s: at EOF the
+                  * sentinel token has s==NULL (fuzz case 924). */
+                 gp_d_is(p,i+1,"and")||
+                 gp_d_is(p,i+1,"or")))allowed=1;
         if(!allowed&&i<g->escape_at)g->escape_at=i;
     }
 }

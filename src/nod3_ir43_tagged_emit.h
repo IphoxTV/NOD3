@@ -38,6 +38,7 @@
 #include "nod3_ir87_native_hash.h"
 #include "nod3_ir88_native_pack.h"
 #include "nod3_ir89_native_json_write.h"
+#include "nod3_ir90_native_thread.h"
 
 static int n43_supported_value_type(int t){
  return t==T_INT||t==T_BOOL||t==T_STR||t==N3T_NUM||
@@ -72,6 +73,17 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
  }
  if(m->graph_count&&!n73_validate_graphs(m,error,capacity))
   return 0;
+ /* Blocco B: thread pack cannot combine with the other capability
+  * packs (their process-global state is not thread-safe), the same
+  * refusal General makes in gp_generate; native/https/graphics are
+  * already refused by name on PE64, sqlite/array reach here. */
+ if(n90_uses_thread(m)&&n88_uses_pack(m)){
+  snprintf(error,capacity,
+   "thread pack cannot be combined with native/https/sqlite/"
+   "graphics/array packs (their process-global state is not "
+   "thread-safe)");
+  return 0;
+ }
  if(m->text_files||m->record_count>GP_MAXTYPE||
     m->text_literals+N43_PRIVATE_LITERALS+2*m->record_count+
      n65_literal_budget(m)+
@@ -214,6 +226,11 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
           ((o.arg==N3B_TRY_SQLITE_EXEC||o.arg==N3B_TRY_SQLITE_QUERY||
             o.arg==N3B_TRY_ARR_CREATE)&&o.value==3)||
           (o.arg==N3B_TRY_ARR_OP&&o.value==4)||
+          ((o.arg==N3B_TRY_THREAD_SPAWN||o.arg==N3B_TRY_THREAD_JOIN||
+            o.arg==N3B_TRY_THREAD_RECV)&&o.value==2)||
+          ((o.arg==N3B_TRY_THREAD_CANCEL||o.arg==N3B_TRY_THREAD_CHANNEL||
+            o.arg==N3B_TRY_THREAD_CLOSE)&&o.value==1)||
+          (o.arg==N3B_TRY_THREAD_SEND&&o.value==3)||
           (o.arg==N3B_CHECK&&n43_supported_value_type((int)o.value)))){
       snprintf(error,capacity,
        "native-tagged v1 builtin %s/%lld unsupported",
@@ -296,6 +313,7 @@ static void n43_init_static_literals(Compiler*c,const N3IR31Module*m){
   c->file_try_enabled=1;
  }
  if(n88_uses_pack(m))c->pack_enabled=1;
+ if(n90_uses_thread(m))c->thread_enabled=1;
  if(n71_uses_atomic(m)){
   c->native_atomic_enabled=1;
   c->file_try_enabled=1;
@@ -331,7 +349,10 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  size_t*formatter_calls,int*formatter_count,
  size_t*args_calls,int*args_count,
  size_t*pack_calls,int*pack_count,
- size_t*alloc_calls,int*alloc_count){
+ size_t*alloc_calls,int*alloc_count,
+ size_t*thread_calls,int*thread_count,
+ size_t*dispatch_calls,int*dispatch_count,
+ size_t*worker_calls,int*worker_count){
  switch(o.arg){
  case N3B_FN_NEW:{
   /* Stack: id, arity, env(list). Fn object = list segment layout
@@ -507,6 +528,15 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  case N3B_TRY_ARR_SHAPE:case N3B_TRY_ARR_GET:case N3B_TRY_ARR_CLOSE:
   n88_emit_pack(c,o.arg,(int)o.value,pack_calls,pack_count,
                 alloc_calls,alloc_count);break;
+ case N3B_TRY_THREAD_SPAWN:case N3B_TRY_THREAD_JOIN:
+ case N3B_TRY_THREAD_CANCEL:case N3B_TRY_THREAD_CHANNEL:
+ case N3B_TRY_THREAD_SEND:case N3B_TRY_THREAD_RECV:
+ case N3B_TRY_THREAD_CLOSE:
+  n90_emit_thread(c,n90_op_of(o.arg),(int)o.value,
+                  thread_calls,thread_count,
+                  dispatch_calls,dispatch_count,
+                  worker_calls,worker_count,
+                  alloc_calls,alloc_count);break;
  case N3B_TRY_POLL:case N3B_TRY_HTTPS_REQUEST:
  case N3B_TRY_GFX_OPEN:
  case N3B_TRY_GFX_DRAW:case N3B_TRY_GFX_PRESENT:
@@ -528,6 +558,62 @@ static void n43_drop_stack_args(Compiler*c,int count){
   const unsigned char adjust[]={0x48,0x81,0xC4}; /* add rsp,imm32 */
   seq(c,adjust,sizeof(adjust));u32(c,(uint32_t)(count*8));
  }
+}
+/* Blocco B thread guards around builtins (thread programs only).
+ * The blob guard op returns nil to proceed or the
+ * thread_unsafe_builtin result map; the error path drops the
+ * builtin's stack arguments and keeps the map as the result,
+ * mirroring General's defined-error returns. Returns the end patch
+ * site to resolve after the builtin is emitted. */
+typedef struct {
+ size_t*thread_calls;int*nthread;
+ size_t*dispatch_calls;int*ndispatch;
+ size_t*worker_calls;int*nworker;
+ size_t*alloc_calls;int*nalloc;
+} N90Patches;
+static void n90_call(Compiler*c,int op,int argc,N90Patches*p){
+ n90_emit_thread(c,op,argc,p->thread_calls,p->nthread,
+                 p->dispatch_calls,p->ndispatch,
+                 p->worker_calls,p->nworker,
+                 p->alloc_calls,p->nalloc);
+}
+static size_t n90_guard_begin(Compiler*c,int op,int argc,N90Patches*p){
+ n90_call(c,op,0,p);                          /* result above args */
+ emit8(c,0x58);                               /* pop rax */
+ emit8(c,0x49);emit8(c,0xBA);u64(c,N43_NIL);  /* mov r10,NIL */
+ const unsigned char cmp[]={0x4C,0x39,0xD0};
+ seq(c,cmp,sizeof(cmp));
+ size_t proceed=jcc(c,0x84);                  /* je proceed */
+ n43_drop_stack_args(c,argc);
+ emit8(c,0x50);                               /* push error map */
+ emit8(c,0xE9);size_t end=c->n;u32(c,0);      /* jmp end */
+ rel(c,proceed,c->n);
+ return end;
+}
+static void n90_guard_worker_error(Compiler*c,N90Patches*p){
+ /* exit()/read_stdin() in a worker: runtime error (captured as
+  * worker_error by the failure target), like General. */
+ n90_call(c,N90_OP_WORKER_BOOL,0,p);
+ emit8(c,0x58);
+ const unsigned char test[]={0xA8,0x01};
+ seq(c,test,sizeof(test));
+ failure(c,0x85);                             /* jne: in worker */
+}
+static void n90_lock_op(Compiler*c,int op,N90Patches*p){
+ n90_call(c,op,0,p);
+ emit8(c,0x58);                               /* drop nil */
+}
+/* Returning from main waits for spawned workers (General
+ * semantics); exit code in EAX is preserved across the shutdown
+ * call. exit() builtin stays immediate, workers included. */
+static void n90_main_exit(Compiler*c,N90Patches*p){
+ if(c->thread_enabled){
+  emit8(c,0x50);                               /* push exit code */
+  n90_call(c,N90_OP_SHUTDOWN,0,p);             /* nil above code */
+  emit8(c,0x58);                               /* drop nil */
+  emit8(c,0x58);                               /* pop exit code */
+ }
+ exit_process(c,0);
 }
 static int n43_emit_pe(const N3IR31Module*m,const char*destination){
  char error[220]={0};
@@ -587,18 +673,26 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
  size_t*args_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
  size_t*pack_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
  size_t*alloc_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
+ size_t*thread_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
+ size_t*dispatch_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
+ size_t*worker_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
  struct N43GraphPatch*graph_calls=(struct N43GraphPatch*)
   calloc(N43_PATCH_CAP,sizeof(*graph_calls));
  if(!patches||!calls||!positions||!gc_calls||!formatter_calls||
-    !args_calls||!graph_calls||!pack_calls||!alloc_calls){
+    !args_calls||!graph_calls||!pack_calls||!alloc_calls||
+    !thread_calls||!dispatch_calls||!worker_calls){
   free(patches);free(calls);free(positions);free(gc_calls);
   free(formatter_calls);free(args_calls);free(graph_calls);
-  free(pack_calls);free(alloc_calls);free(c);
+  free(pack_calls);free(alloc_calls);
+  free(thread_calls);free(dispatch_calls);free(worker_calls);free(c);
   fprintf(stderr,"[NOD3 native-tagged] patch table allocation failed\n");
   return 0;
  }
  int nb=0,nc=0,ngc=0,nformatter=0,nargs=0,ngraph=0,n59_safepoints=0;
  int npack=0,nalloc=0;
+ int nthread=0,ndispatch=0,nworker=0;
+ N90Patches n90p={thread_calls,&nthread,dispatch_calls,&ndispatch,
+                  worker_calls,&nworker,alloc_calls,&nalloc};
  for(int fn=0;fn<m->count&&!c->err;fn++){
   const N3IR31*b=&m->functions[fn];
   c->in_main=fn==m->main_index;
@@ -653,6 +747,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
    }
   }
   if(c->in_main)n44_store_main_stack_top(c);
+  if(c->thread_enabled&&!c->in_main)n90_emit_cancel_check(c);
   n85_agent_function_entry(c,fn,c->in_main);
   for(int j=0;j<m->argc[fn];j++){
    const unsigned char param[]={0x48,0x8B,0x85};
@@ -670,8 +765,17 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
     if(n3ir59_auto_gc_active){
      if(o.value==1){
       if(ngc>=N43_PATCH_CAP){bad(c,"auto-GC safepoint patch capacity exceeded");break;}
+      /* Blocco B: collector paused while thread state is pending
+       * (values live in the blob state, off the scanned stack);
+       * cancellation is checked at the same marked labels. */
+      size_t gc_skip=0;
+      if(c->thread_enabled)gc_skip=n90_emit_gc_pause_check(c);
       size_t at=0;n59_emit_auto_gc_safepoint(c,&at);
       gc_calls[ngc++]=at;n59_safepoints++;
+      if(c->thread_enabled){
+       rel(c,gc_skip,c->n);
+       n90_emit_cancel_check(c);
+      }
      }else if(o.value!=0)bad(c,"uncertified IR safepoint marker");
     }break;
    case I31_CONST:
@@ -768,7 +872,10 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
    }
    case I35_PRINT_TEXT:
     n85_charge_print_text(c);
-    emit8(c,0x58);n43_print_string(c);break;
+    if(c->thread_enabled)n90_lock_op(c,N90_OP_PRINT_LOCK,&n90p);
+    emit8(c,0x58);n43_print_string(c);
+    if(c->thread_enabled)n90_lock_op(c,N90_OP_PRINT_UNLOCK,&n90p);
+    break;
    case I85_TICK:
     /* Statement line for the agent trace (blocco C). */
     emit8(c,0xB9);u32(c,(uint32_t)o.line); /* mov ecx,line */
@@ -781,17 +888,64 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
      * non-integral num at runtime (print(1/3)), so it must not use
      * the legacy signed-integer printer that rejects fractions. */
     n85_charge_print_args(c,m,1,formatter_calls,&nformatter);
+    if(c->thread_enabled)n90_lock_op(c,N90_OP_PRINT_LOCK,&n90p);
     n72_print_multi(c,m,1,formatter_calls,&nformatter);
+    if(c->thread_enabled)n90_lock_op(c,N90_OP_PRINT_UNLOCK,&n90p);
     emit8(c,0x58);break;
    case I38_BUILTIN:
     if(o.arg==N3B_GC){
      if(ngc>=N43_PATCH_CAP){bad(c,"native GC call patch overflow");break;}
-     size_t at=0;n43_emit_call_with_patch(c,&at);
-     gc_calls[ngc++]=at;emit8(c,0x50);
+     if(c->thread_enabled){
+      /* gc() is a defined no-op returning 0 while thread state
+       * is pending, exactly like General's paused collector. */
+      size_t gc_skip=n90_emit_gc_pause_check(c);
+      size_t at=0;n43_emit_call_with_patch(c,&at);
+      gc_calls[ngc++]=at;
+      emit8(c,0xE9);size_t gc_done=c->n;u32(c,0);
+      rel(c,gc_skip,c->n);
+      n43_emit_u64(c,0);                       /* 0.0 */
+      rel(c,gc_done,c->n);
+      emit8(c,0x50);
+     }else{
+      size_t at=0;n43_emit_call_with_patch(c,&at);
+      gc_calls[ngc++]=at;emit8(c,0x50);
+     }
     }else{
      n85_agent_before_builtin(c,o);
+     /* Blocco B thread guards, mirroring General: process-global
+      * builtin tables are thread_unsafe_builtin inside a worker
+      * (tcp family, file lock), try_run/try_set_env also while any
+      * worker is alive, exit/read_stdin are worker runtime errors,
+      * print is whole-line atomic, try_list_dir's scratch buffer
+      * is io-locked. */
+     size_t guard_end=0;
+     int lock_op=-1;
+     if(c->thread_enabled){
+      if(o.arg==N3B_EXIT||o.arg==N3B_READ_STDIN)
+       n90_guard_worker_error(c,&n90p);
+      else if(o.arg==N3B_TRY_TCP_CONNECT||o.arg==N3B_TRY_TCP_SEND||
+              o.arg==N3B_TRY_TCP_RECV||o.arg==N3B_TRY_TCP_CLOSE||
+              o.arg==N3B_TRY_TCP_LISTEN||o.arg==N3B_TRY_TCP_ACCEPT||
+              o.arg==N3B_TRY_CLAIM_FILE_LOCK)
+       guard_end=n90_guard_begin(c,N90_OP_GUARD_WORKER,
+                                 (int)o.value,&n90p);
+      else if(o.arg==N3B_TRY_RUN||o.arg==N3B_TRY_SET_ENV)
+       guard_end=n90_guard_begin(c,N90_OP_GUARD_ACTIVE,
+                                 (int)o.value,&n90p);
+      else if(o.arg==N3B_PRINT){
+       n90_lock_op(c,N90_OP_PRINT_LOCK,&n90p);
+       lock_op=N90_OP_PRINT_UNLOCK;
+      }else if(o.arg==N3B_TRY_LIST_DIR){
+       n90_lock_op(c,N90_OP_IO_LOCK,&n90p);
+       lock_op=N90_OP_IO_UNLOCK;
+      }
+     }
      n43_emit_builtin(c,m,o,formatter_calls,&nformatter,
-       args_calls,&nargs,pack_calls,&npack,alloc_calls,&nalloc);
+       args_calls,&nargs,pack_calls,&npack,alloc_calls,&nalloc,
+       thread_calls,&nthread,dispatch_calls,&ndispatch,
+       worker_calls,&nworker);
+     if(lock_op>=0)n90_lock_op(c,lock_op,&n90p);
+     if(guard_end)rel(c,guard_end,c->n);
      n85_agent_after_builtin(c,o);
     }
     break;
@@ -830,7 +984,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
       n43_checked_value(c,N3T_NIL);
       const unsigned char zero[]={0x31,0xC0}; /* xor eax,eax */
       seq(c,zero,sizeof(zero));
-      exit_process(c,0);
+      n90_main_exit(c,&n90p);
      }else if(main_type==N3T_ANY){
       emit8(c,0x49);emit8(c,0xBA);u64(c,N43_NIL); /* mov r10,NIL */
       const unsigned char cmp[]={0x4C,0x39,0xD0}; /* cmp rax,r10 */
@@ -839,17 +993,17 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
       n42_to_signed_integer(c);
       const unsigned char limit[]={0x48,0x3D,0xFF,0,0,0};
       seq(c,limit,sizeof(limit));failure(c,0x87);
-      exit_process(c,0);
+      n90_main_exit(c,&n90p);
       rel(c,nil_zero,c->n);
       const unsigned char zero[]={0x31,0xC0}; /* xor eax,eax */
       seq(c,zero,sizeof(zero));
-      exit_process(c,0);
+      n90_main_exit(c,&n90p);
      }else{
       n43_checked_value(c,main_type);
       n42_to_signed_integer(c);
       const unsigned char limit[]={0x48,0x3D,0xFF,0,0,0};
       seq(c,limit,sizeof(limit));failure(c,0x87);
-      exit_process(c,0);
+      n90_main_exit(c,&n90p);
      }
     }else{
      n43_checked_value(c,m->return_types[fn]);
@@ -1002,11 +1156,79 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
   for(int i=0;i<npack&&!c->err;i++)rel(c,pack_calls[i],blob_entry);
   for(int i=0;i<nalloc&&!c->err;i++)rel(c,alloc_calls[i],alloc_entry);
  }
+ /* Blocco B thread blob + managed-alloc subroutine, once, only
+  * when a thread builtin is used (pack/thread combination is
+  * refused in validate, so the alloc subroutine is emitted once
+  * by whichever blob is present). */
+ if(!c->err&&nthread){
+  int dispatch_index=-1;
+  for(int i=0;i<m->count;i++)
+   if(!strcmp(m->names[i],"__fn_dispatch1"))dispatch_index=i;
+  if(dispatch_index<0)
+   bad(c,"thread pack requires __fn_dispatch1 (closure desugar)");
+  const size_t alloc_entry=c->n;
+  int alloc_slot=-1,blob_slot=-1;
+  if(n3ir75_unwind_active){
+   if(c->n75_count+2>N75_MAX_FRAMES||
+      c->n75_count+2+(c->n77_formatter_active?N77_PDATA_COUNT:0u)>
+       N75_MAX_ENTRIES){
+    bad(c,"IR78 unwind record tracking capacity exceeded: thread");
+   }else{
+    alloc_slot=c->n75_count++;
+    c->n75_begin[alloc_slot]=alloc_entry;
+    c->n75_frame[alloc_slot]=48u;
+   }
+  }
+  if(!c->err)n88_emit_alloc_sub(c);
+  if(alloc_slot>=0)c->n75_end[alloc_slot]=c->n;
+  const size_t blob_entry=c->n;
+  if(!c->err&&n3ir75_unwind_active){
+   blob_slot=c->n75_count++;
+   c->n75_begin[blob_slot]=blob_entry;
+   c->n75_frame[blob_slot]=N88_BLOB_FRAME;
+  }
+  if(!c->err)seq(c,n90_thread_code,sizeof(n90_thread_code));
+  if(blob_slot>=0)c->n75_end[blob_slot]=c->n;
+  for(int i=0;i<nthread&&!c->err;i++)rel(c,thread_calls[i],blob_entry);
+  for(int i=0;i<nalloc&&!c->err;i++)rel(c,alloc_calls[i],alloc_entry);
+  for(int i=0;i<ndispatch&&!c->err;i++)
+   rel(c,dispatch_calls[i],entries[dispatch_index]);
+  for(int i=0;i<nworker&&!c->err;i++)
+   rel(c,worker_calls[i],blob_entry+n90_worker_offset);
+ }
  /* IR77 carries the original formatter's complete COFF unwind
   * metadata, including chained records and leaf subroutines.
   */
  if(!c->err)n85_emit_thunks(c);
  const size_t fail_target=c->n;
+ if(c->thread_enabled){
+  /* Worker failure capture: inside a worker (TLS slot set) the
+   * shared failure path lands in the blob worker wrapper instead
+   * of ExitProcess, so join returns worker_error/cancelled. The
+   * main thread keeps the exact exit-2 behaviour. */
+  n35_io_frame_enter(c);
+  const unsigned char load_tls[]={0x8B,0x0D};
+  seq(c,load_tls,sizeof(load_tls));fix(c,F90_STATE,N90_OFF_TLS);
+  const unsigned char test_ecx[]={0x85,0xC9};
+  seq(c,test_ecx,sizeof(test_ecx));
+  size_t no_tls=jcc(c,0x84);
+  emit8(c,0xFF);emit8(c,0xC9);                 /* dec ecx */
+  n3ir34_call(c,F90_TLS_GET);
+  n35_io_frame_leave(c);
+  const unsigned char test_rax[]={0x48,0x85,0xC0};
+  seq(c,test_rax,sizeof(test_rax));
+  size_t main_fail=jcc(c,0x84);
+  const unsigned char set_failed[]={
+   0x48,0xC7,0x40,N90_SLOT_FAILED,1,0,0,0
+  };seq(c,set_failed,sizeof(set_failed));
+  const unsigned char land[]={
+   0x48,0x8B,0x60,N90_SLOT_JMP_RSP,   /* mov rsp,[rax+112] */
+   0xFF,0x60,N90_SLOT_JMP_RIP         /* jmp [rax+120] */
+  };seq(c,land,sizeof(land));
+  rel(c,no_tls,c->n);
+  n35_io_frame_leave(c);
+  rel(c,main_fail,c->n);
+ }
  const unsigned char reset[]={
   0x48,0x89,0xEC,0x48,0x83,0xE4,0xF0,0x48,0x83,0xEC,0x30
  };seq(c,reset,sizeof(reset));exit_process(c,2);

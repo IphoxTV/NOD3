@@ -571,7 +571,7 @@ commands, validated whole), `gfx_present(int)` (frame hash + input
 events), `gfx_close(int)`, `gfx_run(int, fn, int, int)`; frame
 saving is the `try_gfx_save` builtin directly (own PNG/PPM).
 Needs `capabilities graphics;` (legacy does not cover it), saving
-also `file_write`. General only; X11 window at runtime on POSIX,
+also `file_write`. General only; real window at runtime (Win32/Cocoa/X11),
 declared headless fallback. `graphics_event.n3` paces frames
 through `event.n3` (also needs `network`). Mini-spec:
 `docs/graphics.md`. Example: `examples/general/snake.n3`.
@@ -601,7 +601,7 @@ Mini-spec: `docs/task.md`, `docs/tooling.md`.
 `thread_spawn/join/join_wait/cancel/channel/send/recv/close`,
 `thread_map(f,xs,workers)`: pthread/Win32 workers running NOD3 code
 in parallel, values deep-copied in/out (no shared mutable heap),
-capability `thread` explicit, agent refuses, PE64 refuses by name.
+capability `thread` explicit, agent refuses; both backends (PE64 thread blob, emulator-verified).
 Mini-spec: `docs/thread.md`.
 
 ### `gfx3d.n3` — software 3D as data (sistema)
@@ -609,6 +609,9 @@ Mini-spec: `docs/thread.md`.
 Vectors/matrices, perspective/look-at, meshes (cube/pyramid/sphere/
 lathe/cone/tube/teapot), per-pixel z-buffer rasterizer emitting
 span rect commands, flat shading, deterministic command hash.
+Blocco A: homogeneous 6-plane clipping (near plane cuts, not
+drops), textures (`g3_texture`, nearest/bilinear, repeat/clamp,
+perspective-correct uv, `g3_cube_textured`); blocco B: whole-polygon cull area, forged-texture refusal at render, copied validated values.
 Mini-spec: `docs/graphics.md`.
 
 ### `web.n3` — web backend (M14 Blocco B)

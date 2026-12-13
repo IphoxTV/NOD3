@@ -29,6 +29,15 @@
     python tools/nod3pkg.py registry export --registry DIR --key FILE -o BUNDLE
     python tools/nod3pkg.py registry import BUNDLE --registry DIR --key FILE
     python tools/nod3pkg.py install --locked --registry DIR --key FILE
+    python tools/nod3pkg.py registry serve --registry DIR --key FILE.pub
+                                    [--host 0.0.0.0 --port 8765 --token T]
+                                    # self-hosted read-only HTTP registry
+    python tools/nod3pkg.py registry use http://host:8765 --key FILE.pub
+                                    # record it for this project once;
+                                    # then search/install/verify need no
+                                    # --registry/--key flags (credential
+                                    # stays in $NOD3PKG_TOKEN)
+    python tools/nod3pkg.py registry fingerprint --key FILE.pub
 
 Every command accepts --json (machine-readable result on stdout;
 errors as {"ok": false, "error": {code, message, repair, detail}}).
@@ -44,7 +53,10 @@ endings normalized to LF, so a Windows autocrlf checkout of the same
 tree verifies identically; CI #25). Install verifies every hash
 before accepting anything, resolves
 transitive dependencies from the local sources given on the command
-line and/or a local --from directory (there is no network registry),
+line, a local --from directory, a signed local registry, or the same
+registry served read-only over HTTP on a LAN (registry serve; the
+signed index is verified before any archive is downloaded, so the
+server is transport, never a trust root),
 and writes <project>/.nod3/packages/<name>/ (or <project>/vendor/<name>/
 with --vendor) plus a nod3.lock.json lockfile. Programs then write
 import "pkg:name"; or import "pkg:name/module.n3";.
@@ -65,7 +77,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import zipfile
+# http.server / urllib.request are imported lazily by serve / HTTP
+# fetch (blocco D): they drag in email.parser/ssl/html and cost
+# ~half the CLI startup, which every local command used to pay.
 from pathlib import Path
 
 MANIFEST = "nod3-package.json"
@@ -986,11 +1002,11 @@ def cmd_install(args: argparse.Namespace) -> int:
             print("nod3pkg: install --registry needs --key FILE "
                   "(the registry index is signed)", file=sys.stderr)
             return 2
-        # Verify first, before any usage error: a tampered registry
-        # is a refusal even if the install would then be malformed.
-        verify_registry(Path(args.registry), Path(args.key),
-                        cache=_cache_dir(args),
-                        trust_cache=_cache_dir(args) is not None)
+        # Verify the signed index first, before any usage error: a
+        # tampered index is a refusal even if the install itself
+        # would then be malformed. Chosen archives are verified
+        # during resolution (blocco D selective install).
+        _verify_registry_index(Path(args.registry), Path(args.key))
         specs = [s for s in args.sources if not Path(s).exists()]
         pinned_sources = [s for s in args.sources if Path(s).exists()]
         if locked and args.sources:
@@ -1023,35 +1039,19 @@ def cmd_install(args: argparse.Namespace) -> int:
                          f"({result['recorded']} packages recorded)")
             return emit(result, human)
         # Pinned local sources + registry for their dependencies:
-        # the pinned packages themselves must be in the signed
-        # index at that exact version, or the lockfile graph hash
-        # would be a lie.
-        index = verify_registry(Path(args.registry), Path(args.key),
-                                cache=_cache_dir(args),
-                                trust_cache=_cache_dir(args) is not None)
+        # _resolve_from_registry requires the pinned packages to be
+        # in the signed index at that exact version with matching
+        # files, or the lockfile graph hash would be a lie.
         roots = [Package(Path(s)) for s in pinned_sources]
-        for pkg in roots:
-            if pkg.version not in index["packages"].get(pkg.name, {}):
-                raise PkgError(
-                    f"{pkg.name} {pkg.version} is not in registry "
-                    f"{args.registry}; refusing to mix an unsigned "
-                    "pinned source into a registry install",
-                    code="missing_dependency",
-                    repair=[{"action": "publish_first",
-                             "package": pkg.name,
-                             "version": pkg.version},
-                            "or install it without --registry"])
         root_deps = {}
         for spec in specs:
             name, constraint = _parse_spec(spec)
             root_deps[name] = constraint
-        pool = _registry_pool(Path(args.registry), index,
-                              cache=_cache_dir(args))
-        chosen = resolve(
-            roots, root_deps, pool, excluded=_yanked_set(index),
+        index, chosen = _resolve_from_registry(
+            Path(args.registry), Path(args.key), root_deps,
+            roots=roots, cache=_cache_dir(args),
             source_label=f"registry {args.registry} (offline "
                          "mirror; publish or import it first)")
-        _deprecated_warnings(index, chosen)
         graph_hashes = {
             name: index["packages"][name][pkg.version]["graph_hash"]
             for name, pkg in chosen.items()}
@@ -1515,23 +1515,16 @@ def _cache_store(cache: Path, digest: str, data: bytes) -> None:
         raise
 
 
-def verify_registry(registry: Path, key_path: Path,
-                    cache: Path | None = None,
-                    trust_cache: bool = False,
-                    allow_unindexed: frozenset = frozenset()) -> dict:
-    """Verify signature, every archive hash, manifest/file hashes and
-    the dependency hash graph. Returns the verified index.
-
-    With a cache, an archive whose cached bytes hash to exactly the
-    signed index digest skips the zip/manifest re-parse (the digest
-    is the proof); a corrupt cache entry is evicted and the registry
-    archive is verified in full instead. `trust_cache` (install
-    path only) additionally lets a digest-matching cache entry stand
-    in for the registry archive bytes themselves - the pool then
-    installs from the cache, so a tampered/missing registry archive
-    cannot affect the install. `registry verify` never trusts the
-    cache: it verifies the registry as it stands.
-    """
+def _verify_registry_index(registry: Path, key_path: Path) -> dict:
+    """Verify the signed index only: signature + dependency hash
+    graph over every entry. No archive is read. This is the trust
+    root for resolution and for search/list/info: the signed index
+    pins every archive/file hash, so resolving from it and then
+    verifying exactly the chosen archives (below) installs nothing
+    the index does not pin - without downloading or hashing the
+    whole registry to install one package (blocco D). Auditing
+    every archive remains `registry verify` (verify_registry with
+    only=None)."""
     if not registry.is_dir():
         raise PkgError(f"registry directory not found: {registry}",
                        code="registry_missing",
@@ -1586,11 +1579,30 @@ def verify_registry(registry: Path, key_path: Path,
         computed[(name, version)] = digest
         return digest
 
+    for name in sorted(index["packages"]):
+        for version in sorted(index["packages"][name]):
+            graph_of(name, version, ())
+    return index
+
+
+def _verify_registry_archives(registry: Path, index: dict,
+                              cache: Path | None = None,
+                              trust_cache: bool = False,
+                              allow_unindexed: frozenset =
+                              frozenset(),
+                              only: frozenset | None = None) -> None:
+    """Verify archive bytes against the (already signature-verified)
+    index: archive SHA-256, manifest identity, per-file hashes.
+    only=None audits every archive plus unindexed-archive refusal
+    (`registry verify`, publish, export, serve --key). only={(name,
+    version), ...} verifies exactly that closure - the install
+    path: an unrelated tampered archive neither blocks nor is
+    blessed by an install that does not use it, and over HTTP it
+    is never downloaded. Cache semantics as in verify_registry."""
     indexed_archives = set()
     for name in sorted(index["packages"]):
         for version in sorted(index["packages"][name]):
             info = index["packages"][name][version]
-            graph_of(name, version, ())
             archive_name = info.get("archive", "")
             if not isinstance(archive_name, str) or \
                     "/" in archive_name or "\\" in archive_name or \
@@ -1601,6 +1613,8 @@ def verify_registry(registry: Path, key_path: Path,
                     f"{name} {version}: {archive_name!r}",
                     code="registry_tampered")
             indexed_archives.add(archive_name)
+            if only is not None and (name, version) not in only:
+                continue
             archive = registry / archive_name
             if cache is not None and trust_cache:
                 cached = _cache_path(
@@ -1658,6 +1672,8 @@ def verify_registry(registry: Path, key_path: Path,
                     code="registry_tampered")
             if cache is not None:
                 _cache_store(cache, digest, data)
+    if only is not None:
+        return
     # An archive sitting in the registry but absent from the signed
     # index must never become installable by proximity.
     for entry in sorted(registry.iterdir()):
@@ -1672,6 +1688,31 @@ def verify_registry(registry: Path, key_path: Path,
                          "archive": entry.name},
                         "publish it properly (registry add) or "
                         "remove it from the registry directory"])
+
+
+def verify_registry(registry: Path, key_path: Path,
+                    cache: Path | None = None,
+                    trust_cache: bool = False,
+                    allow_unindexed: frozenset = frozenset(),
+                    only: frozenset | None = None) -> dict:
+    """Verify signature + hash graph, then archives (all of them, or
+    exactly `only`). Returns the verified index.
+
+    With a cache, an archive whose cached bytes hash to exactly the
+    signed index digest skips the zip/manifest re-parse (the digest
+    is the proof); a corrupt cache entry is evicted and the registry
+    archive is verified in full instead. `trust_cache` (install
+    path only) additionally lets a digest-matching cache entry stand
+    in for the registry archive bytes themselves - the pool then
+    installs from the cache, so a tampered/missing registry archive
+    cannot affect the install. `registry verify` never trusts the
+    cache: it verifies the registry as it stands.
+    """
+    index = _verify_registry_index(registry, key_path)
+    _verify_registry_archives(registry, index, cache=cache,
+                              trust_cache=trust_cache,
+                              allow_unindexed=allow_unindexed,
+                              only=only)
     return index
 
 
@@ -1694,6 +1735,650 @@ def _registry_pool(registry: Path, index: dict,
                     source = cached
             pool.append(Package(source))
     return pool
+
+
+def _index_pool(index: dict) -> list[Package]:
+    """Resolution pool built from signed-index metadata alone (no
+    archive read): name/version/dependencies/files are exactly what
+    the signature pins, so resolving against this pool and then
+    verifying the chosen archives is as strong as resolving against
+    the archives themselves - the manifest-vs-index equality of the
+    chosen set is checked in _verify_registry_archives."""
+    pool = []
+    for name in sorted(index["packages"]):
+        for version in sorted(index["packages"][name]):
+            info = index["packages"][name][version]
+            pkg = Package.__new__(Package)
+            pkg.source = Path(info["archive"])
+            pkg._zip = None
+            pkg.manifest = {
+                "name": name, "version": version,
+                "version_tuple": parse_version(version),
+                "entry": info.get("entry", "main.n3"),
+                "dependencies": dict(info.get("dependencies", {})),
+                "files": dict(info.get("files", {})),
+                "description": info.get("description", "")}
+            pool.append(pkg)
+    return pool
+
+
+def _resolve_from_registry(registry: Path, key_path: Path,
+                           root_deps: dict[str, str],
+                           roots: list[Package] | None = None,
+                           cache: Path | None = None,
+                           source_label: str | None = None,
+                           ) -> tuple[dict, dict[str, Package]]:
+    """Resolve + verify exactly the chosen closure (blocco D).
+
+    Index signature/graph first, resolution from index metadata,
+    then archive+manifest+file verification of the chosen set only
+    (cache-trusting, as installs always were). Pinned local roots
+    must be in the signed index at that exact version AND match its
+    pinned files/deps/entry, or the lockfile graph hash would be a
+    lie. Returns (verified index, chosen real packages)."""
+    roots = roots or []
+    index = _verify_registry_index(registry, key_path)
+    for pkg in roots:
+        info = index["packages"].get(pkg.name, {}).get(pkg.version)
+        if info is None:
+            raise PkgError(
+                f"{pkg.name} {pkg.version} is not in registry "
+                f"{registry}; refusing to mix an unsigned "
+                "pinned source into a registry install",
+                code="missing_dependency",
+                repair=[{"action": "publish_first",
+                         "package": pkg.name,
+                         "version": pkg.version},
+                        "or install it without --registry"])
+        actual = {rel: file_digest(data) for rel, data in
+                  sorted(pkg.verified_files().items())}
+        if actual != info.get("files") or \
+                pkg.manifest["dependencies"] != \
+                info.get("dependencies", {}) or \
+                pkg.manifest["entry"] != info.get("entry"):
+            raise PkgError(
+                f"pinned source {pkg.name} {pkg.version} does not "
+                "match the signed registry entry (files/deps/"
+                "entry differ); refusing to mix it into a "
+                "registry install", code="registry_tampered",
+                repair=[{"action": "publish_first",
+                         "package": pkg.name,
+                         "version": pkg.version},
+                        "or install it without --registry"])
+    chosen_meta = resolve(
+        roots, root_deps, _index_pool(index),
+        excluded=_yanked_set(index),
+        source_label=source_label or
+        f"registry {registry} (offline mirror; publish or "
+        "import it first)")
+    only = frozenset((name, pkg.version)
+                     for name, pkg in chosen_meta.items())
+    _verify_registry_archives(registry, index, cache=cache,
+                              trust_cache=cache is not None,
+                              only=only)
+    root_by_name = {pkg.name: pkg for pkg in roots}
+    chosen: dict[str, Package] = {}
+    for name, pkg in chosen_meta.items():
+        root = root_by_name.get(name)
+        if root is not None and root.version == pkg.version:
+            chosen[name] = root
+            continue
+        info = index["packages"][name][pkg.version]
+        source = registry / info["archive"]
+        if cache is not None:
+            cached = _cache_path(cache, info["archive_sha256"])
+            if cached.is_file() and not cached.is_symlink() and \
+                    hashlib.sha256(cached.read_bytes()).hexdigest() \
+                    == info["archive_sha256"]:
+                source = cached
+        chosen[name] = Package(source)
+    _deprecated_warnings(index, chosen)
+    return index, chosen
+
+
+# -------------------------------------- self-hosted HTTP registry
+#
+# The same signed registry directory, served read-only over HTTP for
+# a LAN / self-hosted setup (`registry serve`), and consumed by
+# passing --registry http://host:port[/prefix] to the read/install
+# commands. The transport adds NO trust: the client downloads
+# index.json, verifies its signature BEFORE fetching any archive,
+# stages index+archives in a temp directory, and then runs the exact
+# same verify_registry/install path as a local directory (archive
+# hashes, per-file hashes, hash graph). A hostile or compromised
+# server can withhold or corrupt bytes - it cannot make the client
+# install anything the signed index does not pin. Publishing stays
+# local (registry add on the server's directory, e.g. over ssh):
+# the HTTP surface is GET/HEAD only, serves only index.json and the
+# archives named by the index (never the key, never other files),
+# and writes nothing. Plain http is for trusted LANs; put it behind
+# a TLS reverse proxy (https URL) for anything else. An optional
+# bearer token (--token / $NOD3PKG_TOKEN) gates reads; binding a
+# non-loopback address without a token requires --allow-anonymous.
+
+MAX_REMOTE_TOTAL_BYTES = MAX_BUNDLE_UNCOMPRESSED
+REMOTE_TIMEOUT_SECONDS = 30
+
+
+def _is_registry_url(value: object) -> bool:
+    return isinstance(value, str) and \
+        value.lower().startswith(("http://", "https://"))
+
+
+def _registry_label(args: argparse.Namespace) -> str:
+    """What to call the registry in output: the URL the user named,
+    not the staging directory it was downloaded into."""
+    return getattr(args, "registry_url", None) or args.registry
+
+
+def _registry_token(args: argparse.Namespace) -> str | None:
+    return getattr(args, "token", None) or \
+        os.environ.get("NOD3PKG_TOKEN") or None
+
+
+def _validate_registry_url(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise PkgError(f"bad registry URL {url!r}", code="usage")
+    if parts.username or parts.password:
+        raise PkgError(
+            "registry URL must not embed credentials; use --token / "
+            "$NOD3PKG_TOKEN for the bearer token", code="usage")
+    if parts.query or parts.fragment:
+        raise PkgError(
+            f"registry URL {url!r} must not carry a query/fragment",
+            code="usage")
+    return url.rstrip("/")
+
+
+def _http_fetch(url: str, cap: int, token: str | None) -> bytes:
+    import urllib.error
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        """Refuse redirects: the registry URL must serve directly,
+        so a redirect can never bounce the client (or its
+        credential) to a different origin than the one named."""
+        def redirect_request(self, req, fp, code, msg, headers,
+                             newurl):
+            raise PkgError(
+                f"registry server redirected ({code} -> {newurl}); "
+                "refusing - point --registry at the final URL",
+                code="registry_unavailable",
+                repair=["use the canonical registry URL "
+                        "(no redirect)"])
+
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/json, "
+                                "application/octet-stream",
+                      "User-Agent": "nod3pkg"})
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(request,
+                         timeout=REMOTE_TIMEOUT_SECONDS) as resp:
+            chunks = []
+            total = 0
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > cap:
+                    raise PkgError(
+                        f"{url}: response over {cap} bytes; refusing",
+                        code="registry_tampered")
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except PkgError:
+        raise
+    except urllib.error.HTTPError as exc:
+        code = "registry_unauthorized" if exc.code in (401, 403) \
+            else "registry_unavailable"
+        raise PkgError(
+            f"registry server answered HTTP {exc.code} for {url}",
+            code=code,
+            repair=["check the bearer token (--token / "
+                    "$NOD3PKG_TOKEN) matches the server's"
+                    if code == "registry_unauthorized" else
+                    "check the registry URL and that "
+                    "`registry serve` is running there"],
+            detail={"url": url, "status": exc.code}) from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise PkgError(
+            f"cannot reach registry at {url}: {exc}",
+            code="registry_unavailable",
+            repair=["start it with: nod3pkg registry serve "
+                    "--registry DIR --key KEY.pub --host 0.0.0.0 "
+                    "--token TOKEN",
+                    "or use a local registry directory / mirror "
+                    "bundle offline"],
+            detail={"url": url}) from exc
+
+
+def _materialize_remote_registry(url: str, token: str | None,
+                                 key_path: Path | None,
+                                 select=None,
+                                 cache: Path | None = None):
+    """Download a remote registry into a staging directory.
+
+    Returns (TemporaryDirectory, Path); the caller keeps the temp
+    object alive for the command and cleans it up after. Signature
+    is checked before any archive is fetched, archive names must be
+    the canonical <name>-<version>.nod3pkg (no path tricks), every
+    response is size-capped while streaming, and a digest-matching
+    cache entry skips its download (the signed index pins the
+    digest; the install path then uses the cache bytes).
+
+    `select` (blocco D): None downloads every archive (`registry
+    verify`, the full audit); a callable index -> {(name, version)}
+    downloads exactly that closure (install: resolution runs on
+    the signed index metadata, so unrelated archives are never
+    fetched); an empty set downloads none (search/list/info answer
+    from the verified index). Verification of what was downloaded
+    still happens afterwards, unchanged."""
+    base = _validate_registry_url(url)
+    raw_index = _http_fetch(f"{base}/{REGISTRY_INDEX}",
+                            MAX_INDEX_BYTES, token)
+    try:
+        index = json.loads(raw_index.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError,
+            RecursionError) as exc:
+        raise PkgError(f"{base}: malformed registry index: {exc}",
+                       code="registry_tampered") from exc
+    if not isinstance(index, dict) or \
+            not isinstance(index.get("packages"), dict):
+        raise PkgError(f"{base}: malformed registry index shape",
+                       code="registry_tampered")
+    _validate_index_shape(index, Path(base))
+    if key_path is not None and \
+            not _signature_ok(index, _key_material(key_path)):
+        raise PkgError(
+            f"{base}: registry index signature mismatch (tampered "
+            "index or wrong key); refusing before downloading any "
+            "archive", code="registry_tampered",
+            repair=["check --key is the key this registry was "
+                    "signed with (public key file for Ed25519)"],
+            detail={"registry": base})
+    staging = tempfile.TemporaryDirectory(prefix="nod3pkg-remote-")
+    root = Path(staging.name)
+    (root / REGISTRY_INDEX).write_bytes(raw_index)
+    try:
+        wanted = None if select is None else select(index)
+    except BaseException:
+        staging.cleanup()
+        raise
+    if wanted is None or wanted:
+        total = 0
+        for name in sorted(index["packages"]):
+            for version in sorted(index["packages"][name]):
+                if wanted is not None and \
+                        (name, version) not in wanted:
+                    continue
+                info = index["packages"][name][version]
+                archive_name = info["archive"]
+                if archive_name != f"{name}-{version}.nod3pkg":
+                    staging.cleanup()
+                    raise PkgError(
+                        f"registry archive name unsafe for {name} "
+                        f"{version}: {archive_name!r}",
+                        code="registry_tampered")
+                if cache is not None:
+                    cached = _cache_path(cache,
+                                         info["archive_sha256"])
+                    if cached.is_file() and \
+                            not cached.is_symlink() and \
+                            hashlib.sha256(cached.read_bytes()
+                                           ).hexdigest() == \
+                            info["archive_sha256"]:
+                        continue  # pinned bytes already local
+                data = _http_fetch(f"{base}/{archive_name}",
+                                   MAX_ARCHIVE_BYTES, token)
+                total += len(data)
+                if total > MAX_REMOTE_TOTAL_BYTES:
+                    staging.cleanup()
+                    raise PkgError(
+                        f"{base}: registry archives over "
+                        f"{MAX_REMOTE_TOTAL_BYTES} bytes total; "
+                        "refusing", code="registry_tampered")
+                (root / archive_name).write_bytes(data)
+    return staging, root
+
+
+def _key_fingerprint(key_path: Path) -> str | None:
+    """SHA256 fingerprint of an Ed25519 public key, for out-of-band
+    comparison (`registry fingerprint`, serve banner, registry use).
+    None for HMAC: the key is a symmetric secret, there is no
+    public half to fingerprint - distributing it distributes the
+    trust root itself. Hash is over the PEM body lines, so line
+    wrapping differences do not change it."""
+    material = _key_material(key_path)
+    if material["alg"] != "ed25519":
+        return None
+    if material["private"]:
+        proc = subprocess.run(
+            [_openssl(), "pkey", "-in", str(key_path), "-pubout"],
+            capture_output=True, text=True, timeout=30)
+        if proc.returncode != 0:
+            raise PkgError(
+                f"openssl could not read public half of {key_path}",
+                code="key_unreadable")
+        pem = proc.stdout
+    else:
+        pem = key_path.read_text(encoding="utf-8")
+    body = "".join(line.strip() for line in pem.splitlines()
+                   if line.strip() and "-----" not in line)
+    if not body:
+        raise PkgError(f"{key_path}: no public key body found",
+                       code="key_unreadable")
+    return "SHA256:" + hashlib.sha256(body.encode()).hexdigest()
+
+
+def cmd_registry_fingerprint(args: argparse.Namespace) -> int:
+    fingerprint = _key_fingerprint(Path(args.key))
+    if fingerprint is None:
+        raise PkgError(
+            "HMAC registry keys have no public fingerprint: the key "
+            "file is a symmetric secret and whoever holds it can "
+            "sign. For a self-hosted registry clients verify, use "
+            "Ed25519 (registry init --signing ed25519) and "
+            "distribute the .pub file",
+            code="usage")
+    return emit({"key": args.key, "fingerprint": fingerprint},
+                [fingerprint])
+
+
+REGISTRY_CONFIG = ".nod3/registry.json"
+
+
+def _find_registry_config(start: Path):
+    """Walk up from `start` looking for .nod3/registry.json (the
+    client config written by `registry use`). Returns (project_dir,
+    config dict) or None. A malformed config is a defined refusal,
+    never silently ignored - it names a trust root."""
+    cursor = start.resolve()
+    for directory in (cursor, *cursor.parents):
+        path = directory / ".nod3" / "registry.json"
+        if path.is_symlink():
+            raise PkgError(f"{path}: registry config is a symlink, "
+                           "refusing", code="usage")
+        if not path.is_file():
+            continue
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError,
+                RecursionError) as exc:
+            raise PkgError(f"{path}: malformed registry config: "
+                           f"{exc}", code="usage")
+        if not isinstance(config, dict) or \
+                not isinstance(config.get("registry"), str) or \
+                not config["registry"]:
+            raise PkgError(f"{path}: registry config needs a "
+                           '"registry" string', code="usage")
+        if "token" in config:
+            raise PkgError(
+                f"{path}: registry config must not store a bearer "
+                "token (secrets do not belong in project files); "
+                "use $NOD3PKG_TOKEN", code="usage")
+        unknown = set(config) - {"version", "registry", "key"}
+        if unknown:
+            raise PkgError(f"{path}: unknown registry config keys "
+                           f"{sorted(unknown)}", code="usage")
+        if "key" in config and not isinstance(config["key"], str):
+            raise PkgError(f"{path}: registry config key must be a "
+                           "path string", code="usage")
+        return directory, config
+    return None
+
+
+def cmd_registry_use(args: argparse.Namespace) -> int:
+    """Record the default registry for a project: writes
+    <project>/.nod3/registry.json {registry, key}. Afterwards
+    search/list/info/install/verify in that tree need no
+    --registry/--key flags (explicit flags and $NOD3PKG_REGISTRY /
+    $NOD3PKG_KEY still win). The bearer token is never stored:
+    $NOD3PKG_TOKEN only. Relative key/registry paths in the config
+    resolve against the project directory, so a committed config +
+    committed .pub key works for a whole team on a LAN registry."""
+    project = Path(args.project)
+    project.mkdir(parents=True, exist_ok=True)
+    registry = args.registry_value
+    if _is_registry_url(registry):
+        registry = _validate_registry_url(registry)
+    elif not Path(registry).is_dir():
+        raise PkgError(
+            f"registry directory not found: {registry} (or pass an "
+            "http(s):// URL of a self-hosted registry)",
+            code="registry_missing")
+    key_path = Path(args.key)
+    fingerprint = _key_fingerprint(key_path)  # also validates key
+    config = {"version": 1, "registry": registry, "key": args.key}
+    dest = project / ".nod3" / "registry.json"
+    if dest.is_symlink():
+        raise PkgError(f"refusing to write through symlink {dest}",
+                       code="usage")
+    if dest.is_file() and not args.force:
+        try:
+            existing = json.loads(dest.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            existing = None
+        if existing != config:
+            raise PkgError(
+                f"{dest} already records a different registry "
+                f"({existing!r}); refusing to silently retarget "
+                "the trust root - pass --force to replace it",
+                code="usage")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".json.tmp")
+    if tmp.is_symlink():
+        raise PkgError(f"refusing to write through symlink {tmp}",
+                       code="usage")
+    tmp.write_text(json.dumps(config, indent=2, sort_keys=True)
+                   + "\n", encoding="utf-8")
+    os.replace(tmp, dest)
+    human = [f"registry for {project}: {registry}",
+             f"key: {args.key}"
+             + (f" ({fingerprint})" if fingerprint else
+                " (HMAC secret key - keep it private)"),
+             f"recorded in {dest}; search/install/verify here now "
+             "need no --registry/--key flags",
+             "bearer token (if the server requires one) stays in "
+             "$NOD3PKG_TOKEN, never in the config"]
+    return emit({"project": str(project), "registry": registry,
+                 "key": args.key, "fingerprint": fingerprint,
+                 "config": str(dest)}, human)
+
+
+def cmd_registry_serve(args: argparse.Namespace) -> int:
+    """Serve a local signed registry read-only over HTTP.
+
+    Only GET/HEAD, only / (status JSON), /healthz, /index.json and
+    the archives the index names. The index is re-read per request,
+    so `registry add` on the directory is visible without a restart.
+    With --key the registry is fully verified before serving (a
+    tampered registry is refused, not served); clients verify again
+    regardless, so the key here is defence in depth, and a public
+    key suffices."""
+    import http.server  # lazy: see imports note at module top
+    registry = Path(args.registry)
+    if not registry.is_dir():
+        raise PkgError(f"registry directory not found: {registry}",
+                       code="registry_missing",
+                       repair=[{"action": "registry_init",
+                                "registry": str(registry)}])
+    if args.key:
+        verify_registry(registry, Path(args.key))
+    token = _registry_token(args)
+    host = args.host or "127.0.0.1"
+    loopback = host in ("127.0.0.1", "::1", "localhost") or \
+        host.startswith("127.")
+    if not loopback and not token and not args.allow_anonymous:
+        raise PkgError(
+            f"refusing to serve on {host} without a bearer token: "
+            "anyone on the network could read the registry",
+            code="usage",
+            repair=["pass --token TOKEN (clients use --token / "
+                    "$NOD3PKG_TOKEN)",
+                    "or --allow-anonymous if the network is trusted "
+                    "and the packages are not sensitive",
+                    "or bind --host 127.0.0.1 (default) and tunnel"])
+    quiet = bool(getattr(args, "quiet", False))
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        server_version = "nod3pkg-registry"
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *fmt_args):  # noqa: A002
+            if not quiet:
+                sys.stderr.write(
+                    f"nod3pkg serve: {self.address_string()} "
+                    f"{fmt % fmt_args}\n")
+
+        def _send(self, status: int, body: bytes,
+                  content_type: str, head_only: bool = False):
+            etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(body)
+
+        def _send_json(self, status: int, payload: dict,
+                       head_only: bool = False):
+            self._send(status,
+                       (json.dumps(payload, sort_keys=True) + "\n")
+                       .encode("utf-8"),
+                       "application/json", head_only)
+
+        def _handle(self, head_only: bool):
+            if token and not hmac.compare_digest(
+                    self.headers.get("Authorization", ""),
+                    f"Bearer {token}"):
+                self._send_json(401, {"ok": False,
+                                      "error": "unauthorized"},
+                                head_only)
+                return
+            path = urllib.parse.urlsplit(self.path).path
+            name = urllib.parse.unquote(path).lstrip("/")
+            if name in ("", "healthz"):
+                try:
+                    index = _load_index(registry)
+                    versions = sum(len(v) for v in
+                                   index["packages"].values())
+                    payload = {"ok": True, "read_only": True,
+                               "registry": index.get("name"),
+                               "packages": len(index["packages"]),
+                               "versions": versions,
+                               "index": REGISTRY_INDEX}
+                except PkgError as exc:
+                    self._send_json(500, {"ok": False,
+                                          "error": str(exc)},
+                                    head_only)
+                    return
+                self._send_json(200, payload, head_only)
+                return
+            # Allowlist: the index itself + archives it names. Every
+            # other file in (or above) the directory is a 404,
+            # including any key file someone left next to it.
+            try:
+                index = _load_index(registry)
+            except PkgError as exc:
+                self._send_json(500, {"ok": False,
+                                      "error": str(exc)}, head_only)
+                return
+            allowed = {REGISTRY_INDEX}
+            for pkg_name, versions in index["packages"].items():
+                for version, info in versions.items():
+                    if info.get("archive") == \
+                            f"{pkg_name}-{version}.nod3pkg":
+                        allowed.add(info["archive"])
+            if name not in allowed:
+                self._send_json(404, {"ok": False,
+                                      "error": "not found"},
+                                head_only)
+                return
+            target = registry / name
+            if target.is_symlink() or not target.is_file():
+                self._send_json(404, {"ok": False,
+                                      "error": "not found"},
+                                head_only)
+                return
+            cap = MAX_INDEX_BYTES if name == REGISTRY_INDEX \
+                else MAX_ARCHIVE_BYTES
+            if target.stat().st_size > cap:
+                self._send_json(500, {"ok": False,
+                                      "error": "oversized file"},
+                                head_only)
+                return
+            body = target.read_bytes()
+            self._send(200, body,
+                       "application/json"
+                       if name == REGISTRY_INDEX
+                       else "application/octet-stream", head_only)
+
+        def do_GET(self):
+            self._handle(False)
+
+        def do_HEAD(self):
+            self._handle(True)
+
+        def _method_not_allowed(self):
+            self._send_json(405, {"ok": False,
+                                  "error": "read-only registry: "
+                                           "publish locally with "
+                                           "registry add"})
+
+        do_POST = _method_not_allowed
+        do_PUT = _method_not_allowed
+        do_DELETE = _method_not_allowed
+        do_PATCH = _method_not_allowed
+
+    server = http.server.ThreadingHTTPServer((host, args.port),
+                                             Handler)
+    server.daemon_threads = True
+    bound_host, bound_port = server.server_address[:2]
+    url = f"http://{bound_host}:{bound_port}"
+    fingerprint = _key_fingerprint(Path(args.key)) \
+        if args.key else None
+    if JSON_MODE:
+        print(json.dumps({"ok": True, "serving": url,
+                          "registry": str(registry),
+                          "read_only": True,
+                          "fingerprint": fingerprint,
+                          "authenticated": bool(token)},
+                         sort_keys=True), flush=True)
+    else:
+        print(f"serving registry {registry} read-only at {url} "
+              f"({'bearer token required' if token else 'no token'}"
+              f"{', verified before serving' if args.key else ''})",
+              flush=True)
+        if fingerprint:
+            print(f"public key fingerprint: {fingerprint} "
+                  "(clients compare with `registry fingerprint "
+                  "--key KEY.pub`)", flush=True)
+        print(f"clients once: nod3pkg registry use {url} "
+              "--key KEY.pub"
+              + ("  (token via $NOD3PKG_TOKEN)" if token else ""),
+              flush=True)
+        print("then, in that project: nod3pkg registry search / "
+              "registry install NAME", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
 
 
 def _yanked_set(index: dict) -> frozenset:
@@ -1928,10 +2613,10 @@ def cmd_registry_verify(args: argparse.Namespace) -> int:
     index = verify_registry(Path(args.registry), Path(args.key))
     total = sum(len(v) for v in index["packages"].values())
     return emit(
-        {"registry": args.registry, "verified": True,
+        {"registry": _registry_label(args), "verified": True,
          "signature_alg": index.get("signature_alg", "hmac-sha256"),
          "packages": len(index["packages"]), "versions": total},
-        [f"ok registry {args.registry}: {total} package "
+        [f"ok registry {_registry_label(args)}: {total} package "
          "version(s), signature + archive hashes + hash graph "
          "verified"])
 
@@ -1940,16 +2625,18 @@ def cmd_registry_verify(args: argparse.Namespace) -> int:
 
 def _registry_index_for_read(registry: Path,
                              key: str | None) -> tuple[dict, bool]:
-    """Verified index when a key is given; otherwise the raw index,
-    clearly labelled unverified (search/list/info only - install
-    always verifies)."""
+    """Signature+graph-verified index when a key is given (archives
+    are not read: search answers from the signed index, blocco D);
+    otherwise the raw index, clearly labelled unverified
+    (search/list/info only - install always verifies the chosen
+    archives too, `registry verify` audits every archive)."""
     if not registry.is_dir():
         raise PkgError(f"registry directory not found: {registry}",
                        code="registry_missing",
                        repair=[{"action": "registry_init",
                                 "registry": str(registry)}])
     if key:
-        return verify_registry(registry, Path(key)), True
+        return _verify_registry_index(registry, Path(key)), True
     return _load_index(registry), False
 
 
@@ -2059,7 +2746,7 @@ def cmd_registry_search(args: argparse.Namespace) -> int:
                      f"{flags}")
     if not results:
         human.append(f"no packages match {args.query!r}")
-    return emit({"registry": args.registry, "verified": verified,
+    return emit({"registry": _registry_label(args), "verified": verified,
                  "results": results}, human)
 
 
@@ -2101,7 +2788,7 @@ def cmd_registry_info(args: argparse.Namespace) -> int:
             human.append(f"  {v['description']}")
         human.append(f"  graph={str(v['graph_hash'])[:16]}... "
                      f'import "pkg:{args.name}";')
-    return emit({"registry": args.registry, "verified": verified,
+    return emit({"registry": _registry_label(args), "verified": verified,
                  "name": args.name, "versions": versions}, human)
 
 
@@ -2415,9 +3102,6 @@ def _install_from_registry(registry: Path, key_path: Path,
                            project: Path, vendor: bool,
                            specs: list[str], locked: bool,
                            cache: Path | None) -> dict:
-    index = verify_registry(registry, key_path, cache=cache,
-                            trust_cache=cache is not None)
-    pool = _registry_pool(registry, index, cache=cache)
     lock = None
     if locked:
         lock = _load_lock(project)
@@ -2435,11 +3119,8 @@ def _install_from_registry(registry: Path, key_path: Path,
                     f"duplicate install spec for {name}",
                     code="usage")
             root_deps[name] = constraint
-    chosen = resolve(
-        [], root_deps, pool, excluded=_yanked_set(index),
-        source_label=f"registry {registry} (offline mirror; "
-                     "publish or import it first)")
-    _deprecated_warnings(index, chosen)
+    index, chosen = _resolve_from_registry(
+        registry, key_path, root_deps, cache=cache)
     graph_hashes = {
         name: index["packages"][name][pkg.version]["graph_hash"]
         for name, pkg in chosen.items()}
@@ -2475,10 +3156,9 @@ def _install_from_registry(registry: Path, key_path: Path,
 def cmd_registry_install(args: argparse.Namespace) -> int:
     project = Path(args.project)
     project.mkdir(parents=True, exist_ok=True)
-    # Tampered registry refused before any usage error (as install).
-    verify_registry(Path(args.registry), Path(args.key),
-                    cache=_cache_dir(args),
-                    trust_cache=_cache_dir(args) is not None)
+    # Tampered index refused before any usage error (as install);
+    # archives are verified for the chosen closure at install.
+    _verify_registry_index(Path(args.registry), Path(args.key))
     if not args.specs and not args.locked:
         manifest_path = project / MANIFEST
         if manifest_path.is_file():
@@ -2678,10 +3358,8 @@ def cmd_gen(args: argparse.Namespace) -> int:
             raise PkgError("gen: schema dependencies need "
                            "--registry/--key so the generated tests "
                            "can resolve pkg: imports")
-        index = verify_registry(Path(args.registry), Path(args.key))
-        pool = _registry_pool(Path(args.registry), index)
-        chosen = resolve([], deps, pool,
-                         excluded=_yanked_set(index))
+        index, chosen = _resolve_from_registry(
+            Path(args.registry), Path(args.key), deps)
         _install_tree(out, False, chosen, {
             n: index["packages"][n][pkg.version]["graph_hash"]
             for n, pkg in chosen.items()})
@@ -2716,10 +3394,9 @@ def cmd_gen(args: argparse.Namespace) -> int:
         # Install by name through the registry pool, pinned exact.
         project = Path(args.project)
         project.mkdir(parents=True, exist_ok=True)
-        index = verify_registry(Path(args.registry), Path(args.key))
-        pool = _registry_pool(Path(args.registry), index)
-        chosen = resolve([], {name: f"={version}"}, pool,
-                         excluded=_yanked_set(index))
+        index, chosen = _resolve_from_registry(
+            Path(args.registry), Path(args.key),
+            {name: f"={version}"})
         graph_hashes = {
             n: index["packages"][n][pkg.version]["graph_hash"]
             for n, pkg in chosen.items()}
@@ -2728,6 +3405,80 @@ def cmd_gen(args: argparse.Namespace) -> int:
               f"{project}/.nod3/packages/{name} "
               f"(lockfile {project}/{LOCKFILE})")
     return 0
+
+
+def _remote_install_selection(args: argparse.Namespace,
+                              index: dict) -> frozenset:
+    """Which (name, version) archives an HTTP install must download:
+    resolve the request against the signed index metadata (the same
+    resolution the install then repeats on the staged directory).
+    Undeterminable requests (usage errors the command itself will
+    report) select nothing, so no archive is fetched for them."""
+    project = Path(getattr(args, "project", "."))
+    locked = bool(getattr(args, "locked", False))
+    roots: list[Package] = []
+    if args.fn is cmd_registry_install:
+        specs = list(args.specs)
+        if locked:
+            lock = _load_lock(project)
+            root_deps = {n: f"={i['version']}"
+                         for n, i in lock["packages"].items()}
+            if not root_deps:
+                return frozenset()
+        else:
+            if not specs:
+                manifest_path = project / MANIFEST
+                if not manifest_path.is_file():
+                    return frozenset()
+                deps = _read_manifest_bytes(
+                    manifest_path.read_bytes(),
+                    str(project))["dependencies"]
+                specs = [f"{n}@{c}" for n, c in sorted(deps.items())]
+                if not specs:
+                    return frozenset()
+            root_deps = {}
+            for spec in specs:
+                name, constraint = _parse_spec(spec)
+                if name in root_deps:
+                    raise PkgError(
+                        f"duplicate install spec for {name}",
+                        code="usage")
+                root_deps[name] = constraint
+    else:  # plain install --registry URL
+        sources = list(args.sources)
+        if locked:
+            if sources:
+                return frozenset()
+            lock = _load_lock(project)
+            root_deps = {n: f"={i['version']}"
+                         for n, i in lock["packages"].items()}
+            if not root_deps:
+                return frozenset()
+        else:
+            specs = [x for x in sources if not Path(x).exists()]
+            pinned = [x for x in sources if Path(x).exists()]
+            roots = [Package(Path(x)) for x in pinned]
+            if not pinned and not specs:
+                manifest_path = project / MANIFEST
+                if not manifest_path.is_file():
+                    return frozenset()
+                deps = _read_manifest_bytes(
+                    manifest_path.read_bytes(),
+                    str(project))["dependencies"]
+                specs = [f"{n}@{c}" for n, c in sorted(deps.items())]
+                if not specs:
+                    return frozenset()
+            root_deps = {}
+            for spec in specs:
+                name, constraint = _parse_spec(spec)
+                root_deps[name] = constraint
+    chosen = resolve(
+        roots, root_deps, _index_pool(index),
+        excluded=_yanked_set(index),
+        source_label=f"registry {args.registry} (self-hosted; "
+                     "publish it on the server first)")
+    return frozenset((name, pkg.version)
+                     for name, pkg in chosen.items())
 
 
 def main(argv: list[str]) -> int:
@@ -2740,12 +3491,22 @@ def main(argv: list[str]) -> int:
              'detail}}')
     registry_args = argparse.ArgumentParser(add_help=False)
     registry_args.add_argument(
-        "--registry", required=True,
-        help="signed offline registry directory")
+        "--registry",
+        help="signed registry directory, or http(s):// URL of a "
+             "self-hosted read-only registry (registry serve) for "
+             "search/list/info/install/verify; read/install "
+             "commands default to $NOD3PKG_REGISTRY or the project "
+             "config written by `registry use`")
     registry_args.add_argument(
         "--key",
         help="registry key file (HMAC hex, or Ed25519 PEM; "
-             "public key suffices to verify/install)")
+             "public key suffices to verify/install; read/install "
+             "commands default to $NOD3PKG_KEY or the project "
+             "config)")
+    registry_args.add_argument(
+        "--token",
+        help="bearer token for an HTTP registry "
+             "(or $NOD3PKG_TOKEN)")
     cache_args = argparse.ArgumentParser(add_help=False)
     cache_args.add_argument(
         "--cache",
@@ -2788,9 +3549,13 @@ def main(argv: list[str]) -> int:
                    help="install into vendor/ instead of "
                         ".nod3/packages/")
     p.add_argument("--registry",
-                   help="signed offline registry directory "
-                        "(verified before install)")
+                   help="signed registry directory or http(s):// "
+                        "self-hosted registry URL (verified "
+                        "before install)")
     p.add_argument("--key", help="registry key file")
+    p.add_argument("--token",
+                   help="bearer token for an HTTP registry "
+                        "(or $NOD3PKG_TOKEN)")
     p.add_argument("--locked", action="store_true",
                    help="install exactly the lockfile versions, "
                         "refusing any content drift")
@@ -2945,19 +3710,165 @@ def main(argv: list[str]) -> int:
         help="verify signature + archive hashes + hash graph")
     p.set_defaults(fn=cmd_registry_verify)
 
+    p = reg_sub.add_parser(
+        "serve", parents=[common, registry_args],
+        help="serve a local registry read-only over HTTP for a "
+             "LAN/self-hosted setup (clients pass the URL as "
+             "--registry; publishing stays local)")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="bind address (default 127.0.0.1; use "
+                        "0.0.0.0 for the LAN, with --token)")
+    p.add_argument("--port", type=int, default=8765,
+                   help="bind port (default 8765; 0 = free port, "
+                        "printed at startup)")
+    p.add_argument("--allow-anonymous", action="store_true",
+                   help="serve a non-loopback address without a "
+                        "bearer token (trusted network only)")
+    p.add_argument("--quiet", action="store_true",
+                   help="do not log requests to stderr")
+    p.set_defaults(fn=cmd_registry_serve)
+
+    p = reg_sub.add_parser(
+        "use", parents=[common],
+        help="record the default registry+key for a project "
+             "(.nod3/registry.json; token never stored) so "
+             "search/install/verify need no flags")
+    p.add_argument("registry_value",
+                   help="registry directory or http(s):// URL")
+    p.add_argument("--key", required=True,
+                   help="registry key file (Ed25519 .pub for a "
+                        "self-hosted registry)")
+    p.add_argument("--project", default=".")
+    p.add_argument("--force", action="store_true",
+                   help="replace a different recorded registry")
+    p.set_defaults(fn=cmd_registry_use)
+
+    p = reg_sub.add_parser(
+        "fingerprint", parents=[common],
+        help="SHA256 fingerprint of an Ed25519 public key, for "
+             "out-of-band comparison with the serve banner")
+    p.add_argument("--key", required=True)
+    p.set_defaults(fn=cmd_registry_fingerprint)
+
     args = parser.parse_args(argv[1:])
     JSON_MODE = bool(getattr(args, "json", False))
     LAST_WARNINGS.clear()
+    # Client defaults (blocco D): explicit flag > $NOD3PKG_REGISTRY/
+    # $NOD3PKG_KEY > project config (`registry use`), for read/
+    # install commands only. Write/serve commands always name their
+    # local registry directory explicitly, so a client config can
+    # never silently retarget a publish.
+    _read_fns = (cmd_registry_search, cmd_registry_list,
+                 cmd_registry_info, cmd_registry_install,
+                 cmd_registry_verify, cmd_install)
+    try:
+        # Plain install of existing local sources stays offline
+        # even in a configured project: the config supplies a
+        # registry for spec/manifest/locked installs, it does not
+        # turn a local path install into a registry install.
+        _local_only_install = (
+            args.fn is cmd_install and bool(args.sources)
+            and all(Path(x).exists() for x in args.sources)
+            and not getattr(args, "registry", None))
+        if args.fn in _read_fns and not _local_only_install:
+            config_used = None
+            if not getattr(args, "registry", None):
+                env_registry = os.environ.get("NOD3PKG_REGISTRY")
+                if env_registry:
+                    args.registry = env_registry
+                else:
+                    start = Path(getattr(args, "project", ".")
+                                 or ".")
+                    found = _find_registry_config(start)
+                    if found is not None:
+                        project_dir, config = found
+                        registry_value = config["registry"]
+                        if not _is_registry_url(registry_value) \
+                                and not Path(
+                                    registry_value).is_absolute():
+                            registry_value = str(
+                                project_dir / registry_value)
+                        args.registry = registry_value
+                        config_used = project_dir
+                        if not getattr(args, "key", None) and \
+                                config.get("key"):
+                            key_value = config["key"]
+                            if not Path(key_value).is_absolute():
+                                key_value = str(
+                                    project_dir / key_value)
+                            args.key = key_value
+            if not getattr(args, "key", None) and \
+                    os.environ.get("NOD3PKG_KEY"):
+                args.key = os.environ["NOD3PKG_KEY"]
+            if config_used is not None:
+                warn(f"using registry {args.registry} from "
+                     f"{config_used / '.nod3' / 'registry.json'} "
+                     "(explicit --registry/--key or "
+                     "$NOD3PKG_REGISTRY/$NOD3PKG_KEY override)")
+    except PkgError as exc:
+        print(f"nod3pkg: error: {exc}", file=sys.stderr)
+        return 1
+    if getattr(args, "registry", None) is None and \
+            args.fn not in (cmd_install, cmd_registry_use,
+                            cmd_registry_fingerprint,
+                            cmd_registry_init) and \
+            hasattr(args, "registry"):
+        print("nod3pkg: --registry DIR|URL is required (or record "
+              "one with `registry use URL --key KEY.pub`, or set "
+              "$NOD3PKG_REGISTRY)", file=sys.stderr)
+        return 2
     # Registry read commands make --key optional, write/install
     # commands require it: one clear usage error, not a traceback.
     if getattr(args, "registry", None) and not getattr(args, "key",
                                                        None) and \
             args.fn not in (cmd_registry_search, cmd_registry_list,
-                            cmd_registry_info, cmd_install):
+                            cmd_registry_info, cmd_install,
+                            cmd_registry_serve):
         print(f"nod3pkg: {args.command} needs --key FILE "
               "(the registry index is signed)", file=sys.stderr)
         return 2
+    staging = None
     try:
+        # Self-hosted HTTP registry: read/install/verify commands
+        # accept --registry http(s)://... The remote registry is
+        # staged locally (signature checked before any archive
+        # download) and the unchanged local verification/install
+        # path runs on the staging directory. Write commands
+        # (add/publish/yank/deprecate/export/import/gen/serve)
+        # stay local by design.
+        if _is_registry_url(getattr(args, "registry", None)):
+            read_fns = (cmd_registry_search, cmd_registry_list,
+                        cmd_registry_info, cmd_registry_install,
+                        cmd_registry_verify, cmd_install)
+            if args.fn not in read_fns:
+                raise PkgError(
+                    "an HTTP registry is read-only: publish/yank/"
+                    "export/serve operate on the local registry "
+                    "directory on the server (e.g. over ssh), "
+                    "clients only search/install/verify",
+                    code="usage",
+                    repair=["run the write command where the "
+                            "registry directory lives; `registry "
+                            "serve` picks the change up without a "
+                            "restart"])
+            # Blocco D selective download: install fetches exactly
+            # the resolved closure, search/list/info fetch only the
+            # (signature-verified) index, verify audits everything.
+            if args.fn in (cmd_install, cmd_registry_install):
+                select = lambda index: _remote_install_selection(
+                    args, index)
+            elif args.fn is cmd_registry_verify:
+                select = None
+            else:
+                select = lambda index: frozenset()
+            cache = _cache_dir(args) if args.fn in (
+                cmd_install, cmd_registry_install) else None
+            staging, staged = _materialize_remote_registry(
+                args.registry, _registry_token(args),
+                Path(args.key) if getattr(args, "key", None)
+                else None, select, cache)
+            args.registry_url = args.registry
+            args.registry = str(staged)
         return args.fn(args)
     except PkgError as exc:
         if JSON_MODE:
@@ -2974,6 +3885,9 @@ def main(argv: list[str]) -> int:
                     json.dumps(step, sort_keys=True)
                 print(f"nod3pkg: repair: {text}", file=sys.stderr)
         return 1
+    finally:
+        if staging is not None:
+            staging.cleanup()
 
 
 if __name__ == "__main__":

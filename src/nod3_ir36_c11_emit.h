@@ -216,12 +216,22 @@ static void n3ir37_tree_shake(N3IR31Module*m){
  int*stack=(int*)malloc((size_t)m->count*sizeof(int));
  if(!remap||!reach||!stack){free(remap);free(reach);free(stack);return;}
  int sp=0;
+ /* Blocco C: the PE64 thread blob calls __fn_dispatch1 through a
+  * registered pointer, with no I31_CALL in the IR; a reachable
+  * try_thread_* builtin therefore keeps dispatch1 (and through
+  * it every 1-arg lambda) alive. */
+ int dispatch1=-1;
+ for(int i=0;i<m->count;i++)
+  if(!strcmp(m->names[i],"__fn_dispatch1"))dispatch1=i;
  reach[m->main_index]=1;stack[sp++]=m->main_index;
  while(sp>0){
   const N3IR31*b=&m->functions[stack[--sp]];
   for(int i=0;i<b->count;i++){
-   if(b->ops[i].op!=I31_CALL)continue;
-   const int target=b->ops[i].arg;
+   int target=-1;
+   if(b->ops[i].op==I31_CALL)target=b->ops[i].arg;
+   else if(b->ops[i].op==I38_BUILTIN&&
+           b->ops[i].arg>=N3B_TRY_THREAD_SPAWN&&
+           b->ops[i].arg<=N3B_TRY_THREAD_CLOSE)target=dispatch1;
    if(target>=0&&target<m->count&&!reach[target]){
     reach[target]=1;stack[sp++]=target;
    }

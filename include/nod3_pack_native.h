@@ -121,6 +121,16 @@ N3G_COLD void* n3g_native_open(const char* lib){
             }
         }
 #elif defined(__APPLE__)
+        /* Blocco A: a declared base name that is a system
+           framework ("AppKit", "OpenGL", "AudioToolbox", ...)
+           resolves to the framework binary, so typed native
+           declarations can reach Cocoa/OpenGL/CoreAudio the
+           same way they reach libasound on Linux. Tried first:
+           no lib<Name>.dylib shadows a system framework. */
+        snprintf(cand,sizeof(cand),
+                 "/System/Library/Frameworks/%s.framework/%s",
+                 lib,lib);
+        handle=n3g_native_open_candidate(cand);
         const char* fmt[]={"lib%s.dylib","lib%s.3.dylib","lib%s.0.dylib",
                            "/usr/lib/lib%s.dylib",
                            "/opt/homebrew/lib/lib%s.dylib",
@@ -202,6 +212,113 @@ N3G_COLD void* n3g_native_resolve(const char* lib,const char* symbol){
     return fn;
 }
 
+
+/* Blocco B: fault containment for UNVERIFIED declarations (no
+ * header, unknown library/symbol: docs/native.md). The wrapper for
+ * an unverified declaration arms this guard around the foreign call
+ * and the return validation; a SIGSEGV/SIGBUS (POSIX) or access
+ * violation (Windows VEH) inside that window becomes the defined
+ * runtime error native_call_fault, exit 2, instead of a bare crash
+ * with no NOD3-level diagnosis. Known libc/libm declarations skip
+ * the guard (signature verified at compile time, zero overhead).
+ * This is containment, not verification: a wrong signature that
+ * writes through a bad pointer may already have corrupted memory
+ * before faulting, and a wrong signature that does not fault
+ * returns garbage exactly as in C. Faults outside the window keep
+ * the default disposition (re-raised), so genuine runtime bugs
+ * still crash visibly. NOD3_NATIVE_NO_GUARD=1 disables arming
+ * (core dumps for debugging foreign code). Windows path is
+ * compile-shaped only, not executed on real Windows yet. */
+#if defined(__wasi__)
+#define N3G_NATIVE_GUARD_ARM(name) ((void)0)
+#define N3G_NATIVE_GUARD_DISARM() ((void)0)
+#else
+#include <setjmp.h>
+#if defined(_WIN32)
+#define N3G_NATIVE_TLS __declspec(thread)
+#else
+#define N3G_NATIVE_TLS _Thread_local
+#endif
+static N3G_NATIVE_TLS jmp_buf n3g_native_guard_buf;
+static N3G_NATIVE_TLS volatile int n3g_native_guard_active=0;
+static N3G_NATIVE_TLS const char* n3g_native_guard_name=NULL;
+static int n3g_native_guard_installed=0;
+static int n3g_native_guard_disabled=-1;
+N3G_COLD_NORETURN void n3g_native_guard_fault(void){
+    char buf[320];
+    snprintf(buf,sizeof(buf),
+             "native_call_fault: %.100s faulted inside the foreign "
+             "call (unverified declared signature: check it against "
+             "the library header with tools/nod3ffi.py --check, or "
+             "audit with tools/nod3ffi.py --audit)",
+             n3g_native_guard_name?n3g_native_guard_name:"?");
+    n3g_native_guard_active=0;
+    n3g_error(buf);
+}
+#if defined(_WIN32)
+static LONG WINAPI n3g_native_guard_veh(EXCEPTION_POINTERS* ep){
+    if(n3g_native_guard_active&&ep&&ep->ExceptionRecord&&
+       ep->ExceptionRecord->ExceptionCode==
+           EXCEPTION_ACCESS_VIOLATION){
+        n3g_native_guard_active=0;
+        longjmp(n3g_native_guard_buf,1);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#else
+static void n3g_native_guard_handler(int sig){
+    if(n3g_native_guard_active){
+        n3g_native_guard_active=0;
+        siglongjmp(n3g_native_guard_buf,1);
+    }
+    signal(sig,SIG_DFL);
+    raise(sig);
+}
+#endif
+N3G_COLD void n3g_native_guard_install(void){
+    if(n3g_native_guard_disabled<0){
+        const char* e=getenv("NOD3_NATIVE_NO_GUARD");
+        n3g_native_guard_disabled=(e&&e[0]&&strcmp(e,"0"))?1:0;
+    }
+    if(n3g_native_guard_disabled||n3g_native_guard_installed)return;
+    n3g_native_guard_installed=1;
+#if defined(_WIN32)
+    AddVectoredExceptionHandler(1,n3g_native_guard_veh);
+#else
+    struct sigaction sa;
+    memset(&sa,0,sizeof(sa));
+    sa.sa_handler=n3g_native_guard_handler;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV,&sa,NULL);
+    sigaction(SIGBUS,&sa,NULL);
+#endif
+}
+/* Arm in the wrapper frame: sigsetjmp must live where the call
+ * happens, so this is a macro, not a function. */
+#if defined(_WIN32)
+#define N3G_NATIVE_GUARD_ARM(name) do{ \
+    n3g_native_guard_install(); \
+    n3g_native_guard_name=(name); \
+    if(!n3g_native_guard_disabled){ \
+        if(setjmp(n3g_native_guard_buf))n3g_native_guard_fault(); \
+        n3g_native_guard_active=1; \
+    } \
+}while(0)
+#else
+#define N3G_NATIVE_GUARD_ARM(name) do{ \
+    n3g_native_guard_install(); \
+    n3g_native_guard_name=(name); \
+    if(!n3g_native_guard_disabled){ \
+        if(sigsetjmp(n3g_native_guard_buf,1)) \
+            n3g_native_guard_fault(); \
+        n3g_native_guard_active=1; \
+    } \
+}while(0)
+#endif
+#define N3G_NATIVE_GUARD_DISARM() do{ \
+    n3g_native_guard_active=0; \
+}while(0)
+#endif /* !wasi */
 
 /* Leva5 boundary helpers for typed native declarations.
  *

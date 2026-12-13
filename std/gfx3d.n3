@@ -27,21 +27,46 @@
 #     g3_mesh_transform(mesh, matrix), and g3_teapot_simple()
 #     (lathe body + cone spout + tube handle: a declared
 #     simplification, not the Utah teapot data).
+#   Blocco B hardening: cull/degenerate use the whole clipped
+#   polygon's signed area (clipping may emit duplicate leading
+#   vertices), only cw<=0 is degenerate (no absolute epsilon,
+#   so a tiny near plane still renders), textures are fully
+#   re-validated at render (forged maps -> invalid_texture),
+#   and mesh faces / texture pixels are copied at construction.
 #   g3_render(mesh, model, view_proj, ox, oy, w, h, light, bg,
 #             cull) -> result {commands, triangles, drawn, spans,
-#             pixels}; commands start with a clear of the
-#     viewport rect (ox,oy,w,h) to bg (list(r,g,b)), then rect
-#     spans. light is a direction TO the light (normalized
-#     inside). cull=true drops back faces by screen winding.
+#             pixels, clipped, textured}; commands start with a
+#     clear of the viewport rect (ox,oy,w,h) to bg (list(r,g,b)),
+#     then rect spans. light is a direction TO the light
+#     (normalized inside). cull=true drops back faces by screen
+#     winding. Triangles are clipped in homogeneous clip space
+#     against all six frustum planes (Sutherland-Hodgman, so the
+#     near plane cuts a triangle instead of dropping it whole;
+#     `clipped` counts faces the clipper touched). A triangle
+#     fully inside takes the exact pre-clipping path, so flat
+#     scenes hash identically to before.
+#   Textures (blocco A): a vertex may be list(x,y,z,u,v) (all
+#     vertices of a mesh alike; g3_mesh_uv / g3_set_uvs build
+#     that, lathe/tube/sphere/cone carry uvs with a duplicated
+#     seam vertex, g3_cube_textured has 24 vertices so each face
+#     maps 0..1). g3_texture(w,h,pixels) / g3_texture_ex(w,h,
+#     pixels, filter, wrap): pixels are packed 0xRRGGBB ints,
+#     filter "nearest"|"bilinear", wrap "repeat"|"clamp", at
+#     most 256x256. g3_render_ex(..., cull, texture_or_nil)
+#     renders textured: uv is interpolated perspective-correctly
+#     (u/w, v/w, 1/w), the texel is tinted by the face color and
+#     the flat shade. g3_sample_texture(tex,u,v) -> packed int
+#     is the pure sampler. g3_texture_checker builds a checker.
 #
-# Declared boundaries: no near-plane polygon clipping (a triangle
-# with any vertex at/behind the camera plane is skipped whole),
-# no texture, no per-vertex shading, viewport at most 640x480 and
-# at most 4000 faces per render (the z-buffer is a NOD3 list;
-# beyond that the honest answer is a pack triangle command, which
-# needs a frontend builtin this module cannot add). Errors:
+# Declared boundaries: no mipmaps/anisotropy (minification
+# aliases, nearest or bilinear only), no per-vertex shading, no
+# alpha in textures, viewport at most 640x480 and at most 4000
+# faces per render (the z-buffer is a NOD3 list; beyond that the
+# honest answer is a pack triangle command, which needs a
+# frontend builtin this module cannot add). Errors:
 # invalid_projection, invalid_view, invalid_mesh, mesh_too_large,
-# invalid_viewport, invalid_light, too_many_spans.
+# invalid_viewport, invalid_light, invalid_texture,
+# too_many_spans.
 
 fn g3_ok(value: any) -> map {
     var r: map = map();
@@ -201,12 +226,30 @@ fn g3_mesh(vertices: list, faces: list) -> map {
         return g3_err("mesh_too_large");
     }
     var i: int = 0;
+    var vertex_len: int = 0;
+    var clean_vertices: list = list();
+    var uvs: list = list();
     while (i < len(vertices)) {
         let v: any = vertices[i];
-        if (type(v) != "list" or len(v) != 3 or
+        if (type(v) != "list" or
+            (len(v) != 3 and len(v) != 5) or
             type(v[0]) != "num" or type(v[1]) != "num" or
             type(v[2]) != "num") {
             return g3_err("invalid_mesh");
+        }
+        if (vertex_len == 0) { vertex_len = len(v); }
+        if (len(v) != vertex_len) {
+            return g3_err("invalid_mesh");
+        }
+        if (len(v) == 5 and (type(v[3]) != "num" or
+                             type(v[4]) != "num")) {
+            return g3_err("invalid_mesh");
+        }
+        push(clean_vertices, list(v[0], v[1], v[2]));
+        if (len(v) == 5) {
+            push(uvs, list(v[3], v[4]));
+        } else {
+            push(uvs, list(0, 0));
         }
         i = i + 1;
     }
@@ -237,10 +280,49 @@ fn g3_mesh(vertices: list, faces: list) -> map {
         }
         i = i + 1;
     }
+    # Copy faces too: a mesh is a validated value, so later
+    # mutation of the caller's lists must not smuggle an
+    # unvalidated index/color into the rasterizer (blocco B).
+    var clean_faces: list = list();
+    i = 0;
+    while (i < len(faces)) {
+        let f: list = faces[i];
+        push(clean_faces,
+             list(f[0], f[1], f[2], f[3], f[4], f[5]));
+        i = i + 1;
+    }
     var mesh: map = map();
-    set(mesh, "vertices", vertices);
-    set(mesh, "faces", faces);
+    set(mesh, "vertices", clean_vertices);
+    set(mesh, "faces", clean_faces);
+    set(mesh, "uvs", uvs);
     return g3_ok(mesh);
+}
+# Attach per-vertex uvs to a mesh built from xyz vertices (or
+# replace them): uvs is list(list(u,v), ...) with one entry per
+# vertex. Returns a new mesh; the input is not mutated.
+fn g3_set_uvs(mesh: map, uvs: list) -> map {
+    if (type(mesh) != "map" or not has(mesh, "vertices") or
+        len(uvs) != len(mesh["vertices"])) {
+        return g3_err("invalid_mesh");
+    }
+    var vertices: list = list();
+    var i: int = 0;
+    while (i < len(uvs)) {
+        let uv: any = uvs[i];
+        if (type(uv) != "list" or len(uv) != 2 or
+            type(uv[0]) != "num" or type(uv[1]) != "num") {
+            return g3_err("invalid_mesh");
+        }
+        let v: list = mesh["vertices"][i];
+        push(vertices, list(v[0], v[1], v[2], uv[0], uv[1]));
+        i = i + 1;
+    }
+    return g3_mesh(vertices, mesh["faces"]);
+}
+fn g3_mesh_uv(vertices: list, faces: list, uvs: list) -> map {
+    let base: map = g3_mesh(vertices, faces);
+    if (not base["ok"]) { return base; }
+    return g3_set_uvs(base["value"], uvs);
 }
 fn g3_face(a: int, b: int, c: int, color: list) -> list {
     return list(a, b, c, color[0], color[1], color[2]);
@@ -265,6 +347,42 @@ fn g3_cube(size: num) -> map {
     g3_quad(faces, 0, 4, 7, 3, list(230, 190, 60));   # -X
     g3_quad(faces, 7, 6, 2, 3, list(200, 200, 210));  # +Y
     g3_quad(faces, 0, 1, 5, 4, list(120, 80, 180));   # -Y
+    return g3_mesh(vertices, faces);
+}
+# Cube with 24 vertices (4 per face) so every face maps the
+# whole texture 0..1; face color is white (no tint). Winding
+# matches g3_cube face by face.
+fn g3_cube_textured(size: num) -> map {
+    let s: num = size / 2;
+    let corners: list = list(
+        list(0 - s, 0 - s, 0 - s), list(s, 0 - s, 0 - s),
+        list(s, s, 0 - s), list(0 - s, s, 0 - s),
+        list(0 - s, 0 - s, s), list(s, 0 - s, s),
+        list(s, s, s), list(0 - s, s, s));
+    # Quad corner indices in g3_cube order: +Z -Z +X -X +Y -Y.
+    let quads: list = list(
+        list(4, 5, 6, 7), list(1, 0, 3, 2), list(5, 1, 2, 6),
+        list(0, 4, 7, 3), list(7, 6, 2, 3), list(0, 1, 5, 4));
+    var vertices: list = list();
+    var faces: list = list();
+    var q: int = 0;
+    while (q < 6) {
+        let quad: list = quads[q];
+        let base: int = q * 4;
+        var k: int = 0;
+        while (k < 4) {
+            let c: list = corners[quad[k]];
+            var u: num = 0;
+            var v: num = 0;
+            if (k == 1 or k == 2) { u = 1; }
+            if (k == 2 or k == 3) { v = 1; }
+            push(vertices, list(c[0], c[1], c[2], u, v));
+            k = k + 1;
+        }
+        g3_quad(faces, base, base + 1, base + 2, base + 3,
+                list(255, 255, 255));
+        q = q + 1;
+    }
     return g3_mesh(vertices, faces);
 }
 fn g3_pyramid(size: num, height: num) -> map {
@@ -293,10 +411,15 @@ fn g3_lathe(profile: list, segments: int, color: list) -> map {
             return g3_err("invalid_mesh");
         }
         var seg: int = 0;
-        while (seg < segments) {
+        # segments+1 vertices per ring: the seam vertex is
+        # duplicated with u=1 so texture interpolation never
+        # smears backwards across the wrap.
+        while (seg <= segments) {
             let angle: num = 6.283185307179586 * seg / segments;
             push(vertices, list(point[0] * cos(angle), point[1],
-                                point[0] * sin(angle)));
+                                point[0] * sin(angle),
+                                seg / segments,
+                                p / (len(profile) - 1)));
             seg = seg + 1;
         }
         p = p + 1;
@@ -306,11 +429,11 @@ fn g3_lathe(profile: list, segments: int, color: list) -> map {
     while (p + 1 < len(profile)) {
         var seg: int = 0;
         while (seg < segments) {
-            let next: int = (seg + 1) % segments;
-            let a: int = p * segments + seg;
-            let b: int = p * segments + next;
-            let c: int = (p + 1) * segments + next;
-            let d: int = (p + 1) * segments + seg;
+            let stride: int = segments + 1;
+            let a: int = p * stride + seg;
+            let b: int = p * stride + seg + 1;
+            let c: int = (p + 1) * stride + seg + 1;
+            let d: int = (p + 1) * stride + seg;
             # Degenerate ring (r=0) collapses to triangles; the
             # quad helper would emit a repeated-index face.
             if (profile[p][0] == 0) {
@@ -373,12 +496,15 @@ fn g3_tube(points: list, radius: num, sides: int,
         let axis_a: list = g3_normalize(g3_cross(dir, ref));
         let axis_b: list = g3_cross(dir, axis_a);
         var side: int = 0;
-        while (side < sides) {
+        while (side <= sides) {
             let angle: num = 6.283185307179586 * side / sides;
             let offset: list = g3_add(
                 g3_scale_vec(axis_a, radius * cos(angle)),
                 g3_scale_vec(axis_b, radius * sin(angle)));
-            push(vertices, g3_add(points[i], offset));
+            let pos: list = g3_add(points[i], offset);
+            push(vertices, list(pos[0], pos[1], pos[2],
+                                side / sides,
+                                i / (len(points) - 1)));
             side = side + 1;
         }
         i = i + 1;
@@ -388,10 +514,11 @@ fn g3_tube(points: list, radius: num, sides: int,
     while (i + 1 < len(points)) {
         var side: int = 0;
         while (side < sides) {
-            let next: int = (side + 1) % sides;
-            g3_quad(faces, i * sides + side, i * sides + next,
-                    (i + 1) * sides + next,
-                    (i + 1) * sides + side, color);
+            let stride: int = sides + 1;
+            g3_quad(faces, i * stride + side,
+                    i * stride + side + 1,
+                    (i + 1) * stride + side + 1,
+                    (i + 1) * stride + side, color);
             side = side + 1;
         }
         i = i + 1;
@@ -403,13 +530,19 @@ fn g3_merge(a: map, b: map) -> map {
     var faces: list = list();
     var i: int = 0;
     while (i < len(a["vertices"])) {
-        push(vertices, a["vertices"][i]);
+        let v: list = a["vertices"][i];
+        var uv: list = list(0, 0);
+        if (has(a, "uvs")) { uv = a["uvs"][i]; }
+        push(vertices, list(v[0], v[1], v[2], uv[0], uv[1]));
         i = i + 1;
     }
     let base: int = len(vertices);
     i = 0;
     while (i < len(b["vertices"])) {
-        push(vertices, b["vertices"][i]);
+        let v: list = b["vertices"][i];
+        var uv: list = list(0, 0);
+        if (has(b, "uvs")) { uv = b["uvs"][i]; }
+        push(vertices, list(v[0], v[1], v[2], uv[0], uv[1]));
         i = i + 1;
     }
     i = 0;
@@ -431,7 +564,9 @@ fn g3_mesh_transform(mesh: map, matrix: list) -> map {
     var i: int = 0;
     while (i < len(mesh["vertices"])) {
         let t: list = g3_transform(matrix, mesh["vertices"][i]);
-        push(vertices, list(t[0], t[1], t[2]));
+        var uv: list = list(0, 0);
+        if (has(mesh, "uvs")) { uv = mesh["uvs"][i]; }
+        push(vertices, list(t[0], t[1], t[2], uv[0], uv[1]));
         i = i + 1;
     }
     return g3_mesh(vertices, mesh["faces"]);
@@ -471,8 +606,249 @@ fn g3_teapot_simple() -> map {
     return g3_merge(merged["value"], handle["value"]);
 }
 
+# ---- textures ----
+# Pixels are packed 0xRRGGBB ints, row-major, first row is the
+# TOP of the image; v=1 samples the top row, v=0 the bottom
+# (OpenGL convention). filter "nearest"|"bilinear", wrap
+# "repeat"|"clamp" on both axes.
+# Full check of a texture value (constructor + direct
+# callers): structure and every pixel. g3_render_ex uses the
+# O(1) shape check below instead -- rescanning 256x256 pixels
+# per frame measured ~10 ms/frame of pure validation
+# (bench/blocco_b), which would tax every honest texture for
+# a forged-map case. A forged map with bogus filter/wrap or
+# wrong-typed fields is still invalid_texture at render;
+# forged pixel values are clamped by the rasterizer/sampler,
+# never a channel >255 in a draw command (blocco B).
+fn g3_texture_valid(tex: any) -> bool {
+    if (type(tex) != "map" or not has(tex, "w") or
+        not has(tex, "h") or not has(tex, "pixels") or
+        not has(tex, "filter") or not has(tex, "wrap")) {
+        return false;
+    }
+    let w: any = tex["w"];
+    let h: any = tex["h"];
+    let pixels: any = tex["pixels"];
+    if (type(w) != "num" or type(h) != "num" or
+        floor(w) != w or floor(h) != h or
+        w < 1 or h < 1 or w > 256 or h > 256 or
+        type(pixels) != "list" or len(pixels) != w * h or
+        (tex["filter"] != "nearest" and
+         tex["filter"] != "bilinear") or
+        (tex["wrap"] != "repeat" and tex["wrap"] != "clamp")) {
+        return false;
+    }
+    var i: int = 0;
+    while (i < len(pixels)) {
+        let px: any = pixels[i];
+        if (type(px) != "num" or floor(px) != px or px < 0 or
+            px > 16777215) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+# O(1) shape check for the render path: keys, types, dims,
+# filter/wrap, pixel count. Pixel values are the
+# constructor's job (and are clamped if forged).
+fn g3_texture_shape_valid(tex: any) -> bool {
+    if (type(tex) != "map" or not has(tex, "w") or
+        not has(tex, "h") or not has(tex, "pixels") or
+        not has(tex, "filter") or not has(tex, "wrap")) {
+        return false;
+    }
+    let w: any = tex["w"];
+    let h: any = tex["h"];
+    return type(w) == "num" and type(h) == "num" and
+        floor(w) == w and floor(h) == h and
+        w >= 1 and h >= 1 and w <= 256 and h <= 256 and
+        type(tex["pixels"]) == "list" and
+        len(tex["pixels"]) == w * h and
+        (tex["filter"] == "nearest" or
+         tex["filter"] == "bilinear") and
+        (tex["wrap"] == "repeat" or tex["wrap"] == "clamp");
+}
+fn g3_texture_ex(w: int, h: int, pixels: list, filter: str,
+                 wrap: str) -> map {
+    var tex: map = map();
+    set(tex, "w", w); set(tex, "h", h);
+    # Copy: later mutation of the caller's list must not change
+    # a validated texture (blocco B).
+    var clean: list = list();
+    var i: int = 0;
+    while (i < len(pixels)) {
+        push(clean, pixels[i]);
+        i = i + 1;
+    }
+    set(tex, "pixels", clean);
+    set(tex, "filter", filter); set(tex, "wrap", wrap);
+    if (not g3_texture_valid(tex)) {
+        return g3_err("invalid_texture");
+    }
+    return g3_ok(tex);
+}
+fn g3_texture(w: int, h: int, pixels: list) -> map {
+    return g3_texture_ex(w, h, pixels, "nearest", "repeat");
+}
+fn g3_texture_checker(w: int, h: int, cell: int, c0: int,
+                      c1: int) -> map {
+    if (cell < 1) { return g3_err("invalid_texture"); }
+    var pixels: list = list();
+    var y: int = 0;
+    while (y < h) {
+        var x: int = 0;
+        while (x < w) {
+            let parity: int = (floor(x / cell) +
+                               floor(y / cell)) % 2;
+            if (parity == 0) { push(pixels, c0); }
+            else { push(pixels, c1); }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return g3_texture(w, h, pixels);
+}
+fn g3_tex_coord(t: num, size: int, wrap: str) -> num {
+    # Continuous texel coordinate: texel i covers
+    # [i/size, (i+1)/size) in uv, center at (i+0.5)/size.
+    var x: num = t * size - 0.5;
+    if (wrap == "repeat") {
+        x = x - floor(x / size) * size;
+    }
+    return x;
+}
+fn g3_tex_index(i: int, size: int, wrap: str) -> int {
+    if (wrap == "repeat") {
+        var r: int = i % size;
+        if (r < 0) { r = r + size; }
+        return r;
+    }
+    if (i < 0) { return 0; }
+    if (i >= size) { return size - 1; }
+    return i;
+}
+fn g3_sample_texture(tex: map, u: num, v: num) -> int {
+    let w: int = tex["w"];
+    let h: int = tex["h"];
+    let pixels: list = tex["pixels"];
+    let wrap: str = tex["wrap"];
+    # v=1 is the top row: flip into row space.
+    let fx: num = g3_tex_coord(u, w, wrap);
+    let fy: num = g3_tex_coord(1 - v, h, wrap);
+    if (tex["filter"] == "nearest") {
+        let ix: int = g3_tex_index(floor(fx + 0.5), w, wrap);
+        let iy: int = g3_tex_index(floor(fy + 0.5), h, wrap);
+        let px: int = pixels[iy * w + ix];
+        if (px < 0) { return 0; }
+        if (px > 16777215) { return 16777215; }
+        return px;
+    }
+    let x0: int = floor(fx);
+    let y0: int = floor(fy);
+    let tx: num = fx - x0;
+    let ty: num = fy - y0;
+    let xa: int = g3_tex_index(x0, w, wrap);
+    let xb: int = g3_tex_index(x0 + 1, w, wrap);
+    let ya: int = g3_tex_index(y0, h, wrap);
+    let yb: int = g3_tex_index(y0 + 1, h, wrap);
+    let p00: int = pixels[ya * w + xa];
+    let p10: int = pixels[ya * w + xb];
+    let p01: int = pixels[yb * w + xa];
+    let p11: int = pixels[yb * w + xb];
+    var packed: int = 0;
+    var shift: int = 65536;
+    var channel: int = 0;
+    while (channel < 3) {
+        let c00: num = floor(p00 / shift) % 256;
+        let c10: num = floor(p10 / shift) % 256;
+        let c01: num = floor(p01 / shift) % 256;
+        let c11: num = floor(p11 / shift) % 256;
+        let top: num = c00 + (c10 - c00) * tx;
+        let bottom: num = c01 + (c11 - c01) * tx;
+        var value: int = floor(top + (bottom - top) * ty + 0.5);
+        if (value < 0) { value = 0; }
+        if (value > 255) { value = 255; }
+        packed = packed + value * shift;
+        shift = floor(shift / 256);
+        channel = channel + 1;
+    }
+    return packed;
+}
+
+# ---- homogeneous clipping (Sutherland-Hodgman) ----
+# A clip vertex is list(cx, cy, cz, cw, u, v). Inside means
+# -cw <= c <= cw on every axis (the near plane is cz >= -cw).
+# Attributes u/v interpolate linearly in clip space, which is
+# exactly what perspective-correct interpolation needs.
+fn g3_clip_distance(v: list, axis: int, sign: int) -> num {
+    if (sign > 0) { return v[3] - v[axis]; }
+    return v[3] + v[axis];
+}
+fn g3_clip_inside(v: list) -> bool {
+    var axis: int = 0;
+    while (axis < 3) {
+        if (g3_clip_distance(v, axis, 1) < 0 or
+            g3_clip_distance(v, axis, -1) < 0) {
+            return false;
+        }
+        axis = axis + 1;
+    }
+    return true;
+}
+fn g3_clip_lerp(a: list, b: list, t: num) -> list {
+    var out: list = list();
+    var k: int = 0;
+    while (k < 6) {
+        push(out, a[k] + (b[k] - a[k]) * t);
+        k = k + 1;
+    }
+    return out;
+}
+# Clip one triangle; returns the clipped polygon (0..9
+# vertices, same winding). Fully-inside triangles return the
+# original three vertices untouched.
+fn g3_clip_triangle(a: list, b: list, c: list) -> list {
+    var poly: list = list(a, b, c);
+    var axis: int = 0;
+    while (axis < 3 and len(poly) > 0) {
+        var side: int = 0;
+        while (side < 2 and len(poly) > 0) {
+            var sign: int = 1;
+            if (side == 1) { sign = -1; }
+            var next_poly: list = list();
+            var i: int = 0;
+            while (i < len(poly)) {
+                let cur: list = poly[i];
+                var prev: list = poly[len(poly) - 1];
+                if (i > 0) { prev = poly[i - 1]; }
+                let d_cur: num = g3_clip_distance(cur, axis,
+                                                  sign);
+                let d_prev: num = g3_clip_distance(prev, axis,
+                                                   sign);
+                if (d_cur >= 0) {
+                    if (d_prev < 0) {
+                        push(next_poly, g3_clip_lerp(
+                            prev, cur,
+                            d_prev / (d_prev - d_cur)));
+                    }
+                    push(next_poly, cur);
+                } else if (d_prev >= 0) {
+                    push(next_poly, g3_clip_lerp(
+                        prev, cur, d_prev / (d_prev - d_cur)));
+                }
+                i = i + 1;
+            }
+            poly = next_poly;
+            side = side + 1;
+        }
+        axis = axis + 1;
+    }
+    return poly;
+}
+
 # ---- rasterizer: z-buffer spans -> rect commands ----
-fn g3_shade_channel(channel: int, shade: num) -> int {
+fn g3_shade_channel(channel: num, shade: num) -> int {
     var v: int = floor(channel * shade + 0.5);
     if (v < 0) { v = 0; }
     if (v > 255) { v = 255; }
@@ -481,6 +857,24 @@ fn g3_shade_channel(channel: int, shade: num) -> int {
 fn g3_render(mesh: map, model: list, view_proj: list,
              ox: int, oy: int, w: int, h: int, light: list,
              bg: list, cull: bool) -> map {
+    return g3_render_ex(mesh, model, view_proj, ox, oy, w, h,
+                        light, bg, cull, nil);
+}
+# Project a clipped vertex: list(x, y, z, inv_w, u*inv_w,
+# v*inv_w). After clipping cw > 0 for every surviving vertex
+# except a degenerate polygon on the camera plane, which the
+# area test in the caller drops.
+fn g3_project_clip(v: list, w: int, h: int) -> list {
+    if (v[3] <= 0) { return list(0, 0, 0, 0, 0, 0); }
+    let inv_w: num = 1 / v[3];
+    return list((v[0] * inv_w + 1) * w / 2,
+                (1 - v[1] * inv_w) * h / 2,
+                v[2] * inv_w, inv_w,
+                v[4] * inv_w, v[5] * inv_w);
+}
+fn g3_render_ex(mesh: map, model: list, view_proj: list,
+                ox: int, oy: int, w: int, h: int, light: list,
+                bg: list, cull: bool, texture: any) -> map {
     if (w < 16 or h < 16 or w > 640 or h > 480) {
         return g3_err("invalid_viewport");
     }
@@ -495,27 +889,35 @@ fn g3_render(mesh: map, model: list, view_proj: list,
         return g3_err("invalid_light");
     }
     if (len(bg) != 3) { return g3_err("invalid_viewport"); }
+    var textured: bool = false;
+    if (type(texture) != "nil") {
+        if (not g3_texture_shape_valid(texture)) {
+            return g3_err("invalid_texture");
+        }
+        textured = true;
+    }
     let vertices: list = mesh["vertices"];
     let faces: list = mesh["faces"];
+    var uvs: list = list();
+    if (has(mesh, "uvs") and len(mesh["uvs"]) == len(vertices)) {
+        uvs = mesh["uvs"];
+    }
     if (len(faces) > 4000) { return g3_err("mesh_too_large"); }
     let light_dir: list = g3_normalize(light);
     let mvp: list = g3_mat_mul(view_proj, model);
-    # Project every vertex once; keep model-space positions for
-    # flat-shading normals.
-    var screen: list = list();
+    # Clip-space position + uv per vertex once; keep world
+    # positions for flat-shading normals.
+    var clipv: list = list();
     var world: list = list();
     var i: int = 0;
     while (i < len(vertices)) {
         let wp: list = g3_transform(model, vertices[i]);
         push(world, list(wp[0], wp[1], wp[2]));
         let clip: list = g3_transform(mvp, vertices[i]);
-        if (clip[3] <= 0.0000001) {
-            push(screen, list(0, 0, 0, 0));
-        } else {
-            push(screen, list((clip[0] / clip[3] + 1) * w / 2,
-                              (1 - clip[1] / clip[3]) * h / 2,
-                              clip[2] / clip[3], 1));
-        }
+        var uv: list = list(0, 0);
+        if (len(uvs) > 0) { uv = uvs[i]; }
+        push(clipv, list(clip[0], clip[1], clip[2], clip[3],
+                         uv[0], uv[1]));
         i = i + 1;
     }
     var zbuf: list = list();
@@ -526,39 +928,86 @@ fn g3_render(mesh: map, model: list, view_proj: list,
         push(cbuf, -1);
         i = i + 1;
     }
-    # Per-row touched x-range so run-length encoding scans only
-    # rows/columns a triangle actually reached.
     var ranges: list = list();
     i = 0;
     while (i < h) { push(ranges, w); push(ranges, -1); i = i + 1; }
     var drawn: int = 0;
+    var clipped_faces: int = 0;
     var pixels: int = 0;
     var fi: int = 0;
     while (fi < len(faces)) {
         let face: list = faces[fi];
-        let a: list = screen[face[0]];
-        let b: list = screen[face[1]];
-        let c: list = screen[face[2]];
-        if (a[3] == 1 and b[3] == 1 and c[3] == 1) {
-            # Signed screen area: with CCW-outward winding and
-            # the y-flip, front faces have negative area.
-            let area2: num = (b[0] - a[0]) * (c[1] - a[1]) -
-                             (b[1] - a[1]) * (c[0] - a[0]);
-            if (abs(area2) > 0.001 and
-                (not cull or area2 < 0)) {
-                let normal: list = g3_normalize(g3_cross(
-                    g3_sub(world[face[1]], world[face[0]]),
-                    g3_sub(world[face[2]], world[face[0]])));
-                var diffuse: num = g3_dot(normal, light_dir);
-                if (diffuse < 0) { diffuse = 0; }
-                let shade: num = 0.28 + 0.72 * diffuse;
-                let packed: int =
-                    g3_shade_channel(face[3], shade) * 65536 +
-                    g3_shade_channel(face[4], shade) * 256 +
-                    g3_shade_channel(face[5], shade);
-                drawn = drawn + 1;
-                pixels = pixels + g3_raster_tri(
-                    zbuf, cbuf, ranges, w, h, a, b, c, packed);
+        let ca: list = clipv[face[0]];
+        let cb: list = clipv[face[1]];
+        let cc: list = clipv[face[2]];
+        var poly: list = list(ca, cb, cc);
+        if (not g3_clip_inside(ca) or not g3_clip_inside(cb) or
+            not g3_clip_inside(cc)) {
+            clipped_faces = clipped_faces + 1;
+            poly = g3_clip_triangle(ca, cb, cc);
+        }
+        if (len(poly) >= 3) {
+            # Project the clipped polygon; cull by the signed
+            # area of the WHOLE polygon (front faces negative
+            # after y-flip). The first three vertices alone are
+            # not enough: clipping can emit duplicate/collinear
+            # leading vertices (a vertex exactly on a frustum
+            # corner) for a plainly visible polygon (blocco B).
+            var screen: list = list();
+            var degenerate: bool = false;
+            var pi: int = 0;
+            while (pi < len(poly)) {
+                if (poly[pi][3] <= 0) {
+                    degenerate = true;
+                }
+                push(screen, g3_project_clip(poly[pi], w, h));
+                pi = pi + 1;
+            }
+            if (not degenerate) {
+                var area2: num = 0;
+                var si: int = 0;
+                while (si < len(screen)) {
+                    let p0: list = screen[si];
+                    var p1: list = screen[0];
+                    if (si + 1 < len(screen)) {
+                        p1 = screen[si + 1];
+                    }
+                    area2 = area2 + p0[0] * p1[1] -
+                            p1[0] * p0[1];
+                    si = si + 1;
+                }
+                if (abs(area2) > 0.001 and
+                    (not cull or area2 < 0)) {
+                    let normal: list = g3_normalize(g3_cross(
+                        g3_sub(world[face[1]], world[face[0]]),
+                        g3_sub(world[face[2]], world[face[0]])));
+                    var diffuse: num = g3_dot(normal, light_dir);
+                    if (diffuse < 0) { diffuse = 0; }
+                    let shade: num = 0.28 + 0.72 * diffuse;
+                    drawn = drawn + 1;
+                    var fan: int = 1;
+                    while (fan + 1 < len(screen)) {
+                        if (textured) {
+                            pixels = pixels + g3_raster_tri_tex(
+                                zbuf, cbuf, ranges, w, h,
+                                screen[0], screen[fan],
+                                screen[fan + 1], texture,
+                                face, shade);
+                        } else {
+                            let packed: int =
+                                g3_shade_channel(face[3],
+                                                 shade) * 65536 +
+                                g3_shade_channel(face[4],
+                                                 shade) * 256 +
+                                g3_shade_channel(face[5], shade);
+                            pixels = pixels + g3_raster_tri(
+                                zbuf, cbuf, ranges, w, h,
+                                screen[0], screen[fan],
+                                screen[fan + 1], packed);
+                        }
+                        fan = fan + 1;
+                    }
+                }
             }
         }
         fi = fi + 1;
@@ -600,6 +1049,8 @@ fn g3_render(mesh: map, model: list, view_proj: list,
     set(value, "drawn", drawn);
     set(value, "spans", spans);
     set(value, "pixels", pixels);
+    set(value, "clipped", clipped_faces);
+    set(value, "textured", textured);
     return g3_ok(value);
 }
 # Scanline fill with per-pixel z test; z is interpolated
@@ -685,6 +1136,123 @@ fn g3_raster_tri(zbuf: list, cbuf: list, ranges: list,
                         written = written + 1;
                     }
                     z = z + dz;
+                    index = index + 1;
+                    x = x + 1;
+                }
+            }
+        }
+        y = y + 1;
+    }
+    return written;
+}
+# Textured scanline fill: same coverage/z rules as
+# g3_raster_tri, plus perspective-correct uv. Vertex layout is
+# g3_project_clip's list(x, y, z, inv_w, u*inv_w, v*inv_w);
+# the three attributes interpolate linearly in screen space and
+# u = (u/w) / (1/w) per pixel. The texel is tinted by the face
+# color (face[3..5] / 255) and the flat shade. Sampling happens
+# only for pixels that win the z test.
+fn g3_raster_tri_tex(zbuf: list, cbuf: list, ranges: list,
+                     w: int, h: int,
+                     a: list, b: list, c: list,
+                     texture: map, face: list,
+                     shade: num) -> int {
+    let area2: num = (b[0] - a[0]) * (c[1] - a[1]) -
+                     (b[1] - a[1]) * (c[0] - a[0]);
+    if (abs(area2) < 0.001) { return 0; }
+    var min_y: num = a[1];
+    if (b[1] < min_y) { min_y = b[1]; }
+    if (c[1] < min_y) { min_y = c[1]; }
+    var max_y: num = a[1];
+    if (b[1] > max_y) { max_y = b[1]; }
+    if (c[1] > max_y) { max_y = c[1]; }
+    var y0: int = ceil(min_y - 0.5);
+    var y1: int = floor(max_y - 0.5);
+    if (y0 < 0) { y0 = 0; }
+    if (y1 >= h) { y1 = h - 1; }
+    var written: int = 0;
+    var y: int = y0;
+    while (y <= y1) {
+        let py: num = y + 0.5;
+        # Edge hits carry (x, z, inv_w, u*inv_w, v*inv_w).
+        var hit0: list = list(0, 0, 0, 0, 0);
+        var hit1: list = list(0, 0, 0, 0, 0);
+        var hits: int = 0;
+        var e: int = 0;
+        while (e < 3) {
+            var p: list = a;
+            var q: list = b;
+            if (e == 1) { p = b; q = c; }
+            if (e == 2) { p = c; q = a; }
+            if ((p[1] <= py and q[1] > py) or
+                (q[1] <= py and p[1] > py)) {
+                let t: num = (py - p[1]) / (q[1] - p[1]);
+                var hit: list = list(
+                    p[0] + t * (q[0] - p[0]),
+                    p[2] + t * (q[2] - p[2]),
+                    p[3] + t * (q[3] - p[3]),
+                    p[4] + t * (q[4] - p[4]),
+                    p[5] + t * (q[5] - p[5]));
+                if (hits == 0) { hit0 = hit; }
+                else { hit1 = hit; }
+                hits = hits + 1;
+            }
+            e = e + 1;
+        }
+        if (hits == 2) {
+            var left: list = hit0;
+            var right: list = hit1;
+            if (left[0] > right[0]) {
+                left = hit1; right = hit0;
+            }
+            var x0: int = ceil(left[0] - 0.5);
+            var x1: int = floor(right[0] - 0.5);
+            if (x0 < 0) { x0 = 0; }
+            if (x1 >= w) { x1 = w - 1; }
+            if (x1 >= x0) {
+                if (x0 < ranges[y * 2]) { ranges[y * 2] = x0; }
+                if (x1 > ranges[y * 2 + 1]) {
+                    ranges[y * 2 + 1] = x1;
+                }
+                var dz: num = 0;
+                var diw: num = 0;
+                var duw: num = 0;
+                var dvw: num = 0;
+                if (right[0] > left[0]) {
+                    let span: num = right[0] - left[0];
+                    dz = (right[1] - left[1]) / span;
+                    diw = (right[2] - left[2]) / span;
+                    duw = (right[3] - left[3]) / span;
+                    dvw = (right[4] - left[4]) / span;
+                }
+                let start: num = x0 + 0.5 - left[0];
+                var z: num = left[1] + dz * start;
+                var iw: num = left[2] + diw * start;
+                var uw: num = left[3] + duw * start;
+                var vw: num = left[4] + dvw * start;
+                var index: int = y * w + x0;
+                var x: int = x0;
+                while (x <= x1) {
+                    if (z < zbuf[index] and z >= -1 and
+                        z <= 1 and iw > 0) {
+                        let texel: int = g3_sample_texture(
+                            texture, uw / iw, vw / iw);
+                        let r: int = g3_shade_channel(
+                            floor(texel / 65536) * face[3] / 255,
+                            shade);
+                        let g: int = g3_shade_channel(
+                            floor(texel / 256) % 256 *
+                            face[4] / 255, shade);
+                        let bl: int = g3_shade_channel(
+                            texel % 256 * face[5] / 255, shade);
+                        zbuf[index] = z;
+                        cbuf[index] = r * 65536 + g * 256 + bl;
+                        written = written + 1;
+                    }
+                    z = z + dz;
+                    iw = iw + diw;
+                    uw = uw + duw;
+                    vw = vw + dvw;
                     index = index + 1;
                     x = x + 1;
                 }

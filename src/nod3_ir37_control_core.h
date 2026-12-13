@@ -352,8 +352,8 @@ static void n3ir40_builtin_validate(GPParser*p,int id,int argc,const int*types){
   if(argc!=want)gp_fail(p,"internal primitive arity");
   return;
  }
- if(id>=N3B_TRY_THREAD_SPAWN&&id<=N3B_TRY_THREAD_CLOSE)
-  gp_fail(p,"thread pack is General-only: try_thread_* not available on PE64 IR79");
+ /* Blocco B: try_thread_* runs on PE64 IR79 too (thread blob,
+  * src/nod3_ir90_thread_blob.c); arity/type checks are shared. */
  gp_check_builtin_arity(p,n3ir38_builtin_name(id),argc);
  #define N3B_STRLIKE(t) ((t)==T_STR||(t)==N3T_ANY)
  #define N3B_NUMBERLIKE(t) (n3ir38_numeric(t)||(t)==N3T_ANY)

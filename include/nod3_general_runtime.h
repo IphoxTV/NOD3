@@ -743,6 +743,26 @@ static inline void n3g_enter_at(const char* name,const char* file,int line){
     n3g_call_depth++;
 }
 static inline void n3g_enter(const char* name){n3g_enter_at(name,NULL,0);}
+/* Blocco D: fused enter+roots for boxed functions. The frontend
+ * used to emit n3g_enter_at (whole-frame write incl. zeroed roots)
+ * then n3g_roots_register (rewriting the same four fields): every
+ * boxed call - closure dispatch and lambda alike - paid both.
+ * Same frame state, each field written once. */
+static inline void n3g_enter_roots_at(const char* name,
+                                      const char* file,int line,
+                                      N3GValue* locals,size_t nl,
+                                      N3GValue* temps,size_t nt){
+#if defined(NOD3_PACK_THREAD)
+    n3g_cancel_check();
+#endif
+    if(n3g_call_depth>=256)n3g_error("recursion depth exceeded");
+    N3GFrame* fr=&n3g_frames[n3g_call_depth];
+    fr->locals=locals;fr->temps=temps;
+    fr->nl=(int)nl;fr->nt=(int)nt;
+    fr->name=name;fr->file=file;
+    n3g_frame_line[n3g_call_depth]=line;
+    n3g_call_depth++;
+}
 /* GP04: automatic tracing is performed only at generated statement/loop
  * boundaries, after transient expression roots have been reset. Never trigger
  * collection inside n3g_malloc: an in-flight value might not be rooted yet. */
@@ -1612,6 +1632,34 @@ static inline N3GValue n3g_list_get_i(N3GValue collection,N3GI64 index){
     if((size_t)index.i>=collection.as.list->len)
         n3g_error("list index out of bounds");
     return collection.as.list->data[(size_t)index.i];
+}
+/* Blocco D: get/set with a proved-integer index on a collection of
+ * unknown kind (the closure-cell shape get(cell,0)/set(cell,0,v),
+ * where cell is itself get(__env,k) so the frontend cannot prove
+ * "list"). List fast path is the same bounds logic as n3g_get /
+ * n3g_set; any other kind falls back to the generic helpers, so
+ * map keys and every error message are unchanged. */
+static inline N3GValue n3g_get_i(N3GValue collection,N3GI64 index){
+    if(collection.kind==N3G_LIST)
+        return n3g_list_get_i(collection,index);
+    return n3g_get(collection,
+                   n3g_num(index.exact?(double)index.i:index.d));
+}
+static inline N3GValue n3g_b_set_i(N3GValue collection,N3GI64 index,
+                                   N3GValue value){
+    if(collection.kind==N3G_LIST){
+        if(!index.exact)
+            return n3g_b_set(collection,n3g_num(index.d),value);
+        if(index.i<0||index.i>10000000)
+            n3g_error("invalid index");
+        if((size_t)index.i>=collection.as.list->len)
+            n3g_error("list index out of bounds");
+        collection.as.list->data[(size_t)index.i]=value;
+        return collection;
+    }
+    return n3g_b_set(collection,
+                     n3g_num(index.exact?(double)index.i:index.d),
+                     value);
 }
 static inline int n3g_has_b(N3GValue map,N3GValue key){
     if(map.kind!=N3G_MAP)n3g_error("has requires map and key");

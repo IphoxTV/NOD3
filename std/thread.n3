@@ -1,8 +1,9 @@
 # std/thread.n3 - real OS threads (thread pack). Import:
 # import "std/thread.n3"; Mini-spec: docs/thread.md.
 # Requires `capabilities thread;` in the root file (legacy full
-# access does not cover it; agent mode refuses it). General C11
-# only: PE64 rejects try_thread_* by name.
+# access does not cover it; agent mode refuses it). Both
+# backends: General C11 and PE64 IR79 (thread blob, Blocco C;
+# emulator-verified, real Windows unverified).
 #
 # A worker runs a 1-argument fn on a DEEP COPY of its captures and
 # of the argument (nil/num/bool/str/list/map nested; fn/record and

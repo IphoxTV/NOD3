@@ -225,11 +225,18 @@ def _cc_family(cc: list[str]) -> str | None:
     if cc[0] not in _CC_FAMILY:
         family = None
         try:
-            out = subprocess.run(cc + ["--version"], capture_output=True,
-                                 text=True, timeout=10).stdout.lower()
-            if "clang" in out:
+            # Blocco D: `cc --version` on Ubuntu prints neither
+            # "gcc" nor "gnu" ("cc (Ubuntu ...) 13.3.0"), so the
+            # PCH silently never engaged for the default cc.
+            # `-v` ends with "gcc version ..."/"clang version ..."
+            # on stderr for both families.
+            proc = subprocess.run(cc + ["-v"], capture_output=True,
+                                  text=True, timeout=10)
+            out = (proc.stdout + proc.stderr).lower()
+            if "clang version" in out or "clang" in out:
                 family = "clang"
-            elif "gcc" in out or "gnu" in out:
+            elif "gcc version" in out or "gcc" in out \
+                    or "gnu" in out:
                 family = "gcc"
         except (OSError, subprocess.SubprocessError):
             pass
