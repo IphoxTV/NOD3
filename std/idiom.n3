@@ -46,6 +46,29 @@ fn lines(s: str) -> list {
 # so words() on a text over the 1,000,000-entry list cap died as
 # "list too large" (a 2 MB log) even when the word list is small.
 fn words(s: str) -> list {
+    # Long inputs: normalise the three non-space whitespace bytes
+    # to space (replace = split/join in C), split on space in C,
+    # drop the empties. Exactly the maximal non-whitespace runs
+    # the scan below returns, without one slice per input byte
+    # (audit2: bench/audit2_perf). Short inputs keep the scan:
+    # three replace passes would cost more than they save.
+    if (len(s) >= 256) {
+        var t: str = replace(s, "\t", " ");
+        t = replace(t, "\n", " ");
+        t = replace(t, "\r", " ");
+        # Trimmed ends + no double space means split() pieces are
+        # exactly the words: return them without a filter loop
+        # over every word. Adjacent whitespace (double space)
+        # still takes the filtering path.
+        let t2: str = trim(t);
+        if (len(t2) == 0) { return []; }
+        if (not contains(t2, "  ")) { return split(t2, " "); }
+        let out: list = [];
+        for w in split(t2, " ") {
+            if (len(w) > 0) { push(out, w); }
+        }
+        return out;
+    }
     let out: list = [];
     let n: int = len(s);
     var start: int = -1;
@@ -92,8 +115,14 @@ fn join_str(xs: list, sep: str) -> str {
     return join(parts, sep);
 }
 fn parse_int_or(s: str, fallback: int) -> int {
-    let r: map = try_parse_int(trim(s));
+    # Fast path first: most machine-generated fields carry no
+    # surrounding space, and trim() slices even when it then
+    # returns its input. A spaced input fails here and takes the
+    # original trim path, so results are identical.
+    let r: map = try_parse_int(s);
     if (r["ok"]) { return r["value"]; }
+    let t: map = try_parse_int(trim(s));
+    if (t["ok"]) { return t["value"]; }
     return fallback;
 }
 # 1-byte string at i (bytes, like len/slice), "" when out of range:
@@ -388,7 +417,11 @@ fn find_by(xs: list, f: fn) -> any {
 # element wins. The index-by-id table in one call.
 fn index_by(xs: list, f: fn) -> map {
     let out: map = map();
-    for x in xs { out[str(f(x))] = x; }
+    for x in xs {
+        let kv: any = f(x);
+        if (type(kv) == "str") { out[kv] = x; }
+        else { out[str(kv)] = x; }
+    }
     return out;
 }
 # Comparators for sort_with: -1, 0 or 1.
@@ -453,12 +486,21 @@ fn map_of(pairs: list) -> map {
     return out;
 }
 fn get_or(m: map, key: str, fallback: any) -> any {
-    if (has(m, key)) { return get(m, key); }
+    # One lookup when the value is not nil; the has() probe only
+    # disambiguates missing from stored-nil, preserving semantics.
+    let v: any = get(m, key);
+    if (v != nil or has(m, key)) { return v; }
     return fallback;
 }
 # m[key] += 1 (starting at 0); MUTATES m, returns the new count.
 fn inc_key(m: map, key: str) -> int {
-    let n: int = get_or(m, key, 0) + 1;
+    # get+set on the hot path (was has+get+set through get_or).
+    # A stored nil still reaches nil + 1 and errors exactly as
+    # before: only a missing key starts from 0.
+    let v: any = get(m, key);
+    var n: int = 0;
+    if (v == nil and not has(m, key)) { n = 1; }
+    else { n = v + 1; }
     m[key] = n;
     return n;
 }
@@ -466,7 +508,10 @@ fn inc_key(m: map, key: str) -> int {
 # value. The general accumulation inc_key is the delta=1 case of
 # (group-by sums, balances, scores).
 fn add_key(m: map, key: str, delta: num) -> num {
-    let n: num = get_or(m, key, 0) + delta;
+    let v: any = get(m, key);
+    var n: num = 0;
+    if (v == nil and not has(m, key)) { n = delta; }
+    else { n = v + delta; }
     m[key] = n;
     return n;
 }
@@ -484,9 +529,11 @@ fn merge_maps(base: map, override: map) -> map {
 fn count_by(xs: list) -> map {
     let out: map = map();
     for x in xs {
-        let k: str = str(x);
-        if (has(out, k)) { out[k] = out[k] + 1; }
-        else { out[k] = 1; }
+        var k: str = "";
+        if (type(x) == "str") { k = x; } else { k = str(x); }
+        let v: any = get(out, k);
+        if (v == nil) { out[k] = 1; }
+        else { out[k] = v + 1; }
     }
     return out;
 }
@@ -560,7 +607,9 @@ fn sum_field(rows: list, key: str) -> num {
 fn group_by(xs: list, f: fn) -> map {
     let out: map = map();
     for x in xs {
-        let k: str = str(f(x));
+        let kv: any = f(x);
+        var k: str = "";
+        if (type(kv) == "str") { k = kv; } else { k = str(kv); }
         if (not has(out, k)) { out[k] = []; }
         push(out[k], x);
     }
@@ -586,7 +635,9 @@ fn sum_by(rows: list, idx: int) -> num {
 fn group_sum(rows: list, key_idx: int, val_idx: int) -> map {
     let out: map = map();
     for row in rows {
-        let k: str = str(row[key_idx]);
+        let cell: any = row[key_idx];
+        var k: str = "";
+        if (type(cell) == "str") { k = cell; } else { k = str(cell); }
         if (has(out, k)) { out[k] = out[k] + row[val_idx]; }
         else { out[k] = row[val_idx]; }
     }
@@ -595,9 +646,12 @@ fn group_sum(rows: list, key_idx: int, val_idx: int) -> map {
 fn group_count(rows: list, key_idx: int) -> map {
     let out: map = map();
     for row in rows {
-        let k: str = str(row[key_idx]);
-        if (has(out, k)) { out[k] = out[k] + 1; }
-        else { out[k] = 1; }
+        let cell: any = row[key_idx];
+        var k: str = "";
+        if (type(cell) == "str") { k = cell; } else { k = str(cell); }
+        let v: any = get(out, k);
+        if (v == nil) { out[k] = 1; }
+        else { out[k] = v + 1; }
     }
     return out;
 }

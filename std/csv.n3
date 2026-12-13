@@ -38,10 +38,46 @@ fn csv_err(code: int) -> map {
     return result_err(names[code]);
 }
 
+# Quote-free, CR-free input: split rows/fields in C. Caller has
+# established both properties; semantics match parse_csv exactly
+# on this subset (see the fast-path comment there).
+fn csv_parse_plain(t: str) -> map {
+    let lines: list = split(t, "\n");
+    var count: int = len(lines);
+    if (count > 0 and lines[count - 1] == "") { count = count - 1; }
+    var rows: list = list();
+    var i: int = 0;
+    while (i < count) {
+        push(rows, split(lines[i], ","));
+        i = i + 1;
+    }
+    return result_ok(rows);
+}
+
 fn parse_csv(s: str) -> map {
     var rows: list = list();
     let n: int = len(s);
     if (n == 0) { return result_ok(rows); }
+    # Fast path (audit2): with no quote byte anywhere, the grammar
+    # reduces to rows split by terminators and fields by commas,
+    # which split() does in C instead of one slice per input byte.
+    # CRLF is normalised first; a bare CR (terminator on its own)
+    # or any quote falls back to the full parser below. A single
+    # trailing terminator adds no row, a blank line is one empty
+    # field: popping exactly one final empty piece preserves both.
+    if (not contains(s, "\"")) {
+        var t: str = s;
+        if (contains(t, "\r")) {
+            t = join(split(t, "\r\n"), "\n");
+            if (contains(t, "\r")) {
+                # bare CR: full parser
+            } else {
+                return csv_parse_plain(t);
+            }
+        } else {
+            return csv_parse_plain(t);
+        }
+    }
     var pos: int = 0;
     var c: str = slice(s, 0, 1);
     var row: list = list();

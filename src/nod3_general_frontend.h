@@ -122,6 +122,23 @@ static void gp_release(GPParser* p,void* v){
     }
     gp_fail(p,"internal allocation tracking error");
 }
+/* AUDIT2-SEC: release only when the allocation is in the registry
+ * (superseded token arrays may be caller-owned, e.g. ctx.all). */
+static void gp_release_if_tracked(GPParser* p,void* v){
+    if(!v)return;
+    for(int i=p->ntemps-1;i>=0;--i)if(p->temps[i]==v){
+        p->temps[i]=NULL;free(v);return;
+    }
+}
+/* Free every temp allocated since mark. Codegen expression strings
+ * are consumed (copied into the output buffer) within the statement
+ * that allocated them; retaining them for the whole compilation made
+ * peak memory quadratic in program size (8000 statements: ~350 MB). */
+static void gp_temps_release_to(GPParser* p,int mark){
+    if(mark<0)mark=0;
+    for(int i=p->ntemps-1;i>=mark;--i){free(p->temps[i]);p->temps[i]=NULL;}
+    if(p->ntemps>mark)p->ntemps=mark;
+}
 static void* gp_tracked_realloc(GPParser* p,void* v,size_t size){
     for(int i=p->ntemps-1;i>=0;--i)if(p->temps[i]==v){
         void* next=realloc(v,size);
@@ -151,7 +168,7 @@ static int gp_ident_start(int c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='
 static int gp_ident_continue(int c){return gp_ident_start(c)||(c>='0'&&c<='9');}
 static void gp_token_reserve(GPParser* p){
     if(p->size<p->tok_cap)return;
-    int cap=p->tok_cap?p->tok_cap*2:4096;
+    int cap=p->tok_cap?(p->tok_cap<1024?p->tok_cap*2:p->tok_cap+p->tok_cap/2):256;
     GPToken* next=(GPToken*)gp_tracked_realloc(p,p->ts,(size_t)cap*sizeof(GPToken));
     if(!next)gp_fail(p,"out of memory growing token array");
     p->ts=next;p->tok_cap=cap;
@@ -325,7 +342,9 @@ static void gp_lex(GPParser* p,const char* input,int line,int col,
         if(gp_ident_start((unsigned char)*s)){
             t->kind=GP_IDENT;while(gp_ident_continue((unsigned char)*s)){if(n>=63)gp_fail(p,"identifier too long");t->s[n++]=*s++;}
         }else if(isdigit((unsigned char)*s)||(*s=='.'&&isdigit((unsigned char)s[1]))){
-            char* end;double v=strtod(s,&end);if(end==s||!isfinite(v))gp_fail(p,"invalid number");
+            char* end;double v=strtod(s,&end);
+            if(end==s||!isfinite(v)){snprintf(t->s,sizeof(t->s),"%.80s",s);
+                gp_fail(p,"invalid number (finite num only)");}
             n=(int)(end-s);if((size_t)n>=sizeof(t->s))gp_fail(p,"number too long");memcpy(t->s,s,(size_t)n);s=end;t->kind=GP_NUMBER;
         }else if(*s=='"'){
             t->kind=GP_STRING;t->s[n++]=*s++;
@@ -342,7 +361,26 @@ static void gp_lex(GPParser* p,const char* input,int line,int col,
         }else{
             t->kind=GP_PUNCT;const char* two[]={"==","!=","<=",">=","&&","||","->","+=","-=","*=","/=","%=",NULL};int found=0;
             for(int i=0;two[i];++i)if(s[0]==two[i][0]&&s[1]==two[i][1]){t->s[0]=*s++;t->s[1]=*s++;n=2;found=1;break;}
-            if(!found){if(!strchr("+-*/%(){}[],:;=!<>.?",*s))gp_fail(p,"unexpected character");t->s[n++]=*s++;}
+            if(!found){
+                if(!strchr("+-*/%(){}[],:;=!<>.?",*s)){
+                    /* AUDIT2-SEC ergonomics: name the usual culprits
+                     * instead of a bare 'unexpected character'. */
+                    if(*s=='\'')snprintf(t->s,sizeof(t->s),"'");
+                    else if((unsigned char)*s>=128)
+                        snprintf(t->s,sizeof(t->s),"<non-ascii>");
+                    else snprintf(t->s,sizeof(t->s),"%c",*s);
+                    if(*s=='\'')gp_fail(p,"single-quoted strings do not "
+                        "exist repair:{\"action\":\"hint\",\"text\":"
+                        "\"use double quotes: \\\"text\\\"\"}");
+                    if((unsigned char)*s>=128)gp_fail(p,"non-ASCII "
+                        "character outside a string (identifiers are "
+                        "[A-Za-z_][A-Za-z0-9_]*)");
+                    if(*s=='&'||*s=='|')gp_fail(p,"unexpected character "
+                        "repair:{\"action\":\"hint\",\"text\":"
+                        "\"logical operators are and/or (or &&/||)\"}");
+                    gp_fail(p,"unexpected character");
+                }
+                t->s[n++]=*s++;}
         }
         t->s[n]='\0';col+=(int)(s-begin);
     }
@@ -350,7 +388,7 @@ static void gp_lex(GPParser* p,const char* input,int line,int col,
     if(end_col)*end_col=col;
 }
 static void gp_tokens(GPParser* p,const char* input) {
-    p->tok_cap=4096;
+    p->tok_cap=256;
     p->ts=(GPToken*)gp_track(p,calloc((size_t)p->tok_cap,sizeof(GPToken)));
     int line=1,col=1;
     gp_lex(p,input,1,1,0,&line,&col);
@@ -2547,6 +2585,7 @@ static int gp_block(GPParser* p,int level){
          * counting and safepoints are unchanged. */
         int stmt_line=p->ts[p->pos].line;
         p->last_stmt_line=stmt_line;
+        int temps_mark=p->ntemps; /* AUDIT2-SEC arena, level 0 only */
         GPBuffer saved=p->out;p->out.data=NULL;p->out.len=0;p->out.cap=0;
         int flags=gp_statement(p,level+1);
         char* code=p->out.data;p->out=saved;
@@ -2567,6 +2606,7 @@ static int gp_block(GPParser* p,int level){
         else if(need_line)
             gp_emit(p,"n3g_tick_at(%d);\n",stmt_line);
         if(code){gp_emit(p,"%s",code);free(code);}
+        if(level==0)gp_temps_release_to(p,temps_mark);
         if(flags&GP_STMT_KEEP){
             if(flags&GP_STMT_LINE)known_line=stmt_line;
         }else known_line=-1;
@@ -3478,9 +3518,15 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
     size_t got=fread(content,1,(size_t)length,f);fclose(f);
     if(got!=(size_t)length||memchr(content,0,got)){gp_release(p,content);gp_fail(p,"invalid file bytes or embedded NUL");}
     content[got]=0;
+    /* AUDIT2-SEC ergonomics: accept a UTF-8 BOM (Windows editors)
+     * instead of 'unexpected character' at 1:1. */
+    char* text=content;
+    if(got>=3&&(unsigned char)text[0]==0xEF&&
+       (unsigned char)text[1]==0xBB&&(unsigned char)text[2]==0xBF)
+        text+=3;
     GPToken* saved=p->ts;int saved_count=p->size,saved_pos=p->pos,saved_file=p->current_file,saved_cap=p->tok_cap;
     p->ts=NULL;p->size=0;p->pos=0;p->tok_cap=0;p->current_file=file_id;
-    gp_tokens(p,content);
+    gp_tokens(p,text);
     gp_release(p,content);
     GPToken* ts=p->ts;int size=p->size;
     /* Retain only occupied tokens before recursion into child modules. */
@@ -3488,6 +3534,10 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
     p->ts=saved;p->size=saved_count;p->pos=saved_pos;p->tok_cap=saved_cap;p->current_file=saved_file;
     int off=0;
     while(off<size-1 && !strcmp(ts[off].s,"import")){
+        /* AUDIT2-SEC ergonomics: diagnostics inside this loop (and
+         * the recursive import) must point at the import statement
+         * in this file, not at a dummy 1:1 token. */
+        p->ts=ts;p->size=size;p->pos=off;
         int plain=(off+2<size && ts[off+1].kind==GP_STRING && !strcmp(ts[off+2].s,";"));
         int named=(off+4<size && ts[off+1].kind==GP_STRING && !strcmp(ts[off+2].s,"as") &&
                     ts[off+3].kind==GP_IDENT && !strcmp(ts[off+4].s,";"));
@@ -3505,11 +3555,13 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
         }
         char rel[256];
         if(short_plain||short_named){
-            if(gp_reserved(ts[off+1].s))gp_fail(p,"invalid std import name");
+            if(gp_reserved(ts[off+1].s)){p->pos=off+1;
+                gp_fail(p,"invalid std import name");}
             snprintf(rel,sizeof(rel),"std/%.63s.n3",ts[off+1].s);
         }else{
             const char* literal=ts[off+1].s;size_t n=strlen(literal);
-            if(n<6 || n>=256 || literal[0]!='"' || literal[n-1]!='"')gp_fail(p,"invalid import file name");
+            if(n<6 || n>=256 || literal[0]!='"' || literal[n-1]!='"'){
+                p->pos=off+1;gp_fail(p,"invalid import file name");}
             memcpy(rel,literal+1,n-2);rel[n-2]=0;
         }
         char full[GP_MAXPATH];
@@ -3530,8 +3582,10 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
             }
         }else{
             if(rel[0]=='.' || strchr(rel,'\\') || strchr(rel,':') || rel[0]=='/' ||
-               strstr(rel,"..") || strstr(rel,"//") || strcmp(rel+strlen(rel)-3,".n3"))gp_fail(p,"unsafe import path");
-            for(const char* x=rel;*x;++x)if(!gp_ident_continue((unsigned char)*x)&&*x!='/'&&*x!='.'&&*x!='-')gp_fail(p,"invalid import path");
+               strstr(rel,"..") || strstr(rel,"//") || strcmp(rel+strlen(rel)-3,".n3")){
+                p->pos=off+1;gp_fail(p,"unsafe import path");}
+            for(const char* x=rel;*x;++x)if(!gp_ident_continue((unsigned char)*x)&&*x!='/'&&*x!='.'&&*x!='-'){
+                p->pos=off+1;gp_fail(p,"invalid import path");}
             const char* slash=strrchr(resolved,'/'),*back=strrchr(resolved,'\\');
             if(!slash || (back && back>slash))slash=back;
             size_t prefix=slash?(size_t)(slash-resolved)+1:0;
@@ -3541,7 +3595,8 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
         const char* child_ns=ns;char qualified_ns[64];
         if(named){
             const char* alias=ts[off+3].s;
-            if(gp_reserved(alias)||gp_builtin(alias))gp_fail(p,"reserved import alias");
+            if(gp_reserved(alias)||gp_builtin(alias)){p->pos=off+3;
+                gp_fail(p,"reserved import alias");}
             if(p->alias_count>=GP_MAXMOD*4)gp_fail(p,"too many module aliases");
             for(int a=0;a<p->alias_count;++a)if(p->aliases[a].owner_file==file_id &&
                 !strcmp(p->aliases[a].alias,alias))gp_fail(p,"duplicate import alias");
@@ -3560,11 +3615,15 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
     }
     if(ctx->count+(size-off-1)>=GP_MAXTOK)gp_fail(p,"too many tokens across imports");
     while(ctx->count+(size-off-1)+1>ctx->cap){
-        int cap=ctx->cap?ctx->cap*2:4096;
+        int cap=ctx->cap?(ctx->cap<1024?ctx->cap*2:ctx->cap+ctx->cap/2):256;
         GPToken* next=(GPToken*)realloc(ctx->all,(size_t)cap*sizeof(GPToken));
         if(!next)gp_fail(p,"out of memory growing module tokens");
         ctx->all=next;ctx->cap=cap;}
     for(int i=off;i<size-1;++i)ctx->all[ctx->count++]=ts[i];
+    /* Restore the caller's token context: the import loop pointed
+     * p->ts at this module for diagnostics, and ts is freed next. */
+    p->ts=saved;p->size=saved_count;p->pos=saved_pos;
+    p->tok_cap=saved_cap;p->current_file=saved_file;
     gp_release(p,ts);
     p->import_stack_size--;
 }
@@ -3608,7 +3667,7 @@ typedef struct { GPParser* p; GPSugarBuf out, synth; int serial, map_serial; } G
 static void gp_sugar_push(GPSugar* g, GPToken tok){
     if(g->out.n>=GP_MAXTOK)gp_fail(g->p,"too many tokens after sugar desugaring");
     if(g->out.n>=g->out.cap){
-        int cap=g->out.cap?g->out.cap*2:4096;
+        int cap=g->out.cap?(g->out.cap<1024?g->out.cap*2:g->out.cap+g->out.cap/2):64;
         GPToken* next=(GPToken*)gp_tracked_realloc(g->p,g->out.ts,
             (size_t)cap*sizeof(GPToken));
         if(!next)gp_fail(g->p,"out of memory in sugar desugaring");
@@ -3623,7 +3682,7 @@ static void gp_sugar_emit(GPSugar* g,const GPToken* tmpl,const char* s,int kind)
 }
 static void gp_sugar_synth_push(GPSugar* g, GPToken tok){
     if(g->synth.n>=g->synth.cap){
-        int cap=g->synth.cap?g->synth.cap*2:1024;
+        int cap=g->synth.cap?(g->synth.cap<1024?g->synth.cap*2:g->synth.cap+g->synth.cap/2):16;
         GPToken* next=(GPToken*)gp_tracked_realloc(g->p,g->synth.ts,
             (size_t)cap*sizeof(GPToken));
         if(!next)gp_fail(g->p,"out of memory in sugar desugaring");
@@ -4023,6 +4082,26 @@ static void gp_sugar_range(GPSugar* g,int begin,int end,int depth){
                 gp_fail(p,"for expects an iterable and a { } body");}
             int close=gp_sugar_match(g,body,end);
             if(close<0){p->pos=body;gp_fail(p,"unterminated for body");}
+            /* AUDIT2-SEC ergonomics: a literal non-list iterable was a
+             * cryptic runtime error ('expected a string' for a map).
+             * The literal case is decidable here; variables keep the
+             * runtime check (type unknown at this pass). */
+            if(!pair&&iter_at<body){
+                const char* it=p->ts[iter_at].s;
+                if(!strcmp(it,"{")){p->pos=iter_at;
+                    gp_fail(p,"for x in <map> does not iterate keys "
+                        "repair:{\"action\":\"hint\",\"text\":"
+                        "\"use for k, v in m { ... }\"}");}
+                if(p->ts[iter_at].kind==GP_STRING){p->pos=iter_at;
+                    gp_fail(p,"for x in <str> does not iterate "
+                        "characters repair:{\"action\":\"hint\","
+                        "\"text\":\"import idiom; for c in chars(s) "
+                        "{ ... }\"}");}
+                if(p->ts[iter_at].kind==GP_NUMBER){p->pos=iter_at;
+                    gp_fail(p,"for x in <num> is not iterable "
+                        "repair:{\"action\":\"hint\",\"text\":"
+                        "\"use for i in range(0, n) { ... }\"}");}
+            }
             char seq[64],idx[64],keysname[64],flagname[64];
             snprintf(seq,sizeof(seq),"__for%d_s",g->serial);
             snprintf(idx,sizeof(idx),"__for%d_i",g->serial);
@@ -4415,8 +4494,14 @@ static void gp_sugar_range(GPSugar* g,int begin,int end,int depth){
  * Statements plus an explicit fn main is an error, as are script
  * statements in imported modules (no import side effects). */
 static void gp_sugar_script_wrap(GPParser* p){
-    GPToken* decls=(GPToken*)gp_temp(p,(size_t)(p->size+8)*sizeof(GPToken));
-    GPToken* stmts=(GPToken*)gp_temp(p,(size_t)(p->size+8)*sizeof(GPToken));
+    /* AUDIT2-SEC: two passes, one output allocation. The old form
+     * held decls+stmts+out token arrays (~1 KB/token each) alive at
+     * once; a plain fn-main program paid three full copies. Pass 0
+     * only counts/classifies; pass 1 copies decls to out[0..nd)
+     * and statements after the synthetic fn-main head. */
+    GPToken* out=NULL;
+    int nd_total=0,ns_total=0;
+    for(int pass=0;pass<2;++pass){
     int nd=0,ns=0,depth=0,boundary=1,has_main=0,first_stmt=-1;
     for(int i=0;i<p->size;){
         GPToken* t=&p->ts[i];
@@ -4451,7 +4536,8 @@ static void gp_sugar_script_wrap(GPParser* p){
             }
             if(end>0){
                 if(!strcmp(t->s,"fn")&&!strcmp(p->ts[i+1].s,"main"))has_main=1;
-                for(int j=i;j<end;++j)decls[nd++]=p->ts[j];
+                if(pass)for(int j=i;j<end;++j)out[nd++]=p->ts[j];
+                else nd+=end-i;
                 i=end;boundary=1;continue;
             }
             /* Malformed decl (e.g. missing brace): leave the stream
@@ -4463,38 +4549,75 @@ static void gp_sugar_script_wrap(GPParser* p){
         if(t->file_id!=0){p->pos=i;
             gp_fail(p,"top-level statements only in the main file "
                 "(script mode); imported modules declare fn/type/graph");}
-        stmts[ns++]=*t;
+        if(pass)out[nd_total+5+ns]=*t;
+        ns++;
         if(!strcmp(t->s,"{")){depth++;boundary=0;}
         else if(!strcmp(t->s,"}")){depth--;boundary=depth==0;}
         else boundary=depth==0&&!strcmp(t->s,";");
         i++;
     }
-    if(!ns)return;
-    if(has_main){p->pos=first_stmt;
-        gp_fail(p,"top-level statements with fn main repair:"
-            "{\"action\":\"hint\",\"text\":\"drop the fn main wrapper or the statements\"}");}
-    GPToken* out=(GPToken*)gp_temp(p,(size_t)(p->size+8)*sizeof(GPToken));
-    int n=0;
-    for(int i=0;i<nd;++i)out[n++]=decls[i];
-    GPToken tmpl=stmts[0];
+    if(pass==0){
+        if(!ns)return;
+        if(has_main){p->pos=first_stmt;
+            gp_fail(p,"top-level statements with fn main repair:"
+                "{\"action\":\"hint\",\"text\":\"drop the fn main wrapper or the statements\"}");}
+        nd_total=nd;ns_total=ns;
+        out=(GPToken*)gp_temp(p,(size_t)(nd+ns+6)*sizeof(GPToken));
+    }
+    }
+    GPToken tmpl=out[nd_total+5];
     const char* head[]={"fn","main","(",")","{",NULL};
     for(int i=0;head[i];++i){GPToken tok=tmpl;
         gp_copy_checked(p,tok.s,sizeof(tok.s),head[i]);
-        tok.kind=i<2?GP_IDENT:GP_PUNCT;tok.synthetic=1;tok.local_call=0;out[n++]=tok;}
-    for(int i=0;i<ns;++i)out[n++]=stmts[i];
+        tok.kind=i<2?GP_IDENT:GP_PUNCT;tok.synthetic=1;tok.local_call=0;
+        out[nd_total+i]=tok;}
     {GPToken tok=tmpl;gp_copy_checked(p,tok.s,sizeof(tok.s),"}");
-     tok.kind=GP_PUNCT;tok.synthetic=1;tok.local_call=0;out[n++]=tok;}
-    p->ts=out;p->size=n;
+     tok.kind=GP_PUNCT;tok.synthetic=1;tok.local_call=0;
+     out[nd_total+5+ns_total]=tok;}
+    GPToken* superseded=p->ts;
+    p->ts=out;p->size=nd_total+ns_total+6;
+    gp_release_if_tracked(p,superseded);
 }
 static void gp_desugar_sugar(GPParser* p){
-    GPSugar g;g.p=p;g.out.ts=(GPToken*)gp_temp(p,4096*sizeof(GPToken));
-    g.out.n=0;g.out.cap=4096;g.serial=0;g.map_serial=0;
-    g.synth.ts=(GPToken*)gp_temp(p,1024*sizeof(GPToken));
-    g.synth.n=0;g.synth.cap=1024;
+    /* AUDIT2-SEC ergonomics: Python/JS declaration keywords. The
+     * pattern def|class|function NAME ( or { is never valid NOD3
+     * (two identifiers in a row), while the bare words stay usable
+     * as ordinary variable names. */
+    for(int i=0;i+2<p->size;++i){
+        if(p->ts[i].kind!=GP_IDENT||p->ts[i+1].kind!=GP_IDENT)continue;
+        if(!(i==0||strcmp(p->ts[i-1].s,".")))continue;
+        const char* kw=p->ts[i].s;
+        int is_def=!strcmp(kw,"def")||!strcmp(kw,"function");
+        int is_class=!strcmp(kw,"class");
+        if(!is_def&&!is_class)continue;
+        if(is_def&&strcmp(p->ts[i+2].s,"("))continue;
+        if(is_class&&strcmp(p->ts[i+2].s,"{")&&
+           strcmp(p->ts[i+2].s,"("))continue;
+        p->pos=i;
+        gp_fail(p,is_class
+            ?"classes do not exist repair:{\"action\":\"hint\","
+             "\"text\":\"use type Name { field: type; } plus fn\"}"
+            :"expected 'fn' repair:{\"action\":\"hint\",\"text\":"
+             "\"functions are fn name(args) { ... }\"}");
+    }
     gp_sugar_script_wrap(p);
+    /* Exact-ish preallocation: doubling a ~1 KB/token array peaks
+     * at old+new copies on every growth. */
+    GPSugar g;g.p=p;
+    g.out.cap=p->size+64;
+    g.out.ts=(GPToken*)gp_temp(p,(size_t)g.out.cap*sizeof(GPToken));
+    g.out.n=0;g.serial=0;g.map_serial=0;
+    g.synth.ts=(GPToken*)gp_temp(p,16*sizeof(GPToken));
+    g.synth.n=0;g.synth.cap=16;
     gp_sugar_range(&g,0,p->size,0);
     for(int i=0;i<g.synth.n;++i)gp_sugar_push(&g,g.synth.ts[i]);
+    GPToken* superseded=p->ts;
+    GPToken* shrunk=(GPToken*)gp_tracked_realloc(p,g.out.ts,
+        (size_t)(g.out.n+1)*sizeof(GPToken));
+    if(shrunk)g.out.ts=shrunk;
     p->ts=g.out.ts;p->size=g.out.n;
+    gp_release_if_tracked(p,superseded);
+    gp_release_if_tracked(p,g.synth.ts);
 }
 static void gp_desugar_closures(GPParser* p);
 #include "nod3_capabilities.h"
@@ -5659,6 +5782,8 @@ static void gp_rewrite_namespaces(GPParser* p){
         p->ts[write++]=tok;
     }
     p->size=write;
+    gp_release_if_tracked(p,original);
+    gp_release_if_tracked(p,definitions);
     gp_d_key_check(p);
     gp_desugar_sugar(p);
     gp_desugar_closures(p);

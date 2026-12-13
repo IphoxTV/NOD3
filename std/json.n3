@@ -126,9 +126,21 @@ fn json_write(st: list, v: any, depth: int, parts: list) -> nil {
         var i: int = 0;
         while (i < nk) {
             if (i > 0) { push(parts, ","); }
-            json_escape(st, ks[i], parts);
-            if (st[1] != 0) { return nil; }
-            push(parts, ":");
+            # Escaped-key cache (st[2], per to_json call): record
+            # lists repeat the same keys per row, and escaping is
+            # a per-byte validation scan. Only successes are
+            # cached, so an unsupported key errors identically on
+            # every occurrence. The cached piece carries the colon.
+            let cache: map = st[2];
+            var piece: any = get(cache, ks[i]);
+            if (piece == nil) {
+                let tmp: list = list();
+                json_escape(st, ks[i], tmp);
+                if (st[1] != 0) { return nil; }
+                piece = tmp[0] + ":";
+                cache[ks[i]] = piece;
+            }
+            push(parts, piece);
             json_write(st, get(v, ks[i]), depth + 1, parts);
             if (st[1] != 0) { return nil; }
             i = i + 1;
@@ -140,7 +152,7 @@ fn json_write(st: list, v: any, depth: int, parts: list) -> nil {
 }
 
 fn to_json(v: any) -> map {
-    let st: list = list(0, 0, 0, 0);
+    let st: list = list(0, 0, map(), 0);
     var parts: list = list();
     json_write(st, v, 0, parts);
     if (st[1] != 0) { return json_err(st[1]); }

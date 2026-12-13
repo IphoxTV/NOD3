@@ -82,13 +82,15 @@ fn result_err(error: str) -> map {
 fn type_code(v: any) -> int {
     # Direct compares: this runs per JSON node / data value, and
     # the old form split a name table on every call.
+    # Common data kinds first: this runs per JSON node / data
+    # value, and num/str/list/map dominate those walks.
     let t: str = type(v);
-    if (t == "nil") { return 0; }
     if (t == "num") { return 1; }
-    if (t == "bool") { return 2; }
     if (t == "str") { return 3; }
     if (t == "list") { return 4; }
     if (t == "map") { return 5; }
+    if (t == "nil") { return 0; }
+    if (t == "bool") { return 2; }
     if (t == "fn") { return 6; }
     return 7;
 }
