@@ -22,6 +22,15 @@ program skips the C compiler entirely (--no-cache to force).
 The NOD3 compiler itself is built once into build_general/ and reused
 until its sources change. A C11 compiler is required for build/run:
 cc/gcc/clang on Unix, cl (MSVC) or gcc/clang on Windows.
+
+Installed layout (cmake --install / make install, see INSTALL.md):
+when this file sits in <prefix>/tools/ with a prebuilt
+<prefix>/bin/nod3c and no <prefix>/src/, the prebuilt compiler is
+used as-is (never rebuilt), build/wasm default output goes to the
+current directory, and the program cache lives in
+<prefix>/build_general/.cache/ when the prefix is writable, else in
+the per-user cache ($NOD3_CACHE_HOME, else $XDG_CACHE_HOME/nod3 or
+~/.cache/nod3; %LOCALAPPDATA%\\nod3\\cache on Windows).
 """
 from __future__ import annotations
 
@@ -37,9 +46,36 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build_general"
-CACHE = BUILD / ".cache"
 EXE = ".exe" if os.name == "nt" else ""
-NOD3C = BUILD / f"nod3c{EXE}"
+# Installed layout detection: a prebuilt bin/nod3c and no compiler
+# sources. A checkout that merely contains bin/nod3c (src/ present)
+# stays in checkout mode and rebuilds into build_general/ as before;
+# do not install into the checkout root itself.
+_PREBUILT = ROOT / "bin" / f"nod3c{EXE}"
+INSTALLED = _PREBUILT.is_file() and not (ROOT / "src" / "nod3c.c").is_file()
+NOD3C = _PREBUILT if INSTALLED else BUILD / f"nod3c{EXE}"
+
+
+def _user_cache_dir() -> Path:
+    override = os.environ.get("NOD3_CACHE_HOME")
+    if override:
+        return Path(override)
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+        return Path(base) / "nod3" / "cache"
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "nod3"
+
+
+# Cache: checkout keeps build_general/.cache; an installed prefix
+# keeps it there too while writable (self-contained, removed with
+# the prefix), and falls back to the per-user cache when the prefix
+# is read-only (e.g. a system prefix) or NOD3_CACHE_HOME is set.
+if INSTALLED and (os.environ.get("NOD3_CACHE_HOME")
+                  or not os.access(ROOT, os.W_OK)):
+    CACHE = _user_cache_dir()
+else:
+    CACHE = BUILD / ".cache"
 # CI #22: std imports resolve deterministically from any cwd.
 ENV = {**os.environ, "NOD3_HOME": str(ROOT)}
 # What nod3c.c actually includes (blocco C: the old list missed
@@ -60,9 +96,10 @@ HELP = {
              "(--no-cache forces; failures are never cached). Extra files\n"
              "are rejected: run check once per file, or use 'test'.",
     "build": "usage: nod3.py build <program.n3> [-o <output>] [--debug] [--no-cache]\n"
-             "Compile to build_general/<stem> (or -o path; parent dirs are\n"
-             "created). --debug uses -g -O0 instead of -O2 (for gdb/lldb).\n"
-             "Unchanged programs are served from build_general/.cache/.",
+             "Compile to build_general/<stem> in a checkout, ./<stem> when\n"
+             "installed (or -o path; parent dirs are created). --debug uses\n"
+             "-g -O0 instead of -O2 (for gdb/lldb). Unchanged programs are\n"
+             "served from the program cache (see module docstring).",
     "run": "usage: nod3.py run [--debug] [--no-cache] <program.n3> [--] [args...]\n"
            "Build (cached when unchanged) and run; everything after the\n"
            "program path is passed to the program. Put tool flags before\n"
@@ -216,6 +253,15 @@ def ensure_compiler() -> int:
 
 
 def _ensure_compiler_locked() -> int:
+    if INSTALLED:
+        # Prebuilt bin/nod3c, no sources to rebuild from: presence is
+        # the whole check. A missing binary means a broken install,
+        # not a reason to look for src/ that is not shipped.
+        if NOD3C.is_file():
+            return 0
+        print(f"nod3: installed compiler missing: {NOD3C} "
+              "(reinstall NOD3, see INSTALL.md)", file=sys.stderr)
+        return 2
     BUILD.mkdir(exist_ok=True)
     stale = (not NOD3C.exists() or
              any(s.stat().st_mtime > NOD3C.stat().st_mtime
@@ -332,13 +378,17 @@ def wasm_build(source: Path, output: Path | None = None) -> int:
         return 2
     if ensure_compiler() != 0:
         return 2
-    BUILD.mkdir(exist_ok=True)
-    generated = BUILD / (source.stem + ".c")
+    # Generated C is scratch: keep it in the cache dir when installed
+    # (prefix may be read-only), in build_general/ in a checkout.
+    scratch = CACHE if INSTALLED else BUILD
+    scratch.mkdir(parents=True, exist_ok=True)
+    generated = scratch / (source.stem + ".c")
     rc = subprocess.run([str(NOD3C), "--general", str(source),
                          str(generated)], env=ENV).returncode
     if rc != 0:
         return rc
-    program = output or (BUILD / (source.stem + ".wasm"))
+    program = output or ((Path.cwd() if INSTALLED else BUILD)
+                         / (source.stem + ".wasm"))
     program.parent.mkdir(parents=True, exist_ok=True)
     cmd = wasm_target.build_wasm(toolchain, generated, program)
     print(f"nod3: building wasm with {toolchain['describe']} ...",
@@ -404,11 +454,15 @@ def cmd_build(args: list[str]) -> int:
     rc, program, cached = build_program(source, debug, use_cache)
     if rc != 0:
         return rc
-    dest = output or (BUILD / (source.stem + EXE))
+    # Default output: build_general/ in a checkout (as before), the
+    # current directory when installed (the prefix may be read-only
+    # and is not the user's workspace).
+    dest = output or ((Path.cwd() if INSTALLED else BUILD)
+                      / (source.stem + EXE))
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.resolve() != program.resolve():
         shutil.copy2(program, dest)
-    if output is None:
+    if output is None and not INSTALLED:
         # Compatibility: generated C next to the default exe, as before.
         gen = program.with_suffix(".c")
         if gen.exists():
