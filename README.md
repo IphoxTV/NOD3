@@ -118,6 +118,103 @@ the layout but was not executed on Windows for this change; see
 command and the output verified by running it (2026-12-13, clean
 copy): see `examples/public/README.md`.
 
+## A real native app: NOD3 Ledger
+
+![NOD3 Ledger, headless frame at 960×600](examples/app/ledger.png)
+
+`examples/app/ledger.n3` is a complete desktop-style application
+written in NOD3 and compiled to a single native executable — not a
+snippet, not a mock-up. It is the existence proof that the pieces
+above compose into a program a person would actually open:
+
+- **A real GUI from widgets-as-data.** The screen is a tree of node
+  maps (`std/ui.n3`: buttons, text input, listbox, checkbox/radio,
+  slider, scrollbar, progress, tabs/menu) lowered to draw commands
+  for the software framebuffer (`std/graphics.n3`). The same tree
+  renders in a native window (X11 on Linux, Cocoa on macOS, Win32
+  on Windows) or headless, with no change to the program — which
+  is why the screenshot above is reproducible in CI — same seed,
+  same frame, same hash — instead of being a picture someone
+  took once.
+- **Persistent data in real SQLite.** Entries live in a SQLite
+  database file through `std/sqlite.n3` (parameterised queries,
+  transactions), so state survives restarts and can be inspected
+  with any SQLite tool. The database is the system `libsqlite3`
+  loaded at runtime — nothing is vendored or reimplemented.
+- **Parallel statistics on real threads.** Aggregates over the
+  ledger are computed with `thread_map` (`std/thread.n3`): real OS
+  threads, copy semantics (no shared mutable heap), results back
+  in input order.
+- **Synthesised audio feedback.** Confirmation tones are computed
+  by `std/audio.n3` (deterministic PCM/WAV synthesis — no sample
+  files, no SDL).
+- **A deterministic headless mode.** `headless` renders one
+  960×600 frame, writes it as PNG, and reports the frame hash, so
+  the exact pixels a user would see are testable without a display.
+
+Run it (from the repository root; the first run builds the
+compiler, later runs reuse the cache):
+
+```sh
+# Headless: render the 960x600 frame to a PNG, no display needed
+python3 tools/nod3.py run examples/app/ledger.n3 headless examples/app/ledger.db examples/app/ledger.png
+
+# Window: open the native window and use the app
+python3 tools/nod3.py run examples/app/ledger.n3 window examples/app/ledger.db
+
+# Auto: window when a display is available, headless otherwise
+python3 tools/nod3.py run examples/app/ledger.n3 auto examples/app/ledger.db examples/app/ledger.png
+```
+
+Paths are relative to the working directory: the app declares
+file capability roots `"."`, and capability roots are lexical,
+so absolute paths outside the working tree are refused
+(`capability_denied`) by design. Usage is `ledger [headless|window|auto] [db] [png]`; the mode
+defaults are the app's, the database and screenshot paths above
+are explicit so nothing is written into the repository except the
+PNG you asked for. Or build the standalone executable and run
+that — no interpreter, no runtime to install next to it:
+
+```sh
+python3 tools/nod3.py build examples/app/ledger.n3 -o /tmp/nod3-ledger
+/tmp/nod3-ledger headless examples/app/ledger.db examples/app/ledger.png
+/tmp/nod3-ledger window examples/app/ledger.db
+```
+
+The screenshot binary (`examples/app/ledger.png`) may be excluded
+from source snapshots; it is a build artefact, not a source of
+truth. Regenerate it exactly with the headless command above.
+Full guide — architecture, interactions, data model, screenshot
+regeneration, test: `examples/app/README.md`. Integration test:
+
+```sh
+python3 tests/app_ledger_integration.py
+```
+
+Measured 2026-12-13 on the reference VM, fresh database, canonical paths above: executable
+`513,400` bytes, headless startup
+`52` ms, seeded ledger
+`24` rows / total `965.50 EUR (96,550 cents)`,
+headless frame hash `37ddcc4229b7a5c4`.
+
+Honest boundaries, so the screenshot does not overclaim: rendering
+is **software** (own framebuffer, own fixed 3×5 bitmap font,
+uppercase text, RGB24, no GPU, no vsync, no font loading, no
+native look-and-feel widgets); SQLite is the **system** library
+loaded at runtime, so the executable still needs `libsqlite3`
+present on the machine (absence is the defined
+`sqlite_unavailable` error, not a crash); threads are
+copy-semantics only; audio is synthesised PCM/WAV, with device
+playback going through typed native declarations rather than a
+bundled audio stack. And the status at the top of this README
+still applies unchanged: this is a release candidate under active
+development, with **no license file and no public release yet** —
+choosing a license and publishing remain the maintainer's
+decisions. What the app proves is narrower and, for that reason,
+checkable: one NOD3 source file, compiled to one native
+executable, doing GUI + database + threads + audio + a
+hash-verifiable headless frame.
+
 ## A serious demo: logvault
 
 `demo/logvault/` is a real log tool (scan → JSON report, incremental
@@ -240,6 +337,7 @@ as external-model performance yet.
 ```sh
 make test                                   # compiler + general regression
 python3 demo/logvault/test_logvault.py      # 19 checks, NOD3 vs Python + agent
+python3 tests/app_ledger_integration.py     # NOD3 Ledger: headless frame, SQLite, stats
 python3 tests/check_consistency.py          # anti-drift: builtins, limits, cited files
 ```
 
@@ -264,6 +362,7 @@ new cases is Unicorn-emulator only, real Windows unverified).
 | `LLM_SPEC_CORE.md` / `LLM_SPEC.md` | The language spec (short / full) |
 | `std/README.md` | Standard library module map |
 | `examples/public/README.md` | Four guided examples (CLI/data/web/agent), verified output |
+| `examples/app/README.md` | NOD3 Ledger: native GUI app (widgets, SQLite, threads, audio, headless screenshot) |
 | `demo/logvault/README.md` | Guided demo + measured comparison vs Python |
 | `CHANGELOG.md` / `CONTRIBUTING.md` / `SECURITY.md` | Version state, how to contribute, how to report |
 | `docs/public-package.md` | What this public package contains and what is still the maintainer's call |

@@ -626,6 +626,13 @@
     "main.txt": "main-data",
     "main_atomic.txt": "atomic-main"
    }
+  },
+  {
+   "id": "thread_pack_coexistence",
+   "file": "tests/parity/cases/thread_pack_coexistence.n3",
+   "expected_stdout": "ready true 1\ndb true true 42 true\narr 30 4\nworker true thread_unsafe_builtin thread_unsafe_builtin\navailable false worker_error:\n",
+   "expected_exit": 0,
+   "parity": "identical"
   }
  ]
 }

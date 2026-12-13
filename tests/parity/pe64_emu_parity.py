@@ -680,7 +680,7 @@ DEFAULT_CASES = [
     "unicode_filename", "std_sqlite_pack", "std_ml_pack",
     "unicode_file_ops", "sqlite_errors", "ml_ops_errors",
     "thread_pack", "thread_channel", "thread_copy_cancel",
-    "thread_worker_error",
+    "thread_worker_error", "thread_pack_coexistence",
 ]
 
 

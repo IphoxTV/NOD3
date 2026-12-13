@@ -1,0 +1,792 @@
+# NOD3 Ledger - a native demo led composed from the std packs.
+#   nod3 run examples/led/ledger.n3 [headless|window|auto] [db] [png]
+# Defaults: headless, ledger.db, ledger.png (cwd-relative; the
+# declared file roots are "." so db/png paths must live under the
+# working directory). The WAV confirmation tone is written next to
+# the PNG (ledger.png -> ledger.wav).
+#
+# Real widgets (std/ui.n3) over the software framebuffer
+# (std/graphics.n3), transactions in a real SQLite file
+# (std/sqlite.n3, seeded deterministically when empty, amounts in
+# integer cents), per-category statistics recomputed with
+# thread_map (std/thread.n3), and a synthesized confirmation tone
+# saved as WAV (std/audio.n3). Headless mode drives the same
+# widgets with scripted events (tab, list row, checkbox, slider,
+# typed amount + submit, which inserts a real row) and renders
+# one deterministic 960x600 frame. Window mode is the same UI in
+# a native window: click ADD or press Return in the amount field
+# to insert into the selected row's category; Escape/close ends.
+import "std/graphics.n3";
+import "std/ui.n3";
+import "std/sqlite.n3";
+import "std/thread.n3";
+import "std/audio.n3";
+capabilities graphics, thread, file_read ".", file_write ".";
+# ---- small text/number helpers (3x5 font: advance 4*scale) ----
+fn lg_trunc(s: str, max_chars: int) -> str {
+    if(len(s) <= max_chars) {
+        return s;
+    } if(max_chars <= 0) {
+        return "";
+    } return slice(s, 0, max_chars);
+} fn lg_pad_right(s: str, width: int) -> str {
+    var out: str = lg_trunc(s, width);
+    while(len(out) < width) {
+        out = out + " ";
+    } return out;
+} fn lg_pad_left(s: str, width: int) -> str {
+    var out: str = s;
+    while(len(out) < width) {
+        out = " " + out;
+    } return out;
+} fn lg_two(n: int) -> str {
+    if(n < 10) {
+        return "0" + str(n);
+    } return str(n);
+}
+# Integer cents -> "1234.56" / "-42.10" (or whole euros).
+fn lg_fmt_cents(cents: int, show_cents: bool) -> str {
+    var sign: str = "";
+    var mag: int = cents;
+    if(mag < 0) {
+        sign = "-";
+        mag = 0 - mag;
+    } let euros: int = floor(mag / 100);
+    if(not show_cents) {
+        return sign + str(euros);
+    } return sign + str(euros) + "." + lg_two(mag - euros * 100);
+} fn lg_digit(ch: str) -> int {
+    let digits: str = "0123456789";
+    var i: int = 0;
+    while(i < 10) {
+        if(slice(digits, i, i + 1) == ch) {
+            return i;
+        } i = i + 1;
+    } return - 1;
+}
+# Parse a typed EUR amount ("-12.50", "7", "+3,5") to cents.
+fn lg_parse_cents(text: str) -> map {
+    var result: map = map();
+    set(result, "ok", false);
+    set(result, "value", 0);
+    var i: int = 0;
+    var sign: int = 1;
+    if(len(text) > 0 and slice(text, 0, 1) == "-") {
+        sign = - 1;
+        i = 1;
+    } else if(len(text) > 0 and slice(text, 0, 1) == "+") {
+        i = 1;
+    } var euros: int = 0;
+    var seen_digit: bool = false;
+    while(i < len(text) and lg_digit(slice(text, i, i + 1)) >= 0) {
+        euros = euros * 10 + lg_digit(slice(text, i, i + 1));
+        seen_digit = true;
+        i = i + 1;
+        if(euros > 1000000) {
+            return result;
+        }
+    } var cents: int = 0;
+    if(i < len(text) and(slice(text, i, i + 1) == "." or slice(text, i, i + 1) == ",")) {
+        i = i + 1;
+        var places: int = 0;
+        while(i < len(text) and lg_digit(slice(text, i, i + 1)) >= 0) {
+            if(places == 0) {
+                cents = lg_digit(slice(text, i, i + 1)) * 10;
+            } else if(places == 1) {
+                cents = cents + lg_digit(slice(text, i, i + 1));
+            } else {
+                return result;
+            } places = places + 1;
+            seen_digit = true;
+            i = i + 1;
+        } if(places == 0) {
+            return result;
+        }
+    } if(not seen_digit or i != len(text)) {
+        return result;
+    } set(result, "ok", true);
+    set(result, "value", sign *(euros * 100 + cents));
+    return result;
+} fn lg_clamp01(v: num) -> num {
+    if(v < 0) {
+        return 0;
+    } if(v > 1) {
+        return 1;
+    } return v;
+} fn lg_ends_png(path: str) -> bool {
+    if(len(path) < 4) {
+        return false;
+    } return slice(path, len(path) - 4, len(path)) == ".png";
+}
+# ---- draw-command helpers ----
+fn lg_text(cmds: list, x: int, y: int, scale: int, r: int, g: int, b: int, s: str) -> nil {
+    if(len(s) > 0) {
+        push(cmds, list("text", x, y, scale, r, g, b, s));
+    } return nil;
+} fn lg_text_right(cmds: list, x_right: int, y: int, scale: int, r: int, g: int, b: int, s: str) -> nil {
+    lg_text(cmds, x_right - len(s) * 4 * scale, y, scale, r, g, b, s);
+    return nil;
+} fn lg_rect(cmds: list, x: int, y: int, w: int, h: int, r: int, g: int, b: int) -> nil {
+    if(w > 0 and h > 0) {
+        push(cmds, list("rect", x, y, w, h, r, g, b));
+    } return nil;
+} fn lg_box(cmds: list, x: int, y: int, w: int, h: int, r: int, g: int, b: int) -> nil {
+    push(cmds, list("box", x, y, w, h, 1, r, g, b));
+    return nil;
+}
+# ---- data: SQLite seed + load + thread_map statistics ----
+fn lg_seed_rows() -> list {
+    # day, category, note, cents - deterministic, real-looking.
+    var rows: list = list();
+    push(rows, list("2026-11-28", "HOME", "RENT", - 62000));
+    push(rows, list("2026-11-29", "FOOD", "WEEKLY GROCERIES", - 8940));
+    push(rows, list("2026-11-30", "TRANSPORT", "TRANSIT PASS", - 3900));
+    push(rows, list("2026-12-01", "SALARY", "PAYROLL", 245000));
+    push(rows, list("2026-12-01", "HOME", "INTERNET", - 2999));
+    push(rows, list("2026-12-02", "FOOD", "BAKERY", - 1890));
+    push(rows, list("2026-12-03", "HEALTH", "PHARMACY", - 4500));
+    push(rows, list("2026-12-04", "FUN", "CONCERT TICKETS", - 12900));
+    push(rows, list("2026-12-05", "TRANSPORT", "FUEL", - 7600));
+    push(rows, list("2026-12-06", "FOOD", "MARKET", - 7620));
+    push(rows, list("2026-12-07", "HOME", "UTILITIES", - 6840));
+    push(rows, list("2026-12-08", "FUN", "CINEMA", - 1599));
+    push(rows, list("2026-12-09", "HEALTH", "DENTIST", - 8500));
+    push(rows, list("2026-12-10", "FOOD", "CAFE LUNCH", - 2375));
+    push(rows, list("2026-12-10", "TRANSPORT", "TRAIN TICKET", - 9200));
+    push(rows, list("2026-12-11", "HOME", "REPAIRS", - 8450));
+    push(rows, list("2026-12-11", "SALARY", "BONUS", 25000));
+    push(rows, list("2026-12-12", "FUN", "GAME", - 4999));
+    push(rows, list("2026-12-12", "HEALTH", "GYM", - 4200));
+    push(rows, list("2026-12-12", "TRANSPORT", "PARKING", - 1850));
+    push(rows, list("2026-12-13", "FOOD", "GROCERIES", - 6840));
+    push(rows, list("2026-12-13", "FUN", "BOOKS", - 3499));
+    push(rows, list("2026-12-13", "FOOD", "SNACKS", - 1499));
+    return rows;
+} fn lg_db_open(path: str) -> map {
+    var result: map = map();
+    set(result, "ok", false);
+    set(result, "value", 0);
+    set(result, "error", "sqlite_unavailable");
+    if(not sqlite_available()) {
+        return result;
+    } let opened: map = sqlite_open(path);
+    if(not opened["ok"]) {
+        set(result, "error", opened["error"]);
+        return result;
+    } let db: int = opened["value"];
+    let ddl: map = sqlite_exec(db, "CREATE TABLE IF NOT EXISTS transactions(" + "id INTEGER PRIMARY KEY, day TEXT NOT NULL, " + "category TEXT NOT NULL, note TEXT NOT NULL, " + "cents INTEGER NOT NULL)", list());
+    if(not ddl["ok"]) {
+        set(result, "error", ddl["error"]);
+        sqlite_close(db);
+        return result;
+    } let counted: map = sqlite_query(db, "SELECT COUNT(*) AS n FROM transactions", list());
+    if(not counted["ok"]) {
+        set(result, "error", counted["error"]);
+        sqlite_close(db);
+        return result;
+    } if(floor(counted["value"][0]["n"]) == 0) {
+        sqlite_begin(db);
+        let seed: list = lg_seed_rows();
+        var i: int = 0;
+        var failed: str = "";
+        while(i < len(seed) and len(failed) == 0) {
+            let row: list = seed[i];
+            let ins: map = sqlite_exec(db, "INSERT INTO transactions(day, category, note," + " cents) VALUES (?, ?, ?, ?)", list(row[0], row[1], row[2], row[3]));
+            if(not ins["ok"]) {
+                failed = ins["error"];
+            } i = i + 1;
+        } if(len(failed) > 0) {
+            sqlite_rollback(db);
+            set(result, "error", failed);
+            sqlite_close(db);
+            return result;
+        } sqlite_commit(db);
+    } set(result, "ok", true);
+    set(result, "value", db);
+    set(result, "error", nil);
+    return result;
+}
+# thread_map worker: pure, deep-copied in/out. Input
+# {category,total,n,max_abs} -> + {abs,permille,income}.
+fn lg_cat_stat(row: map) -> map {
+    let total: int = floor(row["total"]);
+    var mag: int = total;
+    if(mag < 0) {
+        mag = 0 - mag;
+    } var permille: int = 0;
+    if(floor(row["max_abs"]) > 0) {
+        permille = floor(mag * 1000 / floor(row["max_abs"]));
+    } var out: map = map();
+    set(out, "category", row["category"]);
+    set(out, "total", total);
+    set(out, "n", floor(row["n"]));
+    set(out, "abs", mag);
+    set(out, "permille", permille);
+    if(total > 0) {
+        set(out, "income", 1);
+    } else {
+        set(out, "income", 0);
+    } return out;
+}
+# Reload rows + category sums from SQLite; statistics are
+# recomputed by thread_map over the category sums.
+fn lg_refresh_data(led: map) -> str {
+    let db: int = led["db"];
+    let rows_q: map = sqlite_query(db, "SELECT id, day, category, note, cents FROM " + "transactions ORDER BY id DESC", list());
+    if(not rows_q["ok"]) {
+        return rows_q["error"];
+    } let cats_q: map = sqlite_query(db, "SELECT category, SUM(cents) AS total, COUNT(*) AS n " + "FROM transactions GROUP BY category " + "ORDER BY ABS(SUM(cents)) DESC, category ASC", list());
+    if(not cats_q["ok"]) {
+        return cats_q["error"];
+    } var max_abs: int = 0;
+    var inputs: list = list();
+    var i: int = 0;
+    while(i < len(cats_q["value"])) {
+        let total: int = floor(cats_q["value"][i]["total"]);
+        var mag: int = total;
+        if(mag < 0) {
+            mag = 0 - mag;
+        } if(mag > max_abs) {
+            max_abs = mag;
+        } i = i + 1;
+    } i = 0;
+    while(i < len(cats_q["value"])) {
+        var input: map = map();
+        set(input, "category", cats_q["value"][i]["category"]);
+        set(input, "total", floor(cats_q["value"][i]["total"]));
+        set(input, "n", floor(cats_q["value"][i]["n"]));
+        set(input, "max_abs", max_abs);
+        push(inputs, input);
+        i = i + 1;
+    } var cats: list = list();
+    if(len(inputs) > 0) {
+        let mapped: map = thread_map(lg_cat_stat, inputs, 4);
+        if(not mapped["ok"]) {
+            return mapped["error"];
+        } cats = mapped["value"];
+    } var income: int = 0;
+    var expenses: int = 0;
+    i = 0;
+    while(i < len(cats)) {
+        if(cats[i]["total"] > 0) {
+            income = income + cats[i]["total"];
+        } else {
+            expenses = expenses + cats[i]["total"];
+        } i = i + 1;
+    } var expense_rows: int = 0;
+    var latest_day: str = "2026-12-13";
+    i = 0;
+    while(i < len(rows_q["value"])) {
+        if(floor(rows_q["value"][i]["cents"]) < 0) {
+            expense_rows = expense_rows + 1;
+        } if(rows_q["value"][i]["day"] > latest_day) {
+            latest_day = rows_q["value"][i]["day"];
+        } i = i + 1;
+    } set(led, "rows_all", rows_q["value"]);
+    set(led, "cats", cats);
+    set(led, "income_cents", income);
+    set(led, "expenses_cents", expenses);
+    set(led, "total_cents", income + expenses);
+    set(led, "expense_rows", expense_rows);
+    set(led, "latest_day", latest_day);
+    return "";
+}
+# ---- widgets ----
+fn lg_widget(led: map, id: str) -> map {
+    let found: any = ui_find(led["nodes"], id);
+    if(type(found) == "map") {
+        return found;
+    } return map();
+} fn lg_checked(led: map, id: str) -> bool {
+    let node: map = lg_widget(led, id);
+    if(has(node, "checked")) {
+        return node["checked"];
+    } return false;
+} fn lg_show_cents(led: map) -> bool {
+    if(len(led["nodes"]) == 0) {
+        return true;
+    } return lg_checked(led, "cents");
+} fn lg_tab(led: map) -> int {
+    let node: map = lg_widget(led, "filter");
+    if(has(node, "selected")) {
+        return node["selected"];
+    } return 0;
+} fn lg_filtered(led: map) -> list {
+    let tab: int = lg_tab(led);
+    var out: list = list();
+    var i: int = 0;
+    let rows: list = led["rows_all"];
+    while(i < len(rows)) {
+        let cents: int = floor(rows[i]["cents"]);
+        if(tab == 0 or(tab == 1 and cents < 0) or(tab == 2 and cents > 0)) {
+            push(out, rows[i]);
+        } i = i + 1;
+    } return out;
+} fn lg_row_label(led: map, row: map) -> str {
+    return "ID" + lg_pad_left(str(floor(row["id"])), 3) + " " + row["day"] + " " + lg_pad_right(row["category"], 9) + " " + lg_pad_right(row["note"], 17) + " " + lg_pad_left(lg_fmt_cents(floor(row["cents"]), lg_show_cents(led)), 9);
+}
+# Rebuild the listbox from the current filter; keep_id >= 0
+# selects that transaction when visible.
+fn lg_refresh_list(led: map, keep_id: int) -> nil {
+    let filtered: list = lg_filtered(led);
+    set(led, "filtered", filtered);
+    if(len(led["nodes"]) == 0) {
+        return nil;
+    } let box: map = lg_widget(led, "rows");
+    var items: list = list();
+    var selected: int = 0;
+    var i: int = 0;
+    while(i < len(filtered)) {
+        push(items, lg_row_label(led, filtered[i]));
+        if(floor(filtered[i]["id"]) == keep_id) {
+            selected = i;
+        } i = i + 1;
+    } if(len(items) == 0) {
+        push(items, "NO ROWS IN THIS FILTER");
+    } if(keep_id < 0 and has(box, "selected")) {
+        selected = box["selected"];
+        if(selected >= len(items)) {
+            selected = len(items) - 1;
+        } if(selected < 0) {
+            selected = 0;
+        }
+    } set(box, "items", items);
+    set(box, "selected", selected);
+    set(box, "offset", 0);
+    ui_listbox_ensure_visible(box);
+    return nil;
+} fn lg_selected_row(led: map) -> any {
+    let filtered: list = led["filtered"];
+    if(len(filtered) == 0) {
+        return nil;
+    } let box: map = lg_widget(led, "rows");
+    var at: int = 0;
+    if(has(box, "selected")) {
+        at = box["selected"];
+    } if(at < 0 or at >= len(filtered)) {
+        at = 0;
+    } return filtered[at];
+} fn lg_accent(node: map, r: int, g: int, b: int) -> map {
+    return ui_color(node, r, g, b);
+} fn lg_build_nodes(led: map) -> list {
+    var nodes: list = list();
+    # Panels behind the widgets (rect nodes, no id: not focusable).
+    push(nodes, ui_color(ui_node("rect", 16, 12, 928, 58), 22, 28, 38));
+    push(nodes, ui_color(ui_node("rect", 478, 140, 458, 186), 22, 28, 38));
+    push(nodes, ui_color(ui_node("rect", 478, 464, 458, 80), 22, 28, 38));
+    # Focus order: tabs, list, checkboxes, slider, amount, buttons.
+    push(nodes, lg_accent(ui_tabs("filter", 24, 82, 912, 30, list("ALL", "EXPENSES", "INCOME"), 0)["value"], 45, 212, 191));
+    push(nodes, lg_accent(ui_listbox("rows", 24, 140, 430, 186, list("LOADING"), 0, 9)["value"], 45, 212, 191));
+    push(nodes, lg_accent(ui_checkbox("sound", 24, 338, 110, 26, "SOUND", true)["value"], 45, 212, 191));
+    push(nodes, lg_accent(ui_checkbox("chart_income", 146, 338, 200, 26, "CHART INCOME", true)["value"], 45, 212, 191));
+    push(nodes, lg_accent(ui_checkbox("cents", 358, 338, 96, 26, "CENTS", true)["value"], 45, 212, 191));
+    push(nodes, lg_accent(ui_slider("budget", 24, 376, 430, 36, "BUDGET EUR", 1800, 0, 3000, 100)["value"], 45, 212, 191));
+    push(nodes, lg_accent(ui_textinput("amount", 24, 464, 280, 34, "", "TYPE AMOUNT EUR", 12)["value"], 45, 212, 191));
+    push(nodes, ui_label(ui_color(ui_node("button", 316, 464, 138, 34), 34, 197, 94), "", "add"));
+    push(nodes, ui_label(ui_color(ui_node("button", 24, 510, 138, 34), 71, 85, 105), "", "clear"));
+    push(nodes, ui_label(ui_color(ui_node("button", 172, 510, 138, 34), 59, 130, 246), "", "recalc"));
+    push(nodes, lg_accent(ui_progress("budget_bar", 24, 424, 430, 24, "BUDGET USED", 0)["value"], 251, 191, 36));
+    push(nodes, lg_accent(ui_progress("savings_bar", 478, 424, 458, 24, "SAVINGS RATE", 0)["value"], 74, 222, 128));
+    return nodes;
+}
+# ---- actions ----
+fn lg_save_tone(led: map) -> nil {
+    if(not lg_checked(led, "sound")) {
+        set(led, "wav_bytes", 0);
+        return nil;
+    } let first: list = audio_tone(880, 90, 22050, "sine", 3)["value"];
+    let second: list = audio_tone(1320, 140, 22050, "sine", 3)["value"];
+    let pcm: list = audio_concat(first, second)["value"];
+    let saved: map = audio_save_wav(led["wav_path"], pcm, 22050);
+    if(saved["ok"]) {
+        set(led, "wav_bytes", floor(saved["value"]));
+    } else {
+        set(led, "wav_bytes", 0);
+    } return nil;
+} fn lg_add_from_input(led: map) -> nil {
+    let field: map = lg_widget(led, "amount");
+    let parsed: map = lg_parse_cents(field["text"]);
+    if(not parsed["ok"] or parsed["value"] == 0) {
+        set(led, "status", "INVALID AMOUNT - USE -12.50");
+        return nil;
+    } let cents: int = parsed["value"];
+    var category: str = "FOOD";
+    let selected: any = lg_selected_row(led);
+    if(type(selected) == "map") {
+        category = selected["category"];
+    } let db: int = led["db"];
+    sqlite_begin(db);
+    let ins: map = sqlite_exec(db, "INSERT INTO transactions(day, category, note, cents) " + "VALUES (?, ?, ?, ?)", list(led["latest_day"], category, "MANUAL ENTRY", cents));
+    if(not ins["ok"]) {
+        sqlite_rollback(db);
+        set(led, "status", "DB ERROR " + ins["error"]);
+        return nil;
+    } let new_id: int = floor(ins["value"]["last_insert_rowid"]);
+    sqlite_commit(db);
+    set(led, "added_count", led["added_count"] + 1);
+    set(led, "added_cents", cents);
+    set(led, "added_category", category);
+    ui_set_text(field, "");
+    # Keep the new row visible: if the filter hides it, show ALL.
+    let tab: int = lg_tab(led);
+    if((tab == 1 and cents > 0) or(tab == 2 and cents < 0)) {
+        ui_select(lg_widget(led, "filter"), 0);
+    } let err: str = lg_refresh_data(led);
+    if(len(err) > 0) {
+        set(led, "status", "DB ERROR " + err);
+        return nil;
+    } lg_refresh_list(led, new_id);
+    lg_save_tone(led);
+    set(led, "status", "ADDED " + category + " " + lg_fmt_cents(cents, true) + " EUR");
+    set(led["input"], "focus", "amount");
+    return nil;
+} fn lg_handle_event(led: map, event: map) -> nil {
+    ui_input_event(led["input"], led["nodes"], event);
+    let input: map = led["input"];
+    if(input["submitted"] == "amount" or input["clicked"] == "add" or input["pressed"] == "add") {
+        lg_add_from_input(led);
+    } else if(input["clicked"] == "clear" or input["pressed"] == "clear") {
+        ui_set_text(lg_widget(led, "amount"), "");
+        set(led, "status", "AMOUNT CLEARED");
+        set(input, "focus", "amount");
+    } else if(input["clicked"] == "recalc" or input["pressed"] == "recalc") {
+        var keep_id: int = - 1;
+        let selected: any = lg_selected_row(led);
+        if(type(selected) == "map") {
+            keep_id = floor(selected["id"]);
+        } let err: str = lg_refresh_data(led);
+        if(len(err) > 0) {
+            set(led, "status", "DB ERROR " + err);
+        } else {
+            lg_refresh_list(led, keep_id);
+            set(led, "status", "STATS RECOMPUTED VIA THREAD MAP");
+        }
+    } else if(input["changed"] == "filter") {
+        lg_refresh_list(led, - 1);
+        var names: list = list("ALL", "EXPENSES", "INCOME");
+        set(led, "status", "FILTER " + names[lg_tab(led)]);
+    } else if(input["changed"] == "budget") {
+        set(led, "status", "BUDGET EUR " + str(floor(lg_widget(led, "budget")["value"])));
+    } else if(input["changed"] == "cents") {
+        var keep_id2: int = - 1;
+        let selected2: any = lg_selected_row(led);
+        if(type(selected2) == "map") {
+            keep_id2 = floor(selected2["id"]);
+        } lg_refresh_list(led, keep_id2);
+        set(led, "status", "CENTS DISPLAY TOGGLED");
+    } else if(input["changed"] == "chart_income") {
+        if(lg_checked(led, "chart_income")) {
+            set(led, "status", "CHART INCLUDES INCOME");
+        } else {
+            set(led, "status", "CHART SHOWS EXPENSES ONLY");
+        }
+    } else if(input["changed"] == "sound") {
+        if(lg_checked(led, "sound")) {
+            set(led, "status", "SOUND ON");
+        } else {
+            set(led, "status", "SOUND OFF");
+        }
+    } return nil;
+} fn lg_mouse(led: map, x: int, y: int, button: int, down: bool) -> nil {
+    var event: map = map();
+    set(event, "kind", "mouse");
+    set(event, "x", x);
+    set(event, "y", y);
+    set(event, "button", button);
+    set(event, "down", down);
+    lg_handle_event(led, event);
+    return nil;
+} fn lg_key(led: map, key: str) -> nil {
+    var event: map = map();
+    set(event, "kind", "key");
+    set(event, "key", key);
+    set(event, "down", true);
+    lg_handle_event(led, event);
+    return nil;
+}
+# Deterministic scripted input: the same events a window sends.
+fn lg_script(led: map) -> nil {
+    lg_mouse(led, 480, 97, 1, true);
+    # EXPENSES tab
+    lg_mouse(led, 120, 190, 1, true);
+    # list row 2 (FOOD)
+    lg_mouse(led, 246, 351, 1, true);
+    # CHART INCOME off
+    lg_mouse(led, 323, 403, 1, true);
+    # budget slider -> 2100
+    lg_mouse(led, 323, 403, 1, false);
+    lg_mouse(led, 100, 481, 1, true);
+    # amount field
+    lg_key(led, "-");
+    lg_key(led, "1");
+    lg_key(led, "2");
+    lg_key(led, ".");
+    lg_key(led, "5");
+    lg_key(led, "0");
+    lg_key(led, "Return");
+    # submit: inserts the row
+    return nil;
+}
+# ---- frame ----
+fn lg_cat_color(index: int, income: int) -> list {
+    if(income == 1) {
+        return list(74, 222, 128);
+    } let palette: list = list(list(96, 165, 250), list(251, 191, 36), list(248, 113, 113), list(167, 139, 250), list(244, 114, 182), list(45, 212, 191));
+    return palette[index % len(palette)];
+} fn lg_frame(led: map) -> map {
+    # Derived progress values + budget colour.
+    let budget: int = floor(lg_widget(led, "budget")["value"]);
+    var used: num = 1;
+    if(budget > 0) {
+        used = lg_clamp01((0 - led["expenses_cents"]) /(budget * 100));
+    } ui_set_value(lg_widget(led, "budget_bar"), used);
+    var bar: map = lg_widget(led, "budget_bar");
+    if(used < 0.7) {
+        ui_color(bar, 74, 222, 128);
+    } else if(used < 0.9) {
+        ui_color(bar, 251, 191, 36);
+    } else {
+        ui_color(bar, 248, 113, 113);
+    } var savings: num = 0;
+    if(led["income_cents"] > 0) {
+        savings = lg_clamp01(led["total_cents"] / led["income_cents"]);
+    } ui_set_value(lg_widget(led, "savings_bar"), savings);
+    let rendered: map = ui_render_state(led["nodes"], list(13, 17, 24), led["input"]["focus"], led["input"]["hover"]);
+    if(not rendered["ok"]) {
+        return rendered;
+    } var cmds: list = rendered["value"];
+    let show_cents: bool = lg_show_cents(led);
+    let ink: list = list(235, 240, 245);
+    let muted: list = list(150, 158, 168);
+    # Header: title left, balance/income/expenses right.
+    lg_box(cmds, 16, 12, 928, 58, 52, 64, 82);
+    lg_text(cmds, 28, 20, 4, ink[0], ink[1], ink[2], "NOD3 LEDGER");
+    lg_text(cmds, 28, 46, 2, muted[0], muted[1], muted[2], "SQLITE - THREADS - WIDGETS");
+    var blocks: list = list(list("BALANCE", led["total_cents"], 470, ink), list("INCOME", led["income_cents"], 640, list(74, 222, 128)), list("EXPENSES", led["expenses_cents"], 800, list(248, 113, 113)));
+    var i: int = 0;
+    while(i < len(blocks)) {
+        let block: list = blocks[i];
+        let color: list = block[3];
+        lg_text(cmds, block[2], 22, 2, muted[0], muted[1], muted[2], block[0]);
+        lg_text(cmds, block[2], 38, 3, color[0], color[1], color[2], lg_fmt_cents(block[1], show_cents));
+        i = i + 1;
+    }
+    # Captions.
+    lg_text(cmds, 24, 124, 2, ink[0], ink[1], ink[2], "TRANSACTIONS");
+    lg_text(cmds, 478, 124, 2, ink[0], ink[1], ink[2], "CATEGORY TOTALS");
+    lg_text_right(cmds, 936, 124, 2, muted[0], muted[1], muted[2], "THREAD MAP");
+    # Chart: one bar per category inside the panel
+    # (478,140,458,186); label+value line, bar below it.
+    lg_box(cmds, 478, 140, 458, 186, 52, 64, 82);
+    var shown: list = list();
+    i = 0;
+    while(i < len(led["cats"])) {
+        if(lg_checked(led, "chart_income") or led["cats"][i]["income"] == 0) {
+            push(shown, led["cats"][i]);
+        } i = i + 1;
+    } var max_permille: int = 1;
+    i = 0;
+    while(i < len(shown)) {
+        if(shown[i]["permille"] > max_permille) {
+            max_permille = shown[i]["permille"];
+        } i = i + 1;
+    } var pitch: int = 36;
+    if(len(shown) > 5) {
+        pitch = 30;
+    } var chart_y: int = 150;
+    if(len(shown) > 5) {
+        chart_y = 146;
+    } i = 0;
+    while(i < len(shown)) {
+        let cat: map = shown[i];
+        let y: int = chart_y + i * pitch;
+        let color: list = lg_cat_color(i, cat["income"]);
+        lg_text(cmds, 494, y, 2, ink[0], ink[1], ink[2], cat["category"] + " (" + str(cat["n"]) + ")");
+        lg_text_right(cmds, 922, y, 2, color[0], color[1], color[2], lg_fmt_cents(cat["total"], show_cents));
+        lg_rect(cmds, 494, y + 14, 428, 9, 38, 46, 60);
+        var bar_w: int = floor(428 * cat["permille"] / max_permille);
+        if(bar_w < 2 and cat["abs"] > 0) {
+            bar_w = 2;
+        } lg_rect(cmds, 494, y + 14, bar_w, 9, color[0], color[1], color[2]);
+        i = i + 1;
+    }
+    # Stats block (right, aligned with the checkboxes).
+    lg_text(cmds, 478, 338, 2, ink[0], ink[1], ink[2], "STATS VIA THREAD MAP");
+    var top_name: str = "-";
+    var top_total: int = 0;
+    i = 0;
+    while(i < len(led["cats"])) {
+        if(led["cats"][i]["income"] == 0) {
+            top_name = led["cats"][i]["category"];
+            top_total = led["cats"][i]["total"];
+            i = len(led["cats"]);
+        } else {
+            i = i + 1;
+        }
+    } var avg: int = 0;
+    if(led["expense_rows"] > 0) {
+        avg = floor((0 - led["expenses_cents"]) / led["expense_rows"]);
+    } lg_text(cmds, 478, 362, 2, muted[0], muted[1], muted[2], "ROWS " + str(len(led["rows_all"])) + "   CATEGORIES " + str(len(led["cats"])));
+    lg_text(cmds, 478, 384, 2, muted[0], muted[1], muted[2], "TOP EXPENSE " + top_name + " " + lg_fmt_cents(top_total, show_cents));
+    lg_text(cmds, 478, 406, 2, muted[0], muted[1], muted[2], "AVG EXPENSE EUR " + lg_fmt_cents(avg, show_cents));
+    # Button labels, centred over the button nodes.
+    lg_text(cmds, 316 + 57, 464 + 12, 2, 10, 20, 14, "ADD");
+    lg_text(cmds, 24 + 45, 510 + 12, 2, ink[0], ink[1], ink[2], "CLEAR");
+    lg_text(cmds, 172 + 45, 510 + 12, 2, ink[0], ink[1], ink[2], "RECALC");
+    var target: str = "FOOD";
+    let selected: any = lg_selected_row(led);
+    if(type(selected) == "map") {
+        target = selected["category"];
+    } lg_text(cmds, 322, 522, 2, muted[0], muted[1], muted[2], lg_trunc("ADD TO " + target, 16));
+    # Status panel.
+    lg_box(cmds, 478, 464, 458, 80, 52, 64, 82);
+    lg_text(cmds, 494, 476, 2, ink[0], ink[1], ink[2], lg_trunc(led["status"], 53));
+    var sel_text: str = "NO ROW SELECTED";
+    if(type(selected) == "map") {
+        sel_text = "SELECTED ID" + str(floor(selected["id"])) + " " + selected["category"] + " " + selected["note"] + " " + lg_fmt_cents(floor(selected["cents"]), true);
+    } lg_text(cmds, 494, 500, 2, muted[0], muted[1], muted[2], lg_trunc(sel_text, 53));
+    lg_text(cmds, 494, 524, 1, muted[0], muted[1], muted[2], lg_trunc("DB " + led["db_path"] + "  PNG " + led["png_path"] + "  WAV " + led["wav_path"], 107));
+    # Footer hints.
+    lg_text(cmds, 24, 570, 1, muted[0], muted[1], muted[2], "ESC CLOSE   TAB FOCUS   ENTER OR ADD = NEW ROW");
+    lg_text_right(cmds, 936, 570, 1, muted[0], muted[1], muted[2], "AMOUNT IS SIGNED EUR, EG -12.50");
+    var ok: map = map();
+    set(ok, "ok", true);
+    set(ok, "value", cmds);
+    set(ok, "error", nil);
+    return ok;
+} fn lg_new_app(db: int, db_path: str, png_path: str) -> map {
+    var led: map = map();
+    set(led, "db", db);
+    set(led, "db_path", db_path);
+    set(led, "png_path", png_path);
+    if(lg_ends_png(png_path)) {
+        set(led, "wav_path", slice(png_path, 0, len(png_path) - 4) + ".wav");
+    } else {
+        set(led, "wav_path", png_path + ".wav");
+    } set(led, "rows_all", list());
+    set(led, "filtered", list());
+    set(led, "cats", list());
+    set(led, "income_cents", 0);
+    set(led, "expenses_cents", 0);
+    set(led, "total_cents", 0);
+    set(led, "expense_rows", 0);
+    set(led, "latest_day", "2026-12-13");
+    set(led, "status", "READY");
+    set(led, "added_count", 0);
+    set(led, "added_cents", 0);
+    set(led, "added_category", "");
+    set(led, "wav_bytes", 0);
+    set(led, "nodes", list());
+    set(led, "input", ui_input_new());
+    return led;
+} fn lg_draw_present(led: map, handle: int) -> map {
+    let frame: map = lg_frame(led);
+    if(not frame["ok"]) {
+        return frame;
+    } let drawn: map = gfx_draw(handle, frame["value"]);
+    if(not drawn["ok"]) {
+        return drawn;
+    } return gfx_present(handle);
+} fn main() -> int {
+    var mode: str = "headless";
+    var db_path: str = "ledger.db";
+    var png_path: str = "ledger.png";
+    let argv: list = args();
+    if(len(argv) > 3) {
+        print("usage: ledger [headless|window|auto] [db] [png]");
+        return 2;
+    } if(len(argv) >= 1) {
+        mode = argv[0];
+    } if(len(argv) >= 2) {
+        db_path = argv[1];
+    } if(len(argv) >= 3) {
+        png_path = argv[2];
+    } if(mode != "headless" and mode != "window" and mode != "auto") {
+        print("usage: ledger [headless|window|auto] [db] [png]");
+        return 2;
+    } let opened_db: map = lg_db_open(db_path);
+    if(not opened_db["ok"]) {
+        print("db failed", opened_db["error"]);
+        return 1;
+    } var led: map = lg_new_app(opened_db["value"], db_path, png_path);
+    let load_err: str = lg_refresh_data(led);
+    if(len(load_err) > 0) {
+        print("db failed", load_err);
+        sqlite_close(led["db"]);
+        return 1;
+    } set(led, "nodes", lg_build_nodes(led));
+    lg_refresh_list(led, - 1);
+    let opened: map = gfx_open(960, 600, "NOD3 Ledger", mode);
+    if(not opened["ok"]) {
+        print("open failed", opened["error"]);
+        sqlite_close(led["db"]);
+        return 1;
+    } let handle: int = opened["value"]["handle"];
+    let backend: str = opened["value"]["backend"];
+    var hash: str = "";
+    var png_bytes: int = 0;
+    var frames: int = 0;
+    if(backend == "headless") {
+        # Scripted events, then one deterministic frame.
+        lg_script(led);
+        let presented: map = lg_draw_present(led, handle);
+        if(not presented["ok"]) {
+            print("draw failed", presented["error"]);
+            gfx_close(handle);
+            sqlite_close(led["db"]);
+            return 1;
+        } hash = presented["value"]["hash"];
+        frames = 1;
+        let saved: map = try_gfx_save(handle, png_path, "png");
+        if(not saved["ok"]) {
+            print("save failed", saved["error"]);
+            gfx_close(handle);
+            sqlite_close(led["db"]);
+            return 1;
+        } png_bytes = floor(saved["value"]);
+        if(led["wav_bytes"] == 0) {
+            lg_save_tone(led);
+        }
+    } else {
+        var input: map = led["input"];
+        while(frames < 360000 and not input["closed"]) {
+            let presented: map = lg_draw_present(led, handle);
+            if(not presented["ok"]) {
+                print("draw failed", presented["error"]);
+                gfx_close(handle);
+                sqlite_close(led["db"]);
+                return 1;
+            } hash = presented["value"]["hash"];
+            let events: list = presented["value"]["events"];
+            var e: int = 0;
+            while(e < len(events)) {
+                if(events[e]["kind"] == "key" and events[e]["key"] == "Escape" and events[e]["down"]) {
+                    set(input, "closed", true);
+                } else {
+                    lg_handle_event(led, events[e]);
+                } e = e + 1;
+            } frames = frames + 1;
+            sleep_ms(16);
+        } let saved: map = try_gfx_save(handle, png_path, "png");
+        if(saved["ok"]) {
+            png_bytes = floor(saved["value"]);
+        }
+    } gfx_close(handle);
+    sqlite_close(led["db"]);
+    print("backend", backend);
+    print("rows", len(led["rows_all"]));
+    print("total_cents", led["total_cents"]);
+    print("income_cents", led["income_cents"]);
+    print("expenses_cents", led["expenses_cents"]);
+    print("added", led["added_count"]);
+    print("added_cents", led["added_cents"]);
+    print("added_category", led["added_category"]);
+    print("tab", lg_tab(led));
+    print("budget", floor(lg_widget(led, "budget")["value"]));
+    print("focus", led["input"]["focus"]);
+    print("frames", frames);
+    print("hash", hash);
+    print("png_bytes", png_bytes);
+    print("wav_bytes", led["wav_bytes"]);
+    return 0;
+}

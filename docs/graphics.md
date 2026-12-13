@@ -336,7 +336,10 @@ another thread skips the blit and the event pump and only
 drains already-queued events (the frame hash is unaffected),
 and closing from another thread leaks the NSWindow rather
 than touching AppKit off-thread; close on the thread that
-opened the window.
+opened the window. With the thread pack the `try_gfx_*` builtins
+are main-thread-confined like the other packs
+(`thread_unsafe_builtin` inside a worker, docs/thread.md), so
+these backend guards are defense in depth behind that.
 Evidence: all four backend branches compile `-Werror` against
 stub SDKs locally, the Cocoa branch runs against a stub
 objc/AppKit/CoreGraphics runtime (loader/session/on-console/

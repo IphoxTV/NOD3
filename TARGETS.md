@@ -278,9 +278,12 @@ capability): OS threads (pthread/CreateThread) running a 1-arg fn
 on deep copies of captures/argument, result/channel values copied
 back, worker errors as join results, cooperative cancellation,
 bounded channels with timeouts, collector paused while a worker is
-alive (64 MiB budget still bounds total allocation); the other
-capability packs cannot be combined with threads (frontend refuses
-by name). Web backend
+alive (64 MiB budget still bounds total allocation); the
+https/sqlite/graphics/array packs coexist by main-thread
+confinement (every pack builtin is `thread_unsafe_builtin` inside
+a worker, main may call them while workers live), while user
+`native fn` declarations cannot be combined with threads
+(frontend refuses by name: foreign code can call anything). Web backend
 (`docs/web.md`, `std/web.n3`): routing, form/JSON bodies with
 limits, signed session cookies, escaping templates, static files
 under capability roots, cooperative multi-client serving with
@@ -518,11 +521,15 @@ freestanding subset was faked.
    declared PE64 differences: generic
    `worker_error: runtime error` message text and cancellation
    checked at function entries/IR labels instead of every
-   statement). Corpus cases `std_sqlite_pack`, `sqlite_errors`,
+   statement). Thread + sqlite/array pack coexistence is the
+   same main-thread confinement on both backends (pack builtin
+   in a worker = `thread_unsafe_builtin`; `try_sqlite_available`
+   in a worker is a runtime error, generic message on PE64).
+   Corpus cases `std_sqlite_pack`, `sqlite_errors`,
    `std_ml_pack`, `ml_ops_errors`, `thread_pack`,
-   `thread_channel`, `thread_copy_cancel` and
-   `thread_worker_error` are `identical` in the 78-case
-   manifest — PE64 arm verified under the Unicorn emulator
+   `thread_channel`, `thread_copy_cancel`,
+   `thread_worker_error` and `thread_pack_coexistence` are
+   `identical` in the parity manifest — PE64 arm verified under the Unicorn emulator
    only (cooperative guest-thread scheduler for the thread
    cases: it proves blob logic and the WinAPI surface, not
    true parallel execution or preemption), real Windows

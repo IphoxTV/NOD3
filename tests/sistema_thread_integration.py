@@ -5,7 +5,7 @@ Real OS threads on General C11: spawn/join with deep-copy isolation
 (captures, argument, result), bounded channels with timeouts and
 close-drain, worker errors as join results, cooperative
 cancellation, join timeout, nested spawn, thread_map ordering,
-capability/agent/combination refusals, PE64 named refusal, GC pause
+capability/agent/native-combination refusals, PE64 thread emit, GC pause
 while workers live, thread-unsafe builtin guards, spawn/join stress,
 and TSan/ASan builds of a parallel program when the C compiler
 supports them (SKIP with evidence otherwise).
@@ -329,13 +329,16 @@ fn main() -> int { print(1); return 0; }
 """)
         check("agent refuses thread capability",
               "refuses native" in err and "thread" in err, err[:200])
+        # https/sqlite/graphics/array coexist by main-thread
+        # confinement (tests/thread_pack_coexistence_integration.py);
+        # user native declarations stay refused with threads.
         src = tmp / "combo_refused.n3"
         src.write_text("""
-capabilities thread, graphics;
+capabilities thread, native;
+native fn c_hypot(x: num, y: num) -> num from "m" symbol "hypot";
 fn main() -> int {
     let c: map = try_thread_channel(1);
-    let g: map = try_gfx_open(10, 10, "t", "headless");
-    print(c["ok"], g["ok"]);
+    print(c["ok"], c_hypot(3, 4));
     return 0;
 }
 """, encoding="utf-8")
@@ -344,8 +347,8 @@ fn main() -> int {
              str(tmp / "combo_refused.c")],
             capture_output=True, text=True, env=runner.ENV)
         err = proc.stderr if proc.returncode != 0 else ""
-        check("thread+graphics combination refused by name",
-              "cannot be combined" in err, err[:200])
+        check("thread+native fn combination refused by name",
+              "cannot be combined with native fn" in err, err[:200])
         if os.name == "nt":
             skip("PE64 emits try_thread_* (thread blob)",
                  "unified PE64 compiler build is POSIX-stub here; "

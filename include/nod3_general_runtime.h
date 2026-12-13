@@ -167,6 +167,21 @@ static N3G_TLS jmp_buf* n3g_error_jump=NULL;
 static N3G_TLS char n3g_error_message[512];
 static N3G_TLS volatile int* n3g_cancel_flag=NULL;
 static N3G_TLS int n3g_in_worker=0;
+/* Main-thread confinement for the capability packs (https/sqlite/
+ * graphics/array, docs/thread.md): their process-global tables,
+ * lazy library loads and caches are only ever touched from the
+ * main thread, because every pack builtin returns the defined
+ * thread_unsafe_builtin error inside a worker. Main may therefore
+ * call a pack while workers are alive -- including the first,
+ * lazy-initializing call -- since workers can never race that
+ * state; the shared allocator is mutex-guarded and the collector
+ * is paused while a worker lives. User `native fn` declarations
+ * are the exception and stay refused with threads at compile
+ * time: foreign code can call anything. */
+#define N3G_PACK_WORKER_GUARD() do{ \
+    if(n3g_in_worker) \
+        return n3g_io_result(0,n3g_nil(),"thread_unsafe_builtin"); \
+}while(0)
 static void n3g_cancel_check(void); /* defined after n3g_error */
 /* Implemented in nod3_pack_thread.h (included at the pack point). */
 static int n3g_thread_gc_paused(void);
@@ -175,6 +190,7 @@ static void n3g_thread_shutdown(void);
 #define N3G_STATE_TLS N3G_TLS
 #else
 #define N3G_STATE_TLS
+#define N3G_PACK_WORKER_GUARD() ((void)0)
 #endif
 /* File paths are UTF-8 byte strings on every platform. POSIX fopen takes
  * them as-is; Windows ANSI fopen would reinterpret them in the legacy
@@ -4666,6 +4682,7 @@ N3G_COLD N3GValue n3g_builtin_inner(const char* name,int argc,...) {
 #endif
     return n3g_try_poll(args[0],args[1]);}
     if(!strcmp(name,"try_https_request")) {if(argc!=7)n3g_error("try_https_request arity");
+    N3G_PACK_WORKER_GUARD();
     if(!n3g_agent_host_ok(n3g_string(args[1])))
         return n3g_io_result(0,n3g_nil(),"capability_denied");
     /* ca_file cap check (kind 2) denies by nil, like path args. */
@@ -4673,34 +4690,40 @@ N3G_COLD N3GValue n3g_builtin_inner(const char* name,int argc,...) {
         return n3g_io_result(0,n3g_nil(),"capability_denied");
     return n3g_try_https_request(n3g_string(args[0]),n3g_string(args[1]),args[2],n3g_string(args[3]),n3g_string(args[4]),args[5],n3g_string(args[6]));}
     if(!strcmp(name,"try_sqlite_available")) {if(argc!=0)n3g_error("try_sqlite_available arity");
+    /* Bool return, no result map to carry the error: a worker gets
+     * the runtime error instead (join: worker_error:
+     * thread_unsafe_builtin), like exit/read_stdin in a worker. */
+#if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker)n3g_error("thread_unsafe_builtin");
+#endif
     return n3g_bool(n3g_sqlite_available());}
-    if(!strcmp(name,"try_sqlite_open")) {if(argc!=1)n3g_error("try_sqlite_open arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_sqlite_open(n3g_string(args[0]));}
-    if(!strcmp(name,"try_sqlite_exec")) {if(argc!=3)n3g_error("try_sqlite_exec arity");
+    if(!strcmp(name,"try_sqlite_open")) {if(argc!=1)n3g_error("try_sqlite_open arity");N3G_PACK_WORKER_GUARD();if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_sqlite_open(n3g_string(args[0]));}
+    if(!strcmp(name,"try_sqlite_exec")) {if(argc!=3)n3g_error("try_sqlite_exec arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_sqlite_exec(args[0],n3g_string(args[1]),args[2]);}
-    if(!strcmp(name,"try_sqlite_query")) {if(argc!=3)n3g_error("try_sqlite_query arity");
+    if(!strcmp(name,"try_sqlite_query")) {if(argc!=3)n3g_error("try_sqlite_query arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_sqlite_query(args[0],n3g_string(args[1]),args[2]);}
-    if(!strcmp(name,"try_sqlite_close")) {if(argc!=1)n3g_error("try_sqlite_close arity");
+    if(!strcmp(name,"try_sqlite_close")) {if(argc!=1)n3g_error("try_sqlite_close arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_sqlite_close(args[0]);}
-    if(!strcmp(name,"try_gfx_open")) {if(argc!=4)n3g_error("try_gfx_open arity");
+    if(!strcmp(name,"try_gfx_open")) {if(argc!=4)n3g_error("try_gfx_open arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_gfx_open(args[0],args[1],n3g_string(args[2]),n3g_string(args[3]));}
-    if(!strcmp(name,"try_gfx_draw")) {if(argc!=2)n3g_error("try_gfx_draw arity");
+    if(!strcmp(name,"try_gfx_draw")) {if(argc!=2)n3g_error("try_gfx_draw arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_gfx_draw(args[0],args[1]);}
-    if(!strcmp(name,"try_gfx_present")) {if(argc!=1)n3g_error("try_gfx_present arity");
+    if(!strcmp(name,"try_gfx_present")) {if(argc!=1)n3g_error("try_gfx_present arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_gfx_present(args[0]);}
-    if(!strcmp(name,"try_gfx_save")) {if(argc!=3)n3g_error("try_gfx_save arity");if(args[1].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_gfx_save(args[0],n3g_string(args[1]),n3g_string(args[2]));}
-    if(!strcmp(name,"try_gfx_close")) {if(argc!=1)n3g_error("try_gfx_close arity");
+    if(!strcmp(name,"try_gfx_save")) {if(argc!=3)n3g_error("try_gfx_save arity");N3G_PACK_WORKER_GUARD();if(args[1].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_gfx_save(args[0],n3g_string(args[1]),n3g_string(args[2]));}
+    if(!strcmp(name,"try_gfx_close")) {if(argc!=1)n3g_error("try_gfx_close arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_gfx_close(args[0]);}
-    if(!strcmp(name,"try_arr_create")) {if(argc!=3)n3g_error("try_arr_create arity");
+    if(!strcmp(name,"try_arr_create")) {if(argc!=3)n3g_error("try_arr_create arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_arr_create(args[0],args[1],args[2]);}
-    if(!strcmp(name,"try_arr_op")) {if(argc!=4)n3g_error("try_arr_op arity");
+    if(!strcmp(name,"try_arr_op")) {if(argc!=4)n3g_error("try_arr_op arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_arr_op(n3g_string(args[0]),args[1],args[2],args[3]);}
-    if(!strcmp(name,"try_arr_stats")) {if(argc!=2)n3g_error("try_arr_stats arity");
+    if(!strcmp(name,"try_arr_stats")) {if(argc!=2)n3g_error("try_arr_stats arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_arr_stats(n3g_string(args[0]),args[1]);}
-    if(!strcmp(name,"try_arr_shape")) {if(argc!=1)n3g_error("try_arr_shape arity");
+    if(!strcmp(name,"try_arr_shape")) {if(argc!=1)n3g_error("try_arr_shape arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_arr_shape(args[0]);}
-    if(!strcmp(name,"try_arr_get")) {if(argc!=1)n3g_error("try_arr_get arity");
+    if(!strcmp(name,"try_arr_get")) {if(argc!=1)n3g_error("try_arr_get arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_arr_get(args[0]);}
-    if(!strcmp(name,"try_arr_close")) {if(argc!=1)n3g_error("try_arr_close arity");
+    if(!strcmp(name,"try_arr_close")) {if(argc!=1)n3g_error("try_arr_close arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_arr_close(args[0]);}
     if(!strcmp(name,"try_thread_spawn")){if(argc!=2)n3g_error("try_thread_spawn arity");
     return n3g_try_thread_spawn(args[0],args[1]);}

@@ -62,7 +62,8 @@ TARGETS.md divergence 9). PE64 evidence is the Unicorn emulator
 with a cooperative guest-thread scheduler
 (`tests/parity/pe64_emu_parity.py` cases `thread_pack`,
 `thread_channel`, `thread_copy_cancel`, `thread_worker_error`,
-`thread_alloc_concat`, `thread_file_io`, all `identical`): that
+`thread_alloc_concat`, `thread_file_io`,
+`thread_pack_coexistence`, all `identical`): that
 proves the blob logic and WinAPI surface,
 not true parallel execution, preemption, or real Windows, which
 remains unverified. CI47 (2026-12-13) proved the gap matters:
@@ -179,15 +180,56 @@ not a limitation to work around:
   do file I/O / `read_stdin()` while workers run. `args()` returns
   a fresh copy per call in thread programs, so mutating it is
   thread-local.
-- The other capability packs — native FFI, HTTPS, SQLite, graphics,
-  dense arrays — keep process-global state and **cannot be combined
-  with threads**: the frontend refuses a program that uses both, by
-  name, at compile time.
+- The HTTPS, SQLite, graphics and dense-array packs keep
+  process-global state (handle tables, lazily loaded system
+  libraries, cached SIMD/thread-count knobs) and coexist with
+  threads by **main-thread confinement**: every pack builtin
+  (`try_https_request`, `try_sqlite_*`, `try_gfx_*`, `try_arr_*`)
+  is a defined `thread_unsafe_builtin` result inside a worker, so
+  that state is only ever touched from the main thread. Main may
+  call a pack **while workers are alive**, including the first,
+  lazy-initializing call (library load, table/cache warm-up):
+  workers cannot race state they are barred from touching, the
+  allocator behind the values a pack builds is mutex-guarded, and
+  the collector is paused while a worker lives (above). The array
+  pack's own internal block threads are unaffected: they run
+  disjoint raw-double kernels on per-call context, never NOD3
+  code or pack tables, and their caches are warmed on the calling
+  (main) thread before any spawn. A window opened from main is
+  also the only sound place for it (AppKit is main-thread only;
+  Win32/X11 event pumping happens in `try_gfx_present` on main).
+  `try_sqlite_available` returns `bool`, so it has no result map
+  to carry the error: in a worker it is a runtime error instead
+  (join: `worker_error: thread_unsafe_builtin`), like
+  `exit()`/`read_stdin()`. Handles are plain ints (above): passing
+  a pack handle number into a worker copies the number, but using
+  it there is still `thread_unsafe_builtin` — confinement is by
+  calling thread, not by handle ownership. Same-file/OS-resource
+  sharing between a main-thread pack call and worker file I/O is
+  ordinary OS semantics, as declared above.
+- User `native fn` declarations are the exception: they **cannot
+  be combined with threads** and the frontend refuses the program
+  by name at compile time. Foreign code can call anything — fork,
+  `setenv`, spawn its own threads, mutate process state the
+  runtime cannot see — so no confinement the runtime can enforce
+  makes it safe next to workers. (The shared library loader the
+  packs use internally is not a native declaration; it stays
+  main-only through the same worker guard.) On PE64 IR79 the same
+  confinement holds for the packs that exist there (SQLite,
+  arrays: guard emitted before the pack blob call; HTTPS,
+  graphics and native declarations are already refused by name on
+  PE64, TARGETS.md divergence 9).
 - Programs that do not use `try_thread_*` pay nothing: no TLS, no
   locks, no `-pthread`.
 
 Evidence: `tests/sistema_thread_integration.py` (semantics, copy
-isolation, channel/cancel/timeout, stress, TSan/ASan builds) and
+isolation, channel/cancel/timeout, stress, TSan/ASan builds),
+`tests/thread_pack_coexistence_integration.py` (thread + SQLite +
+headless graphics + array + HTTPS on main while a worker is
+alive, worker attempts refused, native+thread still refused,
+TSan build of the combined program), parity case
+`thread_pack_coexistence` (thread + SQLite + array on both
+backends, worker attempts refused), and
 `bench/sistema_thread/` (parallel speedup vs the same program
 sequential). Measured 2026-12-13 on the shared 4-vCPU build cell
 (1.5 CPU quota, load ~2.1 from parallel work): 8 x fib(29) through

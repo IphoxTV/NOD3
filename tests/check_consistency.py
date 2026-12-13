@@ -224,6 +224,9 @@ EXEMPT_CITATIONS = {
     "main.n3": "package entry-module example name, not a repo file",
     "MACRO_A_NATIVE_GC_ROOT_DECISION.json": "historical gate receipt, generated",
     "RUN_NATIVE_WINDOWS.bat": "historical dated README section, script not in repo",
+    "examples/app/ledger.png": "generated app screenshot, excluded from source snapshots, regeneration in examples/app/README.md",
+    "examples/app/ledger.db": "generated app database, regeneration in examples/app/README.md",
+    "examples/app/ledger.wav": "generated app tone, regeneration in examples/app/README.md",
 }
 ROOT_FILE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.(md|n3|c|h|py|bat|sh|json|yml|txt|gbnf|toml)$")
 

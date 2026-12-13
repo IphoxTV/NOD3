@@ -73,17 +73,11 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
  }
  if(m->graph_count&&!n73_validate_graphs(m,error,capacity))
   return 0;
- /* Blocco B: thread pack cannot combine with the other capability
-  * packs (their process-global state is not thread-safe), the same
-  * refusal General makes in gp_generate; native/https/graphics are
-  * already refused by name on PE64, sqlite/array reach here. */
- if(n90_uses_thread(m)&&n88_uses_pack(m)){
-  snprintf(error,capacity,
-   "thread pack cannot be combined with native/https/sqlite/"
-   "graphics/array packs (their process-global state is not "
-   "thread-safe)");
-  return 0;
- }
+ /* Thread + sqlite/array packs coexist by main-thread
+  * confinement, same as General: the pack blob state is only ever
+  * touched from the main thread because every pack builtin is
+  * guarded below (thread_unsafe_builtin inside a worker).
+  * native/https/graphics are already refused by name on PE64. */
  if(m->text_files||m->record_count>GP_MAXTYPE||
     m->text_literals+N43_PRIVATE_LITERALS+2*m->record_count+
      n65_literal_budget(m)+
@@ -924,7 +918,8 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
      n85_agent_before_builtin(c,o);
      /* Blocco B thread guards, mirroring General: process-global
       * builtin tables are thread_unsafe_builtin inside a worker
-      * (tcp family, file lock), try_run/try_set_env also while any
+      * (tcp family, file lock, sqlite/array packs -- main-thread
+      * confinement), try_run/try_set_env also while any
       * worker is alive, exit/read_stdin are worker runtime errors,
       * print is whole-line atomic, try_list_dir's scratch buffer
       * is io-locked. assert shares the print lock: its failure
@@ -939,8 +934,20 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
      size_t guard_end=0;
      int lock_op=-1;
      if(c->thread_enabled){
-      if(o.arg==N3B_EXIT||o.arg==N3B_READ_STDIN)
+      if(o.arg==N3B_EXIT||o.arg==N3B_READ_STDIN||
+         o.arg==N3B_TRY_SQLITE_AVAILABLE)
+       /* sqlite_available returns bool, no result map to carry
+        * thread_unsafe_builtin: worker runtime error, like
+        * exit/read_stdin (generic worker_error message on PE64,
+        * TARGETS.md divergence 9). */
        n90_guard_worker_error(c,&n90p);
+      else if((o.arg>=N3B_TRY_SQLITE_OPEN&&
+               o.arg<=N3B_TRY_SQLITE_CLOSE)||
+              (o.arg>=N3B_TRY_ARR_CREATE&&o.arg<=N3B_TRY_ARR_CLOSE))
+       /* Pack confinement: main thread only, workers get the
+        * defined thread_unsafe_builtin map (docs/thread.md). */
+       guard_end=n90_guard_begin(c,N90_OP_GUARD_WORKER,
+                                 (int)o.value,&n90p);
       else if(o.arg==N3B_TRY_TCP_CONNECT||o.arg==N3B_TRY_TCP_SEND||
               o.arg==N3B_TRY_TCP_RECV||o.arg==N3B_TRY_TCP_CLOSE||
               o.arg==N3B_TRY_TCP_LISTEN||o.arg==N3B_TRY_TCP_ACCEPT||

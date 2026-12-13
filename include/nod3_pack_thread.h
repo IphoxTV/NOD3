@@ -25,9 +25,13 @@
  *   included; exit()/read_stdin in a worker are runtime errors.
  *   Builtins with process-global tables (tcp/poll, file lock) are
  *   defined errors in a worker; try_run/try_set_env are defined
- *   errors while any worker is alive (fork / env table). The other
- *   capability packs (graphics/sqlite/https/array/native) cannot be
- *   combined with threads: the frontend refuses the combination.
+ *   errors while any worker is alive (fork / env table). The
+ *   https/sqlite/graphics/array packs coexist by main-thread
+ *   confinement: every pack builtin is thread_unsafe_builtin in a
+ *   worker, so their global state is only ever touched from main
+ *   (which may call them while workers live). User `native fn`
+ *   declarations stay refused with threads at compile time:
+ *   foreign code can call anything.
  *
  * Included only when the frontend emitted NOD3_PACK_THREAD because
  * the program uses try_thread_* (capability `thread` required;

@@ -1,0 +1,42 @@
+capabilities thread, file_read, file_write;
+fn main() -> int {
+    let ready_ch: map = try_thread_channel(1);
+    let go_ch: map = try_thread_channel(1);
+    let f: fn = fn(cs: list) -> list {
+        try_thread_send(cs[0], 1, -1);
+        let go: map = try_thread_recv(cs[1], -1);
+        return [try_sqlite_open(":memory:")["error"],
+                try_arr_create(1, 1, 1)["error"]];
+    };
+    let s: map = try_thread_spawn(f, [ready_ch["value"], go_ch["value"]]);
+    let ready: map = try_thread_recv(ready_ch["value"], -1);
+    print("ready", ready["ok"], ready["value"]);
+    let db: map = try_sqlite_open(":memory:");
+    if (db["ok"]) {
+        let e1: map = try_sqlite_exec(
+            db["value"], "CREATE TABLE t(x INTEGER)", []);
+        let e2: map = try_sqlite_exec(
+            db["value"], "INSERT INTO t VALUES (41)", []);
+        let rows: map = try_sqlite_query(
+            db["value"], "SELECT x+1 AS y FROM t", []);
+        print("db", e1["ok"], e2["ok"], rows["value"][0]["y"],
+              try_sqlite_close(db["value"])["ok"]);
+    } else {
+        print("db", false, false, db["error"], false);
+    }
+    let a: map = try_arr_create(2, 2, [1, 2, 3, 4]);
+    let b: map = try_arr_op("scale", a["value"], nil, 3);
+    print("arr", try_arr_stats("sum", b["value"])["value"],
+          try_arr_get(a["value"])["value"][1][1]);
+    try_thread_send(go_ch["value"], 2, -1);
+    let r: map = try_thread_join(s["value"], -1);
+    print("worker", r["ok"], r["value"][0], r["value"][1]);
+    let g: fn = fn(x: int) -> bool {
+        if (x == 999) { return false; }
+        return try_sqlite_available();
+    };
+    let s2: map = try_thread_spawn(g, 1);
+    let r2: map = try_thread_join(s2["value"], -1);
+    print("available", r2["ok"], slice(r2["error"], 0, 13));
+    return 0;
+}
