@@ -37,6 +37,7 @@
 #include "nod3_ir86_native_json.h"
 #include "nod3_ir87_native_hash.h"
 #include "nod3_ir88_native_pack.h"
+#include "nod3_ir89_native_json_write.h"
 
 static int n43_supported_value_type(int t){
  return t==T_INT||t==T_BOOL||t==T_STR||t==N3T_NUM||
@@ -176,7 +177,9 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
           (o.arg==N3B_STR&&o.value==1)||
           ((o.arg==N3B_READ_TEXT||o.arg==N3B_FILE_EXISTS||
              o.arg==N3B_TRY_READ_TEXT||o.arg==N3B_TRY_PARSE_INT||
-             o.arg==N3B_JSON_PARSE)&&o.value==1)||
+             o.arg==N3B_JSON_PARSE||o.arg==N3B_JSON_WRITE||
+             o.arg==N3B_UPPER)&&o.value==1)||
+          (o.arg==N3B_PARSE_INT_OR&&o.value==2)||
           (o.arg==N3B_HASH&&o.value>=0&&o.value<=4)||
           ((o.arg==N3B_WRITE_TEXT||o.arg==N3B_APPEND_TEXT||
              o.arg==N3B_TRY_WRITE_TEXT||
@@ -422,6 +425,13 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  case N3B_TRY_WRITE_TEXT:n65_emit_try_write(c,m);break;
  case N3B_TRY_PARSE_INT:n66_emit_try_parse_int(c,m);break;
  case N3B_JSON_PARSE:n86_emit_json_parse(c,m);break;
+ case N3B_JSON_WRITE:{
+  if(*formatter_count>=N43_PATCH_CAP){bad(c,"native formatter call capacity");break;}
+  size_t at=0;n89_emit_json_write(c,m,&at);
+  formatter_calls[(*formatter_count)++]=at;break;
+ }
+ case N3B_UPPER:n61_emit_upper(c);break;
+ case N3B_PARSE_INT_OR:n66_emit_parse_int_or(c);break;
  case N3B_HASH:n87_emit_hash(c,m,(int)o.value);break;
  case N3B_READ_STDIN:n67_emit_stdin(c);break;
  case N3B_ENV:n68_emit_env(c);break;

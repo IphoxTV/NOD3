@@ -40,7 +40,9 @@ enum {N65_OK=0,N65_VALUE,N65_ERROR,N65_NOT_FOUND,N65_OPEN_FAILED,
  N65_NET_LITERAL_COUNT=59,
  /* Cinque-b native JSON parse errors (indices 59..61). */
  N65_INVALID_JSON=59,N65_TOO_DEEP,N65_UNSUPPORTED_BYTE,
- N65_JSON_LITERAL_COUNT=62};
+ /* Debolezze leva 2 native JSON write error (index 62). */
+ N65_UNSUPPORTED_VALUE,
+ N65_JSON_LITERAL_COUNT=63};
 static const char*const n65_text[N65_JSON_LITERAL_COUNT]={
  "ok","value","error","not_found","open_failed","too_large",
  "memory_budget","read_failed","binary_unsupported","write_failed",
@@ -57,7 +59,7 @@ static const char*const n65_text[N65_JSON_LITERAL_COUNT]={
  "too_many_connections","network_failed","invalid_size",
  "invalid_byte","bind_failed","address_in_use","listen_failed",
  "accept_failed","handle","port",
- "invalid_json","too_deep","unsupported_byte"
+ "invalid_json","too_deep","unsupported_byte","unsupported_value"
 };
 static int n65_uses_file_try(const N3IR31Module*m){
  for(int f=0;f<m->count;f++)
@@ -111,7 +113,8 @@ static int n65_uses_b4(const N3IR31Module*m){
 static int n65_uses_json(const N3IR31Module*m){
  for(int f=0;f<m->count;f++)for(int i=0;i<m->functions[f].count;i++){
   const N3IR31Op op=m->functions[f].ops[i];
-  if(op.op==I38_BUILTIN&&op.arg==N3B_JSON_PARSE)return 1;
+  if(op.op==I38_BUILTIN&&(op.arg==N3B_JSON_PARSE||
+     op.arg==N3B_JSON_WRITE))return 1;
  }
  return 0;
 }
@@ -130,7 +133,8 @@ static int n65_uses_try(const N3IR31Module*m){
  for(int f=0;f<m->count;f++)for(int i=0;i<m->functions[f].count;i++){
   const N3IR31Op op=m->functions[f].ops[i];
   if(op.op==I38_BUILTIN&&(op.arg==N3B_TRY_PARSE_INT||
-     op.arg==N3B_JSON_PARSE||op.arg==N3B_HASH))return 1;
+     op.arg==N3B_JSON_PARSE||op.arg==N3B_JSON_WRITE||
+     op.arg==N3B_HASH))return 1;
  }
  return 0;
 }

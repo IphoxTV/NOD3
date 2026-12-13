@@ -513,7 +513,7 @@ static int n3ir31_cli(int argc,char**argv){
   gp_rewrite_namespaces(p);
   if(p->size>=GP_MAXTOK)gp_fail(p,"GP31 source token budget exhausted");
   GPToken*eof=&p->ts[p->size++];eof->kind=GP_END;eof->line=1;
-  eof->col=1;eof->file_id=0;gp_copy_checked(p,eof->s,sizeof(eof->s),"<eof>");
+  eof->col=1;eof->file_id=0;eof->s=NULL;gp_token_set(p,eof,"<eof>");
   p->pos=0;gp_signatures(p);
   n3ir31_parse(p,m);
 #ifdef N3IR32_FEATURE
@@ -532,6 +532,7 @@ static int n3ir31_cli(int argc,char**argv){
  if(result)fprintf(stderr,"[GP31 typed body IR] %s\n",p->error[0]?p->error:"emitter failed");
  for(int i=0;i<p->ntemps;i++)free(p->temps[i]);
  free(p->pending_allocation);
+ gp_intern_free(p);
  free(p->temps);free(p->out.data);free(context.all);free(p);free(m);
  return (int)result;
 }

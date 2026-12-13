@@ -536,7 +536,7 @@ static int n3ir37_unified_cli(int argc,char**argv){
     if(p->size>=GP_MAXTOK)gp_fail(p,"NOD3 unified typed IR token limit");
     GPToken*eof=&p->ts[p->size++];
     eof->kind=GP_END;eof->line=1;eof->col=1;eof->file_id=0;
-    gp_copy_checked(p,eof->s,sizeof(eof->s),"<eof>");
+    eof->s=NULL;gp_token_set(p,eof,"<eof>");
     p->pos=0;gp_signatures(p);
     n3ir31_parse(p,m);
     /* maturita2 B: PE64 tagged profiles emit only code reachable
@@ -579,6 +579,7 @@ static int n3ir37_unified_cli(int argc,char**argv){
  n3ir32_active=0;n3ir33_active=0;
  for(int i=0;i<p->ntemps;i++)free(p->temps[i]);
  free(p->pending_allocation);
+ gp_intern_free(p);
  free(p->temps);free(p->out.data);free(context.all);free(p);free(m);
  if(auto_general){
   if(result&&!emitter_attempted){

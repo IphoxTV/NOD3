@@ -1601,6 +1601,219 @@ static N3GValue n3g_json_parse(N3GValue input){
     return n3g_io_result(1,value,NULL);
 }
 
+/* Debolezze leva 2: native JSON writer behind std to_json,
+ * freestanding variant (internal primitive __json_write, no new
+ * public builtin: the 92-name surface is unchanged). Semantics are exactly the former
+ * std/json.n3 interpreted writer, which remains the specification:
+ * compact JSON, map keys in insertion order, numbers via str()
+ * (%.15g, so -0 writes "-0" and 1e+20 stays valid JSON), strings
+ * escape quote/backslash/tab/LF/CR and pass every supported byte
+ * raw (printable ASCII, 128..191, 194..244; no UTF-8 sequence
+ * validation, as before), any other byte is "unsupported_byte",
+ * fn/record values are "unsupported_value", and a value nested
+ * deeper than 64 (root is depth 0, cycles included, which
+ * therefore terminate) is "too_deep" -- checked before the value
+ * kind, after the containing map key has been escaped, exactly as
+ * the std recursion ordered it. Two passes over the value: the
+ * first validates and measures, the second fills one exact
+ * managed string, so the only allocations are the result string
+ * and map, charged to the managed/agent budgets like any other
+ * (the former parts list charged far more; memory_used() and the
+ * agent ops count therefore drop, the same declared shift as
+ * __json_parse). Shared substructures are written out per
+ * occurrence as before; a DAG whose expansion would exceed the
+ * whole managed budget ends in the defined "memory budget
+ * exceeded" error during measurement instead of allocating the
+ * former parts list first. No GC runs inside (collection stays at
+ * statement boundaries), so the input in C locals needs no roots
+ * and cannot mutate between the passes. */
+typedef struct {
+    char* out; /* NULL on the measuring pass */
+    size_t pos;
+    int err; /* 2 too_deep, 3 unsupported_byte, 4 unsupported_value */
+} N3GJsonWrite;
+static void n3g_jsonw_bytes(N3GJsonWrite* w,const char* s,size_t n){
+    if(w->err)return;
+    if(n>(size_t)N3F_ARENA_BYTES-w->pos)
+        n3g_error("memory budget exceeded");
+    if(w->out)memcpy(w->out+w->pos,s,n);
+    w->pos+=n;
+}
+static void n3g_jsonw_string(N3GJsonWrite* w,const char* s,size_t n){
+    /* Quoted, escaped form of one string or map key. Plain runs
+     * copy in bulk; only quote/backslash/tab/LF/CR escape. */
+    if(w->err)return;
+    n3g_jsonw_bytes(w,"\"",1);
+    size_t run=0;
+    for(size_t i=0;i<n;++i){
+        unsigned char c=(unsigned char)s[i];
+        char esc=0;
+        if(c=='"'||c=='\\')esc=(char)c;
+        else if(c=='\n')esc='n';
+        else if(c=='\r')esc='r';
+        else if(c=='\t')esc='t';
+        else if((c>=32&&c<=126)||(c>=128&&c<=191)||
+                (c>=194&&c<=244))continue;
+        else{w->err=3;return;}
+        if(i>run)n3g_jsonw_bytes(w,s+run,i-run);
+        char pair[2]={'\\',esc};
+        n3g_jsonw_bytes(w,pair,2);
+        run=i+1;
+    }
+    if(n>run)n3g_jsonw_bytes(w,s+run,n-run);
+    n3g_jsonw_bytes(w,"\"",1);
+}
+/* %.15g of an integral |v| < 1e15 is exactly its decimal digits
+ * (exponent form starts at 1e15), so the common id/count case
+ * skips the general formatter. Returns 0 when not applicable;
+ * -0 is excluded (1/v sign) and keeps the "-0" formatter output. */
+static size_t n3g_jsonw_int(char* buf,double v){
+    if(v<=-1e15||v>=1e15)return 0;
+    long long n=(long long)v;
+    if((double)n!=v||(n==0&&1.0/v<0))return 0;
+    char rev[24];size_t r=0,len=0;
+    unsigned long long u=n<0?(unsigned long long)(-n)
+                            :(unsigned long long)n;
+    do{rev[r++]=(char)('0'+(u%10u));u/=10u;}while(u);
+    if(n<0)buf[len++]='-';
+    while(r)buf[len++]=rev[--r];
+    return len;
+}
+static void n3g_jsonw_value(N3GJsonWrite* w,N3GValue v,int depth){
+    if(w->err)return;
+    if(depth>64){w->err=2;return;}
+    switch(v.kind){
+    case N3G_NIL:n3g_jsonw_bytes(w,"null",4);return;
+    case N3G_BOOLEAN:
+        if(v.as.boolean)n3g_jsonw_bytes(w,"true",4);
+        else n3g_jsonw_bytes(w,"false",5);
+        return;
+    case N3G_NUMBER:{
+        char buf[96];
+        size_t n=n3g_jsonw_int(buf,v.as.number);
+        if(!n)n=n3f_format_g15(buf,v.as.number);
+        n3g_jsonw_bytes(w,buf,n);
+        return;
+    }
+    case N3G_STRING:
+        n3g_jsonw_string(w,v.as.str,n3f_strlen(v.as.str));
+        return;
+    case N3G_LIST:{
+        n3g_jsonw_bytes(w,"[",1);
+        N3GList* l=v.as.list;
+        for(size_t i=0;i<l->len;++i){
+            if(i)n3g_jsonw_bytes(w,",",1);
+            n3g_jsonw_value(w,l->data[i],depth+1);
+            if(w->err)return;
+        }
+        n3g_jsonw_bytes(w,"]",1);
+        return;
+    }
+    case N3G_MAP:{
+        n3g_jsonw_bytes(w,"{",1);
+        N3GMap* m=v.as.map;
+        for(size_t i=0;i<m->len;++i){
+            if(i)n3g_jsonw_bytes(w,",",1);
+            n3g_jsonw_string(w,m->keys[i],n3f_strlen(m->keys[i]));
+            if(w->err)return;
+            n3g_jsonw_bytes(w,":",1);
+            n3g_jsonw_value(w,m->values[i],depth+1);
+            if(w->err)return;
+        }
+        n3g_jsonw_bytes(w,"}",1);
+        return;
+    }
+    default:w->err=4;return; /* record, fn */
+    }
+}
+static N3GValue n3g_json_write(N3GValue input){
+    N3GJsonWrite w={NULL,0,0};
+    n3g_jsonw_value(&w,input,0);
+    if(w.err){
+        const char* name=w.err==2?"too_deep":
+                         w.err==3?"unsupported_byte":
+                                   "unsupported_value";
+        return n3g_io_result(0,n3g_nil(),name);
+    }
+    char* out=(char*)n3g_malloc(w.pos+1);
+    N3GJsonWrite fill={out,0,0};
+    n3g_jsonw_value(&fill,input,0);
+    out[w.pos]=0;
+    return n3g_io_result(1,n3g_str(out),NULL);
+}
+/* Debolezze leva 2: native ASCII upper behind std/text upper()
+ * (internal primitive __upper, no new public builtin; mirror of
+ * the public lower()). a-z become A-Z, every other byte passes
+ * through, length preserved. The former std form was 26
+ * replace() passes in 32 KiB chunks. Freestanding strings are
+ * C strings, so the hosted chunk/NUL horizon cannot occur here;
+ * one exact copy is the
+ * only allocation (the former split pieces charged far more). */
+static N3GValue n3g_upper(N3GValue a){
+    const char* src=n3g_string(a);
+    size_t n=n3f_strlen(src);
+    char* s=(char*)n3g_malloc(n+1);
+    memcpy(s,src,n+1);
+    for(size_t i=0;i<n;++i){
+        unsigned char c=(unsigned char)s[i];
+        if(c>='a'&&c<='z')s[i]=(char)(c-'a'+'A');
+    }
+    return n3g_str(s);
+}
+/* Debolezze leva 2: native parse-with-fallback behind
+ * std/idiom parse_int_or(s, fallback) (internal primitive
+ * __parse_int_or, no new public builtin). Exactly the former std
+ * composition try_parse_int(s), else try_parse_int(trim(s)), else
+ * fallback: optional +/-, one or more ASCII digits, magnitude at
+ * most 9007199254740991, -0 preserved, surrounding space/tab/
+ * LF/CR trimmed on the second attempt only. try_parse_int reads
+ * a C string, so a NUL byte ends the first attempt's input and
+ * the trimmed attempt's input at the same place the std form
+ * stopped; trim itself scanned the full byte length. No result
+ * map is allocated (the former form allocated one or two per
+ * call, the measured csv-loop cost). The fallback value is
+ * returned unchanged; the std wrapper's int parameter check is
+ * what types it. */
+static int n3g_parse_int_span(const unsigned char* s,size_t n,
+                              double* out){
+    size_t i=0;
+    int negative=0;
+    if(i<n&&(s[i]=='-'||s[i]=='+')){negative=(s[i]=='-');++i;}
+    if(i>=n)return 0;
+    const uint64_t limit=9007199254740991ULL;
+    uint64_t number=0;
+    for(;i<n;++i){
+        if(s[i]<'0'||s[i]>'9')return 0;
+        unsigned digit=(unsigned)(s[i]-'0');
+        if(number>(limit-digit)/10u)return 0;
+        number=number*10u+digit;
+    }
+    double v=(double)number;
+    *out=negative?-v:v;
+    return 1;
+}
+static N3GValue n3g_parse_int_or(N3GValue input,N3GValue fallback){
+    const char* s=n3g_string(input);
+    size_t n=n3f_strlen(s);
+    double v=0;
+    /* First attempt: try_parse_int(s) over the C-string prefix. */
+    size_t clen=0;
+    while(clen<n&&s[clen])++clen;
+    if(n3g_parse_int_span((const unsigned char*)s,clen,&v))
+        return n3g_num(v);
+    /* Second attempt: try_parse_int(trim(s)); trim bounds scan
+     * the full byte length, the parse stops at the first NUL
+     * inside the trimmed span, as the C-string read did. */
+    size_t a=0,b=n;
+    while(a<b&&(s[a]==' '||s[a]=='\t'||s[a]=='\n'||s[a]=='\r'))++a;
+    while(b>a&&(s[b-1]==' '||s[b-1]=='\t'||s[b-1]=='\n'||
+                s[b-1]=='\r'))--b;
+    size_t tlen=0;
+    while(a+tlen<b&&s[a+tlen])++tlen;
+    if(n3g_parse_int_span((const unsigned char*)s+a,tlen,&v))
+        return n3g_num(v);
+    return fallback;
+}
 #define N3G_HASH_STRLEN(s) n3f_strlen(s)
 #define N3G_HASH_HEX_STR(s) n3g_str(n3g_copy(s))
 /* Hash-native: native FNV-1a/SHA-1/SHA-256 behind std/hash and

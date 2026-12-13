@@ -6,9 +6,17 @@
  *   lambda            -> synthetic top-level fn __lambda_N(__env, params)
  *                        plus __fn_new(id, arity, list(captures...))
  *   top-level fn ref  -> wrapper __ref_N(__env, params) + __fn_new
- *   indirect call     -> __fn_dispatch(callee, list(args...)) with a
- *                        generated dispatch fn (arity/kind checked by
- *                        the __fn_id primitive, runtime error exit 2)
+ *   indirect call     -> __fn_dispatchN(callee, args...) for N<=8
+ *                        (arity known at the call site: no argument
+ *                        list is allocated per call), or the legacy
+ *                        __fn_dispatch(callee, list(args...)) for
+ *                        N>8; generated dispatch fns, one per arity
+ *                        actually called, each branching only over
+ *                        callables of that arity (arity/kind checked
+ *                        by the __fn_id primitive, runtime error
+ *                        exit 2). Evaluation order is unchanged:
+ *                        callee, then arguments left to right, then
+ *                        the kind/arity check inside the dispatch.
  *   captured var/param-> shared cell: a 1-element list. Declaration
  *                        becomes var x:list=list(__check(init,"type")),
  *                        reads get(x,0), writes set(x,0,__check(v,"type")).
@@ -49,7 +57,10 @@ typedef struct {
     char (*records)[64]; int nrecords, caprecords;
     char (*graphs)[80]; int ngraphs, capgraphs;
     GCallable* callables; int ncallables, capcallables;
-    int need_dispatch;
+    /* bit N (0..8): __fn_dispatchN used; bit 9: legacy list
+     * dispatch used (indirect call with more than 8 arguments).
+     * Only used dispatches are generated. */
+    int dispatch_mask;
     int temp_serial;
     /* transformer scope */
     GBinding binds[4096]; int nb;
@@ -82,7 +93,7 @@ static void g_buf_push(GDesugar* d, GTokBuf* b, GPToken tok) {
 static void g_emit(GDesugar* d, GTokBuf* b, const GPToken* tmpl,
                    const char* s, int kind) {
     GPToken tok = *tmpl;
-    gp_copy_checked(d->p, tok.s, sizeof(tok.s), s);
+    gp_token_set(d->p, &tok, s);
     tok.kind = kind;
     g_buf_push(d, b, tok);
 }
@@ -140,6 +151,9 @@ static int g_is_callable_name(GDesugar* d, const char* name) {
            g_is_record(d, name) || g_is_graph(d, name) ||
            !strcmp(name, "__cap_check") || /* M9 capability root check */
            !strcmp(name, "__json_parse") || /* cinque-b native JSON */
+           !strcmp(name, "__json_write") || /* leva2 native JSON write */
+           !strcmp(name, "__upper") || /* leva2 native upper */
+           !strcmp(name, "__parse_int_or") || /* leva2 native parse */
            !strcmp(name, "__hash"); /* hash-native */
 }
 
@@ -414,7 +428,6 @@ static int g_register_callable(GDesugar* d, const char* name, int arity) {
     d->callables[id].id = id;
     d->callables[id].arity = arity;
     gp_copy_checked(d->p, d->callables[id].name, 64, name);
-    d->need_dispatch = 1;
     return id;
 }
 static void g_emit_fn_new(GDesugar* d, GTokBuf* out, const GPToken* t,
@@ -640,6 +653,77 @@ static void g_args(GDesugar* d, GTokBuf* out, int* pos) {
     } while (g_is(d, *pos, ",") && ((*pos)++, 1));
     g_expect(d, pos, ")");
 }
+/* Indirect-call arguments are collected per argument so the call
+ * site arity selects the dispatch shape before anything is emitted.
+ * Transformation order (hence callable id assignment) is the same
+ * left-to-right order the streaming form used. */
+#define G_DISPATCH_MAX_ARITY 8
+#define G_DISPATCH_LEGACY (1 << 9)
+static int g_collect_args(GDesugar* d, int* pos, GTokBuf** out_args) {
+    (*pos)++; /* '(' */
+    GTokBuf* args = NULL;
+    int n = 0, cap = 0;
+    if (!g_is(d, *pos, ")")) do {
+        /* Same limit/message the frontend applied to the old
+         * list(args...) form; also bounds the per-argument buffers
+         * this pass allocates before the frontend runs. */
+        if (n >= GP_MAXARGS) {
+            d->p->pos = *pos;
+            gp_fail(d->p, "too many arguments");
+        }
+        if (n >= cap) {
+            cap = cap ? cap * 2 : 4;
+            args = (GTokBuf*)g_grow(d, args, (size_t)cap * sizeof(GTokBuf));
+        }
+        args[n].ts = NULL; args[n].n = 0; args[n].cap = 0;
+        g_expr(d, &args[n], pos, 1);
+        n++;
+    } while (g_is(d, *pos, ",") && ((*pos)++, 1));
+    g_expect(d, pos, ")");
+    *out_args = args;
+    return n;
+}
+static void g_free_args(GDesugar* d, GTokBuf* args, int nargs) {
+    for (int i = 0; i < nargs; ++i) gp_release_if_tracked(d->p, args[i].ts);
+    gp_release_if_tracked(d->p, args);
+}
+/* Emit an indirect call: arity-specialised dispatch with the
+ * arguments passed directly (no per-call argument list) up to
+ * G_DISPATCH_MAX_ARITY, legacy list dispatch above it. The cap
+ * keeps the generated dispatch at most 9 parameters, the same
+ * maximum a synthetic lambda of that arity already has
+ * (__env + params), so no backend parameter budget grows. */
+static void g_emit_indirect(GDesugar* d, GTokBuf* out, const GPToken* t,
+                            const GTokBuf* callee, GTokBuf* args,
+                            int nargs) {
+    if (nargs <= G_DISPATCH_MAX_ARITY) {
+        char name[32];
+        snprintf(name, sizeof(name), "__fn_dispatch%d", nargs);
+        d->dispatch_mask |= 1 << nargs;
+        g_emit_ident(d, out, t, name);
+        g_emit_punct(d, out, t, "(");
+        g_emit_buf(d, out, callee);
+        for (int i = 0; i < nargs; ++i) {
+            g_emit_punct(d, out, t, ",");
+            g_emit_buf(d, out, &args[i]);
+        }
+        g_emit_punct(d, out, t, ")");
+    } else {
+        d->dispatch_mask |= G_DISPATCH_LEGACY;
+        g_emit_ident(d, out, t, "__fn_dispatch");
+        g_emit_punct(d, out, t, "(");
+        g_emit_buf(d, out, callee);
+        g_emit_punct(d, out, t, ",");
+        g_emit_ident(d, out, t, "list");
+        g_emit_punct(d, out, t, "(");
+        for (int i = 0; i < nargs; ++i) {
+            if (i) g_emit_punct(d, out, t, ",");
+            g_emit_buf(d, out, &args[i]);
+        }
+        g_emit_punct(d, out, t, ")");
+        g_emit_punct(d, out, t, ")");
+    }
+}
 static void g_primary_inner(GDesugar* d, GTokBuf* out, int* pos) {
     GPToken t = d->in[*pos];
     GTokBuf cur = {0};
@@ -686,17 +770,11 @@ static void g_primary_inner(GDesugar* d, GTokBuf* out, int* pos) {
             GTokBuf callee = {0};
             if (b) g_emit_read(d, &callee, &t, b);
             else g_emit_ident(d, &callee, &t, name);
-            d->need_dispatch = 1;
-            g_emit_ident(d, &cur, &t, "__fn_dispatch");
-            g_emit_punct(d, &cur, &t, "(");
-            g_emit_buf(d, &cur, &callee);
+            GTokBuf* args = NULL;
+            int nargs = g_collect_args(d, pos, &args);
+            g_emit_indirect(d, &cur, &t, &callee, args, nargs);
             gp_release_if_tracked(d->p, callee.ts);
-            g_emit_punct(d, &cur, &t, ",");
-            g_emit_ident(d, &cur, &t, "list");
-            g_emit_punct(d, &cur, &t, "(");
-            g_args(d, &cur, pos);
-            g_emit_punct(d, &cur, &t, ")");
-            g_emit_punct(d, &cur, &t, ")");
+            g_free_args(d, args, nargs);
         } else if (b) {
             (*pos)++;
             g_emit_read(d, &cur, &t, b);
@@ -732,16 +810,10 @@ static void g_primary_inner(GDesugar* d, GTokBuf* out, int* pos) {
                 gp_fail(d->p, "call chain nesting limit");
             }
             GTokBuf wrapped = {0};
-            d->need_dispatch = 1;
-            g_emit_ident(d, &wrapped, &t, "__fn_dispatch");
-            g_emit_punct(d, &wrapped, &t, "(");
-            g_emit_buf(d, &wrapped, &cur);
-            g_emit_punct(d, &wrapped, &t, ",");
-            g_emit_ident(d, &wrapped, &t, "list");
-            g_emit_punct(d, &wrapped, &t, "(");
-            g_args(d, &wrapped, pos);
-            g_emit_punct(d, &wrapped, &t, ")");
-            g_emit_punct(d, &wrapped, &t, ")");
+            GTokBuf* args = NULL;
+            int nargs = g_collect_args(d, pos, &args);
+            g_emit_indirect(d, &wrapped, &t, &cur, args, nargs);
+            g_free_args(d, args, nargs);
             gp_release_if_tracked(d->p, cur.ts);
             cur = wrapped;
         } else break;
@@ -1004,18 +1076,37 @@ static void g_block(GDesugar* d, GTokBuf* out, int* pos) {
     g_pop_frame(d);
     g_emit_punct(d, out, &t, "}");
 }
-static void g_dispatch(GDesugar* d, const GPToken* t) {
+/* arity >= 0: __fn_dispatch<arity>(__f, __a0..__aN-1), branching
+ * only over callables of that arity (a callable of any other arity
+ * fails the __fn_id check before the branch chain, with the same
+ * message as the legacy form). arity < 0: legacy
+ * __fn_dispatch(__f, __args list) over every callable. */
+static void g_dispatch(GDesugar* d, const GPToken* t, int arity) {
     GTokBuf* s = &d->synth;
+    char disp_name[32];
+    if (arity >= 0) snprintf(disp_name, sizeof(disp_name),
+                             "__fn_dispatch%d", arity);
+    else gp_copy_checked(d->p, disp_name, sizeof(disp_name),
+                         "__fn_dispatch");
     g_emit_ident(d, s, t, "fn");
-    g_emit_ident(d, s, t, "__fn_dispatch");
+    g_emit_ident(d, s, t, disp_name);
     g_emit_punct(d, s, t, "(");
     g_emit_ident(d, s, t, "__f");
     g_emit_punct(d, s, t, ":");
     g_emit_ident(d, s, t, "fn");
-    g_emit_punct(d, s, t, ",");
-    g_emit_ident(d, s, t, "__args");
-    g_emit_punct(d, s, t, ":");
-    g_emit_ident(d, s, t, "list");
+    if (arity < 0) {
+        g_emit_punct(d, s, t, ",");
+        g_emit_ident(d, s, t, "__args");
+        g_emit_punct(d, s, t, ":");
+        g_emit_ident(d, s, t, "list");
+    } else for (int j = 0; j < arity; ++j) {
+        char aname[32];
+        snprintf(aname, sizeof(aname), "__a%d", j);
+        g_emit_punct(d, s, t, ",");
+        g_emit_ident(d, s, t, aname);
+        g_emit_punct(d, s, t, ":");
+        g_emit_ident(d, s, t, "any");
+    }
     g_emit_punct(d, s, t, ")");
     g_emit_punct(d, s, t, "->");
     g_emit_ident(d, s, t, "any");
@@ -1029,10 +1120,14 @@ static void g_dispatch(GDesugar* d, const GPToken* t) {
     g_emit_punct(d, s, t, "(");
     g_emit_ident(d, s, t, "__f");
     g_emit_punct(d, s, t, ",");
-    g_emit_ident(d, s, t, "len");
-    g_emit_punct(d, s, t, "(");
-    g_emit_ident(d, s, t, "__args");
-    g_emit_punct(d, s, t, ")");
+    if (arity < 0) {
+        g_emit_ident(d, s, t, "len");
+        g_emit_punct(d, s, t, "(");
+        g_emit_ident(d, s, t, "__args");
+        g_emit_punct(d, s, t, ")");
+    } else {
+        g_emit_number(d, s, t, arity);
+    }
     g_emit_punct(d, s, t, ")");
     g_emit_punct(d, s, t, ";");
     g_emit_ident(d, s, t, "let");
@@ -1053,6 +1148,7 @@ static void g_dispatch(GDesugar* d, const GPToken* t) {
     g_emit_ident(d, s, t, "__id");
     g_emit_punct(d, s, t, ";");
     for (int i = 0; i < d->ncallables; ++i) {
+        if (arity >= 0 && d->callables[i].arity != arity) continue;
         g_emit_ident(d, s, t, "if");
         g_emit_punct(d, s, t, "(");
         g_emit_ident(d, s, t, "__id");
@@ -1066,12 +1162,18 @@ static void g_dispatch(GDesugar* d, const GPToken* t) {
         g_emit_ident(d, s, t, "__env");
         for (int j = 0; j < d->callables[i].arity; ++j) {
             g_emit_punct(d, s, t, ",");
-            g_emit_ident(d, s, t, "get");
-            g_emit_punct(d, s, t, "(");
-            g_emit_ident(d, s, t, "__args");
-            g_emit_punct(d, s, t, ",");
-            g_emit_number(d, s, t, j);
-            g_emit_punct(d, s, t, ")");
+            if (arity < 0) {
+                g_emit_ident(d, s, t, "get");
+                g_emit_punct(d, s, t, "(");
+                g_emit_ident(d, s, t, "__args");
+                g_emit_punct(d, s, t, ",");
+                g_emit_number(d, s, t, j);
+                g_emit_punct(d, s, t, ")");
+            } else {
+                char aname[32];
+                snprintf(aname, sizeof(aname), "__a%d", j);
+                g_emit_ident(d, s, t, aname);
+            }
         }
         g_emit_punct(d, s, t, ")");
         g_emit_punct(d, s, t, ";");
@@ -1084,9 +1186,24 @@ static void g_dispatch(GDesugar* d, const GPToken* t) {
 }
 
 static void gp_desugar_closures(GPParser* p) {
-    GDesugar* d = (GDesugar*)gp_temp(p, sizeof(GDesugar));
-    memset(d, 0, sizeof(*d));
+    /* calloc: binds[4096] makes this ~0.6 MB; memset touched it all
+     * even when no lambda exists. Zero semantics identical. */
+    GDesugar* d = (GDesugar*)gp_track(p, calloc(1, sizeof(GDesugar)));
     d->p = p; d->in = p->ts; d->size = p->size;
+    /* EOF sentinel in the spare slot (sugar shrinks to n+1): passes
+     * below read one token past a truncated declaration (fn f( ,
+     * fn f() ->) and must see "<eof>", not the zeroed slot whose
+     * s=NULL after interning (pre-interning it read as ""). The
+     * defined error then comes from the same expect/body check as
+     * before, with the same message. */
+    {
+        GPToken* eof = &d->in[d->size];
+        eof->kind = GP_END; eof->line = d->size ? d->in[d->size-1].line : 1;
+        eof->col = d->size ? d->in[d->size-1].col : 1;
+        eof->file_id = d->size ? d->in[d->size-1].file_id : 0;
+        eof->synthetic = 0; eof->local_call = 0; eof->s = NULL;
+        gp_token_set(p, eof, "<eof>");
+    }
     d->out.cap = d->size + 64;
     d->out.ts = (GPToken*)gp_temp(p, (size_t)d->out.cap * sizeof(GPToken));
     d->out.n = 0;
@@ -1112,7 +1229,7 @@ static void gp_desugar_closures(GPParser* p) {
                 d->graphs = next; d->capgraphs = cap;
             }
             /* graph "path" as alias; */
-            const char* alias = d->in[pos + 3].s;
+            const char* alias = pos + 3 < d->size ? d->in[pos + 3].s : "<eof>";
             gp_copy_checked(p, d->graphs[d->ngraphs++], 80, alias);
             snprintf(d->graphs[d->ngraphs++], 80, "%.70s_seek", alias);
             while (pos < d->size && !g_is(d, pos, ";")) pos++;
@@ -1247,7 +1364,13 @@ static void gp_desugar_closures(GPParser* p) {
             gp_fail(p, "expected top-level fn, type or graph");
         }
     }
-    if (d->need_dispatch && d->size > 0) g_dispatch(d, &d->in[0]);
+    if (d->dispatch_mask && d->size > 0) {
+        for (int arity = 0; arity <= G_DISPATCH_MAX_ARITY; ++arity)
+            if (d->dispatch_mask & (1 << arity))
+                g_dispatch(d, &d->in[0], arity);
+        if (d->dispatch_mask & G_DISPATCH_LEGACY)
+            g_dispatch(d, &d->in[0], -1);
+    }
     g_emit_buf(d, &d->out, &d->synth);
     if (d->out.n + 1 > GP_MAXTOK) gp_fail(p, "too many tokens after closure desugaring");
     /* Shrink to occupied+1 (room for the EOF token callers append):

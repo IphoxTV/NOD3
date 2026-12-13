@@ -48,7 +48,7 @@ static int n3gp29_general_signatures(const char*source){
   if(p->size>=GP_MAXTOK)gp_fail(p,"too many typed IR tokens");
   GPToken*eof=&p->ts[p->size++];
   eof->kind=GP_END;eof->line=1;eof->col=1;eof->file_id=0;
-  gp_copy_checked(p,eof->s,sizeof(eof->s),"<eof>");
+  eof->s=NULL;gp_token_set(p,eof,"<eof>");
   p->pos=0;gp_signatures(p);
   for(int i=0;i<p->nf;i++){
    const GPFunc*fn=&p->funcs[i];
@@ -67,6 +67,7 @@ static int n3gp29_general_signatures(const char*source){
  n3tir_free(&ir);
  for(int i=0;i<p->ntemps;i++)free(p->temps[i]);
  free(p->pending_allocation);
+ gp_intern_free(p);
  free(p->temps);free(p->out.data);free(ctx.all);free(p);
  return (int)result;
 }

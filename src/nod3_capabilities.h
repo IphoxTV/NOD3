@@ -253,6 +253,10 @@ static void gp_mark_local_calls(GPParser* p){
             }
         }
     }
+    gp_release_if_tracked(p,binds);
+    gp_release_if_tracked(p,frames);
+    gp_release_if_tracked(p,pend);
+    gp_release_if_tracked(p,decls);
 }
 
 /* ---- Agent intent: unsupervised LLM-generated programs --------------
@@ -630,7 +634,7 @@ static void gp_capabilities_process_inner(GPParser* p){
             ins[nins++]=(GPCapInsert){arg_end[a],kind,0,*t};
         }
     }
-    if(!nins)return;
+    if(!nins){gp_release_if_tracked(p,ins);return;}
     /* insertions are generated in scan order; nested calls can produce
      * an inner insertion after an outer one with a larger position, so
      * sort by position (close before open at the same position cannot
@@ -651,29 +655,32 @@ static void gp_capabilities_process_inner(GPParser* p){
             GPToken tok=ins[k].tmpl;tok.synthetic=1;tok.local_call=0;
             if(ins[k].open){
                 tok.kind=GP_IDENT;
-                gp_copy_checked(p,tok.s,sizeof(tok.s),"__cap_check");
+                gp_token_set(p,&tok,"__cap_check");
                 out[w++]=tok;
                 tok.kind=GP_PUNCT;
-                gp_copy_checked(p,tok.s,sizeof(tok.s),"(");
+                gp_token_set(p,&tok,"(");
                 out[w++]=tok;
             }else{
                 tok.kind=GP_PUNCT;
-                gp_copy_checked(p,tok.s,sizeof(tok.s),",");
+                gp_token_set(p,&tok,",");
                 out[w++]=tok;
                 tok.kind=GP_NUMBER;
-                gp_copy_checked(p,tok.s,sizeof(tok.s),
+                gp_token_set(p,&tok,
                                 ins[k].kind==2?"2":
                                 ins[k].kind?"1":"0");
                 out[w++]=tok;
                 tok.kind=GP_PUNCT;
-                gp_copy_checked(p,tok.s,sizeof(tok.s),")");
+                gp_token_set(p,&tok,")");
                 out[w++]=tok;
             }
             k++;
         }
         if(i<p->size)out[w++]=p->ts[i];
     }
+    GPToken* superseded=p->ts;
     p->ts=out;p->size=w;p->tok_cap=w+1;
+    gp_release_if_tracked(p,superseded);
+    gp_release_if_tracked(p,ins);
 }
 
 /* ---- M14 typed native declarations ----------------------------------
@@ -706,6 +713,199 @@ static int gp_native_type_ok(const char* type,int allow_nil){
     return !strcmp(type,"num")||!strcmp(type,"int")||
            !strcmp(type,"bool")||!strcmp(type,"str")||
            (allow_nil&&!strcmp(type,"nil"));
+}
+
+/* ---- Leva5: known libc/libm signatures --------------------------------
+ * A declared signature is a promise the compiler cannot verify
+ * against an arbitrary library (docs/native.md, trusted FFI). For
+ * the C library and libm it can: the signatures below are the ISO C
+ * / POSIX prototypes, encoded ret ':' params ['.' = variadic] with
+ * classes d=double f=float i=int32 u=uint32 l=int64 (long long,
+ * size_t, long, time_t) p=pointer v=void e=long double (not
+ * declarable). Applied only when the declared library is "c", "m",
+ * "msvcrt" or "ucrtbase": the same symbol name in another library
+ * may be a different function and stays trusted as declared.
+ *
+ * Category mismatches are compile errors (strlen -> str used to
+ * segfault dereferencing the returned integer; hypot with one
+ * declared parameter read a garbage second argument). Width
+ * differences inside a category are adapted by the wrapper, which
+ * calls through the true signature: int32 returns sign-extend
+ * (strcmp -1, not 4294967295), float converts to/from num, pointer
+ * returns may be declared int (opaque handle) or bool (non-null),
+ * int parameters may pass a handle where a pointer is expected.
+ * Variadic functions may declare only their fixed parameters:
+ * NOD3 has no variadic declaration, and a non-variadic call
+ * prototype would not set up the variadic ABI (printf %f).
+ * Dangerous-but-correct declarations (system) stay allowed: this
+ * table checks signature truth, it is not a permission list, and a
+ * denylist would be bypassable through any other library anyway. */
+static const char* gp_native_known_table[]={
+    /* libm: double */
+    "sin d:d","cos d:d","tan d:d","asin d:d","acos d:d","atan d:d",
+    "sinh d:d","cosh d:d","tanh d:d","asinh d:d","acosh d:d","atanh d:d",
+    "exp d:d","exp2 d:d","expm1 d:d","log d:d","log2 d:d","log10 d:d",
+    "log1p d:d","sqrt d:d","cbrt d:d","fabs d:d","floor d:d","ceil d:d",
+    "round d:d","trunc d:d","rint d:d","nearbyint d:d","erf d:d",
+    "erfc d:d","tgamma d:d","lgamma d:d","j0 d:d","j1 d:d","y0 d:d",
+    "y1 d:d","atan2 d:dd","hypot d:dd","pow d:dd","fmod d:dd",
+    "remainder d:dd","fmin d:dd","fmax d:dd","fdim d:dd",
+    "nextafter d:dd","copysign d:dd","fma d:ddd","scalbn d:di",
+    "ldexp d:di","frexp d:dp","modf d:dp","remquo d:ddp","nan d:p",
+    "lrint l:d","llrint l:d","lround l:d","llround l:d",
+    /* libm: float (adapted to/from num) */
+    "sinf f:f","cosf f:f","tanf f:f","asinf f:f","acosf f:f",
+    "atanf f:f","sinhf f:f","coshf f:f","tanhf f:f","asinhf f:f",
+    "acoshf f:f","atanhf f:f","expf f:f","exp2f f:f","expm1f f:f",
+    "logf f:f","log2f f:f","log10f f:f","log1pf f:f","sqrtf f:f",
+    "cbrtf f:f","fabsf f:f","floorf f:f","ceilf f:f","roundf f:f",
+    "truncf f:f","rintf f:f","nearbyintf f:f","erff f:f","erfcf f:f",
+    "tgammaf f:f","lgammaf f:f","atan2f f:ff","hypotf f:ff",
+    "powf f:ff","fmodf f:ff","remainderf f:ff","fminf f:ff",
+    "fmaxf f:ff","fdimf f:ff","nextafterf f:ff","copysignf f:ff",
+    "fmaf f:fff","scalbnf f:fi","ldexpf f:fi",
+    /* libm: long double is not declarable in NOD3 types */
+    "sinl e:e","cosl e:e","tanl e:e","expl e:e","logl e:e",
+    "sqrtl e:e","fabsl e:e","floorl e:e","ceill e:e","powl e:ee",
+    "hypotl e:ee","strtold e:pp",
+    /* integer math / conversion */
+    "abs i:i","labs l:l","llabs l:l","imaxabs l:l",
+    "atoi i:p","atol l:p","atoll l:p","atof d:p",
+    "strtol l:ppi","strtoll l:ppi","strtoul l:ppi","strtoull l:ppi",
+    "strtod d:pp","strtof f:pp",
+    /* strings / memory */
+    "strlen l:p","strcmp i:pp","strncmp i:ppl","strcpy p:pp",
+    "strncpy p:ppl","strcat p:pp","strncat p:ppl","strchr p:pi",
+    "strrchr p:pi","strstr p:pp","strdup p:p","strndup p:pl",
+    "strtok p:pp","strerror p:i","strspn l:pp","strcspn l:pp",
+    "strpbrk p:pp","strcoll i:pp","strxfrm l:ppl",
+    "memcpy p:ppl","memmove p:ppl","memset p:pil","memcmp i:ppl",
+    "memchr p:pil","memmem p:plpl",
+    /* character classes */
+    "isalpha i:i","isdigit i:i","isalnum i:i","isspace i:i",
+    "isupper i:i","islower i:i","ispunct i:i","iscntrl i:i",
+    "isprint i:i","isgraph i:i","isxdigit i:i","isblank i:i",
+    "toupper i:i","tolower i:i",
+    /* stdio */
+    "puts i:p","putchar i:i","getchar i:","fputs i:pp","fputc i:ip",
+    "fgetc i:p","ungetc i:ip","fopen p:pp","freopen p:ppp",
+    "fclose i:p","fflush i:p","fread l:pllp","fwrite l:pllp",
+    "fgets p:pip","fseek i:pli","ftell l:p","rewind v:p","feof i:p",
+    "ferror i:p","clearerr v:p","remove i:p","rename i:pp",
+    "tmpfile p:","perror v:p","printf i:p.","fprintf i:pp.",
+    "sprintf i:pp.","snprintf i:plp.","scanf i:p.","fscanf i:pp.",
+    "sscanf i:pp.","setvbuf i:ppil","setbuf v:pp","fileno i:p",
+    "fdopen p:ip","popen p:pp","pclose i:p",
+    /* process / environment / memory / misc ISO C */
+    "system i:p","getenv p:p","setenv i:ppi","unsetenv i:p",
+    "putenv i:p","exit v:i","_exit v:i","abort v:","atexit i:p",
+    "malloc p:l","calloc p:ll","realloc p:pl","free v:p",
+    "rand i:","srand v:u","random l:","srandom v:u",
+    "qsort v:pllp","bsearch p:ppllp","raise i:i","signal p:ip",
+    "setjmp i:p","longjmp v:pi","setlocale p:ip","localeconv p:",
+    /* time */
+    "time l:p","clock l:","difftime d:ll","mktime l:p",
+    "localtime p:p","gmtime p:p","ctime p:p","asctime p:p",
+    "strftime l:plpp","clock_gettime i:ip","timespec_get i:pi",
+    /* POSIX basics */
+    "getpid i:","getppid i:","sleep u:u","usleep i:u",
+    "access i:pi","unlink i:p","rmdir i:p","chmod i:pu","chdir i:p",
+    "getcwd p:pl","isatty i:i","close i:i","read l:ipl","write l:ipl",
+    "open i:pi.","creat i:pu","lseek l:ili","dup i:i","dup2 i:ii",
+    "pipe i:p","fork i:","execve i:ppp","execl i:pp.","execv i:pp",
+    "wait i:p","waitpid i:ipi","kill i:ii","alarm u:u","pause i:",
+    "dlopen p:pi","dlsym p:pp","dlclose i:p","dlerror p:",
+    "realpath p:pp","basename p:p","dirname p:p","mkstemp i:p",
+    "getuid u:","geteuid u:","getgid u:","setuid i:u","umask u:u",
+    "symlink i:pp","link i:pp","readlink l:ppl","truncate i:pl",
+    "fsync i:i","ftruncate i:il","socket i:iii","bind i:ipu",
+    "listen i:ii","accept i:ipp","connect i:ipu","send l:ipli",
+    "recv l:ipli","setsockopt i:iiipu","getsockopt i:iiipp",
+    "shutdown i:ii","getaddrinfo i:pppp","freeaddrinfo v:p",
+    "gai_strerror p:i","inet_addr u:p",
+    NULL};
+/* Data objects / macros: declaring one as a function calls through
+ * the address of a variable (stdin segfaulted). Reject by name. */
+static const char* gp_native_data_table[]={
+    "stdin","stdout","stderr","environ","optarg","optind","opterr",
+    "optopt","tzname","daylight","timezone","errno",NULL};
+static const char* gp_native_class_name(char cls){
+    switch(cls){
+    case 'd':case 'f':return "num";
+    case 'i':case 'u':case 'l':return "int";
+    case 'p':return "str";
+    case 'e':return "long double (not declarable)";
+    default:return "nil";
+    }
+}
+static int gp_native_param_ok(const char* declared,char cls){
+    if(!strcmp(declared,"num"))return cls=='d'||cls=='f';
+    if(!strcmp(declared,"int"))
+        return cls=='i'||cls=='u'||cls=='l'||cls=='p';
+    if(!strcmp(declared,"bool"))
+        return cls=='i'||cls=='u'||cls=='l';
+    /* str */ return cls=='p';
+}
+static int gp_native_return_ok(const char* declared,char cls){
+    if(!strcmp(declared,"nil"))return 1; /* discard any result */
+    if(cls=='v'||cls=='e')return 0;
+    if(!strcmp(declared,"num"))return cls=='d'||cls=='f';
+    if(!strcmp(declared,"int")||!strcmp(declared,"bool"))
+        return cls=='i'||cls=='u'||cls=='l'||cls=='p';
+    /* str: the runtime dereferences the result, so it must really
+     * be a pointer (strlen -> str is the segfault this rejects). */
+    return cls=='p';
+}
+static void gp_native_validate_known(GPParser* p,GPNativeDecl* d,
+                                     int decl_pos){
+    if(strcmp(d->lib,"c")&&strcmp(d->lib,"m")&&
+       strcmp(d->lib,"msvcrt")&&strcmp(d->lib,"ucrtbase"))return;
+    for(int i=0;gp_native_data_table[i];++i)
+        if(!strcmp(d->symbol,gp_native_data_table[i])){
+            char msg[320];p->pos=decl_pos;
+            snprintf(msg,sizeof(msg),
+                "native symbol \"%.63s\" from \"%.63s\" is a data object, "
+                "not a function",d->symbol,d->lib);
+            gp_fail(p,msg);
+        }
+    const char* sig=NULL;
+    for(int i=0;gp_native_known_table[i];++i){
+        const char* entry=gp_native_known_table[i];
+        size_t n=strlen(d->symbol);
+        if(!strncmp(entry,d->symbol,n)&&entry[n]==' '){
+            sig=entry+n+1;break;
+        }
+    }
+    if(!sig)return;
+    int variadic=sig[strlen(sig)-1]=='.';
+    int want=(int)strlen(sig)-2-(variadic?1:0);
+    int ok=d->nargs==want&&gp_native_return_ok(d->ret,sig[0]);
+    for(int j=0;ok&&j<want;++j)
+        ok=gp_native_param_ok(d->types[j],sig[2+j]);
+    if(!ok){
+        char want_sig[160],got_sig[160];int w=0,g=0;
+        w+=snprintf(want_sig+w,sizeof(want_sig)-(size_t)w,"(");
+        for(int j=0;j<want;++j)
+            w+=snprintf(want_sig+w,sizeof(want_sig)-(size_t)w,"%s%s",
+                        j?", ":"",gp_native_class_name(sig[2+j]));
+        w+=snprintf(want_sig+w,sizeof(want_sig)-(size_t)w,
+                    ") -> %s",gp_native_class_name(sig[0]));
+        g+=snprintf(got_sig+g,sizeof(got_sig)-(size_t)g,"(");
+        for(int j=0;j<d->nargs;++j)
+            g+=snprintf(got_sig+g,sizeof(got_sig)-(size_t)g,"%s%s",
+                        j?", ":"",d->types[j]);
+        g+=snprintf(got_sig+g,sizeof(got_sig)-(size_t)g,
+                    ") -> %s",d->ret);
+        char msg[640];p->pos=decl_pos;
+        snprintf(msg,sizeof(msg),
+            "native signature mismatch: \"%.63s\" from \"%.63s\" is "
+            "%s%s; declared %s (known libc/libm signature: fix the "
+            "declaration)",d->symbol,d->lib,want_sig,
+            variadic?" (variadic: declare only the fixed parameters)":"",
+            got_sig);
+        gp_fail(p,msg);
+    }
+    gp_copy_checked(p,d->known,sizeof(d->known),sig);
 }
 static void gp_native_process(GPParser* p){
     int depth=0;
@@ -833,6 +1033,7 @@ static void gp_native_process(GPParser* p){
             if(!ok){p->pos=j;gp_fail(p,"native symbol must be a C identifier");}
         }
         j++;
+        gp_native_validate_known(p,d,i);
         if(j>=p->size||strcmp(p->ts[j].s,";")){
             p->pos=j<p->size?j:i;
             gp_fail(p,"expected ';' after native declaration");

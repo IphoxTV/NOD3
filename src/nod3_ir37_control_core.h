@@ -92,7 +92,11 @@ enum {N3B_LIST=1,N3B_MAP,N3B_PUSH,N3B_GET,N3B_SET,
  /* Hash-native: internal native hash behind std/hash + std/kit
   * sha256_bytes. Same append-only rule; value = kind literal
   * 0..4 (see n3g_hash), not an argument count. */
- N3B_HASH};
+ N3B_HASH,
+ /* Debolezze leva 2: internal native primitives behind std
+  * to_json / text upper / idiom parse_int_or. Same append-only
+  * rule; value = argument count (1, 1, 2). */
+ N3B_JSON_WRITE,N3B_UPPER,N3B_PARSE_INT_OR};
 static const char*n3ir38_builtin_name(int id){
  /* Internal closure primitives: not public builtins, not in the
   * 36-name catalogue below. */
@@ -102,6 +106,9 @@ static const char*n3ir38_builtin_name(int id){
  if(id==N3B_CHECK)return "__check";
  if(id==N3B_CAP_CHECK)return "__cap_check";
  if(id==N3B_JSON_PARSE)return "__json_parse";
+ if(id==N3B_JSON_WRITE)return "__json_write";
+ if(id==N3B_UPPER)return "__upper";
+ if(id==N3B_PARSE_INT_OR)return "__parse_int_or";
  if(id==N3B_HASH)return "__hash";
  static const char*names[]={"","list","map","push","get","set",
   "has","str","type","assert","gc","memory_used","len",
@@ -662,6 +669,28 @@ static int n3ir40_atom_base(N3IR31Parser*x){
     (void)n3ir31_pop(x);
     n3ir31_emit(x,I38_BUILTIN,N3T_MAP,N3B_JSON_PARSE,1);
     n3ir31_push(x,N3T_MAP);return N3T_MAP;
+   }
+   if(!strcmp(name,"__json_write")||!strcmp(name,"__upper")){
+    int arg_type=n3ir31_expr(x,1);
+    (void)arg_type;
+    gp_expect(p,")");
+    (void)n3ir31_pop(x);
+    const int is_write=!strcmp(name,"__json_write");
+    n3ir31_emit(x,I38_BUILTIN,is_write?N3T_MAP:T_STR,
+                is_write?N3B_JSON_WRITE:N3B_UPPER,1);
+    n3ir31_push(x,is_write?N3T_MAP:T_STR);
+    return is_write?N3T_MAP:T_STR;
+   }
+   if(!strcmp(name,"__parse_int_or")){
+    int arg_type=n3ir31_expr(x,1);
+    (void)arg_type;
+    gp_expect(p,",");
+    arg_type=n3ir31_expr(x,1);
+    (void)arg_type;
+    gp_expect(p,")");
+    (void)n3ir31_pop(x);(void)n3ir31_pop(x);
+    n3ir31_emit(x,I38_BUILTIN,T_INT,N3B_PARSE_INT_OR,2);
+    n3ir31_push(x,T_INT);return T_INT;
    }
    if(!strcmp(name,"__hash")){
     int arg_type=n3ir31_expr(x,1);
