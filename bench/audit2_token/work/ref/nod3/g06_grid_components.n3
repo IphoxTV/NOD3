@@ -1,0 +1,33 @@
+import idiom;
+let grid=lines(read_stdin());
+var seen={};
+var comps=0;
+var largest=0;
+for y,row in grid {
+  for x,c in chars(row) {
+    if c=="#" && !has(seen,f"{x},{y}") {
+      comps+=1;
+      var stack=[[x,y]];
+      seen[f"{x},{y}"]=1;
+      var size=0;
+      while len(stack)>0 {
+        let cur=last(stack);
+        stack=pop_list(stack);
+        size+=1;
+        let dirs=[[1,0],[-1,0],[0,1],[0,-1]];
+        for d in dirs {
+          let nx=cur[0]+d[0];
+          let ny=cur[1]+d[1];
+          if ny>=0 && ny<len(grid) && nx>=0 && nx<len(grid[ny]) {
+            if char_at(grid[ny],nx)=="#" && !has(seen,f"{nx},{ny}") {
+              seen[f"{nx},{ny}"]=1;
+              push(stack,[nx,ny]);
+            }
+          }
+        }
+      }
+      if size>largest { largest=size; }
+    }
+  }
+}
+print(comps,largest);

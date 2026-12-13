@@ -1,0 +1,13 @@
+import idiom;
+var rows=[];
+for line in lines(read_text("scores.txt")) {
+  let p=words(line);
+  if len(p)==2 { push(rows,[p[0],parse_int_or(p[1],0)]); }
+}
+if len(rows)==0 { print("none"); } else {
+  let s=sort_with(rows,fn(a,b){
+    if a[1]!=b[1] { return cmp_num(b[1],a[1]); }
+    return cmp_str(a[0],b[0]);
+  });
+  for r in take(s,3) { print(r[0],r[1]); }
+}

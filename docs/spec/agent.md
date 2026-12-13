@@ -1,9 +1,9 @@
 # L1 agent/sandbox/native/graph (append after L0; full: LLM_SPEC.md)
 Root after imports optional `capabilities file_read "data",file_write "out",env,process,stdin;`
 Cats file_read/write env process stdin network native graphics.
-Undeclared reachable=compile error(dead imports don't force):read/list/stat/
-cwd/exists=file_read write/mkdir/remove/rename/lock/write_bytes=file_write
-env/set_env=env run/getpid=process read_stdin=stdin tcp/poll/https=network
+Undeclared reachable=compile error(dead imports don't force;try_* abbreviated):read/list/stat/
+cwd/exists=file_read write/mkdir/remove/rename/lock/try_write_bytes=file_write
+env/try_set_env=env run/getpid=process read_stdin=stdin tcp/poll/https=network
 native fn=native gfx=graphics(+file_write save) sqlite_open=both;
 args/time/sleep/exit/arr none;`capabilities;`=none.
 **None=legacy full EXCEPT native/graphics.**Roots<=8/cat relative

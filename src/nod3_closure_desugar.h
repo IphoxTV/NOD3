@@ -56,6 +56,12 @@ typedef struct {
     int frames[256]; int nframes;
     int celled_mode; /* current function/lambda body contains a lambda */
     int lambda_depth;
+    /* AUDIT2-SEC: recursion guards. This pass runs before the
+     * frontend expression/statement limits, and each level copies
+     * token buffers (~1 KB/token): 800 nested parens took ~5 s and
+     * ~775 MB before the frontend rejected them, and ~120 nested
+     * lambdas segfaulted on a 68 KB stack frame (caps array). */
+    int expr_depth, stmt_depth;
     int self_captured;
 } GDesugar;
 
@@ -67,7 +73,7 @@ static void* g_grow(GDesugar* d, void* ptr, size_t size) {
 }
 static void g_buf_push(GDesugar* d, GTokBuf* b, GPToken tok) {
     if (b->n >= b->cap) {
-        int cap = b->cap ? b->cap * 2 : 1024;
+        int cap = b->cap ? (b->cap < 1024 ? b->cap * 2 : b->cap + b->cap / 2) : 16; /* was 1024 tokens (~1 MB) per temp buffer */
         GPToken* next = (GPToken*)g_grow(d, b->ts, (size_t)cap * sizeof(GPToken));
         b->ts = next; b->cap = cap;
     }
@@ -172,8 +178,12 @@ static void ga_use(GAnalyze* a, const char* name) {
 }
 static void ga_expr(GAnalyze* a, int* pos, int minprec);
 static void ga_block(GAnalyze* a, int* pos);
+static void ga_primary(GAnalyze* a, int* pos);
+static void ga_statement(GAnalyze* a, int* pos);
 static void ga_lambda(GAnalyze* a, int* pos) {
     GDesugar* d = a->d;
+    int save_expr = d->expr_depth, save_stmt = d->stmt_depth;
+    d->expr_depth = 0; d->stmt_depth = 0;
     (*pos)++; /* fn */
     g_expect(d, pos, "(");
     int save = a->n;
@@ -185,8 +195,9 @@ static void ga_lambda(GAnalyze* a, int* pos) {
     if (g_is(d, *pos, "->")) { (*pos)++; (*pos)++; }
     ga_block(a, pos);
     a->n = save;
+    d->expr_depth = save_expr; d->stmt_depth = save_stmt;
 }
-static void ga_primary(GAnalyze* a, int* pos) {
+static void ga_primary_inner(GAnalyze* a, int* pos) {
     GDesugar* d = a->d;
     GPToken* t = &d->in[*pos];
     if (t->kind == GP_NUMBER || t->kind == GP_STRING ||
@@ -227,6 +238,15 @@ static void ga_primary(GAnalyze* a, int* pos) {
         } else break;
     }
 }
+static void ga_primary(GAnalyze* a, int* pos) {
+    GDesugar* d = a->d;
+    if (++d->expr_depth > GP_MAXDEPTH) {
+        d->p->pos = *pos < d->size ? *pos : d->size - 1;
+        gp_fail(d->p, "expression nesting limit");
+    }
+    ga_primary_inner(a, pos);
+    d->expr_depth--;
+}
 static void ga_expr(GAnalyze* a, int* pos, int minprec) {
     ga_primary(a, pos);
     for (;;) {
@@ -236,7 +256,7 @@ static void ga_expr(GAnalyze* a, int* pos, int minprec) {
         ga_expr(a, pos, prec + 1);
     }
 }
-static void ga_statement(GAnalyze* a, int* pos) {
+static void ga_statement_inner(GAnalyze* a, int* pos) {
     GDesugar* d = a->d;
     if (g_is(d, *pos, "{")) { ga_block(a, pos); return; }
     if (g_is(d, *pos, "let") || g_is(d, *pos, "var")) {
@@ -287,6 +307,15 @@ static void ga_statement(GAnalyze* a, int* pos) {
     ga_expr(a, pos, 1);
     g_expect(d, pos, ";");
 }
+static void ga_statement(GAnalyze* a, int* pos) {
+    GDesugar* d = a->d;
+    if (++d->stmt_depth > GP_MAXDEPTH + 48) {
+        d->p->pos = *pos < d->size ? *pos : d->size - 1;
+        gp_fail(d->p, "statement nesting limit");
+    }
+    ga_statement_inner(a, pos);
+    d->stmt_depth--;
+}
 static void ga_block(GAnalyze* a, int* pos) {
     GDesugar* d = a->d;
     g_expect(d, pos, "{");
@@ -326,6 +355,8 @@ static void g_pop_frame(GDesugar* d) { d->nb = d->frames[--d->nframes]; }
 
 static void g_expr(GDesugar* d, GTokBuf* out, int* pos, int minprec);
 static void g_block(GDesugar* d, GTokBuf* out, int* pos);
+static void g_primary(GDesugar* d, GTokBuf* out, int* pos);
+static void g_statement(GDesugar* d, GTokBuf* out, int* pos);
 
 /* Emit the value expression for a binding read. */
 static void g_emit_read(GDesugar* d, GTokBuf* out, const GPToken* t,
@@ -428,7 +459,10 @@ static int g_body_has_lambda(GDesugar* d, int begin, int end) {
 /* Transform a lambda body into a synthetic top-level function appended
  * to d->synth; emit the __fn_new creation expression into out. */
 static void g_lambda(GDesugar* d, GTokBuf* out, int* pos) {
-    d->lambda_depth++;
+    if (++d->lambda_depth > 64) {
+        d->p->pos = *pos < d->size ? *pos : d->size - 1;
+        gp_fail(d->p, "lambda nesting limit");
+    }
     GPToken fn_tok = d->in[*pos];
     (*pos)++; /* fn */
     GParam params[GP_MAXARGS];
@@ -454,7 +488,10 @@ static void g_lambda(GDesugar* d, GTokBuf* out, int* pos) {
     ga_block(&a, &apos);
     /* captures: free names resolving to current bindings */
     typedef struct { char name[64]; char type[64]; int kind; GBinding src; } GCap;
-    GCap caps[256]; int ncaps = 0;
+    /* Heap, not stack: 256 caps were a ~68 KB frame, the direct
+     * cause of the nested-lambda segfault. */
+    GCap* caps = (GCap*)gp_temp(d->p, 256 * sizeof(GCap));
+    int ncaps = 0;
     for (int i = 0; i < a.nfree; ++i) {
         GBinding* b = g_lookup(d, a.free_names[i]);
         if (!b) continue; /* top-level/unknown: backend reports it */
@@ -478,6 +515,8 @@ static void g_lambda(GDesugar* d, GTokBuf* out, int* pos) {
     int nested = g_body_has_lambda(d, body_open + 1, body_close);
     int save_nb = d->nb, save_celled = d->celled_mode;
     GTokBuf body = {0};
+    body.cap = body_close - body_open + 64;
+    body.ts = (GPToken*)gp_temp(d->p, (size_t)body.cap * sizeof(GPToken));
     for (int i = 0; i < ncaps; ++i)
         g_bind(d, caps[i].name, caps[i].type, caps[i].kind, i);
     for (int i = 0; i < nparams; ++i)
@@ -485,7 +524,10 @@ static void g_lambda(GDesugar* d, GTokBuf* out, int* pos) {
                nested ? G_BIND_CELL : G_BIND_PLAIN, -1);
     d->celled_mode = nested;
     int bpos = body_open;
+    int save_expr = d->expr_depth, save_stmt = d->stmt_depth;
+    d->expr_depth = 0; d->stmt_depth = 0;
     g_block(d, &body, &bpos);
+    d->expr_depth = save_expr; d->stmt_depth = save_stmt;
     d->nb = save_nb; d->celled_mode = save_celled;
     *pos = body_close + 1;
     /* synthetic function */
@@ -526,6 +568,7 @@ static void g_lambda(GDesugar* d, GTokBuf* out, int* pos) {
     }
     /* body buffer includes its own braces: splice contents */
     for (int i = 1; i + 1 < body.n; ++i) g_buf_push(d, s, body.ts[i]);
+    gp_release_if_tracked(d->p, body.ts);
     g_emit_punct(d, s, &fn_tok, "}");
     /* creation expression with capture sources */
     g_emit_fn_new(d, out, &fn_tok, id, nparams);
@@ -597,7 +640,7 @@ static void g_args(GDesugar* d, GTokBuf* out, int* pos) {
     } while (g_is(d, *pos, ",") && ((*pos)++, 1));
     g_expect(d, pos, ")");
 }
-static void g_primary(GDesugar* d, GTokBuf* out, int* pos) {
+static void g_primary_inner(GDesugar* d, GTokBuf* out, int* pos) {
     GPToken t = d->in[*pos];
     GTokBuf cur = {0};
     if (t.kind == GP_NUMBER || t.kind == GP_STRING ||
@@ -647,6 +690,7 @@ static void g_primary(GDesugar* d, GTokBuf* out, int* pos) {
             g_emit_ident(d, &cur, &t, "__fn_dispatch");
             g_emit_punct(d, &cur, &t, "(");
             g_emit_buf(d, &cur, &callee);
+            gp_release_if_tracked(d->p, callee.ts);
             g_emit_punct(d, &cur, &t, ",");
             g_emit_ident(d, &cur, &t, "list");
             g_emit_punct(d, &cur, &t, "(");
@@ -669,6 +713,7 @@ static void g_primary(GDesugar* d, GTokBuf* out, int* pos) {
     } else {
         d->p->pos = *pos; gp_fail(d->p, "expected expression");
     }
+    int call_wraps = 0;
     for (;;) {
         if (g_is(d, *pos, "[")) {
             g_emit_punct(d, &cur, &t, "["); (*pos)++;
@@ -680,6 +725,12 @@ static void g_primary(GDesugar* d, GTokBuf* out, int* pos) {
             g_emit_punct(d, &cur, &t, ".");
             g_buf_push(d, &cur, d->in[*pos]); (*pos)++;
         } else if (g_is(d, *pos, "(")) {
+            /* Each wrap copies the whole callee buffer: a chain of
+             * f()()()... is quadratic in tokens copied. */
+            if (++call_wraps > 128) {
+                d->p->pos = *pos;
+                gp_fail(d->p, "call chain nesting limit");
+            }
             GTokBuf wrapped = {0};
             d->need_dispatch = 1;
             g_emit_ident(d, &wrapped, &t, "__fn_dispatch");
@@ -691,10 +742,20 @@ static void g_primary(GDesugar* d, GTokBuf* out, int* pos) {
             g_args(d, &wrapped, pos);
             g_emit_punct(d, &wrapped, &t, ")");
             g_emit_punct(d, &wrapped, &t, ")");
+            gp_release_if_tracked(d->p, cur.ts);
             cur = wrapped;
         } else break;
     }
     g_emit_buf(d, out, &cur);
+    gp_release_if_tracked(d->p, cur.ts);
+}
+static void g_primary(GDesugar* d, GTokBuf* out, int* pos) {
+    if (++d->expr_depth > GP_MAXDEPTH) {
+        d->p->pos = *pos < d->size ? *pos : d->size - 1;
+        gp_fail(d->p, "expression nesting limit");
+    }
+    g_primary_inner(d, out, pos);
+    d->expr_depth--;
 }
 static void g_expr(GDesugar* d, GTokBuf* out, int* pos, int minprec) {
     g_primary(d, out, pos);
@@ -707,7 +768,7 @@ static void g_expr(GDesugar* d, GTokBuf* out, int* pos, int minprec) {
         g_expr(d, out, pos, prec + 1);
     }
 }
-static void g_statement(GDesugar* d, GTokBuf* out, int* pos) {
+static void g_statement_inner(GDesugar* d, GTokBuf* out, int* pos) {
     GPToken t = d->in[*pos];
     if (g_is(d, *pos, "{")) { g_block(d, out, pos); return; }
     if (g_is(d, *pos, "let") || g_is(d, *pos, "var")) {
@@ -798,6 +859,7 @@ static void g_statement(GDesugar* d, GTokBuf* out, int* pos) {
             g_emit_punct(d, out, &t, ";");
             g_bind(d, name, type, mutable ? G_BIND_PLAIN : G_BIND_LET, -1);
         }
+        gp_release_if_tracked(d->p, init.ts);
         return;
     }
     if (g_is(d, *pos, "if")) {
@@ -873,6 +935,7 @@ static void g_statement(GDesugar* d, GTokBuf* out, int* pos) {
             g_emit_buf(d, out, &rhs);
             g_emit_punct(d, out, &t, ";");
         }
+        gp_release_if_tracked(d->p, rhs.ts);
         return;
     }
     if (t.kind == GP_IDENT && g_is(d, *pos + 1, ".") &&
@@ -911,11 +974,20 @@ static void g_statement(GDesugar* d, GTokBuf* out, int* pos) {
             g_emit_buf(d, out, &rhs);
             g_emit_punct(d, out, &t, ";");
         }
+        gp_release_if_tracked(d->p, rhs.ts);
         return;
     }
     g_expr(d, out, pos, 1);
     g_expect(d, pos, ";");
     g_emit_punct(d, out, &t, ";");
+}
+static void g_statement(GDesugar* d, GTokBuf* out, int* pos) {
+    if (++d->stmt_depth > GP_MAXDEPTH + 48) {
+        d->p->pos = *pos < d->size ? *pos : d->size - 1;
+        gp_fail(d->p, "statement nesting limit");
+    }
+    g_statement_inner(d, out, pos);
+    d->stmt_depth--;
 }
 static void g_block(GDesugar* d, GTokBuf* out, int* pos) {
     GPToken t = d->in[*pos];
@@ -1015,6 +1087,9 @@ static void gp_desugar_closures(GPParser* p) {
     GDesugar* d = (GDesugar*)gp_temp(p, sizeof(GDesugar));
     memset(d, 0, sizeof(*d));
     d->p = p; d->in = p->ts; d->size = p->size;
+    d->out.cap = d->size + 64;
+    d->out.ts = (GPToken*)gp_temp(p, (size_t)d->out.cap * sizeof(GPToken));
+    d->out.n = 0;
     /* first pass: top-level symbols and function ranges */
     int pos = 0;
     while (pos < d->size) {
@@ -1144,6 +1219,8 @@ static void gp_desugar_closures(GPParser* p) {
             d->celled_mode = has_lambda;
             int bpos = f->body_begin;
             GTokBuf body = {0};
+            body.cap = f->body_end - f->body_begin + 64;
+            body.ts = (GPToken*)gp_temp(p, (size_t)body.cap * sizeof(GPToken));
             g_block(d, &body, &bpos);
             g_emit_punct(d, &d->out, &t, "{");
             if (has_lambda) for (int i = 0; i < f->nargs; ++i) {
@@ -1162,6 +1239,7 @@ static void gp_desugar_closures(GPParser* p) {
             }
             for (int i = 1; i + 1 < body.n; ++i)
                 g_buf_push(d, &d->out, body.ts[i]);
+            gp_release_if_tracked(p, body.ts);
             g_emit_punct(d, &d->out, &t, "}");
             pos = f->body_end + 1;
         } else {
@@ -1172,14 +1250,24 @@ static void gp_desugar_closures(GPParser* p) {
     if (d->need_dispatch && d->size > 0) g_dispatch(d, &d->in[0]);
     g_emit_buf(d, &d->out, &d->synth);
     if (d->out.n + 1 > GP_MAXTOK) gp_fail(p, "too many tokens after closure desugaring");
-    /* ensure room for the EOF token callers append */
-    if (d->out.n + 1 > d->out.cap) {
-        GPToken dummy; memset(&dummy, 0, sizeof(dummy));
-        g_buf_push(d, &d->out, dummy);
-        d->out.n--;
+    /* Shrink to occupied+1 (room for the EOF token callers append):
+     * the preallocated capacity is ~1 KB/token of dead memory. */
+    {
+        GPToken* shrunk = (GPToken*)gp_tracked_realloc(p, d->out.ts,
+            (size_t)(d->out.n + 1) * sizeof(GPToken));
+        if (shrunk) { d->out.ts = shrunk; d->out.cap = d->out.n + 1; }
     }
     p->ts = d->out.ts;
     p->size = d->out.n;
     p->tok_cap = d->out.cap;
+    /* Superseded input stream and pass tables are dead here;
+     * retaining every pass's token array multiplied peak memory. */
+    gp_release_if_tracked(p, d->in);
+    gp_release_if_tracked(p, d->synth.ts);
+    gp_release_if_tracked(p, d->funcs);
+    gp_release_if_tracked(p, d->records);
+    gp_release_if_tracked(p, d->graphs);
+    gp_release_if_tracked(p, d->callables);
+    gp_release_if_tracked(p, d);
 }
 #endif

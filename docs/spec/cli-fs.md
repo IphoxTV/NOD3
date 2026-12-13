@@ -13,7 +13,7 @@ cli: cli_parse cli_help cli_help_desc cli_spec(argv,spec) cli_usage(prog,spec)
  caps run=process env_or=env lock=file_write
 fs: fs_glob fs_walk fs_mkdir_p fs_files(dir,pat,recursive,min_size) fs_snapshot
  walk/snapshot recursive rel; files[{name,size,mtime}] by name glob=basename dirs out
- stat-fail skipped; snapshot name->mtime; mkdir_p idempotent
+ stat-fail skipped; snapshot name->mtime; fs_mkdir_p idempotent
 path: path_join path_dirname path_basename path_ext path_stem glob_match // * ? [abc][a-z][!abc]
 format: format_num format_grouped format_grouped_dec(x,d,gsep,dsep) pad_num format_percent parse_num
 datetime: is_leap_year days_in_month days_from_civil civil_from_days weekday_from_days(0Mon)

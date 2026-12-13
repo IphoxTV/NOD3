@@ -182,3 +182,13 @@ re-seal first: a new protocol version, not a continuation.
 - One fixture set per task, exact-match stdout: formatting
   brittleness is counted as failure by design (declared in every
   prompt).
+
+## Postscript 2026-12-13 (audit2_token): L0 slimmed, resealed
+
+`LLM_SPEC_CORE.md` 4,607 -> 4,345 B (cuts + verified trap
+additions; see `bench/audit2_token/README.md`). Prompts and seal
+regenerated with the new core/L1 (`make_prompts.py`, seal OK,
+manifest hashes to `3ed78e63...`); tasks unchanged. Existing
+answers were written against the older spec and are **not**
+rescored here as a fresh measurement. A separate new sealed
+8-task run is prepared in `bench/audit2_token/fresh/`.

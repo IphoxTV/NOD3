@@ -5,10 +5,16 @@
 > dichiarate qui sono state nel frattempo ridotte — mobile è
 > partial (APK Android provato, run su device non verificato, niente
 > iOS), esiste un REPL (`tools/nod3repl.py`), il web pack ha
-> WebSocket RFC 6455, e la spec corrente è `LLM_SPEC.md` 13.218 byte
-> + `LLM_SPEC_CORE.md` 4.607 byte (qui: 14.026). Stato corrente per
+> WebSocket RFC 6455, e la spec corrente è `LLM_SPEC.md` 13.375 byte
+> + `LLM_SPEC_CORE.md` 4.345 byte (qui: 14.026; core ridotto da
+> 4.607 byte nell'audit2, sezione finale). Stato corrente per
 > zona: `COVERAGE.md`. CI run #33 verde a head `d97985d` supera il
-> "nessun push/CI" qui sotto.
+> "nessun push/CI" qui sotto. **Audit fresco 2026-12-13 (audit2):
+> sezione finale di questo documento** — prestazioni idiomatiche vs
+> Python/Node/C/sqlite3 CLI, installazione autosufficiente,
+> sicurezza/ergonomia errori, token a freddo; ogni numero con
+> attribuzione e confine, run fresco LLM nuovo scorato 8/8 (stessa famiglia) e non
+> ancora scorato.
 
 Data: 2026-12-12, Linux locale. Nessun push/CI. Metodo: per ogni famiglia,
 punto di forza reale, tesi NOD3 a modo nostro, prova eseguita, verdetto
@@ -412,3 +418,322 @@ prova ricontrollabile da terzi, incertezza dichiarata con
 replay: vantaggi misurati in bench/superare/REPORT.md, spec
 invariata 13.356 B. Sono le risposte NOD3 a silicio, cache,
 struttura, fiducia e probabilita' dei modelli.
+
+## Audit2 fresco (2026-12-13): quattro fronti, numeri con confine
+
+Sintesi documentale dei report di fronte, senza numeri nuovi:
+installazione `bench/audit2_install/REPORT.md`, prestazioni
+`bench/audit2_perf/REPORT.md`, sicurezza/ergonomia
+`bench/audit2_sec/REPORT.md`, token `bench/audit2_token/README.md`.
+Verifica numero-per-numero contro i report:
+`bench/audit2_sintesi/README.md`. Nessun push, licenza/visibilità
+non toccate da questa sintesi.
+
+### Metodo e confini comuni (valgono per ogni numero sotto)
+
+- **Load VM:** macchina virtuale condivisa con altri agenti in
+  parallelo per tutta la misura. Fronte prestazioni: 4 core, load
+  average (1 min) tra 0,8 e 4,9 tra le sessioni, ogni cifra dichiara
+  la sua sessione; i tempi assoluti sono indicativi, le attribuzioni
+  che contano sono (1) i rapporti interleaved dentro lo stesso
+  workload e (2) l'A/B prima/dopo della stessa forma di binario in
+  una sessione. Fronte installazione: tempi wall includono quel
+  carico, i tempi user sono il riferimento più stabile.
+- **Idiomatico, non stesso algoritmo:** i programmi di confronto
+  sono scritti in modo idiomatico per ciascun linguaggio, con le
+  asimmetrie dichiarate nei sorgenti — Python `sort_closure` usa una
+  chiave tupla (nessuna chiamata comparator), Python sqlite usa
+  `executemany`, Node fetch riusa le connessioni mentre
+  urllib/std-http ne aprono una per richiesta, il CSV Node è
+  split/join a mano (niente CSV in stdlib; input senza virgolette,
+  mentre `parse_csv` NOD3 paga il sottoinsieme RFC completo), la
+  sqlite3 CLI parsa uno script SQL generato (dimensione incorporata),
+  C esiste solo dove la sua stdlib ha la forma (upper/sort/tree/
+  hello; nessun numero C inventato per JSON/CSV/map). La costruzione
+  dei dati di input dentro il programma è inclusa dove il sorgente
+  lo dichiara; json_parse/csv leggono un file generato dal runner
+  (lettura inclusa per tutti).
+- **Startup incluso:** mediane wall di processo completo, avvio
+  incluso, 7 ripetizioni interleaved round-robin con ordine
+  rotante, dimensione da argv (niente constant folding), stdout
+  byte-identico tra linguaggi verificato a ogni run; RSS di picco
+  mediano via launcher C (`wait4`). Versioni: Python 3.12.3, Node
+  v24.22.1, GCC 13.3.0, sqlite3 CLI 3.45.1; backend General,
+  `tools/nod3.py build` con default (gcc -O2 sul C generato).
+- **Assenti, nessuna cifra:** Go, Rust, Lua e Java non sono
+  installati su questa VM: per quelle famiglie audit2 non produce
+  **nessun numero comparativo**, per dichiarazione. Le righe
+  Go/Rust/Lua/Java-C# sopra restano alla loro evidenza datata.
+- **Token, metodo byte/4:** stime `ceil(byte/4)` più conteggio
+  parole, nessun usage di provider. Ogni cifra token sotto è una
+  stima con quel metodo, non una misura di fatturazione.
+
+### Prestazioni fresche vs Python / Node / C / sqlite3 CLI
+
+Baseline prima delle cure, sessione con load 1,94 → 0,76, mediane
+ms con startup incluso (`results_before.json` nel fronte):
+
+| workload | NOD3 | Python | Node | C / sqlite3 CLI |
+|---|---:|---:|---:|---:|
+| startup hello (31 reps) | 2,7 | 105,2 | 412,0 | 2,6 |
+| upper 1,1 MB | 289,3 | 95,6 | 301,3 | 3,5 |
+| words_count 1,2 MB log | 395,0 | 119,8 | 502,4 | — |
+| map_mixed 100k inc + sweep | 306,3 | 298,0 | 492,1 | — |
+| rows_filter_sort 30k | 189,0 | 197,9 | 373,7 | — |
+| json_parse 20k rec / ~0,9 MB | 30,3 | 120,0 | 375,8 | — |
+| json_write 20k rec | 580,9 | 212,6 | 385,3 | — |
+| csv_roundtrip 30k rows | 496,9 | 200,9 | 588,7 | — |
+| sort_closure 50k, cmp 2 chiavi | 893,2 | 265,2 | 273,5 | 22,7 |
+| tree_closure depth 17 (262k nodi) | 670,2 | 1097,6 | 320,0 | 12,4 |
+| sqlite_groupby 20k insert | 87,8 | 105,3 | 251,1 | 101,2 (CLI) |
+| http_client 200 GET loopback | 208,8 | 516,4 | 696,7 | — |
+
+RSS di picco, stessa sessione: startup NOD3 1,4 MiB, C 1,3, Python
+10,0, Node 61,0; workload NOD3 3–48 MiB (tree 47,6, json_write
+33,3), Python 12–40, Node 63–95, C 2,3–9,6. Dimensioni exe: hello
+NOD3 26.184 B (C hello 15.960 B), hello con idiom+json+csv importati
+ma non usati sempre 26.184 B (std morta eliminata; startup 3,6 ms),
+rows_filter_sort (idiom) 128.776 B, http_client 161.296 B.
+
+Forze oneste, in quella sessione: startup ≈ C e 39×/155× sotto
+Python/Node; json_parse (parser nativo) 4×/12× sotto Python/Node;
+sqlite e http_client i più veloci del gruppo; RSS e dimensione exe
+nella lega di C, molto sotto Python/Node. Debolezze vere peggiori
+(rapporto e causa radice nel report): sort_closure (3,3× Python/Node
+totale, ~40× C), tree_closure (2,1× Node, 54× C), json_write (2,7×
+Python), csv (2,5× Python), words_count (3,3× Python), upper (3×
+Python totale, 83× C — gran parte dei 95,6 ms Python è il suo
+startup, quindi il divario netto è peggiore).
+
+Cure applicate in `std/` (semantica identica, test differenziale
+`test_audit2.py` 47 righe PASS prima e dopo): `words()` con split in
+C su input lunghi, niente `str(x)` ridondante in
+count/group/index e get+set sul percorso caldo in
+`inc_key`/`add_key`/`get_or`, `parse_csv` senza virgolette con split
+righe/campi in C (fallback parser completo con virgolette/CR nudo),
+`upper()` a chunk da 32 KiB, cache chiavi escapate per chiamata in
+`to_json`. A/B stessa sessione, 9 reps interleaved, load ≈1,9,
+output identico; i controlli intoccati si sono mossi −1…−2%, quindi
+la banda di rumore è di qualche percento: words_count 148,6 → 54,8
+ms (0,37×), json_write 189,5 → 120,1 (0,63×), csv_roundtrip 178,5 →
+123,7 (0,69×), upper 79,1 → 66,5 (0,84×), map_mixed 82,7 → 76,8
+(0,93×), rows_filter_sort 62,8 → 63,1 (1,00, nessuna rivendicazione).
+Run completo dopo le cure (`results_after.json`, load 2,07 → 4,92,
+tempi assoluti gonfiati, rapporti interleaved): words_count 0,92×
+Python totale (era 3,3×), map_mixed 1,02×, rows 0,97×, upper ancora
+2,8× Python totale, json_write 3,0×, csv 1,7×, sort_closure 4,3×,
+tree 0,62× Python / 1,6× Node. Gate del fronte, in copia /tmp:
+differenziale 47 righe PASS, regressione generale 100 check PASS,
+parità General 74/74 PASS e native IR79 74 SKIPPED (Linux,
+dichiarato — SKIPPED non è PASS), consistency PASS.
+
+Debolezze residue ordinate per impatto (diagnosi e forma di patch
+proposta nel report, niente applicato: richiedono src/runtime):
+
+1. **Costo chiamata closure** (sort, tree, ogni API a callback):
+   visita tree con closure +336 ms sulla visita ricorsiva semplice
+   per 262.143 chiamate ≈ **1,28 µs/chiamata**; sort con comparator
+   costante già +230 ms sulla costruzione per ~780k confronti.
+   Causa nel C generato: ogni chiamata a fn-value alloca una lista
+   argomenti e `__fn_dispatch` fa enter + registrazione roots +
+   check tipizzati + switch. Proposta: fn pointer+env nel valore,
+   call site specializzati per arità, dispatch inline, niente
+   enter/roots per closure foglia; specchio su PE64 IR79.
+2. **Std interpretata dove i vicini hanno codice nativo:**
+   `to_json` (+150 ms sulla costruzione per 20k record, validazione
+   escape per byte), `upper` (26 passate C contro una passata
+   nativa; totale C 2,6–3,5 ms), `parse_int_or` in un loop di somma
+   CSV (+82 ms per 30k chiamate ≈ 2,7 µs ciascuna), `to_csv` (4
+   scan `contains` per cella). Proposte in ordine: primitive interne
+   `__json_write`, `__upper`, `__parse_int_or` (precedente:
+   `__json_parse`, `__hash`); nessuna è solo-std.
+3. **Tempo di compilazione = gcc che riottimizza l'header runtime:**
+   sessione baseline, mediane di 3, `--no-cache`: hello NOD3 803 ms,
+   hello_std 897 ms, rows (idiom) 3.411 ms; gcc -O2 hello.c 58 ms,
+   py_compile 60 ms, node --check 90 ms (gli ultimi due non
+   producono exe nativo: non-equivalenza dichiarata). Scomposizione
+   (load ≈0,8–2,0): frontend nod3c 49 ms, gcc -O2 sugli 945 B di
+   hello.c generato 882 ms perché include l'header runtime da
+   193.826 B; il C generato di rows è 206.161 B (grafo idiom intero,
+   niente tree-shaking dell'import). Proposta: runtime compilato una
+   volta come oggetto/archivio (o PCH) e linkato, header di sole
+   dichiarazioni per il codice generato; e/o default -O1 con -O2
+   opt-in, validato prima su più workload.
+4. **Allocazione nodi lista e RSS su forme tree:** costruzione sola
+   ~312 ms e 47,6 MiB di picco per 262k liste da tre elementi (tree
+   struct C: 12,4 ms totale, 9,6 MiB; liste Python 40,2 MiB).
+5. **Accesso mappa a chiave letterale nei comparator caldi:**
+   `p["grp"]` compila a `n3g_str("grp")` + hash find, ~4 lookup per
+   confronto in un comparator a due chiavi; proposta inline cache
+   per chiave letterale.
+
+### Installazione autosufficiente (chiusa su Linux, confini dichiarati)
+
+Prima: `cmake --install` installava solo `bin/nod3c`, che da solo
+non risolveva `std/...` senza `NOD3_HOME` verso il checkout e il cui
+C generato richiede `include/` con `-I`. Ora il layout installato
+rispecchia la radice del checkout (relocabile, nessun path assoluto
+incorporato, `DESTDIR` supportato): `bin/nod3c` + launcher `bin/nod3`,
+`std/`, `include/`, `tools/`, `examples/general/`, `demo/logvault/`,
+`docs/`, `grammar/`, README/INSTALL/BUILDING/spec. Stesso albero via
+CMake e via Make (launcher identico byte a byte, verificato dal
+test), `NOD3_INSTALL_EXTRAS=OFF` per il prefix minimale, `make
+uninstall` che rifiuta PREFIX vuoto o `/`. Prova
+`tests/install_layout.py` (ermetica, copia senza `build_general/`,
+cwd diversa, ambiente ripulito senza `NOD3_HOME`): compila+esegue un
+programma che importa `std/json` e `std/cli` con output esatto,
+controllo negativo senza `-I` che fallisce come deve, rinomina del
+prefix e ripetizione, `DESTDIR`, uninstall, albero Make == albero
+CMake — tutti i controlli PASS il 2026-12-13, 114,1 s totali (due
+compilazioni complete del compilatore incluse). Exe standalone:
+`ldd` solo `libc` + `libm`.
+
+Numeri 2026-12-13, questa macchina, VM sotto carico: prefix completo
+174 file, **1,99 MB** di contenuto (`du` 2,4 MB, include
+esempi/demo/docs); prefix minimale 95 file, 1,70 MB; `bin/nod3c`
+385.400 byte (GCC 13.3 `-O2`/Release); cmake configure+build+install
+1,5 + 25,1 wall (12,5 user) + 0,3 s; make build+install nel test
+28,7 s wall; `nod3 run` probe freddo 10,7 s wall / 3,4 s user
+(dominato da `cc -O2`), cache calda 0,49 s wall. Confronto onesto:
+Python/Node/Go distribuiscono binari prebuilt e non richiedono un
+compilatore C per programmi ordinari; NOD3 distribuisce sorgente,
+richiede un C11 per costruire `nod3c` una volta e per compilare ogni
+programma, più Python 3 per il runner `nod3` (non per `nod3c` né per
+gli exe prodotti). In cambio: prefix da ~2 MB ed exe standalone
+senza runtime da distribuire. Dimensioni locali dichiarate con il
+loro confine: Python 3.12 distro qui binario 8,0 MB +
+`/usr/lib/python3.12` 55 MB `du` (include la test suite; non è
+l'installer python.org), Node v24 qui binario 126,9 MB (build distro,
+stdlib incorporata), **Go non installato qui: nessun numero locale**,
+confronto solo qualitativo in `INSTALL.md`. Residui: nessuna release
+binaria, nessun package manager, nessuna licenza (invariati,
+decisione dell'utente/coordinatore); `build.bat install` e layout
+CMake su Windows/MSVC **non provati su Windows** in questo intervento
+(parità dichiarata, prova dovuta); prefix read-only vero non provato
+come root (percorso cache per-utente provato via `NOD3_CACHE_HOME`);
+tool diversi da nod3.py/fmt/pkg/lint da verificare uno a uno in
+modalità installata; CTest registra `install_layout` ma la CI
+attuale non esegue ctest (collegamento CI a carico del coordinatore).
+
+### Sicurezza ed ergonomia errori (audit ostile fresco)
+
+Perimetro: cure solo in frontend/desugar condivisi, build/test in
+copia /tmp, 27 probe ostili con atteso definito + 20 errori tipici
+classificati, senza ripetere le 14 probe di `bench/migliora`. Bug
+veri trovati e curati — il pass di closure-desugaring girava prima
+dei limiti di nesting e ricorreva senza guardie copiando buffer di
+token (~1 KB/token) a ogni livello: 800 parentesi annidate rifiutate
+dopo ~4,7 s con peak ~775 MB (5000: timeout/OOM) → rifiuto definito
+in 0,02 s; ~120 lambda annidate **segfault** (frame stack ~68 KB) →
+rifiuto definito `lambda nesting limit` (limite 64); else-if ×2000,
+call-chain ×2000, `not`/`-` ×2000 OOM (>512 MB) prima del rifiuto →
+rifiuto definito ≤0,1 s; programma valido da 8000 statement 2,32 s /
+peak ~353 MB → 0,31–0,38 s / **peak ~173 MB**. Il limite effettivo
+parentesi era già ~39, invariato; i nuovi limiti (lambda >64,
+call-chain >128) rifiutano solo casi patologici prima accettati,
+stessa decisione su entrambi i backend; nessun cambio di semantica
+sotto i limiti. Già solidi senza cure, tra gli altri: capability
+dirette/via lambda/via f-string/via import, traversal e root
+ostili, intent con clausole duplicate/ignote e host non dichiarati,
+budget ops/output/memory/time con repair, import `../`/assoluti/
+`pkg:../`/cicli, pkg manomesso (`package hash mismatch` a compile
+time), native fn senza capability o con injection in lib/symbol,
+codegen injection via stringhe/chiavi/nomi, overflow annotato e
+div/mod zero definiti, ricorsione con limite 256 definito.
+
+Ergonomica: **19/20** errori tipici fermati da `--check` con
+`file:linea:colonna`, 11 anche con `repair:{...}` meccanico; 1
+runtime definito (index OOB costante, con stack). Confronto misurato
+su 4 casi equivalenti: Python `py_compile` ne ferma 0/4, Node
+`--check` 0/4 e a runtime 3/4 sono silenziosi. Qualitativo
+dichiarato: i traceback Python/Node danno più contesto di stack su
+errori runtime; NOD3 sposta la diagnosi a compile time e aggiunge
+repair applicabili da un agente. Messaggi peggiori curati: hint
+`fn`/`type` per `def`/`class`/`function`, hint doppi apici, `for x
+in <map|str|num>` letterale ora errore compile con hint, posizione
+reale negli errori di import, BOM UTF-8 accettato. Gate in copia
+/tmp: build GCC e Clang `-Wall -Wextra -Werror` OK, regressione 100
+check PASS, parità General 74/74 PASS e native IR79 SKIPPED (serve
+Windows+unified; SKIPPED non è PASS), consistency PASS, fuzz parser
+600 casi 0 crash/timeout, agent 12/12, m14 packs 13/13, test fronte
+30/30 su GCC e Clang, ASAN+UBSAN `--check` su tutti
+`examples/general/*.n3` 0 report.
+
+Residui dichiarati per severità: (1) **media — `native fn` è FFI
+fidata**: con `capabilities native` si dichiara `system` da libc e
+si esegue (per design, codice nativo arbitrario); una firma
+dichiarata sbagliata (`strlen -> str`) **segfaulta** invece di un
+errore definito; non correggibile nel frontend senza conoscere la
+vera firma — il confine è dichiarato in `docs/native.md`. (2)
+**media — peak memoria compilatore**: 8000 statement ~173 MB;
+radice `GPToken` ~1 KB (`char s[1024]`) e ~3 copie vive per pass;
+cure vere token più piccolo o internamento stringhe (tocca tutti i
+backend). (3) bassa — symlink: root capability plain e import di
+file seguono symlink fuori dall'albero (lexical only, già dichiarato
+nel codice; root anchored e agent mode negano). (4) bassa —
+ergonomica residua: `for x in m` con `m` variabile mappa e `s[0]` su
+variabile str restano errori runtime definiti con messaggio
+generico; typo in `import srot;` non suggerisce `sort`.
+
+### Token a freddo e run fresco: core ridotto, 8/8 primo colpo
+
+Metodo byte/4 dichiarato sopra. Core L0 `LLM_SPEC_CORE.md`:
+**4.607 → 4.345 B** (−262, −5,7%), 424 → 396 parole, ~1.152 →
+~1.087 tok stimati. Contesto dei 12 prompt llm_fresh rigenerati:
+65.249 B / ~16.316 tok → 62.105 B / ~15.527 tok; prefisso comune
+5.013 → 4.751 B; totale stimato 12 task ~18.191 tok con output
+**riusato** dalle risposte fresh2 esistenti (10.654 B) — non è una
+nuova misura di first-shot, e il prefisso-una-volta ~5.123 tok resta
+1,41× i 3.636 Python dichiarati nel report. Tagli con rischio
+dichiarato: nomi rimossi dal core restano in L2/L1, ma la foglia con
+solo L0 non può usarli (se il task li richiede: fail o invenzione);
+tenute tutte le trappole verificate e tutti i 56 nomi idiom (il gate
+`bench/maturita/test_b4.py` li esige in core: è il pavimento ~700 B
+che impedisce tagli più profondi senza rilassare quel gate —
+decisione di misura non presa). Aggiunte le trappole mancanti
+verificate sul compilatore (sintassi lambda, `args()` senza nome
+programma, `read_stdin()` tutto stdin, riservati non ovvi, `%` solo
+operandi int, glosse `chars/lines/words`, `print()` riga vuota).
+Verifica: consistency PASS, `test_spec_levels.py` PASS, gate nomi
+L1 nuovo PASS (ogni nome snake_case in L0/L1 è builtin reale, 92, o
+fn std reale, 574 def), 3 programmi nuovi scritti solo dal core
+ridotto eseguiti OK (autore non indipendente, dichiarato). L1
+mini-spec: derive corrette, L2 13.218 → 13.375 B (solo nomi
+aggiunti).
+
+**Run fresco nuovo eseguito e scorato (2026-12-13, run1):**
+8 task nuovi sigillati (g01–g08), una foglia a contesto fresco per
+task per braccio, prompt solo L0+task (NOD3) / senza spec (Python).
+Esito: **NOD3 8/8 primo colpo, Python 8/8 primo colpo**, zero repair.
+Token stimati `ceil(byte/4)`, nessun usage provider: contesto+output
+a freddo (spec pagata 8 volte) **12.233 vs 2.583 tok (4,7× Python)**;
+prefisso comune pagato una volta **3.917 vs 2.107 (1,86×)**; solo
+output 7.668 vs 4.923 B (1,56×). Grado onesto: **stessa famiglia
+Muse Spark, operator-attested, non modello esterno**; restrizione
+al solo prompt per istruzione, non meccanica. Dati:
+`bench/audit2_token/fresh/answers/run1/results.json`. Lettura: la
+spec snellita basta a scrivere programmi corretti al primo colpo su
+questi 8 task; il costo token totale resta sopra Python in entrambe
+le contabilità — il vantaggio LLM non è il totale a freddo.
+
+### Verdetto audit2, per famiglia toccata
+
+Python/Node: startup, json_parse, sqlite, http_client, RSS ed exe
+nella lega di C restano il vantaggio misurato; words/map/rows sono
+arrivati a ~pari totale dopo le cure std (rapporti interleaved,
+startup incluso, idiomatico dichiarato); upper/json_write/csv/
+sort_closure/tree restano sotto, con causa radice nominata e
+ordinata (closure call 1,28 µs, std interpretata, compile time
+header runtime). C: resta il riferimento di prestazioni grezze e
+dimensione; il divario sulle forme a closure/struttura è il residuo
+vero, non il loop scalare. sqlite3 CLI: nel workload dichiarato
+(20k insert + groupby, script generato per la CLI, `executemany` per
+Python) NOD3 è il più veloce del gruppo in quella sessione.
+Go/Rust/Lua/Java: **nessuna cifra audit2** (assenti dalla VM), nessun
+verdetto aggiornato da questo audit. Installazione: chiusa su Linux
+con prefix ~2 MB autosufficiente e relocabile, al prezzo dichiarato
+di `cc` per ogni programma e Python per il runner, senza binari
+prebuilt. Sicurezza: i bug ostili veri erano nel compilatore
+(desugar senza guardie), curati con rifiuti definiti; il residuo
+strutturale è la FFI fidata. Token: core più piccolo del 5,7% in
+stima byte/4, pavimento dei 56 nomi idiom dichiarato, e il run fresco nuovo è 8/8 primo colpo come Python ma a 4,7× token a freddo / 1,86× prefisso-una-volta (stessa famiglia, operator-attested).

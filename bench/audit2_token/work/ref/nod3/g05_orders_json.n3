@@ -1,0 +1,18 @@
+import idiom;
+import json;
+let doc=read_json_file("orders.json")["value"];
+var qty={};
+var rev={};
+for o in doc {
+  add_key(qty,o["item"],o["qty"]);
+  add_key(rev,o["item"],o["qty"]*o["price"]);
+}
+if len(keys(rev))==0 { print("none"); } else {
+  var rows=[];
+  for k,v in rev { push(rows,[k,qty[k],v]); }
+  let s=sort_with(rows,fn(a,b){
+    if a[2]!=b[2] { return cmp_num(b[2],a[2]); }
+    return cmp_str(a[0],b[0]);
+  });
+  for r in s { print(r[0],r[1],r[2]); }
+}

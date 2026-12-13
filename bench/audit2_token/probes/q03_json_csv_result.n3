@@ -1,0 +1,13 @@
+import idiom;
+import json;
+import csv;
+import hash;
+fn load(p){let t=try_read_text(p)?;return parse_json(t);}
+let missing=load("no_such_file_xyz.json");
+let rows=parse_csv("name,score\nana,7\nbob,3")["value"];
+let doc=parse_json("{\"limit\":5}")[ "value"];
+var names=[];
+for r in drop(rows,1) {
+  if parse_int_or(r[1],0)>=doc["limit"] { push(names,r[0]); }
+}
+print(missing["ok"],missing["error"],join(names,","),fnv1a32("x")["ok"]);

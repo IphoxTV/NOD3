@@ -71,11 +71,23 @@ Rules, all enforced at compile time (`file:line:col`):
 - Missing library/symbol at first call: defined runtime error
   `native_library_unavailable: <lib> (<symbol>)` /
   `native_symbol_unavailable: …`, exit 2.
-- **Trust boundary, declared:** a native declaration is a promise
-  about a C signature the compiler cannot verify against the library.
-  A wrong signature is undefined behaviour in C, exactly as in C
-  itself. The capability + declaration make that promise explicit,
-  greppable, and absent by default; they do not sandbox native code.
+- **Trust boundary, declared — `native fn` is trusted FFI, not a
+  sandbox:** a native declaration is a promise about a C signature
+  the compiler cannot verify against the library. With
+  `capabilities native` you can declare e.g. `system` from libc and
+  execute it: that is arbitrary native code, by design. A **wrong
+  declared signature segfaults instead of producing a defined
+  error** — measured in the audit2 security front
+  (`bench/audit2_sec/REPORT.md`, residual, medium severity):
+  declaring `strlen -> str` (the real `strlen` returns an integer,
+  not a string pointer) crashes the process. This cannot be fixed
+  in the frontend without knowing the true signature, so the
+  boundary is stated here, where `native` is documented: the
+  capability + declaration make the promise explicit, greppable,
+  and absent by default; they do not sandbox native code, and a
+  wrong signature is undefined behaviour in C, exactly as in C
+  itself. Only declare signatures you have verified against the
+  library's own headers/documentation.
 
 General C11 only: PE64 IR79 rejects native declarations and the pack
 builtins at compile time by name (declared divergence, `TARGETS.md`).

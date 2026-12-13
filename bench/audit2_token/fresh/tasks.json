@@ -1,0 +1,209 @@
+{
+ "note": "SEALED: never show this file (fixtures/expected) to the model under test. Prompts in prompts/ are generated from 'statement' only. Verify with score.py --verify-seal (MANIFEST.sha256).",
+ "sealed": "2026-12-13",
+ "protocol": "audit2_token fresh v1, core L0 4345B",
+ "tasks": [
+  {
+   "id": "g01_stats",
+   "difficulty": "easy",
+   "statement": "Read all of stdin: integers separated by whitespace (possibly none, possibly negative). Print one line 'count sum min max'. If there are no integers print '0 0 none none'. Example: input '3 -1 4' prints '3 6 -1 4'.",
+   "cases": [
+    {
+     "stdin": "3 -1 4\n",
+     "expected_stdout": "3 6 -1 4\n",
+     "expected_exit": 0
+    },
+    {
+     "stdin": "",
+     "expected_stdout": "0 0 none none\n",
+     "expected_exit": 0
+    },
+    {
+     "stdin": "7\n7\n-2\n",
+     "expected_stdout": "3 12 -2 7\n",
+     "expected_exit": 0
+    }
+   ]
+  },
+  {
+   "id": "g02_word_count",
+   "difficulty": "easy",
+   "statement": "The first command-line argument is a word. Read all of stdin as text, split it into whitespace-separated tokens, and print how many tokens equal the word, ignoring letter case. Punctuation is part of a token, so 'cat,' does not equal 'cat'. Example: argument 'cat' and input 'Cat dog cat CAT' prints '3'.",
+   "cases": [
+    {
+     "args": [
+      "cat"
+     ],
+     "stdin": "Cat dog cat CAT\n",
+     "expected_stdout": "3\n",
+     "expected_exit": 0
+    },
+    {
+     "args": [
+      "x"
+     ],
+     "stdin": "",
+     "expected_stdout": "0\n",
+     "expected_exit": 0
+    },
+    {
+     "args": [
+      "go"
+     ],
+     "stdin": "go, go GO stop\n",
+     "expected_stdout": "2\n",
+     "expected_exit": 0
+    }
+   ]
+  },
+  {
+   "id": "g03_top_scores",
+   "difficulty": "medium",
+   "statement": "Read the file scores.txt in the working directory. Each non-empty line is 'name score' (name has no spaces, score is an integer, possibly negative). Print the top 3 entries as 'name score', ordered by score descending, ties by name ascending. Print fewer lines if there are fewer entries. If the file has no entries, print 'none'. Example: lines 'ana 7', 'bob 9', 'cy 9', 'di 1' print 'bob 9', 'cy 9', 'ana 7'.",
+   "cases": [
+    {
+     "fixtures": {
+      "scores.txt": "ana 7\nbob 9\ncy 9\ndi 1\n"
+     },
+     "expected_stdout": "bob 9\ncy 9\nana 7\n",
+     "expected_exit": 0
+    },
+    {
+     "fixtures": {
+      "scores.txt": ""
+     },
+     "expected_stdout": "none\n",
+     "expected_exit": 0
+    },
+    {
+     "fixtures": {
+      "scores.txt": "zed -3\namy -3\n"
+     },
+     "expected_stdout": "amy -3\nzed -3\n",
+     "expected_exit": 0
+    }
+   ]
+  },
+  {
+   "id": "g04_config_merge",
+   "difficulty": "medium",
+   "statement": "Read stdin lines of the form 'key=value'. Ignore empty lines and lines starting with '#'. The key is the text before the first '='; the value is everything after it (it may contain '='). If a key repeats, the last value wins. Print each final 'key=value' on its own line, sorted by key ascending, then a final line 'duplicates N' where N is how many lines overwrote an earlier key. Example: input lines 'b=2', 'a=1', 'b=3' print 'a=1', 'b=3', 'duplicates 1'.",
+   "cases": [
+    {
+     "stdin": "b=2\na=1\nb=3\n",
+     "expected_stdout": "a=1\nb=3\nduplicates 1\n",
+     "expected_exit": 0
+    },
+    {
+     "stdin": "# comment\n\nx=a=b\n",
+     "expected_stdout": "x=a=b\nduplicates 0\n",
+     "expected_exit": 0
+    },
+    {
+     "stdin": "",
+     "expected_stdout": "duplicates 0\n",
+     "expected_exit": 0
+    }
+   ]
+  },
+  {
+   "id": "g05_orders_json",
+   "difficulty": "medium",
+   "statement": "Read the file orders.json in the working directory. It contains a JSON list of objects {\"item\": string, \"qty\": integer, \"price\": integer}. Aggregate per item: total quantity and total revenue (sum of qty*price). Print one line 'item qty revenue' per item, ordered by revenue descending, ties by item ascending. If the list is empty, print 'none'. Example: [{\"item\":\"pen\",\"qty\":2,\"price\":3},{\"item\":\"pen\",\"qty\":1,\"price\":3},{\"item\":\"mug\",\"qty\":1,\"price\":10}] prints 'mug 1 10' then 'pen 3 9'.",
+   "cases": [
+    {
+     "fixtures": {
+      "orders.json": "[{\"item\":\"pen\",\"qty\":2,\"price\":3},{\"item\":\"pen\",\"qty\":1,\"price\":3},{\"item\":\"mug\",\"qty\":1,\"price\":10}]"
+     },
+     "expected_stdout": "mug 1 10\npen 3 9\n",
+     "expected_exit": 0
+    },
+    {
+     "fixtures": {
+      "orders.json": "[]"
+     },
+     "expected_stdout": "none\n",
+     "expected_exit": 0
+    },
+    {
+     "fixtures": {
+      "orders.json": "[{\"item\":\"b\",\"qty\":1,\"price\":5},{\"item\":\"a\",\"qty\":5,\"price\":1}]"
+     },
+     "expected_stdout": "a 5 5\nb 1 5\n",
+     "expected_exit": 0
+    }
+   ]
+  },
+  {
+   "id": "g06_grid_components",
+   "difficulty": "hard",
+   "statement": "Read stdin as a rectangular grid of characters '#' and '.' (one row per line, all rows the same length; possibly no rows). Count the connected components of '#' cells using 4-connectivity (up/down/left/right, not diagonals) and find the size of the largest component. Print one line 'components largest'. If there is no '#', print '0 0'. Example: rows '#.#', '###', '..#' print '1 6'.",
+   "cases": [
+    {
+     "stdin": "#.#\n###\n..#\n",
+     "expected_stdout": "1 6\n",
+     "expected_exit": 0
+    },
+    {
+     "stdin": "...\n...\n",
+     "expected_stdout": "0 0\n",
+     "expected_exit": 0
+    },
+    {
+     "stdin": "#..\n.#.\n..#\n",
+     "expected_stdout": "3 1\n",
+     "expected_exit": 0
+    }
+   ]
+  },
+  {
+   "id": "g07_sessions",
+   "difficulty": "hard",
+   "statement": "Read stdin lines of the form 'user HH:MM HH:MM' (start and end on the same day, end after start). For each user, sum the session lengths in minutes. Print one line 'user minutes' per user, ordered by minutes descending, ties by user ascending. If there are no lines, print 'none'. Example: lines 'ana 09:00 10:30' and 'ana 11:00 11:15' and 'bob 08:00 08:45' print 'ana 105' then 'bob 45'.",
+   "cases": [
+    {
+     "stdin": "ana 09:00 10:30\nana 11:00 11:15\nbob 08:00 08:45\n",
+     "expected_stdout": "ana 105\nbob 45\n",
+     "expected_exit": 0
+    },
+    {
+     "stdin": "",
+     "expected_stdout": "none\n",
+     "expected_exit": 0
+    },
+    {
+     "stdin": "cy 23:00 23:59\namy 00:00 00:59\n",
+     "expected_stdout": "amy 59\ncy 59\n",
+     "expected_exit": 0
+    }
+   ]
+  },
+  {
+   "id": "g08_rpn",
+   "difficulty": "hardest",
+   "statement": "Read one line from stdin: whitespace-separated tokens forming a Reverse Polish Notation expression. Tokens are integers (possibly negative) or one of the operators + - * /. Division is floor division (rounding toward negative infinity, so -7 / 2 = -4). Print the single integer result. Print 'error' instead if the input is empty, a token is neither an integer nor an operator, an operator has fewer than two operands, division by zero occurs, or the final stack does not contain exactly one value. Always exit with code 0. Example: input '3 4 + 5 *' prints '35'; input '3 +' prints 'error'.",
+   "cases": [
+    {
+     "stdin": "3 4 + 5 *\n",
+     "expected_stdout": "35\n",
+     "expected_exit": 0
+    },
+    {
+     "stdin": "-7 2 /\n",
+     "expected_stdout": "-4\n",
+     "expected_exit": 0
+    },
+    {
+     "stdin": "3 0 /\n",
+     "expected_stdout": "error\n",
+     "expected_exit": 0
+    },
+    {
+     "stdin": "3 4\n",
+     "expected_stdout": "error\n",
+     "expected_exit": 0
+    }
+   ]
+  }
+ ]
+}

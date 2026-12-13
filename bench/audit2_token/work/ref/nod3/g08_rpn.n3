@@ -1,0 +1,23 @@
+import idiom;
+var st=[];
+var bad=false;
+let toks=words(read_stdin());
+if len(toks)==0 { bad=true; }
+for t in toks {
+  if t=="+" || t=="-" || t=="*" || t=="/" {
+    if len(st)<2 { bad=true; } else {
+      let b=last(st); st=pop_list(st);
+      let a=last(st); st=pop_list(st);
+      if t=="+" { push(st,a+b); }
+      if t=="-" { push(st,a-b); }
+      if t=="*" { push(st,a*b); }
+      if t=="/" {
+        if b==0 { bad=true; } else { push(st,floor(a/b)); }
+      }
+    }
+  } else {
+    let r=try_parse_int(t);
+    if r["ok"] { push(st,r["value"]); } else { bad=true; }
+  }
+}
+if bad || len(st)!=1 { print("error"); } else { print(st[0]); }

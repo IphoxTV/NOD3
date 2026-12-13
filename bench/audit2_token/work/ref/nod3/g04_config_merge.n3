@@ -1,0 +1,13 @@
+import idiom;
+var m={};
+var dup=0;
+for line in lines(read_stdin()) {
+  if len(line)>0 && !starts_with(line,"#") {
+    let i=index_of(chars(line),"=");
+    let k=slice(line,0,i);
+    if has(m,k) { dup+=1; }
+    m[k]=slice(line,i+1,len(line));
+  }
+}
+for k in sorted_keys(m) { print(f"{k}={m[k]}"); }
+print("duplicates",dup);

@@ -1,0 +1,371 @@
+{
+ "answer_dir": "bench/audit2_token/work/ref",
+ "meta": {
+  "model": "author-reference",
+  "independent": false
+ },
+ "languages": {
+  "nod3": {
+   "rows": [
+    {
+     "id": "g01_stats",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 4967,
+     "output_bytes": 151,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 157.6,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 157.6,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g02_word_count",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 5057,
+     "output_bytes": 115,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 790.1,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 790.1,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g03_top_scores",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 5163,
+     "output_bytes": 359,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 300.6,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 300.6,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g04_config_merge",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 5211,
+     "output_bytes": 323,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 234.9,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 234.9,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g05_orders_json",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 5244,
+     "output_bytes": 465,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 506.4,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 506.4,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g06_grid_components",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 5137,
+     "output_bytes": 816,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 689.1,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 689.1,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g07_sessions",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 5141,
+     "output_bytes": 480,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 310.2,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 310.2,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g08_rpn",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 5344,
+     "output_bytes": 638,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 307.4,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 307.4,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    }
+   ],
+   "common_prefix_bytes": 4751,
+   "context_bytes": 41264,
+   "output_bytes": 3347,
+   "total_tokens_est_fresh_context": 11153,
+   "total_tokens_est_prefix_paid_once": 2837,
+   "check_first_shot": 8,
+   "pass_first_shot": 8,
+   "pass_final": 8,
+   "tasks": 8
+  },
+  "python": {
+   "rows": [
+    {
+     "id": "g01_stats",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 485,
+     "output_bytes": 132,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 178.7,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 178.7,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g02_word_count",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 575,
+     "output_bytes": 97,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 187.6,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 187.6,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g03_top_scores",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 681,
+     "output_bytes": 214,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 109.2,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 109.2,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g04_config_merge",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 729,
+     "output_bytes": 248,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 158.8,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 158.8,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g05_orders_json",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 762,
+     "output_bytes": 261,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 193.1,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 193.1,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g06_grid_components",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 655,
+     "output_bytes": 656,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 183.1,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 183.1,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g07_sessions",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 659,
+     "output_bytes": 304,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 111.8,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 111.8,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    },
+    {
+     "id": "g08_rpn",
+     "attempts": 1,
+     "repair_rounds": 0,
+     "context_bytes": 862,
+     "output_bytes": 348,
+     "first_shot": {
+      "check_pass": true,
+      "check_ms": 161.9,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     },
+     "final": {
+      "check_pass": true,
+      "check_ms": 161.9,
+      "pass": true,
+      "stage": "pass",
+      "error": ""
+     }
+    }
+   ],
+   "common_prefix_bytes": 269,
+   "context_bytes": 5408,
+   "output_bytes": 2260,
+   "total_tokens_est_fresh_context": 1917,
+   "total_tokens_est_prefix_paid_once": 1441,
+   "check_first_shot": 8,
+   "pass_first_shot": 8,
+   "pass_final": 8,
+   "tasks": 8
+  }
+ }
+}

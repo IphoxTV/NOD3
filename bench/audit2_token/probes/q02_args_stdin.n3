@@ -1,0 +1,10 @@
+import idiom;
+let a=args();
+let min=parse_int_or(a[0],0);
+var counts={};
+for w in words(lower(read_stdin())) {
+  if len(w)>=min { inc_key(counts,w); }
+}
+var out=[];
+for k in sorted_keys(counts) { push(out,f"{k}:{counts[k]}"); }
+print(join(out," "));

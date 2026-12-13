@@ -1,0 +1,5 @@
+import idiom;
+let xs=ints_in(read_stdin());
+if len(xs)==0 { print(0,0,"none","none"); } else {
+  print(len(xs),sum_num(xs),min_num(xs),max_num(xs));
+}

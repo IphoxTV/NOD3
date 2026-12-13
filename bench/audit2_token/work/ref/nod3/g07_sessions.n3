@@ -1,0 +1,16 @@
+import idiom;
+fn mins(t){return parse_int_or(slice(t,0,2),0)*60+parse_int_or(slice(t,3,5),0);}
+var tot={};
+for line in lines(read_stdin()) {
+  let p=words(line);
+  if len(p)==3 { add_key(tot,p[0],mins(p[2])-mins(p[1])); }
+}
+if len(keys(tot))==0 { print("none"); } else {
+  var rows=[];
+  for k,v in tot { push(rows,[k,v]); }
+  let s=sort_with(rows,fn(a,b){
+    if a[1]!=b[1] { return cmp_num(b[1],a[1]); }
+    return cmp_str(a[0],b[0]);
+  });
+  for r in s { print(r[0],r[1]); }
+}
