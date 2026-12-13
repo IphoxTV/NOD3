@@ -57,7 +57,7 @@ INT_MAX = 2**53 - 1          # NOD3 int domain: |x| <= 2^53-1
 DEFAULT_MAX_DEPTH = 64       # same nesting cap as std/json.n3
 DEFAULT_MAX_NODES = 1_000_000
 DEFAULT_MAX_BYTES = 16 * 1024 * 1024
-RECORD_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+RECORD_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
 
 
 class CanonError(Exception):
@@ -509,8 +509,19 @@ def _read(path: str) -> bytes:
 
 
 def _read_json(path: str):
+    def no_dupes(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                # Canonical form must not silently drop a value:
+                # {"a":1,"a":2} hashed as {"a":2} before.
+                raise CanonError("duplicate_key",
+                                 f"duplicate JSON key {key!r}")
+            obj[key] = value
+        return obj
     try:
-        return json.loads(_read(path).decode("utf-8"))
+        return json.loads(_read(path).decode("utf-8"),
+                          object_pairs_hook=no_dupes)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CanonError("invalid_json", str(exc))
 
@@ -520,6 +531,9 @@ def main(argv: list[str]) -> int:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     cmd, args = argv[1], argv[2:]
+    if cmd in ("--help", "-h", "help"):
+        print(__doc__.strip())
+        return 0
     try:
         if cmd == "hash-json" and len(args) == 1:
             value = _read_json(args[0])

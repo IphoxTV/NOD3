@@ -1,0 +1,77 @@
+# Thread file I/O: four workers and main do concurrent file I/O on
+# distinct files (read/write/append text, try_ text, bytes crossing
+# the 8192-byte flush boundary, atomic write), plus concat, print,
+# assert and a main-thread read_stdin while workers are alive. On
+# PE64 the bytes-read/written count must be per-thread stack state,
+# never the process-global F34_COUNT scratch (bench/thread-race/).
+capabilities thread, file_read ".", file_write ".", stdin;
+
+fn worker(x: int) -> int {
+    var data: str = "";
+    var i: int = 0;
+    while (i < 100 + x * 37) {
+        data = data + "abcd";
+        i = i + 1;
+    }
+    let path: str = "w" + str(x) + ".txt";
+    assert(write_text(path, data) == len(data), "worker write");
+    assert(append_text(path, "!") == 1, "worker append");
+    assert(len(read_text(path)) == len(data) + 1, "worker read");
+    let tw: map = try_write_text("t" + str(x) + ".txt", data + "try");
+    assert(tw["ok"] and tw["value"] == len(data) + 3, "worker try write");
+    let tr: map = try_read_text("t" + str(x) + ".txt");
+    assert(tr["ok"] and len(tr["value"]) == len(data) + 3, "worker try read");
+    let n: int = 8100 + x * 100;
+    var bytes: list = list();
+    var v: int = 0;
+    var sum: int = 0;
+    i = 0;
+    while (i < n) {
+        bytes = push(bytes, v);
+        sum = sum + v;
+        v = v + 1;
+        if (v == 256) { v = 0; }
+        i = i + 1;
+    }
+    let bw: map = try_write_bytes("w" + str(x) + ".dat", bytes);
+    assert(bw["ok"] and bw["value"] == n, "worker bytes write");
+    let br: map = try_read_bytes("w" + str(x) + ".dat");
+    assert(br["ok"] and len(br["value"]) == n, "worker bytes read");
+    var back: int = 0;
+    i = 0;
+    while (i < n) {
+        back = back + br["value"][i];
+        i = i + 1;
+    }
+    assert(back == sum, "worker bytes sum");
+    let wa: map = try_write_text_atomic("a" + str(x) + ".txt", data);
+    assert(wa["ok"] and wa["value"] == len(data), "worker atomic");
+    assert(len(read_text("a" + str(x) + ".txt")) == len(data), "worker atomic read");
+    return len(data) + n + x;
+}
+
+fn main() -> int {
+    let f: fn = fn(x: int) -> int { return worker(x); };
+    let a: map = try_thread_spawn(f, 0);
+    let b: map = try_thread_spawn(f, 1);
+    let c: map = try_thread_spawn(f, 2);
+    let d: map = try_thread_spawn(f, 3);
+    assert(write_text("main.txt", "main") == 4, "main write");
+    assert(append_text("main.txt", "-data") == 5, "main append");
+    let tw: map = try_write_text("main_try.txt", "try-main");
+    let tr: map = try_read_text("main_try.txt");
+    let bw: map = try_write_bytes("main.dat", list(0, 1, 255));
+    let br: map = try_read_bytes("main.dat");
+    let wa: map = try_write_text_atomic("main_atomic.txt", "atomic-main");
+    let s: str = read_stdin();
+    print(read_text("main.txt"), tw["ok"], tr["value"], bw["value"],
+          len(br["value"]), wa["ok"], read_text("main_atomic.txt"),
+          len(s), "con" + "cat");
+    let ra: map = try_thread_join(a["value"], 30000);
+    let rb: map = try_thread_join(b["value"], 30000);
+    let rc: map = try_thread_join(c["value"], 30000);
+    let rd: map = try_thread_join(d["value"], 30000);
+    print(ra["ok"], ra["value"], rb["ok"], rb["value"]);
+    print(rc["ok"], rc["value"], rd["ok"], rd["value"]);
+    return 0;
+}

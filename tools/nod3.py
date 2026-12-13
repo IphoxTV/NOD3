@@ -703,6 +703,9 @@ def cmd_check(args: list[str]) -> int:
     if "--no-cache" in args:
         use_cache = False
         args = [a for a in args if a != "--no-cache"]
+    for a in args:
+        if a.startswith("-") and a != "-":
+            return usage_error(f"unknown option {a!r}", "check")
     if len(args) != 1:
         extra = f" {args[1]!r}" if len(args) > 1 else ""
         return usage_error(
@@ -719,10 +722,15 @@ def cmd_check(args: list[str]) -> int:
     # is cached, so repair errors are always fresh.
     key = _check_cache_key(source) if use_cache else None
     entry = CACHE / f"check-{key}.ok" if key else None
-    if entry is not None and entry.is_file():
+    if entry is not None and entry.is_file() and not entry.is_symlink():
         try:
-            sys.stdout.write(entry.read_text())
-            return 0
+            cached = entry.read_text()
+            # A planted cache entry must at least look like the OK
+            # line for this exact source path; anything else is a
+            # miss, never a false green.
+            if cached.startswith(f"[NOD3 General] OK {source} ("):
+                sys.stdout.write(cached)
+                return 0
         except OSError:
             pass
     proc = subprocess.run([str(NOD3C), "--check", str(source)],

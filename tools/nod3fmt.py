@@ -28,9 +28,9 @@ TOKEN = re.compile(r'''
     (?P<ws>\s+)
   | (?P<comment>\#[^\n]*|//[^\n]*)
   | (?P<string>f?"(?:\\.|[^"\\])*")
-  | (?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\d+)
+  | (?P<number>0[xX][0-9A-Fa-f]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\d+)
   | (?P<ident>[A-Za-z_][A-Za-z0-9_]*)
-  | (?P<op>==|!=|<=|>=|&&|\|\||->|[{}()\[\];,:.=<>+\-*/%!?])
+  | (?P<op>==|!=|<=|>=|&&|\|\||->|\+=|-=|\*=|/=|%=|[{}()\[\];,:.=<>+\-*/%!?])
 ''', re.X)
 
 def fstring_end(src, pos):
@@ -106,6 +106,9 @@ def tokens(src):
     return out
 
 def format_src(src):
+    # The compiler accepts a UTF-8 BOM; the canonical form has none.
+    if src.startswith("\ufeff"):
+        src = src[1:]
     # cur is a parts list joined only at flush: appending token
     # by token to a string (and rstrip-ing it per token) is
     # quadratic on one long statement, e.g. a huge list literal
@@ -148,6 +151,8 @@ def format_src(src):
 
 def docs(src):
     """Extract leading # comment block + signature per fn."""
+    if src.startswith("\ufeff"):
+        src = src[1:]
     out, pending = [], []
     for line in src.splitlines():
         s = line.strip()

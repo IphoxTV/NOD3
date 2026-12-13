@@ -188,11 +188,11 @@ static void n71_emit_atomic(Compiler*c,const N3IR31Module*m){
   0x49,0x8D,0x54,0x24,0x08,/* rdx=&data[8] */
   0x45,0x8B,0x04,0x24     /* r8d=data len */
  };seq(c,write,sizeof(write));
- n35_r9_ptr(c,F34_COUNT);n35_arg5_null(c);
+ n64_count_arg(c);
  n3ir34_call(c,F_WRITE);
  const unsigned char test[]={0x85,0xC0};seq(c,test,sizeof(test));
  size_t write_failed=jcc(c,0x84);
- n3ir34_mov_eax_from_count(c);
+ n64_mov_eax_from_count(c);
  const unsigned char count[]={0x41,0x3B,0x04,0x24};
  seq(c,count,sizeof(count));size_t short_write=jcc(c,0x85);
  const unsigned char handle[]={0x48,0x89,0xD9};

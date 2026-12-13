@@ -19,7 +19,8 @@ replay: recreates the initial tree in a fresh temp dir, reruns, and
         defined divergence report, exit 1. The HTTP fixture (or any
         external service) is the caller's job: pass the same args.
 repair: mechanical LLM repair loop over --check errors carrying a
-        repair:{...} suffix (add_capability, add_declaration,
+        repair:{...} suffix (add_capability, remove_capability,
+add_capability_root, add_declaration,
         add_intent_host, replace_call, replace_token, insert_before,
         make_mutable; hint/move_path_under_root are reported, not
         guessed). Line-scoped edits use the error's line:col.
@@ -85,6 +86,8 @@ def intent_quotas(prog: Path, overrides=None):
         try:
             value = float(result[key])
         except (TypeError, ValueError):
+            value = lo
+        if not math.isfinite(value):
             value = lo
         result[key] = min(hi, max(lo, value))
         if key != "wall_seconds":
@@ -272,6 +275,62 @@ def check(source: Path):
          str(source)], env=env, capture_output=True, text=True, timeout=60)
 
 
+_CAP_NAMES = {"file_read", "file_write", "env", "process", "stdin",
+              "network", "native", "graphics", "thread"}
+
+
+def _mask_comments_strings(text: str) -> str:
+    """Same-length copy with comment/string contents blanked, so a
+    declaration search cannot match `// capabilities;` or a string
+    literal (audit fresco: the repair loop edited the comment for
+    11 rounds and never touched the real declaration)."""
+    out, i, n = list(text), 0, len(text)
+    while i < n:
+        if text.startswith("//", i) or text[i] == "#":
+            while i < n and text[i] != "\n":
+                out[i] = " "; i += 1
+        elif text[i] == '"':
+            out[i] = " "; i += 1
+            while i < n and text[i] not in '"\n':
+                if text[i] == "\\" and i + 1 < n:
+                    out[i] = out[i + 1] = " "; i += 2
+                else:
+                    out[i] = " "; i += 1
+            if i < n and text[i] == '"':
+                out[i] = " "; i += 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _find_decl(text: str, keyword: str):
+    """Match of `keyword ...;` outside comments/strings, or None.
+    The match spans the original text (masking preserves offsets);
+    group(1) is the masked body, for structure only."""
+    return re.search(keyword + r"\b([^;]*);",
+                     _mask_comments_strings(text))
+
+
+def _cap_entries(text: str, m) -> list[str]:
+    """Original capability entries of a decl match, split on commas
+    that are outside string roots."""
+    body = text[m.start():m.end()]
+    body = body[len("capabilities"):].rstrip(";").strip()
+    if not body:
+        return []
+    entries, cur, in_str = [], "", False
+    for ch in body:
+        if ch == '"':
+            in_str = not in_str
+        if ch == "," and not in_str:
+            entries.append(cur.strip()); cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        entries.append(cur.strip())
+    return entries
+
+
 def apply_repair(text: str, repair: dict, line=None, col=None):
     action = repair.get("action")
     if action in ("replace_call", "replace_token"):
@@ -306,15 +365,49 @@ def apply_repair(text: str, repair: dict, line=None, col=None):
 
     action = repair.get("action")
     if action == "add_capability":
-        cap = repair["capability"]
-        m = re.search(r"capabilities\s*([^;]*);", text)
+        cap = repair.get("capability")
+        if cap not in _CAP_NAMES:
+            return None
+        m = _find_decl(text, "capabilities")
         if not m:
             return None
-        existing = m.group(1).strip()
+        entries = _cap_entries(text, m)
+        if any(e.split()[0] == cap for e in entries):
+            return None
         roots = {"file_read": 'file_read "."', "file_write": 'file_write "."'}
-        addition = roots.get(cap, cap)
-        new = f"capabilities {existing + ', ' if existing else ''}{addition};"
-        return text[:m.start()] + new + text[m.end():]
+        entries.append(roots.get(cap, cap))
+        return (text[:m.start()] + "capabilities "
+                + ", ".join(entries) + ";" + text[m.end():])
+    if action == "remove_capability":
+        # intent agent refuses native/graphics/process/thread; the
+        # compiler names the refused set, remove what is present.
+        refused = {c for c in str(repair.get("capability", "")).split("|")
+                   if c in _CAP_NAMES}
+        m = _find_decl(text, "capabilities")
+        if not m or not refused:
+            return None
+        entries = _cap_entries(text, m)
+        kept = [e for e in entries if e.split()[0] not in refused]
+        if len(kept) == len(entries):
+            return None
+        decl = "capabilities" + (" " + ", ".join(kept) if kept else "") + ";"
+        return text[:m.start()] + decl + text[m.end():]
+    if action == "add_capability_root":
+        # Agent mode refuses rootless file access; root it at "."
+        # (same default add_capability uses -- the author narrows it).
+        m = _find_decl(text, "capabilities")
+        if not m:
+            return None
+        entries, changed = [], False
+        for e in _cap_entries(text, m):
+            if e in ("file_read", "file_write"):
+                entries.append(e + ' "."'); changed = True
+            else:
+                entries.append(e)
+        if not changed:
+            return None
+        return (text[:m.start()] + "capabilities "
+                + ", ".join(entries) + ";" + text[m.end():])
     if action == "add_declaration":
         decl = repair["text"]
         # insert after imports / intent line
@@ -326,13 +419,16 @@ def apply_repair(text: str, repair: dict, line=None, col=None):
         lines.insert(at, decl + "\n")
         return "".join(lines)
     if action == "add_intent_host":
-        host = repair["host"]
-        m = re.search(r"intent\s+agent([^;]*);", text)
+        host = repair.get("host", "")
+        # A host is interpolated into source: only hostname/IP
+        # characters may pass, never a quote or statement break.
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,125}", host or ""):
+            return None
+        m = _find_decl(text, r"intent\s+agent")
         if not m:
             return None
-        return (text[:m.start()] +
-                f'intent agent{m.group(1)}, host "{host}";' +
-                text[m.end():])
+        body = text[m.start():m.end()].rstrip(";").rstrip()
+        return text[:m.start()] + f'{body}, host "{host}";' + text[m.end():]
     return None
 
 
@@ -340,8 +436,30 @@ def cmd_repair(ns):
     source = Path(ns.prog)
     text = source.read_text()
     rounds = 0
-    with tempfile.TemporaryDirectory() as tmp:
-        work = Path(tmp) / "prog.n3"
+    # Check a sibling copy: a temp-dir copy breaks relative imports
+    # (`import "lib.n3"`), so every repair round failed on the import
+    # instead of the real error. Fall back to a temp dir only when
+    # the source directory is not writable.
+    sibling = None
+    try:
+        import secrets as _secrets
+        for _ in range(16):
+            cand = source.parent / f".nod3repair-{_secrets.token_hex(8)}.n3"
+            try:
+                fd = os.open(cand, os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                             0o600)
+            except FileExistsError:
+                continue
+            os.close(fd)
+            sibling = cand
+            break
+    except OSError:
+        sibling = None
+    tmp_ctx = tempfile.TemporaryDirectory()
+    tmp = tmp_ctx.__enter__()
+    work = sibling if sibling is not None else Path(tmp) / "prog.n3"
+    seen_texts = {text}
+    try:
         while rounds <= 10:
             work.write_text(text)
             proc = check(work)
@@ -372,11 +490,25 @@ def cmd_repair(ns):
                                   "rounds": rounds, "repair": repair,
                                   "error": err.strip()}))
                 return 1
+            if new_text in seen_texts:
+                # e.g. agent+thread: remove_capability then
+                # add_capability thread, forever. That is not
+                # mechanically repairable; say so in 2 rounds.
+                print(json.dumps({"repair": "cycle_detected",
+                                  "rounds": rounds,
+                                  "last_action": repair,
+                                  "error": err.strip()}))
+                return 1
+            seen_texts.add(new_text)
             print(f"round {rounds + 1}: applied {repair}", file=sys.stderr)
             text = new_text
             rounds += 1
-    print(json.dumps({"repair": "round_limit", "rounds": rounds}))
-    return 1
+        print(json.dumps({"repair": "round_limit", "rounds": rounds}))
+        return 1
+    finally:
+        if sibling is not None:
+            sibling.unlink(missing_ok=True)
+        tmp_ctx.__exit__(None, None, None)
 
 
 def main():

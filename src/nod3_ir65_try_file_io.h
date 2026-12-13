@@ -291,11 +291,11 @@ static void n65_emit_try_write(Compiler*c,const N3IR31Module*m){
   0x48,0x89,0xD9,0x49,0x8D,0x54,0x24,0x08,
   0x45,0x8B,0x04,0x24
  };seq(c,args,sizeof(args));
- n35_r9_ptr(c,F34_COUNT);n35_arg5_null(c);
+ n64_count_arg(c);
  n3ir34_call(c,F_WRITE);
  const unsigned char test[]={0x85,0xC0};
  seq(c,test,sizeof(test));io_bad=jcc(c,0x84);
- n3ir34_mov_eax_from_count(c);
+ n64_mov_eax_from_count(c);
  const unsigned char cmp[]={0x41,0x3B,0x04,0x24};
  seq(c,cmp,sizeof(cmp));short_write=jcc(c,0x85);
  n65_emit_close_unchecked(c);
@@ -387,11 +387,11 @@ static void n65_emit_try_read(Compiler*c,const N3IR31Module*m){
   0x49,0x8D,0x54,0x24,0x08,
   0x45,0x89,0xE8
  };seq(c,read_args,sizeof(read_args));
- n35_r9_ptr(c,F34_COUNT);n35_arg5_null(c);
+ n64_count_arg(c);
  n3ir34_call(c,F34_READ);
  const unsigned char test[]={0x85,0xC0};seq(c,test,sizeof(test));
  size_t read_bad=jcc(c,0x84);
- n3ir34_mov_eax_from_count(c);
+ n64_mov_eax_from_count(c);
  const unsigned char cmp[]={0x44,0x39,0xE8};seq(c,cmp,sizeof(cmp));
  size_t short_read=jcc(c,0x85);
  n65_emit_close_unchecked(c);seq(c,test,sizeof(test));

@@ -1669,24 +1669,52 @@ static GPExpr gp_primary(GPParser* p,int level){
                                 :args[1].code),0,0);
                     }else{
                         char* prefix=gp_fmt(p,"(");
-                        char* coll=gp_sequence_left(p,&prefix,
-                            gp_ex(gp_box(p,args[0]),0,0),args[1]);
+                        char* coll=args[0].simple==2?gp_box(p,args[0])
+                            :gp_sequence_left(p,&prefix,
+                                gp_ex(gp_box(p,args[0]),0,0),args[1]);
                         char* idx=args[1].code;
                         out=gp_ex(gp_fmt(p,"%s%s(%s,%s))",prefix,
                             args[1].kind==3?"n3g_list_get_i"
                                             :"n3g_list_get_d",
                             coll,idx),0,0);
+                        if(args[1].kind==3){
+                            out.fused_op='L';out.fused_prefix=prefix;
+                            out.fused_a=coll;out.fused_b=idx;
+                        }
                     }
-                }else if(!strcmp(t->s,"set")&&n==3&&args[1].kind==3&&
-                         arg_end[1]==arg_start[1]+1&&
-                         p->ts[arg_start[1]].kind==GP_NUMBER){
+                }else if(!strcmp(t->s,"set")&&n==3&&args[1].kind==3){
+                    /* Perf residui follow-up: proved-integer index
+                       for any index expression, not only a numeric
+                       literal (the closure-cell shape). Container,
+                       index and value are sequenced left-to-right
+                       exactly as the generic boxed form evaluated
+                       them; a simple index (constant / native var
+                       read, which the value expression cannot
+                       modify) is embedded without a slot copy. A
+                       statically-known list emits n3g_list_set_i*,
+                       an unknown kind keeps n3g_b_set_i (generic
+                       fallback inside for maps/errors); a kind-3 /
+                       kind-1 value stays unboxed. */
+                    int known_list=!strcmp(
+                        gp_known_type(p,arg_start[0],arg_end[0]),"list");
                     char* prefix=gp_fmt(p,"(");
-                    int coll_slot=gp_slot(p),value_slot=gp_slot(p);
-                    prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,n3g_tmp[%d]=%s,",
-                        prefix,coll_slot,gp_box(p,args[0]),
-                        value_slot,gp_box(p,args[2]));
-                    out=gp_ex(gp_fmt(p,"%sn3g_b_set_i(n3g_tmp[%d],%s,n3g_tmp[%d]))",
-                        prefix,coll_slot,args[1].code,value_slot),0,0);
+                    char* coll=gp_sequence(p,&prefix,
+                        gp_ex(gp_box(p,args[0]),0,0));
+                    char* idx=args[1].simple?args[1].code
+                        :gp_sequence(p,&prefix,args[1]);
+                    if(args[2].kind==3||args[2].kind==1){
+                        char* val=gp_sequence(p,&prefix,args[2]);
+                        out=gp_ex(gp_fmt(p,"%s%s(%s,%s,%s))",prefix,
+                            args[2].kind==3?"n3g_list_set_i_num"
+                                            :"n3g_list_set_i_d",
+                            coll,idx,val),0,0);
+                    }else{
+                        char* val=gp_sequence(p,&prefix,
+                            gp_ex(gp_box(p,args[2]),0,0));
+                        out=gp_ex(gp_fmt(p,"%s%s(%s,%s,%s))",prefix,
+                            known_list?"n3g_list_set_i":"n3g_b_set_i",
+                            coll,idx,val),0,0);
+                    }
                 }else if(!strcmp(t->s,"assert")&&n==1&&args[0].kind==2){
                     out=gp_ex(gp_fmt(p,"((%s)?n3g_nil():(n3g_error(\"assertion failed\"),n3g_nil()))",
                         args[0].code),0,0);
@@ -1837,12 +1865,25 @@ static GPExpr gp_primary(GPParser* p,int level){
                       (idx.kind==1&&idx.is_int>=1))&&
                      !strcmp(base_type,"list")){
                 char* prefix=gp_fmt(p,"(");
-                char* coll=gp_sequence_left(p,&prefix,
-                    gp_ex(gp_box(p,out),0,0),idx);
+                /* A plain variable read (simple==2) needs no slot
+                   copy before the index runs: a captured variable
+                   reads through its cell (complex, sequenced as
+                   before), and a plain slot cannot be modified by
+                   the index expression. */
+                char* coll=out.simple==2?gp_box(p,out)
+                    :gp_sequence_left(p,&prefix,
+                        gp_ex(gp_box(p,out),0,0),idx);
                 char* at=idx.code;
                 out=gp_ex(gp_fmt(p,"%s%s(%s,%s))",prefix,
                     idx.kind==3?"n3g_list_get_i":"n3g_list_get_d",
                     coll,at),0,0);
+                if(idx.kind==3){
+                    /* Mark for int-context fusion (typed int /
+                       int arithmetic): fused_a/b are the sequenced
+                       container ref and the index code. */
+                    out.fused_op='L';out.fused_prefix=prefix;
+                    out.fused_a=coll;out.fused_b=at;
+                }
             }else{
                 char* prefix=gp_fmt(p,"(");
                 char* coll=gp_sequence(p,&prefix,gp_ex(gp_box(p,out),0,0));
@@ -2091,16 +2132,36 @@ static GPExpr gp_expr(GPParser* p,int minprec,int level){
                   (left.kind==0&&right.kind==3))){
             /* Int expression op boxed value (totale + a[i]): pair
              * extraction keeps old errors/semantics, and an
-             * int-demand context fuses to a checked int64 op. */
+             * int-demand context fuses to a checked int64 op. A
+             * list-element load (fused_op 'L') extracts the pair
+             * inside the load instead: identical errors/order, no
+             * boxed temporary round-trip. */
             int right_boxed=right.kind==0;
-            const char* fn=!strcmp(s,"+")
+            int load_pair=(right_boxed&&right.fused_op=='L')||
+                          (!right_boxed&&left.fused_op=='L');
+            if(load_pair&&!right_boxed){
+                /* Left load: sequence the pair before the right
+                   operand runs, as the boxed load was sequenced. */
+                char* pair=gp_fmt(p,"%sn3g_list_get_i_pair(%s,%s))",
+                    left.fused_prefix,left.fused_a,left.fused_b);
+                prefix=gp_fmt(p,"(");
+                a=gp_sequence(p,&prefix,gp_ex_i64(pair,0,-1));
+            }else if(load_pair){
+                b=gp_fmt(p,"%sn3g_list_get_i_pair(%s,%s))",
+                    right.fused_prefix,right.fused_a,right.fused_b);
+            }
+            const char* fn=load_pair
+                    ?(!strcmp(s,"+")?"n3g_iadd":
+                      !strcmp(s,"*")?"n3g_imul":"n3g_isub")
+                :!strcmp(s,"+")
                     ?(right_boxed?"n3g_iadd_boxed":"n3g_iadd_boxed_r"):
                 !strcmp(s,"*")
                     ?(right_boxed?"n3g_imul_boxed":"n3g_imul_boxed_r"):
                 right_boxed?"n3g_isub_boxed":"n3g_isub_boxed_r";
             left=gp_ex_i64(gp_fmt(p,"%s%s(%s,%s))",prefix,fn,a,b),0,-1);
             left.fused_op=s[0];
-            left.fused_boxed=right_boxed?1:2;
+            left.fused_boxed=load_pair?0:(right_boxed?1:2);
+            left.fused_exact=0;
             left.fused_prefix=prefix;
             left.fused_a=a;
             left.fused_b=b;
@@ -2233,6 +2294,13 @@ static GPExpr gp_typed_expr(GPParser* p,const char* type,GPExpr expr,const char*
             out=gp_ex_i64(gp_fmt(p,
                 "(N3GI64){(long long)n3g_check_int_d(%s),0,1}",
                 expr.code),1,GP_SAFE_INT);
+        }else if(expr.kind==0&&expr.fused_op=='L'){
+            /* List element load into int: bounds + element check
+               fused, same errors in the same order. */
+            out=gp_ex_i64(gp_fmt(p,
+                "(N3GI64){%sn3g_list_get_i_int(%s,%s)),0,1}",
+                expr.fused_prefix,expr.fused_a,expr.fused_b),
+                1,GP_SAFE_INT);
         }else{
             out=gp_ex_i64(gp_fmt(p,"(N3GI64){n3g_check_int_i64(%s),0,1}",
                 gp_box(p,expr)),1,GP_SAFE_INT);

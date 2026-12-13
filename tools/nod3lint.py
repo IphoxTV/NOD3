@@ -70,13 +70,16 @@ for _cat, _names in {
                "try_tcp_listen try_tcp_accept try_tcp_send_bytes "
                "try_tcp_recv_bytes try_poll try_https_request",
     "graphics": "try_gfx_open try_gfx_draw try_gfx_present try_gfx_close",
+    "thread": "try_thread_spawn try_thread_join try_thread_cancel "
+              "try_thread_channel try_thread_send try_thread_recv "
+              "try_thread_close",
 }.items():
     for _n in _names.split():
         CAP_BUILTINS[_n] = (_cat,)
 CAP_BUILTINS["try_gfx_save"] = ("graphics", "file_write")
 CAP_BUILTINS["try_sqlite_open"] = ("file_read", "file_write")
 CAP_CATEGORIES = ("file_read", "file_write", "env", "process",
-                  "stdin", "network", "native", "graphics")
+                  "stdin", "network", "native", "graphics", "thread")
 
 STR_RETURNING = {
     "str", "join", "slice", "lower", "trim", "replace", "repeat_str",
@@ -254,8 +257,16 @@ def run_check(path: Path, toks: list[Tok]) -> Finding | None:
         try:
             if wrapper is None:
                 raise OSError("directory not writable")
+            # Escape the filename: a crafted name containing '";'
+            # injected arbitrary declarations into the wrapper and
+            # made lint check a different (benign) file instead --
+            # a false green for the broken library module.
+            esc_name = (path.name.replace("\\", "\\\\")
+                        .replace('"', '\\"')
+                        .replace("\n", "\\n").replace("\r", "\\r")
+                        .replace("\t", "\\t"))
             wrapper.write_text(
-                f'import "{path.name}";\n'
+                f'import "{esc_name}";\n'
                 'capabilities file_read ".", file_write ".", env, '
                 'process, stdin, network, native, graphics;\n'
                 'fn main() { return 0; }\n', encoding="utf-8")
@@ -321,13 +332,47 @@ def rule_capabilities(fname: str, toks: list[Tok],
                     declared.add(toks[j].text)
                 j += 1
             break
+    # Names bound locally (let/var/params) per fn span, plus script
+    # top level: calling one is not calling the builtin.
+    spans = fn_spans(toks)
+    bound: list[tuple[int, str, int]] = []  # (scope, name, decl idx)
+    for i, t in enumerate(toks):
+        if t.text in ("let", "var") and i + 1 < len(toks) \
+                and toks[i + 1].is_ident:
+            bound.append((_scope_of(spans, i), toks[i + 1].text, i))
+        elif t.text == "fn":
+            j = i + 1
+            if j < len(toks) and toks[j].is_ident:
+                j += 1
+            if j < len(toks) and toks[j].text == "(":
+                depth, expect = 0, True
+                while j < len(toks):
+                    if toks[j].text == "(":
+                        depth += 1
+                    elif toks[j].text == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    elif depth == 1 and expect and toks[j].is_ident:
+                        bound.append((_scope_of(spans, j), toks[j].text, j))
+                        expect = False
+                    elif depth == 1 and toks[j].text == ",":
+                        expect = True
+                    j += 1
+
+    def shadowed(idx: int, name: str) -> bool:
+        scope = _scope_of(spans, idx)
+        return any(n == name and d < idx and s_ in (scope, -1)
+                   for s_, n, d in bound)
+
     used: dict[str, Tok] = {}      # category -> first use token
     for i, t in enumerate(toks):
         if t.text == "native" and i + 1 < len(toks) \
                 and toks[i + 1].text == "fn":
             used.setdefault("native", t)
         if t.is_ident and t.text in CAP_BUILTINS \
-                and i + 1 < len(toks) and toks[i + 1].text == "(":
+                and i + 1 < len(toks) and toks[i + 1].text == "(" \
+                and not shadowed(i, t.text):
             for cat in CAP_BUILTINS[t.text]:
                 used.setdefault(cat, t)
     findings = []
@@ -341,7 +386,7 @@ def rule_capabilities(fname: str, toks: list[Tok],
                     f"add {cat}{root} to the capabilities declaration "
                     f"at line {decl_line}"))
     else:
-        for cat in ("native", "graphics"):
+        for cat in ("native", "graphics", "thread"):
             if cat in used:
                 tok = used[cat]
                 findings.append(Finding(

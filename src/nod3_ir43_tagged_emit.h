@@ -927,7 +927,15 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
       * (tcp family, file lock), try_run/try_set_env also while any
       * worker is alive, exit/read_stdin are worker runtime errors,
       * print is whole-line atomic, try_list_dir's scratch buffer
-      * is io-locked. */
+      * is io-locked. assert shares the print lock: its failure
+      * message writes to stderr through the same F34_COUNT
+      * bytes-written scratch as print (nod3_ir72), so an unlocked
+      * assert could clobber (or be clobbered by) a concurrent
+      * print; file I/O no longer uses that scratch in thread
+      * programs (n64_count_arg). A failing assert jumps to the
+      * failure target holding the lock: in a worker the blob's
+      * worker_cleanup releases print_held, in main the process
+      * exits, so the lock is never leaked to a live thread. */
      size_t guard_end=0;
      int lock_op=-1;
      if(c->thread_enabled){
@@ -942,7 +950,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
       else if(o.arg==N3B_TRY_RUN||o.arg==N3B_TRY_SET_ENV)
        guard_end=n90_guard_begin(c,N90_OP_GUARD_ACTIVE,
                                  (int)o.value,&n90p);
-      else if(o.arg==N3B_PRINT){
+      else if(o.arg==N3B_PRINT||o.arg==N3B_ASSERT){
        n90_lock_op(c,N90_OP_PRINT_LOCK,&n90p);
        lock_op=N90_OP_PRINT_UNLOCK;
       }else if(o.arg==N3B_TRY_LIST_DIR){

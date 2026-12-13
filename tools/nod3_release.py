@@ -41,7 +41,9 @@ bundle anywhere is out of scope for this script.
 
 `verify` extracts the bundle into a temporary directory whose path
 contains spaces, renames the prefix, checks every SHA256SUMS entry,
-then smoke-tests the extracted tree alone (scrubbed environment,
+then smoke-tests the extracted tree alone -- which EXECUTES code
+from the bundle, so verify only bundles from a trusted source --
+(scrubbed environment,
 no NOD3_HOME): bin/nod3c --version, a hello program importing
 std/json + std/cli built through the bin/nod3 launcher and through
 manual cc -I<lib/nod3/include>, and the demo/logvault scan +
@@ -415,9 +417,26 @@ def verify(bundle: Path, quick: bool = False) -> dict:
             with zipfile.ZipFile(bundle) as zf:
                 names = zf.namelist()
                 bad = [n for n in names
-                       if n.startswith("/") or ".." in Path(n).parts]
+                       if n.startswith("/") or ".." in Path(n).parts
+                       or "\\" in n]
                 if not check("zip entries stay inside the prefix",
                              not bad, str(bad[:3])):
+                    return result
+                # Audit fresco: refuse duplicate entries (later one
+                # silently overwrites), symlink entries, and zip
+                # bombs before extracting anything.
+                infos = zf.infolist()
+                declared = sum(i.file_size for i in infos)
+                sane = (len(names) == len(set(names))
+                        and len(names) <= 100000
+                        and declared <= 2 * 1024**3
+                        and not any(
+                            (i.external_attr >> 16) & 0o170000
+                            == 0o120000 for i in infos))
+                if not check("zip entries sane (no duplicates, "
+                             "symlinks, or zip bomb)", sane,
+                             f"{len(names)} entries, {declared} "
+                             "declared bytes"):
                     return result
                 zf.extractall(extract_root)
         except zipfile.BadZipFile as exc:
@@ -440,13 +459,21 @@ def verify(bundle: Path, quick: bool = False) -> dict:
         if not check("MANIFEST.json + SHA256SUMS present",
                      sums_file.is_file() and manifest_file.is_file()):
             return result
-        manifest = json.loads(manifest_file.read_text())
+        try:
+            manifest = json.loads(manifest_file.read_text())
+        except (ValueError, UnicodeDecodeError) as exc:
+            check("MANIFEST.json parses", False, str(exc))
+            return result
         result["version"] = manifest.get("version")
         result["signing_status"] = manifest.get("signing", {}).get("status")
         mismatched = []
         listed = set()
         for line in sums_file.read_text().splitlines():
             digest, _, rel = line.partition("  ")
+            if rel.startswith("/") or ".." in Path(rel).parts \
+                    or "\\" in rel or rel in listed:
+                mismatched.append(rel)
+                continue
             listed.add(rel)
             target = prefix / rel
             if not target.is_file() or sha256_file(target) != digest:

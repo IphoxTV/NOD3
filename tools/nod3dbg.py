@@ -42,6 +42,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import math
 import os
 import re
 import subprocess
@@ -253,7 +254,7 @@ def main(argv: list[str]) -> int:
                 timeout = float(v) if v else 0
             except ValueError:
                 timeout = 0
-            if timeout <= 0:
+            if not math.isfinite(timeout) or timeout <= 0:
                 print("nod3dbg: --timeout must be > 0", file=sys.stderr)
                 return 2
         elif a == "--trace":
@@ -289,6 +290,20 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         return 2
     source = source_path.read_text(encoding="utf-8", errors="replace")
+    _toks = tokenize(source)
+    _defined = {_toks[i + 1].text for i, t in enumerate(_toks)
+                if t.text == "fn" and i + 1 < len(_toks)}
+    _clash = _defined & {"_nod3_show", "_nod3_show_d", "_nod3dbg_hit",
+                         "_nod3dbg_break"}
+    if _clash:
+        print(f"nod3dbg: program defines {sorted(_clash)}, which the "
+              "debugger prelude also defines; rename it to debug",
+              file=sys.stderr)
+        return 2
+    if any(t.text == "intent" for t in _toks):
+        print("nod3dbg: note: intent agent budgets also count the "
+              "instrumentation prints; a tight output_bytes/ops "
+              "budget can trip under the debugger", file=sys.stderr)
     # Full trace instrumentation only when the trace is actually
     # consumed (--trace, --steps, --replay compare). A plain
     # breakpoint run instruments just the break line.

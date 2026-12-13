@@ -607,6 +607,25 @@
    "expected_stdout": "false worker_error:\nfalse unknown_thread\nfalse invalid_channel_capacity\n",
    "expected_exit": 0,
    "parity": "identical"
+  },
+  {
+   "id": "thread_alloc_concat",
+   "file": "tests/parity/cases/thread_alloc_concat.n3",
+   "expected_stdout": "200\ntrue 401 true 401\ntrue 401 true 401\nfalse worker_error:\ntrue\nabcd 4\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "thread_file_io",
+   "file": "tests/parity/cases/thread_file_io.n3",
+   "expected_stdout": "main-data true try-main 3 3 true atomic-main 10 concat\ntrue 8500 true 8749\ntrue 8998 true 9247\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "stdin": "main-stdin",
+   "expected_files": {
+    "main.txt": "main-data",
+    "main_atomic.txt": "atomic-main"
+   }
   }
  ]
 }

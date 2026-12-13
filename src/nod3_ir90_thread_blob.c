@@ -39,8 +39,15 @@
  * GC: the collector is paused while any slot/channel is pending
  * (emitter checks the header counters), because pending fn/arg/
  * result/channel values live in this state block, not on the main
- * stack the collector scans. The allocation budget still bounds
- * total allocation across threads (atomic charge in n44_allocate).
+ * stack the collector scans. Known defect: the managed allocator
+ * (n44_allocate, emitted inline at every allocation site, blob
+ * callback included) updates the allocation-list head and the
+ * charged total with plain read-modify-write sequences, so workers
+ * allocating concurrently can orphan blocks from the list and
+ * overshoot the allocation budget. The fix is atomic reserve +
+ * CAS push in the allocator emitter (evidence and exact sequence:
+ * bench/thread-race/); it cannot be applied from this blob, whose
+ * callback is only one allocation site among many.
  */
 typedef unsigned long long u64;
 typedef long long i64;

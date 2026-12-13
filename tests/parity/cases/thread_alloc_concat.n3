@@ -1,0 +1,54 @@
+capabilities thread;
+fn worker(x: int) -> int {
+    var s: str = "";
+    var i: int = 0;
+    while (i < 50) {
+        s = s + "abcd";
+        i = i + 1;
+    }
+    let xs: list = [s];
+    push(xs, s + "!");
+    return len(xs[0]) + len(xs[1]) + x - x;
+}
+fn hungry(x: int) -> int {
+    var s: str = "abcd";
+    while (len(s) < 2097152) {
+        s = s + s;
+    }
+    let keep: list = [];
+    var i: int = 0;
+    while (i < 40) {
+        push(keep, s + s);
+        i = i + 1;
+    }
+    return len(keep) + x - x;
+}
+fn main() -> int {
+    let f: fn = fn(x: int) -> int { return worker(x); };
+    let a: map = try_thread_spawn(f, 1);
+    let b: map = try_thread_spawn(f, 2);
+    let c: map = try_thread_spawn(f, 3);
+    let d: map = try_thread_spawn(f, 4);
+    var s: str = "";
+    var i: int = 0;
+    while (i < 50) {
+        s = s + "abcd";
+        i = i + 1;
+    }
+    print(len(s));
+    let ra: map = try_thread_join(a["value"], 5000);
+    let rb: map = try_thread_join(b["value"], 5000);
+    let rc: map = try_thread_join(c["value"], 5000);
+    let rd: map = try_thread_join(d["value"], 5000);
+    print(ra["ok"], ra["value"], rb["ok"], rb["value"]);
+    print(rc["ok"], rc["value"], rd["ok"], rd["value"]);
+    let h: fn = fn(x: int) -> int { return hungry(x); };
+    let hs: map = try_thread_spawn(h, 0);
+    let hr: map = try_thread_join(hs["value"], 5000);
+    print(hr["ok"], slice(hr["error"], 0, 13));
+    print(memory_used() <= 67108864);
+    gc();
+    let t: str = "ab" + "cd";
+    print(t, len(t));
+    return 0;
+}

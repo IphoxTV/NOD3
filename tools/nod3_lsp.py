@@ -150,8 +150,12 @@ class Server:
         })
 
     def handle(self, msg):
+        if not isinstance(msg, dict):
+            return True
         method = msg.get("method", "")
-        params = msg.get("params") or {}
+        params = msg.get("params")
+        if not isinstance(params, dict):
+            params = {}
         id_ = msg.get("id")
         if method == "initialize":
             self.reply(id_, {
@@ -169,22 +173,26 @@ class Server:
         elif method == "exit":
             return False
         elif method == "textDocument/didOpen":
-            doc = params["textDocument"]
-            self.docs[doc["uri"]] = doc["text"]
-            self.publish(doc["uri"])
+            doc = params.get("textDocument") or {}
+            if "uri" in doc and "text" in doc:
+                self.docs[doc["uri"]] = doc["text"]
+                self.publish(doc["uri"])
         elif method == "textDocument/didChange":
-            uri = params["textDocument"]["uri"]
+            uri = (params.get("textDocument") or {}).get("uri")
+            if uri is None:
+                return True
             changes = params.get("contentChanges") or []
-            if changes:
+            if changes and isinstance(changes[-1], dict) \
+                    and "text" in changes[-1]:
                 self.docs[uri] = changes[-1]["text"]
             self.publish(uri)
         elif method == "textDocument/didClose":
-            uri = params["textDocument"]["uri"]
+            uri = (params.get("textDocument") or {}).get("uri")
             self.docs.pop(uri, None)
             self.notify("textDocument/publishDiagnostics",
                         {"uri": uri, "diagnostics": []})
         elif method == "textDocument/formatting":
-            uri = params["textDocument"]["uri"]
+            uri = (params.get("textDocument") or {}).get("uri", "")
             text = self.docs.get(uri, "")
             try:
                 formatted = nod3fmt.format_src(text)
@@ -199,7 +207,7 @@ class Server:
                 "newText": formatted,
             }])
         elif method == "textDocument/documentSymbol":
-            uri = params["textDocument"]["uri"]
+            uri = (params.get("textDocument") or {}).get("uri", "")
             symbols = []
             for i, line in enumerate(self.docs.get(uri, "").splitlines()):
                 m = re.match(r"\s*(native\s+fn|fn|type)\s+([A-Za-z_]\w*)",
@@ -218,7 +226,7 @@ class Server:
                     })
             self.reply(id_, symbols)
         elif method == "textDocument/codeAction":
-            uri = params["textDocument"]["uri"]
+            uri = (params.get("textDocument") or {}).get("uri", "")
             text = self.docs.get(uri, "")
             actions = []
             for diag in (params.get("context") or {}).get("diagnostics", []):
@@ -232,6 +240,8 @@ class Server:
                         col=data.get("col"))
                 except Exception:
                     continue
+                if fixed is None:
+                    continue  # unapplicable repair: no null edit
                 lines = text.split("\n")
                 actions.append({
                     "title": f"NOD3 repair: {repair.get('action', 'fix')}",
@@ -263,9 +273,14 @@ class Server:
                 if b":" in line:
                     k, v = line.split(b":", 1)
                     headers[k.strip().lower()] = v.strip()
-            length = int(headers.get(b"content-length", b"0"))
+            try:
+                length = int(headers.get(b"content-length", b"0"))
+            except ValueError:
+                return 1
             if length <= 0:
                 continue
+            if length > 64 * 1024 * 1024:
+                return 1  # no editor document is this large
             body = self.rfile.read(length)
             try:
                 msg = json.loads(body)

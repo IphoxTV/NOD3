@@ -53,12 +53,12 @@ static void n67_emit_stdin(Compiler*c){
   0x48,0x89,0xD9,          /* mov rcx,rbx */
   0x4B,0x8D,0x54,0x2C,0x08 /* lea rdx,[r12+r13+8] */
  };seq(c,args,sizeof(args));
- n35_r9_ptr(c,F34_COUNT);n35_arg5_null(c);
+ n64_count_arg(c);
  n3ir34_call(c,F34_READ);
  const unsigned char tested[]={0x85,0xC0};
  seq(c,tested,sizeof(tested));
  size_t failed=jcc(c,0x84);
- n3ir34_mov_eax_from_count(c);
+ n64_mov_eax_from_count(c);
  seq(c,tested,sizeof(tested));
  size_t zero=jcc(c,0x84);
  const unsigned char count[]={0x49,0x01,0xC5}; /* add r13,rax */
@@ -83,11 +83,11 @@ static void n67_emit_stdin(Compiler*c){
   0x48,0x8D,0x54,0x24,0x38,/* lea rdx,[rsp+56] */
   0x41,0xB8,0x01,0,0,0   /* mov r8d,1 */
  };seq(c,probe,sizeof(probe));
- n35_r9_ptr(c,F34_COUNT);n35_arg5_null(c);
+ n64_count_arg(c);
  n3ir34_call(c,F34_READ);
  seq(c,tested,sizeof(tested));
  size_t probe_err=jcc(c,0x84);
- n3ir34_mov_eax_from_count(c);
+ n64_mov_eax_from_count(c);
  seq(c,tested,sizeof(tested));
  failure(c,0x85); /* nonzero means input >1 MiB */
  size_t probe_done=0;n65_jump(c,&probe_done);

@@ -69,6 +69,11 @@ QUALIFIERS = {"const", "volatile", "restrict", "static", "extern",
 # NOD3 builtin names a C parameter may not reuse in a declaration
 # (the common ones; a collision the list misses is a compile error
 # in the generated program, never a silent wrong signature).
+RESERVED = {"fn", "let", "var", "if", "else", "while", "return",
+            "true", "false", "nil", "and", "or", "not", "break",
+            "continue", "for", "type", "capabilities", "native",
+            "intent", "port", "prove", "seek", "clock", "in", "app",
+            "void", "import", "graph", "as", "out"}
 BUILTINS = {"print", "str", "type", "list", "map", "push", "get",
             "set", "len", "has", "assert", "range", "keys", "split",
             "join", "slice", "contains", "lower", "args", "env",
@@ -226,10 +231,7 @@ def parse_param(text, index, aliases, enums):
     if nod3 is None:
         return None, reason
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or \
-            name in ("fn", "let", "var", "type", "native", "out",
-                     "capabilities", "intent", "import", "return",
-                     "if", "else", "while", "for", "in", "and", "or",
-                     "not", "true", "false", "nil"):
+            name in RESERVED:
         name = f"arg{index}"
     elif name in BUILTINS:
         # A C parameter named e.g. `len` collides with the NOD3
@@ -245,8 +247,13 @@ def parse_header(path):
     # Remove brace blocks (struct/enum bodies, inline definitions):
     # only declarations ending in ';' outside braces are prototypes.
     stmts, depth, cur = [], 0, ""
+    definitions = []
     for ch in text:
         if ch == "{":
+            if depth == 0 and cur.strip() and \
+                    not cur.strip().startswith(
+                        ("typedef", "struct", "enum", "union")):
+                definitions.append(cur.strip())
             depth += 1
             cur = ""
             continue
@@ -263,6 +270,15 @@ def parse_header(path):
         else:
             cur += ch
     protos = []
+    for stmt in definitions:
+        m = re.match(r"^(.*?)\b([A-Za-z_]\w*)\s*\((.*)\)\s*$",
+                     stmt, flags=re.S)
+        if m and m.group(2) not in ("if", "while", "for", "sizeof"):
+            proto = Proto(m.group(2), None, [],
+                          " ".join(stmt.split()))
+            proto.skip = ("function definition in header "
+                          "(static inline), not a prototype")
+            protos.append(proto)
     for stmt in stmts:
         if stmt.startswith("typedef"):
             continue
@@ -289,7 +305,15 @@ def parse_header(path):
             continue
         proto.ret = ret
         params_text = m.group(3).strip()
-        if params_text and params_text != "void":
+        if not params_text:
+            # C `int f();` is an unspecified parameter list, not
+            # `f(void)`: emitting a zero-arg declaration would be a
+            # silently wrong signature.
+            proto.skip = ("unspecified parameter list () is not "
+                          "(void) in C")
+            protos.append(proto)
+            continue
+        if params_text != "void":
             for i, ptext in enumerate(split_params(params_text)):
                 parsed, reason = parse_param(ptext, i, aliases, enums)
                 if parsed is None:
@@ -297,14 +321,37 @@ def parse_header(path):
                     proto.params = []
                     break
                 proto.params.append(parsed)
+        seen_names = set()
+        renamed = []
+        for idx, (pname, ptype) in enumerate(proto.params):
+            if pname in seen_names:
+                pname = f"{pname}_{idx}"
+            seen_names.add(pname)
+            renamed.append((pname, ptype))
+        proto.params = renamed
         if len(proto.params) > 8:
             proto.skip = "more than 8 parameters (native fn limit)"
         protos.append(proto)
+    by_name: dict[str, Proto] = {}
+    for proto in protos:
+        first = by_name.get(proto.name)
+        if first is None:
+            by_name[proto.name] = proto
+        elif not proto.skip and not first.skip:
+            if proto.signature() == first.signature():
+                proto.skip = "duplicate prototype (identical)"
+            else:
+                proto.skip = "conflicting duplicate prototype"
+                first.skip = "conflicting duplicate prototype"
     return protos
 
 
 def generate(header, lib, prefix, as_json):
     protos = parse_header(header)
+    for proto in protos:
+        if not proto.skip and (prefix + proto.name) in RESERVED:
+            proto.skip = ("name is a NOD3 reserved word; "
+                          "use --prefix to rename")
     ok = [p for p in protos if not p.skip]
     skipped = [p for p in protos if p.skip]
     if as_json:
@@ -316,7 +363,9 @@ def generate(header, lib, prefix, as_json):
             "skipped": {p.name: p.skip for p in skipped},
         }, indent=1, sort_keys=True))
         return 0
-    print(f"# Generated by tools/nod3ffi.py from {header} "
+    safe_header = "".join(ch if 32 <= ord(ch) < 127 else "?"
+                          for ch in str(header))
+    print(f"# Generated by tools/nod3ffi.py from {safe_header} "
           f"(lib \"{lib}\").")
     print("# Verified against the header mapping in docs/native.md; "
           "regenerate, do not hand-edit signatures.")
@@ -721,7 +770,10 @@ def main(argv):
     i = 0
     while i < len(args):
         a = args[i]
-        if a == "--check":
+        if a in ("--help", "-h"):
+            print(__doc__.strip())
+            return 0
+        elif a == "--check":
             mode = "check"
         elif a == "--audit":
             mode = "audit"
@@ -731,10 +783,17 @@ def main(argv):
             probe = False
         elif a == "--json":
             as_json = True
-        elif a == "--lib" and i + 1 < len(args):
+        elif a == "--lib":
+            if i + 1 >= len(args):
+                print("nod3ffi: --lib needs a value", file=sys.stderr)
+                return 2
             i += 1
             lib = args[i]
-        elif a == "--prefix" and i + 1 < len(args):
+        elif a == "--prefix":
+            if i + 1 >= len(args):
+                print("nod3ffi: --prefix needs a value",
+                      file=sys.stderr)
+                return 2
             i += 1
             prefix = args[i]
         elif a.startswith("--"):
@@ -743,6 +802,28 @@ def main(argv):
         else:
             positional.append(a)
         i += 1
+    # lib/prefix are interpolated into generated source: validate
+    # them as the compiler validates a native library base name and
+    # an identifier, so neither can break out of the declaration.
+    if lib is not None and not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.-]*", lib):
+        print(f"nod3ffi: invalid --lib {lib!r}: expected a base name "
+              "([A-Za-z0-9_.-], no path or quote)", file=sys.stderr)
+        return 2
+    if prefix and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", prefix):
+        print(f"nod3ffi: invalid --prefix {prefix!r}: expected an "
+              "identifier prefix", file=sys.stderr)
+        return 2
+    try:
+        return _dispatch(mode, positional, lib, prefix, as_json,
+                         strict, probe)
+    except OSError as exc:
+        print(f"nod3ffi: {exc.strerror or exc}: {exc.filename or ''}",
+              file=sys.stderr)
+        return 1
+
+
+def _dispatch(mode, positional, lib, prefix, as_json, strict, probe):
     if mode == "check":
         if len(positional) != 2:
             print("usage: nod3ffi.py --check header.h program.n3 "

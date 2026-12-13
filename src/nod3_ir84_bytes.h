@@ -113,11 +113,11 @@ static void n84_emit_try_write_bytes(Compiler*c,const N3IR31Module*m){
  n82_mov_rcx_rsp(c,(uint32_t)(64+shift));
  n82_lea_rdx_rsp(c,(uint32_t)(1024+shift));
  N82_BYTES(c,0x45,0x89,0xE8);               /* mov r8,r13 */
- n35_r9_ptr(c,F34_COUNT);n35_arg5_null(c);
+ n64_count_arg(c);
  n3ir34_call(c,F_WRITE);
  N82_BYTES(c,0x85,0xC0);
  size_t flush_bad=jcc(c,0x84);
- n3ir34_mov_eax_from_count(c);
+ n64_mov_eax_from_count(c);
  N82_BYTES(c,0x4C,0x39,0xE8);               /* cmp rax,r13 */
  size_t flush_short=jcc(c,0x85);
  N82_BYTES(c,0x4D,0x31,0xED);               /* xor r13,r13 */
@@ -139,11 +139,11 @@ static void n84_emit_try_write_bytes(Compiler*c,const N3IR31Module*m){
  n82_mov_rcx_rsp(c,(uint32_t)(64+shift));
  n82_lea_rdx_rsp(c,(uint32_t)(1024+shift));
  N82_BYTES(c,0x45,0x89,0xE8);
- n35_r9_ptr(c,F34_COUNT);n35_arg5_null(c);
+ n64_count_arg(c);
  n3ir34_call(c,F_WRITE);
  N82_BYTES(c,0x85,0xC0);
  size_t partial_bad=jcc(c,0x84);
- n3ir34_mov_eax_from_count(c);
+ n64_mov_eax_from_count(c);
  N82_BYTES(c,0x4C,0x39,0xE8);
  size_t partial_short=jcc(c,0x85);
  rel(c,no_partial,c->n);
@@ -216,11 +216,11 @@ static void n84_emit_try_read_bytes(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0x48,0x89,0xD9,                /* rcx=handle */
              0x49,0x8D,0x54,0x24,0x08,      /* lea rdx,[r12+8] */
              0x45,0x89,0xE8);               /* mov r8,r13 */
- n35_r9_ptr(c,F34_COUNT);n35_arg5_null(c);
+ n64_count_arg(c);
  n3ir34_call(c,F34_READ);
  N82_BYTES(c,0x85,0xC0);
  size_t read_bad=jcc(c,0x84);
- n3ir34_mov_eax_from_count(c);
+ n64_mov_eax_from_count(c);
  N82_BYTES(c,0x4C,0x39,0xE8);               /* cmp rax,r13 */
  size_t short_read=jcc(c,0x85);
  N82_BYTES(c,0x48,0x89,0xD9);

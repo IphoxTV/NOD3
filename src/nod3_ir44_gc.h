@@ -15,6 +15,101 @@
  */
 #ifndef NOD3_IR44_GC_H
 #define NOD3_IR44_GC_H
+/* Thread programs only (c->thread_enabled): atomic variant of the
+ * allocation sequence below. Workers (and main) allocate inline
+ * concurrently, so the plain read-modify-write of [F36_USED] and
+ * [F43_HEAD] lost charges and orphaned blocks from the GC list
+ * (bench/thread-race/: model, measurements, design). Here the
+ * charge is reserved with lock xadd before allocating and rolled
+ * back on every failure path (budget, agent budget, GetProcessHeap,
+ * HeapAlloc), and the block is published with a lock cmpxchg loop
+ * on the head after its charged size is written. No ABA: blocks
+ * are unlinked/freed only by the sweep, which runs only when no
+ * worker is alive, so a head value cannot be recycled mid-loop.
+ * In: [rsp+0x38] = charged size (overflow already rejected).
+ * Out: RAX = payload pointer (header+16), as n44_allocate.
+ * Non-thread programs never emit this: their bytes are unchanged. */
+static void n44_allocate_thread(Compiler*c){
+ size_t rollback_fail[3];int nrollback=0;
+ size_t rollback_agent=0;
+ /* Pre-check charged <= budget before reserving, so old+charged
+  * cannot overflow: transient reservations are bounded by
+  * (workers+main) x budget, far below 2^64. */
+ const unsigned char load[]={0x4C,0x8B,0x54,0x24,0x38};
+ seq(c,load,sizeof(load)); /* mov r10,[rsp+0x38] */
+ const unsigned char cmp[]={0x49,0x81,0xFA};
+ seq(c,cmp,sizeof(cmp));u32(c,N36_TOTAL_BUDGET);
+ failure(c,0x87); /* ja: single charge over budget, nothing reserved */
+ const unsigned char reserve[]={0xF0,0x4C,0x0F,0xC1,0x15};
+ seq(c,reserve,sizeof(reserve));fix(c,F36_USED,0);
+ /* lock xadd [F36_USED],r10: r10 = previous used, charge reserved */
+ const unsigned char add[]={0x4C,0x03,0x54,0x24,0x38};
+ seq(c,add,sizeof(add)); /* r10 = old + charged */
+ if(c->agent_enabled){
+  /* Unreachable today (frontend refuses intent agent + thread),
+   * but keep the rollback correct if that ever changes. */
+  const unsigned char acmp[]={0x49,0x81,0xFA};
+  seq(c,acmp,sizeof(acmp));
+  u32(c,(uint32_t)c->agent_memory_bytes);
+  rollback_agent=jcc(c,0x87); /* ja -> rollback, then budget error */
+ }
+ seq(c,cmp,sizeof(cmp));u32(c,N36_TOTAL_BUDGET);
+ rollback_fail[nrollback++]=jcc(c,0x87); /* ja -> rollback + fail */
+ n3ir34_call(c,F36_GETHEAP);
+ const unsigned char valid[]={0x48,0x85,0xC0};seq(c,valid,sizeof(valid));
+ rollback_fail[nrollback++]=jcc(c,0x84); /* je -> rollback + fail */
+ const unsigned char args[]={
+  0x48,0x89,0xC1, /* mov rcx,rax = process heap */
+  0xBA,0x08,0,0,0, /* mov edx,HEAP_ZERO_MEMORY */
+  0x4C,0x8B,0x44,0x24,0x38 /* mov r8,[rsp+0x38] */
+ };seq(c,args,sizeof(args));
+ n3ir34_call(c,F36_ALLOC);
+ seq(c,valid,sizeof(valid));
+ rollback_fail[nrollback++]=jcc(c,0x84); /* je -> rollback + fail */
+ const unsigned char save[]={0x49,0x89,0xC3}; /* mov r11,rax */
+ seq(c,save,sizeof(save));
+ seq(c,load,sizeof(load)); /* r10 = charged */
+ const unsigned char setsize[]={0x4D,0x89,0x53,0x08};
+ seq(c,setsize,sizeof(setsize)); /* [r11+8]=r10, before publishing */
+ const unsigned char head[]={0x48,0x8B,0x05};
+ seq(c,head,sizeof(head));fix(c,F43_HEAD,0); /* mov rax,[F43_HEAD] */
+ const size_t publish=c->n;
+ const unsigned char setnext[]={0x49,0x89,0x03};
+ seq(c,setnext,sizeof(setnext)); /* [r11]=rax */
+ const unsigned char cas[]={0xF0,0x4C,0x0F,0xB1,0x1D};
+ seq(c,cas,sizeof(cas));fix(c,F43_HEAD,0);
+ /* lock cmpxchg [F43_HEAD],r11: on failure rax = current head */
+ rel(c,jcc(c,0x85),publish); /* jne publish */
+ const unsigned char result[]={0x49,0x8D,0x43,0x10};
+ seq(c,result,sizeof(result)); /* lea rax,[r11+16] */
+ emit8(c,0xE9);size_t done=c->n;u32(c,0); /* jmp done */
+ /* Rollback stubs: [rsp+0x38] still holds the charge (rsp is
+  * unchanged across the API calls), so subtract it atomically
+  * before taking the ordinary failure / agent-budget exit. */
+ const unsigned char rollback[]={
+  0x4C,0x8B,0x54,0x24,0x38, /* mov r10,[rsp+0x38] */
+  0x49,0xF7,0xDA /* neg r10 */
+ };
+ for(int i=0;i<nrollback;i++)rel(c,rollback_fail[i],c->n);
+ seq(c,rollback,sizeof(rollback));
+ seq(c,reserve,sizeof(reserve));fix(c,F36_USED,0);
+ const unsigned char force_fail[]={
+  0x31,0xC0, /* xor eax,eax */
+  0x85,0xC0 /* test eax,eax */
+ };seq(c,force_fail,sizeof(force_fail));
+ failure(c,0x84); /* je: always, into the shared failure target */
+ if(c->agent_enabled){
+  rel(c,rollback_agent,c->n);
+  seq(c,rollback,sizeof(rollback));
+  seq(c,reserve,sizeof(reserve));fix(c,F36_USED,0);
+  const unsigned char force_above[]={
+   0xB8,0x01,0,0,0, /* mov eax,1 */
+   0x83,0xF8,0x00 /* cmp eax,0: CF=0,ZF=0 */
+  };seq(c,force_above,sizeof(force_above));
+  n85_patch_jump(c,N85_PATCH_BUDGET_MEMORY,0x87); /* ja: always */
+ }
+ rel(c,done,c->n);
+}
 static void n44_allocate(Compiler*c){
  /* In: RAX = string bytes + 8-byte len. Called inside n35_io_frame_enter.
   * [rsp+0x38] carries charged size across GetProcessHeap/HeapAlloc. */
@@ -23,6 +118,7 @@ static void n44_allocate(Compiler*c){
   0x48,0x89,0x44,0x24,0x38 /* mov [rsp+56],rax */
  };seq(c,charge,sizeof(charge));
  failure(c,0x80); /* reject overflow */
+ if(c->thread_enabled){n44_allocate_thread(c);return;}
  const unsigned char used[]={0x4C,0x8B,0x15};
  seq(c,used,sizeof(used));fix(c,F36_USED,0);
  const unsigned char add[]={0x4C,0x03,0x54,0x24,0x38};
@@ -80,13 +176,33 @@ static void n44_heap_concat(Compiler*c){
  seq(c,lens,sizeof(lens));
  emit8(c,0x3D);u32(c,N43_TEXT_CAPACITY);
  failure(c,0x87); /* JA: exactly-capacity result is allowed (M13 audit) */
- const unsigned char stash[]={0x89,0x05};seq(c,stash,sizeof(stash));
- fix(c,F34_COUNT,0);
- const unsigned char header[]={0x83,0xC0,0x08};seq(c,header,sizeof(header));
- n35_io_frame_enter(c);
- n44_allocate(c);
- const unsigned char keep[]={0x49,0x89,0xC2};seq(c,keep,sizeof(keep));
- n3ir34_mov_eax_from_count(c);
+ const unsigned char header[]={0x83,0xC0,0x08}; /* add eax,8 */
+ if(c->thread_enabled){
+  /* The result length must survive the allocation call without
+   * the process-global F34_COUNT scratch: concurrent workers
+   * concatenating (or doing file I/O, which also uses F34_COUNT
+   * as its bytes-written out-param) would store each other's
+   * length. Keep it in this call's io frame at [rsp+0x30]:
+   * n44_allocate_thread uses [rsp+0x38] for the charge and its
+   * API calls take no stack arguments, so the slot is private
+   * to this thread's stack. Non-thread bytes are unchanged. */
+  n35_io_frame_enter(c);
+  const unsigned char stash[]={0x89,0x44,0x24,0x30};
+  seq(c,stash,sizeof(stash)); /* mov [rsp+0x30],eax */
+  seq(c,header,sizeof(header));
+  n44_allocate(c);
+  const unsigned char keep[]={0x49,0x89,0xC2};seq(c,keep,sizeof(keep));
+  const unsigned char unstash[]={0x8B,0x44,0x24,0x30};
+  seq(c,unstash,sizeof(unstash)); /* mov eax,[rsp+0x30] */
+ }else{
+  const unsigned char stash[]={0x89,0x05};seq(c,stash,sizeof(stash));
+  fix(c,F34_COUNT,0);
+  seq(c,header,sizeof(header));
+  n35_io_frame_enter(c);
+  n44_allocate(c);
+  const unsigned char keep[]={0x49,0x89,0xC2};seq(c,keep,sizeof(keep));
+  n3ir34_mov_eax_from_count(c);
+ }
  const unsigned char len[]={0x49,0x89,0x02};seq(c,len,sizeof(len));
  emit8(c,0x56);emit8(c,0x57);
  const unsigned char left[]={0x48,0x8D,0x73,0x08,0x49,0x8D,0x7A,0x08,

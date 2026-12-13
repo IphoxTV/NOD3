@@ -32,6 +32,36 @@ static int n64_strict_path_mode(void){
 static int n64_checked_path_mode(void){
  return n64_strict_path_mode()||n64_unicode_path_mode();
 }
+/* Bytes-read/written out-param for the file-I/O emitters in this
+ * header and nod3_ir65/67/71/84 (this header is included first).
+ * Non-thread programs keep the historical process-global F34_COUNT
+ * scratch byte-for-byte. In thread programs that scratch is a race:
+ * two workers (or main and a worker) in ReadFile/WriteFile at once
+ * clobber each other's count and corrupt the length/truncation
+ * check that follows. There the count lives at [rsp+0x30] in the
+ * caller's own io frame, private to the thread's stack (same trick
+ * as the concat length in n44_heap_concat): at every call site rsp
+ * is the Win64 call frame, arg5 (NULL overlapped) sits at
+ * [rsp+0x20], the callee shadow space is [rsp..rsp+0x1f], and any
+ * path/temp/buffer area starts at [rsp+64] or beyond; the one
+ * exception, read_stdin's overflow probe byte at [rsp+0x38], does
+ * not collide with 0x30. CreateFile's stack args (disposition /
+ * attributes / template at 0x20/0x28/0x30) are dead by the time the
+ * count pointer is set. The count is read back immediately after
+ * the call, before any other API call, at every site. */
+static void n64_count_arg(Compiler*c){
+ if(c->thread_enabled){
+  const unsigned char lea[]={0x4C,0x8D,0x4C,0x24,0x30};
+  seq(c,lea,sizeof(lea)); /* lea r9,[rsp+0x30] */
+ }else n35_r9_ptr(c,F34_COUNT);
+ n35_arg5_null(c);
+}
+static void n64_mov_eax_from_count(Compiler*c){
+ if(c->thread_enabled){
+  const unsigned char mov[]={0x8B,0x44,0x24,0x30};
+  seq(c,mov,sizeof(mov)); /* mov eax,[rsp+0x30] */
+ }else n3ir34_mov_eax_from_count(c);
+}
 /* R4.3 opt-in IR80. Input RAX=raw Text pointer. Preserve RAX, and
  * leave CF=0/ZF=0 iff strict Win32 MultiByteToWideChar reports
  * 1..259 valid UTF-16 code units. On return, JA means invalid.
@@ -199,9 +229,9 @@ static void n64_emit_write(Compiler*c,int append){
   0x49,0x8D,0x54,0x24,0x08, /* lea rdx,[r12+8] */
   0x45,0x8B,0x04,0x24    /* mov r8d,[r12] byte count */
  };seq(c,args,sizeof(args));
- n35_r9_ptr(c,F34_COUNT);n35_arg5_null(c);
+ n64_count_arg(c);
  n3ir34_call(c,F_WRITE);n35_test_ok(c);
- n3ir34_mov_eax_from_count(c);
+ n64_mov_eax_from_count(c);
  const unsigned char verify[]={0x41,0x3B,0x04,0x24}; /* cmp eax,[r12] */
  seq(c,verify,sizeof(verify));failure(c,0x85);
  n64_close(c);
@@ -245,9 +275,9 @@ static void n64_emit_read(Compiler*c){
   0x49,0x8D,0x54,0x24,0x08,/* lea rdx,[r12+8] */
   0x45,0x89,0xE8       /* mov r8d,r13d byte count */
  };seq(c,args,sizeof(args));
- n35_r9_ptr(c,F34_COUNT);n35_arg5_null(c);
+ n64_count_arg(c);
  n3ir34_call(c,F34_READ);n35_test_ok(c);
- n3ir34_mov_eax_from_count(c);
+ n64_mov_eax_from_count(c);
  const unsigned char cmp[]={0x44,0x39,0xE8}; /* cmp eax,r13d */
  seq(c,cmp,sizeof(cmp));failure(c,0x85);
  n64_close(c);n35_io_frame_leave(c);

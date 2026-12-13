@@ -465,6 +465,92 @@ fn main() -> int {
                   f"rc={run.returncode} out={run.stdout!r} "
                   f"err={run.stderr[:400]!r}")
 
+        # Allocator budget reads vs live workers (TSan regression):
+        # try_read_text / try_read_bytes pre-check the managed
+        # budget by reading the charged total, which workers update
+        # under the allocator lock in n3g_malloc. An unlocked read
+        # there raced every allocating worker (TSan: read in the
+        # budget check vs write in n3g_malloc); the reads now take a
+        # locked snapshot. Main loops both reads while 4 workers
+        # allocate; TSan must stay silent and every read succeeds.
+        (tmp / "probe.txt").write_text("hello probe\n",
+                                       encoding="utf-8")
+        budget_source = """
+capabilities thread, file_read;
+fn main() -> int {
+    var ids: list = [];
+    var k: int = 0;
+    while (k < 4) {
+        let f: fn = fn(x: int) -> int {
+            var i: int = 0;
+            var acc: int = 0;
+            while (i < 8000) {
+                var xs: list = [i, "worker-string-value-0123456789"];
+                acc = acc + len(xs);
+                i = i + 1;
+            }
+            return acc;
+        };
+        let s: map = try_thread_spawn(f, k);
+        push(ids, s["value"]);
+        k = k + 1;
+    }
+    var i: int = 0;
+    var ok: int = 0;
+    while (i < 800) {
+        let r: map = try_read_text("probe.txt");
+        if (r["ok"]) { ok = ok + 1; }
+        let b: map = try_read_bytes("probe.txt");
+        if (b["ok"]) { ok = ok + 1; }
+        if (memory_used() > 0) { ok = ok + 1; }
+        i = i + 1;
+    }
+    var total: int = 0;
+    k = 0;
+    while (k < 4) {
+        let j: map = try_thread_join(ids[k], -1);
+        total = total + j["value"];
+        k = k + 1;
+    }
+    print(ok, total);
+    return 0;
+}
+"""
+        src = tmp / "budget_race.n3"
+        src.write_text(budget_source, encoding="utf-8")
+        generated = tmp / "budget_race.c"
+        proc = subprocess.run(
+            [str(runner.NOD3C), "--general", str(src), str(generated)],
+            capture_output=True, text=True, env=runner.ENV)
+        assert proc.returncode == 0, proc.stderr
+        if os.name == "nt" or not cc:
+            skip("tsan budget reads vs workers",
+                 "POSIX sanitizer build only")
+        else:
+            program = tmp / "budget_race_tsan"
+            build_proc = subprocess.run(
+                cc + ["-O1", "-g", "-std=c11", "-fsanitize=thread",
+                      f"-I{ROOT / 'include'}", str(generated),
+                      "-o", str(program), "-lm", "-pthread"],
+                capture_output=True, text=True)
+            if build_proc.returncode != 0:
+                skip("tsan budget reads vs workers",
+                     "compiler cannot build it: " +
+                     build_proc.stderr.strip().splitlines()[-1][:160]
+                     if build_proc.stderr.strip() else "build failed")
+            else:
+                argv = [str(program)]
+                if shutil.which("setarch"):
+                    argv = ["setarch", "-R", str(program)]
+                run = subprocess.run(argv, capture_output=True,
+                                     text=True, cwd=tmp, timeout=120)
+                check("tsan budget reads vs workers clean",
+                      run.returncode == 0
+                      and run.stdout == "2400 64000\n"
+                      and "WARNING" not in run.stderr,
+                      f"rc={run.returncode} out={run.stdout!r} "
+                      f"err={run.stderr[:400]!r}")
+
     print(f"\n{CHECKS} checks, {len(FAILURES)} failures, "
           f"{len(SKIPS)} skips")
     if FAILURES:
