@@ -1,0 +1,24 @@
+capabilities thread;
+fn main() -> int {
+    let ch: map = try_thread_channel(2);
+    let id: int = ch["value"];
+    let f: fn = fn(c: int) -> int {
+        let a: map = try_thread_recv(c, 5000);
+        let b: map = try_thread_recv(c, 5000);
+        return a["value"] + b["value"];
+    };
+    let s: map = try_thread_spawn(f, id);
+    print(try_thread_send(id, 20, 5000)["ok"]);
+    print(try_thread_send(id, 22, 5000)["ok"]);
+    let r: map = try_thread_join(s["value"], 5000);
+    print(r["ok"], r["value"]);
+    let empty: map = try_thread_recv(id, 0);
+    print(empty["ok"], empty["error"]);
+    print(try_thread_send(id, 7, 0)["ok"]);
+    print(try_thread_close(id)["ok"]);
+    let drained: map = try_thread_recv(id, 0);
+    print(drained["ok"], drained["value"]);
+    let closed: map = try_thread_recv(id, 0);
+    print(closed["ok"], closed["error"]);
+    return 0;
+}

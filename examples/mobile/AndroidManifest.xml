@@ -1,13 +1,45 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- NOD3 mobile sensor (SUPERARE2 blocco 5): NativeActivity, no dex.
-     Built/signed by tools/nod3_mobile.py build-apk. -->
+<!-- NOD3 Sensor (Blocco D + E Android, docs/mobile.md).
+     NativeActivity, no dex/Java: lib/<abi>/libmain.so is the whole
+     app (generated NOD3 C + native_glue.c). Built by
+     tools/nod3_mobile.py build-all: debug APK/AAB (debug-signed,
+     debuggable=true) and release APK/AAB (unsigned,
+     debuggable=false; the tool rewrites the debuggable flag per
+     variant, this source file carries the release value).
+     INTERNET/ACCESS_NETWORK_STATE cover the explicit user-gesture
+     TCP probe in sensor_app.n3; no other permission is requested.
+     Storage is the app-internal sandbox plus app-specific
+     external storage for the key-E export (no permission).
+     Accelerometer and low-latency audio are optional features
+     (Blocco E): the app runs without them, declared in the UI.
+     targetSdk 35 is the store-preparable level (Blocco E,
+     docs/android-store.md); compileSdk stays 34 (the SDK
+     platform present here), on-device behaviour at 35 is
+     unverified until a device/emulator run exists. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="tv.iphox.nod3sensor">
-    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
-    <application android:label="NOD3 Sensor" android:hasCode="false">
+    package="tv.iphox.nod3sensor"
+    android:versionCode="3"
+    android:versionName="1.2.0">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-feature android:name="android.hardware.touchscreen"
+        android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.accelerometer"
+        android:required="false" />
+    <uses-feature android:name="android.hardware.audio.low_latency"
+        android:required="false" />
+    <application android:label="@string/app_name"
+        android:icon="@drawable/ic_launcher"
+        android:hasCode="false"
+        android:debuggable="false"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
+        android:resizeableActivity="true"
+        android:supportsRtl="true">
         <activity android:name="android.app.NativeActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden">
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density">
             <meta-data android:name="android.app.lib_name"
                 android:value="main" />
             <intent-filter>

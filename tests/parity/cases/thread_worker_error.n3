@@ -1,0 +1,12 @@
+capabilities thread;
+fn main() -> int {
+    let f: fn = fn(x: int) -> int { return x / 0; };
+    let s: map = try_thread_spawn(f, 1);
+    let r: map = try_thread_join(s["value"], 5000);
+    print(r["ok"], slice(r["error"], 0, 13));
+    let bad: map = try_thread_join(999, 0);
+    print(bad["ok"], bad["error"]);
+    let badch: map = try_thread_channel(0);
+    print(badch["ok"], badch["error"]);
+    return 0;
+}

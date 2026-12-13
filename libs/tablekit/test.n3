@@ -1,0 +1,23 @@
+# Run after installing tablekit (+ deps) into a project, from that
+# project: this imports the installed packages, not the sources.
+import "pkg:tablekit";
+fn main() -> int {
+    let table: str = tb_render(["name", "n"],
+        [["alpha", "3"], ["beta-long", "12"]]);
+    let expected: str = "+-----------+----+\n" +
+        "|   name    | n  |\n" +
+        "+-----------+----+\n" +
+        "| alpha     | 3  |\n" +
+        "| beta-long | 12 |\n" +
+        "+-----------+----+";
+    assert(table == expected);
+    assert(tb_round2(3) == "3.00");
+    assert(tb_round2(1.005) == "1.00" or tb_round2(1.005) == "1.01");
+    assert(tb_round2(-2.5) == "-2.50");
+    assert(tb_summary("latency", [1, 2, 3, 4, 5]) ==
+        "latency n=5 mean=3.00 median=3.00 min=1.00 max=5.00 " +
+        "stdev=1.41");
+    assert(tb_summary("empty", []) == "empty n=0 (no data)");
+    print("tablekit test ok");
+    return 0;
+}

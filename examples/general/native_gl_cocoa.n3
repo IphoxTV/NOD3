@@ -1,0 +1,123 @@
+# Real OpenGL through typed native declarations (blocco A,
+# macOS). Run on macOS:
+#   python3 tools/nod3.py run examples/general/native_gl_cocoa.n3
+#
+# The window is the graphics pack's Cocoa window; its content
+# NSView is exposed as native_aux in the gfx_open result. This
+# program declares the Objective-C runtime itself (objc_getClass,
+# sel_registerName, and objc_msgSend under several typed names --
+# the declaration is the signature promise, as everywhere in the
+# FFI) plus the OpenGL framework, which the native loader
+# resolves by framework name. NSOpenGLContext is attached to the
+# pack's view, the same immediate-mode triangle as the GLX/WGL
+# examples is drawn, and glReadPixels + memcmp verify exact
+# pixels. OpenGL on macOS is deprecated by Apple (4.1 ceiling,
+# legacy profile here) -- declared, and the renderer string is
+# printed as-is. No window is a defined exit 2.
+import "std/graphics.n3";
+capabilities graphics, native;
+
+native fn objc_class(name: str) -> handle from "objc"
+    symbol "objc_getClass";
+native fn objc_sel(name: str) -> handle from "objc"
+    symbol "sel_registerName";
+native fn msg_id(obj: handle, sel: handle) -> handle from "objc"
+    symbol "objc_msgSend";
+native fn msg_id_id(obj: handle, sel: handle, a: handle)
+    -> handle from "objc" symbol "objc_msgSend";
+native fn msg_id_id_id(obj: handle, sel: handle, a: handle,
+                       b: handle) -> handle from "objc"
+    symbol "objc_msgSend";
+native fn msg_id_bytes(obj: handle, sel: handle, a: bytes)
+    -> handle from "objc" symbol "objc_msgSend";
+native fn msg_void_id(obj: handle, sel: handle, a: handle) -> nil
+    from "objc" symbol "objc_msgSend";
+native fn msg_void(obj: handle, sel: handle) -> nil from "objc"
+    symbol "objc_msgSend";
+native fn gl_clear_color(r: f32, g: f32, b: f32, a: f32) -> nil
+    from "OpenGL" symbol "glClearColor";
+native fn gl_clear(mask: i32) -> nil from "OpenGL"
+    symbol "glClear";
+native fn gl_viewport(x: i32, y: i32, w: i32, h: i32) -> nil
+    from "OpenGL" symbol "glViewport";
+native fn gl_begin(mode: i32) -> nil from "OpenGL"
+    symbol "glBegin";
+native fn gl_color(r: f32, g: f32, b: f32) -> nil from "OpenGL"
+    symbol "glColor3f";
+native fn gl_vertex(x: f32, y: f32, z: f32) -> nil from "OpenGL"
+    symbol "glVertex3f";
+native fn gl_end() -> nil from "OpenGL" symbol "glEnd";
+native fn gl_flush() -> nil from "OpenGL" symbol "glFlush";
+native fn gl_finish() -> nil from "OpenGL" symbol "glFinish";
+native fn gl_error() -> i32 from "OpenGL" symbol "glGetError";
+native fn gl_string(name: i32) -> str from "OpenGL"
+    symbol "glGetString";
+native fn gl_read(x: i32, y: i32, w: i32, h: i32, format: i32,
+                  typ: i32, buf: handle) -> nil from "OpenGL"
+    symbol "glReadPixels";
+native fn c_calloc(n: int, size: int) -> handle from "c"
+    symbol "calloc";
+native fn c_free(p: handle) -> nil from "c" symbol "free";
+native fn c_memcmp(a: handle, b: bytes, n: int) -> int from "c"
+    symbol "memcmp";
+
+fn main() -> int {
+    let opened: map = gfx_open(64, 64, "NOD3 GL", "window");
+    if (not opened["ok"]) {
+        print("gl unavailable:", opened["error"]);
+        return 2;
+    }
+    let handle: int = opened["value"]["handle"];
+    let view: handle = opened["value"]["native_aux"];
+    print("backend", opened["value"]["backend"]);
+    # NSOpenGLPixelFormat attributes (uint32 LE): DoubleBuffer=5,
+    # ColorSize=8/32, DepthSize=12/24, terminator 0.
+    let attribs: bytes = list(5, 0, 0, 0, 8, 0, 0, 0, 32, 0, 0, 0,
+                              12, 0, 0, 0, 24, 0, 0, 0,
+                              0, 0, 0, 0);
+    let pf_class: handle = objc_class("NSOpenGLPixelFormat");
+    let pf: handle = msg_id_bytes(
+        msg_id(pf_class, objc_sel("alloc")),
+        objc_sel("initWithAttributes:"), attribs);
+    let ctx_class: handle = objc_class("NSOpenGLContext");
+    let ctx: handle = msg_id_id_id(
+        msg_id(ctx_class, objc_sel("alloc")),
+        objc_sel("initWithFormat:shareContext:"), pf, 0);
+    if (pf == 0 or ctx == 0 or view == 0) {
+        print("gl unavailable: NSOpenGLContext failed");
+        gfx_close(handle);
+        return 2;
+    }
+    msg_void_id(ctx, objc_sel("setView:"), view);
+    msg_void(ctx, objc_sel("makeCurrentContext"));
+    print("gl version", gl_string(7938));
+    print("gl renderer", gl_string(7937));
+    gl_viewport(0, 0, 64, 64);
+    gl_clear_color(0, 0, 1, 1);
+    gl_clear(16384);
+    gl_begin(4);
+    gl_color(1, 0, 0); gl_vertex(-1, -1, 0);
+    gl_color(1, 0, 0); gl_vertex(1, -1, 0);
+    gl_color(1, 0, 0); gl_vertex(0, 1, 0);
+    gl_end();
+    gl_flush();
+    gl_finish();
+    # i32 widens to int through a list element (any), the
+    # same shape ALSA status codes take in native_audio.n3.
+    var err_box: list = list(gl_error());
+    var err: int = err_box[0];
+    let buf: handle = c_calloc(64 * 64 * 3, 1);
+    gl_read(0, 0, 64, 64, 6407, 5121, buf);
+    err_box = list(gl_error());
+    err = err + err_box[0];
+    let red_ok: bool = c_memcmp(buf, list(255, 0, 0), 3) == 0;
+    gl_read(0, 63, 1, 1, 6407, 5121, buf);
+    let blue_ok: bool = c_memcmp(buf, list(0, 0, 255), 3) == 0;
+    c_free(buf);
+    msg_void(ctx, objc_sel("flushBuffer"));
+    print("gl pixels red", red_ok, "blue", blue_ok,
+          "error", err);
+    gfx_close(handle);
+    if (err != 0 or not red_ok or not blue_ok) { return 2; }
+    return 0;
+}

@@ -1,0 +1,208 @@
+import "std/gfx3d.n3";
+
+fn expect(name: str, cond: bool) -> int {
+    if (cond) { print("PASS", name); return 0; }
+    print("FAIL", name);
+    return 1;
+}
+fn color_pixels(commands: list, channel: int) -> int {
+    # Pixels whose given channel (0=r,2=b) dominates the others.
+    var total: int = 0;
+    var i: int = 1;
+    while (i < len(commands)) {
+        let cmd: list = commands[i];
+        var mine: int = cmd[5];
+        var other: int = cmd[7];
+        if (channel == 2) { mine = cmd[7]; other = cmd[5]; }
+        if (mine > other + 40) {
+            total = total + cmd[3] * cmd[4];
+        }
+        i = i + 1;
+    }
+    return total;
+}
+fn main() -> int {
+    var failures: int = 0;
+    let vp: list = g3_mat_mul(
+        g3_perspective(60, 320 / 240, 0.1, 100)["value"],
+        g3_look_at(list(3, 2, 5), list(0, 0, 0),
+                   list(0, 1, 0))["value"]);
+    # Flat regression anchors: clipping/texture work must not
+    # change fully-inside flat scenes (hashes measured before
+    # blocco A on the same scenes).
+    let cube: map = g3_cube(2)["value"];
+    let scene: map = g3_render(cube, g3_mat_identity(), vp,
+        0, 0, 320, 240, list(1, 2, 3), list(10, 10, 20), true);
+    failures = failures + expect("flat cube hash anchor",
+        g3_commands_hash(scene["value"]["commands"]) ==
+        1936306460 and scene["value"]["clipped"] == 0);
+    let teapot: map = g3_teapot_simple()["value"];
+    let tscene: map = g3_render(teapot, g3_mat_identity(), vp,
+        0, 0, 320, 240, list(1, 2, 3), list(0, 0, 0), true);
+    failures = failures + expect("teapot hash anchor",
+        len(teapot["faces"]) == 632 and
+        g3_commands_hash(tscene["value"]["commands"]) ==
+        1735171081);
+    # ---- homogeneous clipping ----
+    let inside: list = g3_clip_triangle(
+        list(0, 0, 0, 1, 0, 0), list(0.5, 0, 0, 1, 1, 0),
+        list(0, 0.5, 0, 1, 0, 1));
+    failures = failures + expect("clip inside untouched",
+        len(inside) == 3);
+    let crossed: list = g3_clip_triangle(
+        list(-0.5, -0.5, 0, 1, 0, 0), list(0.5, -0.5, 0, 1, 1, 0),
+        list(0, 0.5, -2, 1, 0.5, 1));
+    var all_inside: bool = len(crossed) >= 3;
+    var i: int = 0;
+    while (i < len(crossed)) {
+        if (not g3_clip_inside(crossed[i])) {
+            all_inside = false;
+        }
+        i = i + 1;
+    }
+    failures = failures + expect("clip near polygon inside",
+        all_inside);
+    let behind: list = g3_clip_triangle(
+        list(-0.5, -0.5, -2, -1, 0, 0),
+        list(0.5, -0.5, -2, -1, 1, 0),
+        list(0, 0.5, -2, -1, 0, 1));
+    failures = failures + expect("clip behind empty",
+        len(behind) == 0);
+    let vp2: list = g3_perspective(60, 1, 0.5, 100)["value"];
+    let tri: map = g3_mesh(
+        list(list(-2, -2, -3), list(2, -2, -3), list(0, 2, 1)),
+        list(list(0, 1, 2, 255, 0, 0)))["value"];
+    let near_scene: map = g3_render(tri, g3_mat_identity(), vp2,
+        0, 0, 160, 160, list(0, 0, 1), list(0, 0, 0), false);
+    failures = failures + expect("near-plane triangle drawn",
+        near_scene["value"]["drawn"] == 1 and
+        near_scene["value"]["clipped"] == 1 and
+        near_scene["value"]["pixels"] > 1000);
+    let tri_behind: map = g3_mesh(
+        list(list(-2, -2, 3), list(2, -2, 3), list(0, 2, 3)),
+        list(list(0, 1, 2, 255, 0, 0)))["value"];
+    let behind_scene: map = g3_render(tri_behind,
+        g3_mat_identity(), vp2, 0, 0, 160, 160, list(0, 0, 1),
+        list(0, 0, 0), false);
+    failures = failures + expect("behind camera empty",
+        behind_scene["value"]["drawn"] == 0 and
+        behind_scene["value"]["pixels"] == 0);
+    # Triangle crossing the left frustum plane only.
+    let tri_left: map = g3_mesh(
+        list(list(-30, -1, -5), list(1, -1, -5), list(1, 1, -5)),
+        list(list(0, 1, 2, 0, 255, 0)))["value"];
+    let left_scene: map = g3_render(tri_left, g3_mat_identity(),
+        vp2, 0, 0, 160, 160, list(0, 0, 1), list(0, 0, 0),
+        false);
+    failures = failures + expect("left-plane triangle drawn",
+        left_scene["value"]["drawn"] == 1 and
+        left_scene["value"]["clipped"] == 1 and
+        left_scene["value"]["pixels"] > 100);
+    # ---- texture construction + sampler ----
+    failures = failures + expect("texture size error",
+        g3_texture(2, 2, list(1, 2, 3))["error"] ==
+        "invalid_texture");
+    failures = failures + expect("texture pixel error",
+        g3_texture(1, 1, list(16777216))["error"] ==
+        "invalid_texture");
+    failures = failures + expect("texture filter error",
+        g3_texture_ex(1, 1, list(0), "cubic", "repeat")["error"]
+        == "invalid_texture");
+    let two: map = g3_texture(2, 1, list(16711680, 255))["value"];
+    failures = failures + expect("sample nearest halves",
+        g3_sample_texture(two, 0.25, 0.5) == 16711680 and
+        g3_sample_texture(two, 0.75, 0.5) == 255);
+    failures = failures + expect("sample wrap repeat",
+        g3_sample_texture(two, 1.25, 0.5) == 16711680 and
+        g3_sample_texture(two, -0.25, 0.5) == 255);
+    let two_clamp: map = g3_texture_ex(2, 1,
+        list(16711680, 255), "nearest", "clamp")["value"];
+    failures = failures + expect("sample wrap clamp",
+        g3_sample_texture(two_clamp, 5, 0.5) == 255 and
+        g3_sample_texture(two_clamp, -5, 0.5) == 16711680);
+    let two_bi: map = g3_texture_ex(2, 1, list(0, 16777215),
+        "bilinear", "clamp")["value"];
+    failures = failures + expect("sample bilinear midpoint",
+        g3_sample_texture(two_bi, 0.5, 0.5) == 8421504);
+    failures = failures + expect("sample bilinear texel center",
+        g3_sample_texture(two_bi, 0.25, 0.5) == 0 and
+        g3_sample_texture(two_bi, 0.75, 0.5) == 16777215);
+    # v=1 is the top row of the pixel list.
+    let rows: map = g3_texture(1, 2,
+        list(16711680, 255))["value"];
+    failures = failures + expect("sample v orientation",
+        g3_sample_texture(rows, 0.5, 0.9) == 16711680 and
+        g3_sample_texture(rows, 0.5, 0.1) == 255);
+    # ---- textured rendering ----
+    let checker: map = g3_texture_checker(64, 64, 8,
+        16711680, 255)["value"];
+    let tcube: map = g3_cube_textured(2)["value"];
+    let tex_scene: map = g3_render_ex(tcube, g3_rot_y(0.6), vp,
+        0, 0, 320, 240, list(0, 0, 1), list(0, 0, 0), true,
+        checker);
+    let tex_scene2: map = g3_render_ex(tcube, g3_rot_y(0.6), vp,
+        0, 0, 320, 240, list(0, 0, 1), list(0, 0, 0), true,
+        checker);
+    failures = failures + expect("textured cube deterministic",
+        tex_scene["ok"] and tex_scene["value"]["textured"] and
+        tex_scene["value"]["pixels"] > 1000 and
+        g3_commands_hash(tex_scene["value"]["commands"]) ==
+        g3_commands_hash(tex_scene2["value"]["commands"]));
+    failures = failures + expect("textured cube both colors",
+        color_pixels(tex_scene["value"]["commands"], 0) > 100 and
+        color_pixels(tex_scene["value"]["commands"], 2) > 100);
+    failures = failures + expect("render invalid texture",
+        g3_render_ex(tcube, g3_mat_identity(), vp, 0, 0, 64, 64,
+            list(0, 0, 1), list(0, 0, 0), true,
+            map())["error"] == "invalid_texture");
+    # Perspective correctness: a quad receding to the right;
+    # the red/blue boundary of a 2-texel texture must sit left
+    # of the screen-space midpoint (near texels are larger).
+    let quad: map = g3_mesh_uv(
+        list(list(-1, -1, -2), list(3, -1, -8),
+             list(3, 1, -8), list(-1, 1, -2)),
+        list(list(0, 1, 2, 255, 255, 255),
+             list(0, 2, 3, 255, 255, 255)),
+        list(list(0, 0), list(1, 0), list(1, 1),
+             list(0, 1)))["value"];
+    let quad_scene: map = g3_render_ex(quad, g3_mat_identity(),
+        vp2, 0, 0, 160, 160, list(0, 0, 1), list(0, 0, 0),
+        false, two);
+    let red_px: int = color_pixels(
+        quad_scene["value"]["commands"], 0);
+    let blue_px: int = color_pixels(
+        quad_scene["value"]["commands"], 2);
+    print("quad red blue", red_px, blue_px);
+    failures = failures + expect("perspective uv boundary",
+        red_px > blue_px * 2 and blue_px > 50);
+    # UVs survive merge/transform; sphere seam renders.
+    let merged: map = g3_merge(tcube,
+        g3_mesh_transform(tcube,
+            g3_translate(3, 0, 0))["value"])["value"];
+    let merged_scene: map = g3_render_ex(merged,
+        g3_mat_identity(), vp, 0, 0, 320, 240, list(0, 0, 1),
+        list(0, 0, 0), true, checker);
+    failures = failures + expect("merge keeps uvs",
+        merged_scene["ok"] and
+        color_pixels(merged_scene["value"]["commands"], 0) > 50);
+    let sphere: map = g3_sphere(1, 12, 24,
+        list(255, 255, 255))["value"];
+    let sphere_scene: map = g3_render_ex(sphere,
+        g3_translate(0, 0, -4), vp2, 0, 0, 160, 160,
+        list(0, 0, 1), list(0, 0, 0), true, checker);
+    failures = failures + expect("sphere textured seam",
+        sphere_scene["ok"] and
+        sphere_scene["value"]["pixels"] > 500 and
+        color_pixels(sphere_scene["value"]["commands"], 0) > 50 and
+        color_pixels(sphere_scene["value"]["commands"], 2) > 50);
+    failures = failures + expect("set_uvs length error",
+        g3_set_uvs(cube, list(list(0, 0)))["error"] ==
+        "invalid_mesh");
+    failures = failures + expect("mixed vertex len error",
+        g3_mesh(list(list(0, 0, 0), list(1, 0, 0, 0, 0),
+                     list(0, 1, 0)),
+                list(list(0, 1, 2, 1, 2, 3)))["error"] ==
+        "invalid_mesh");
+    print("failures", failures);
+    return failures;
+}

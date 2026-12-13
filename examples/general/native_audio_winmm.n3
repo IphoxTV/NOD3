@@ -1,0 +1,37 @@
+# Real audio playback through typed native declarations
+# (blocco A, Windows). Run on Windows:
+#   python tools\nod3.py run examples\general\native_audio_winmm.n3
+#
+# Synthesis and the WAV file are ours (std/audio.n3); playback is
+# WinMM's PlaySoundA declared with str/handle/i32 types, the
+# same pattern as ALSA in native_audio.n3. SND_SYNC blocks until
+# the 250 ms tone finishes; SND_NODEFAULT makes "no audio
+# device" a defined FALSE instead of a fallback beep, reported
+# below with the waveOut device count, exit 2. WASAPI would
+# need COM vtables -- outside the FFI's declared signatures,
+# and not faked.
+import "std/audio.n3";
+capabilities native, file_write ".";
+
+native fn play_sound(path: str, module: handle, flags: i32)
+    -> bool from "winmm" symbol "PlaySoundA";
+native fn wave_out_devices() -> i32 from "winmm"
+    symbol "waveOutGetNumDevs";
+
+fn main() -> int {
+    let tone: map = audio_tone(440, 250, 44100, "sine", 1);
+    assert(tone["ok"], "tone synthesis failed");
+    let saved: map = audio_save_wav("nod3_tone.wav",
+                                    tone["value"], 44100);
+    if (not saved["ok"]) {
+        print("audio wav failed:", saved["error"]);
+        return 2;
+    }
+    let devices: int = wave_out_devices();
+    # SND_FILENAME=0x00020000, SND_SYNC=0, SND_NODEFAULT=0x2.
+    let played: bool = play_sound("nod3_tone.wav", 0, 131074);
+    print("played", played, "devices", devices,
+          "wav_bytes", saved["value"]);
+    if (not played) { return 2; }
+    return 0;
+}

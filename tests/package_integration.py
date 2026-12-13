@@ -534,8 +534,10 @@ def main() -> int:
               == "1.1.0"
               and len(reg_lock["packages"]["reg-lib"]
                       ["graph_hash"]) == 64
-              # cache holds every verified registry archive (3)
-              and len(list(cache.glob("*.nod3pkg"))) == 3,
+              # cache holds exactly the chosen closure (blocco D
+              # selective install: reg-app + reg-lib 1.1.0, not the
+              # unchosen reg-lib 1.0.0 archive)
+              and len(list(cache.glob("*.nod3pkg"))) == 2,
               p.stdout + p.stderr)
         # Reproducible lockfile: same install elsewhere, same bytes.
         reg_proj2 = base / "reg-proj2"; reg_proj2.mkdir()

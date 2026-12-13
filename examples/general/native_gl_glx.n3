@@ -1,0 +1,120 @@
+# Real OpenGL through typed native declarations (blocco A, Linux).
+# Run: xvfb-run -a python3 tools/nod3.py run \
+#          examples/general/native_gl_glx.n3
+# (or on any X11 desktop; DISPLAY comes from the environment.)
+#
+# No GPU pack, no new builtin: GLX context creation and the GL
+# calls are declared with handle/bytes/i32/f32 types, exactly
+# like ALSA playback in native_audio.n3. The drawable is a GLX
+# pixmap (offscreen, no window needed), the scene is the
+# immediate-mode triangle every GL 1.1+ implementation still
+# accepts, and the proof is not "it didn't crash": glReadPixels
+# writes into a calloc'd buffer and memcmp verifies exact pixel
+# values (red inside the triangle, blue clear color outside).
+# The renderer string is printed as-is -- on a CI runner or this
+# VM that is Mesa llvmpipe (CPU), and the program says so rather
+# than claiming a hardware GPU. Windows/macOS equivalents:
+# native_gl_wgl.n3 / native_gl_cocoa.n3.
+capabilities native, env;
+
+native fn x_open(name: str) -> handle from "X11"
+    symbol "XOpenDisplay";
+native fn x_root(dpy: handle, screen: i32) -> int from "X11"
+    symbol "XRootWindow";
+native fn x_pixmap(dpy: handle, drawable: int, w: int, h: int,
+                   depth: int) -> int from "X11"
+    symbol "XCreatePixmap";
+native fn glx_visual(dpy: handle, screen: i32, attribs: bytes)
+    -> handle from "GL" symbol "glXChooseVisual";
+native fn glx_ctx(dpy: handle, visual: handle, share: handle,
+                  direct: i32) -> handle from "GL"
+    symbol "glXCreateContext";
+native fn glx_pixmap(dpy: handle, visual: handle, pixmap: int)
+    -> int from "GL" symbol "glXCreateGLXPixmap";
+native fn glx_current(dpy: handle, drawable: int, ctx: handle)
+    -> bool from "GL" symbol "glXMakeCurrent";
+native fn gl_clear_color(r: f32, g: f32, b: f32, a: f32) -> nil
+    from "GL" symbol "glClearColor";
+native fn gl_clear(mask: i32) -> nil from "GL" symbol "glClear";
+native fn gl_viewport(x: i32, y: i32, w: i32, h: i32) -> nil
+    from "GL" symbol "glViewport";
+native fn gl_begin(mode: i32) -> nil from "GL" symbol "glBegin";
+native fn gl_color(r: f32, g: f32, b: f32) -> nil from "GL"
+    symbol "glColor3f";
+native fn gl_vertex(x: f32, y: f32, z: f32) -> nil from "GL"
+    symbol "glVertex3f";
+native fn gl_end() -> nil from "GL" symbol "glEnd";
+native fn gl_flush() -> nil from "GL" symbol "glFlush";
+native fn gl_finish() -> nil from "GL" symbol "glFinish";
+native fn gl_error() -> i32 from "GL" symbol "glGetError";
+native fn gl_string(name: i32) -> str from "GL"
+    symbol "glGetString";
+native fn gl_read(x: i32, y: i32, w: i32, h: i32, format: i32,
+                  typ: i32, buf: handle) -> nil from "GL"
+    symbol "glReadPixels";
+native fn c_calloc(n: int, size: int) -> handle from "c"
+    symbol "calloc";
+native fn c_free(p: handle) -> nil from "c" symbol "free";
+native fn c_memcmp(a: handle, b: bytes, n: int) -> int from "c"
+    symbol "memcmp";
+
+fn main() -> int {
+    let display: str = env("DISPLAY");
+    if (len(display) == 0) {
+        print("gl unavailable: DISPLAY not set");
+        return 2;
+    }
+    let dpy: handle = x_open(display);
+    if (dpy == 0) {
+        print("gl unavailable: XOpenDisplay failed");
+        return 2;
+    }
+    # GLX_RGBA=4, GLX_DEPTH_SIZE=12, 24, None=0 (i32 LE bytes).
+    let attribs: bytes = list(4, 0, 0, 0, 12, 0, 0, 0,
+                              24, 0, 0, 0, 0, 0, 0, 0);
+    let visual: handle = glx_visual(dpy, 0, attribs);
+    if (visual == 0) {
+        print("gl unavailable: glXChooseVisual failed");
+        return 2;
+    }
+    let ctx: handle = glx_ctx(dpy, visual, 0, 1);
+    let root: int = x_root(dpy, 0);
+    let pix: int = x_pixmap(dpy, root, 64, 64, 24);
+    let glpix: int = glx_pixmap(dpy, visual, pix);
+    if (ctx == 0 or glpix == 0 or
+        not glx_current(dpy, glpix, ctx)) {
+        print("gl unavailable: context/drawable failed");
+        return 2;
+    }
+    print("gl version", gl_string(7938));
+    print("gl renderer", gl_string(7937));
+    gl_viewport(0, 0, 64, 64);
+    gl_clear_color(0, 0, 1, 1);
+    gl_clear(16384);              # GL_COLOR_BUFFER_BIT
+    gl_begin(4);                  # GL_TRIANGLES
+    gl_color(1, 0, 0); gl_vertex(-1, -1, 0);
+    gl_color(1, 0, 0); gl_vertex(1, -1, 0);
+    gl_color(1, 0, 0); gl_vertex(0, 1, 0);
+    gl_end();
+    gl_flush();
+    gl_finish();
+    # i32 widens to int through a list element (any), the
+    # same shape ALSA status codes take in native_audio.n3.
+    var err_box: list = list(gl_error());
+    var err: int = err_box[0];
+    let buf: handle = c_calloc(64 * 64 * 3, 1);
+    # GL_RGB=6407, GL_UNSIGNED_BYTE=5121; origin bottom-left.
+    gl_read(0, 0, 64, 64, 6407, 5121, buf);
+    err_box = list(gl_error());
+    err = err + err_box[0];
+    # Bottom-left pixel is inside the triangle (red), the
+    # top-left pixel (row 63) is clear color (blue).
+    let red_ok: bool = c_memcmp(buf, list(255, 0, 0), 3) == 0;
+    gl_read(0, 63, 1, 1, 6407, 5121, buf);
+    let blue_ok: bool = c_memcmp(buf, list(0, 0, 255), 3) == 0;
+    c_free(buf);
+    print("gl pixels red", red_ok, "blue", blue_ok,
+          "error", err);
+    if (err != 0 or not red_ok or not blue_ok) { return 2; }
+    return 0;
+}

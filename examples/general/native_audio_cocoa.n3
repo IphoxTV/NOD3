@@ -1,0 +1,74 @@
+# Real audio playback through typed native declarations
+# (blocco A, macOS). Run on macOS:
+#   python3 tools/nod3.py run \
+#       examples/general/native_audio_cocoa.n3
+#
+# Synthesis and the WAV file are ours (std/audio.n3); playback is
+# AppKit's NSSound, reached by declaring the Objective-C runtime
+# (objc_getClass / sel_registerName / objc_msgSend under typed
+# names) -- the framework loader resolves "AppKit" by name.
+# Duration is read back from NSSound and play/isPlaying are
+# checked, so the proof is the system audio stack accepting and
+# playing our file, not just a call that returned. No sound
+# object or a refused play is a defined exit 2. CoreAudio's
+# AudioQueue would need a C callback, which the FFI cannot
+# declare (NOD3 fn values are not C function pointers) --
+# declared boundary, not faked.
+import "std/audio.n3";
+capabilities native, file_read ".", file_write ".";
+
+native fn objc_class(name: str) -> handle from "objc"
+    symbol "objc_getClass";
+native fn objc_sel(name: str) -> handle from "objc"
+    symbol "sel_registerName";
+native fn msg_id(obj: handle, sel: handle) -> handle from "objc"
+    symbol "objc_msgSend";
+native fn msg_id_str(obj: handle, sel: handle, a: str) -> handle
+    from "objc" symbol "objc_msgSend";
+native fn msg_id_id_bool(obj: handle, sel: handle, a: handle,
+                         b: bool) -> handle from "objc"
+    symbol "objc_msgSend";
+native fn msg_bool(obj: handle, sel: handle) -> bool from "objc"
+    symbol "objc_msgSend";
+native fn msg_num(obj: handle, sel: handle) -> num from "objc"
+    symbol "objc_msgSend";
+native fn msg_void(obj: handle, sel: handle) -> nil from "objc"
+    symbol "objc_msgSend";
+
+fn main() -> int {
+    let tone: map = audio_tone(440, 250, 44100, "sine", 1);
+    assert(tone["ok"], "tone synthesis failed");
+    let saved: map = audio_save_wav("nod3_tone.wav",
+                                    tone["value"], 44100);
+    if (not saved["ok"]) {
+        print("audio wav failed:", saved["error"]);
+        return 2;
+    }
+    let cwd: map = try_cwd();
+    var path: str = "nod3_tone.wav";
+    if (cwd["ok"]) { path = cwd["value"] + "/nod3_tone.wav"; }
+    let ns_string: handle = objc_class("NSString");
+    let ns_path: handle = msg_id_str(ns_string,
+        objc_sel("stringWithUTF8String:"), path);
+    let ns_sound: handle = objc_class("NSSound");
+    let sound: handle = msg_id_id_bool(
+        msg_id(ns_sound, objc_sel("alloc")),
+        objc_sel("initWithContentsOfFile:byReference:"),
+        ns_path, false);
+    if (sound == 0) {
+        print("audio unavailable: NSSound init failed");
+        return 2;
+    }
+    let duration: num = msg_num(sound, objc_sel("duration"));
+    let played: bool = msg_bool(sound, objc_sel("play"));
+    sleep_ms(120);
+    let playing: bool = msg_bool(sound, objc_sel("isPlaying"));
+    sleep_ms(300);
+    msg_void(sound, objc_sel("stop"));
+    print("played", played, "playing", playing,
+          "duration", duration, "wav_bytes", saved["value"]);
+    if (not played or duration < 0.2 or duration > 0.35) {
+        return 2;
+    }
+    return 0;
+}

@@ -1,0 +1,144 @@
+# datekit 1.0.0 - proleptic Gregorian civil dates, pure NOD3.
+# Conversions are Howard Hinnant's days_from_civil/civil_from_days
+# algorithms: exact integer arithmetic, no time zones, no clock -
+# a date is [year, month, day], a day count is days since
+# 1970-01-01. Weekday is 0=Monday .. 6=Sunday.
+# Import: import "pkg:datekit";
+
+fn dk_floordiv(a: int, b: int) -> int {
+    # b > 0 at every call site below.
+    var q: int = floor(a / b);
+    # floor() on a double is exact for |a| far beyond any real year;
+    # correct a possible off-by-one at exact multiples anyway.
+    while (q * b > a) { q = q - 1; }
+    while ((q + 1) * b <= a) { q = q + 1; }
+    return q;
+}
+
+fn dk_floormod(a: int, b: int) -> int {
+    return a - dk_floordiv(a, b) * b;
+}
+
+fn dk_is_leap(year: int) -> bool {
+    return dk_floormod(year, 4) == 0 and
+        (dk_floormod(year, 100) != 0 or dk_floormod(year, 400) == 0);
+}
+
+fn dk_days_in_month(year: int, month: int) -> int {
+    if (month < 1 or month > 12) { return 0; }
+    if (month == 2) {
+        if (dk_is_leap(year)) { return 29; }
+        return 28;
+    }
+    if (month == 4 or month == 6 or month == 9 or month == 11) {
+        return 30;
+    }
+    return 31;
+}
+
+fn dk_valid(year: int, month: int, day: int) -> bool {
+    return day >= 1 and day <= dk_days_in_month(year, month);
+}
+
+# Days since 1970-01-01 (negative before).
+fn dk_days_from_civil(year: int, month: int, day: int) -> int {
+    var y: int = year;
+    if (month <= 2) { y = y - 1; }
+    let era: int = dk_floordiv(y, 400);
+    let yoe: int = y - era * 400;                    # [0, 399]
+    var mp: int = month - 3;
+    if (month <= 2) { mp = month + 9; }              # Mar=0..Feb=11
+    let doy: int = floor((153 * mp + 2) / 5) + day - 1;
+    let doe: int = yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doy;
+    return era * 146097 + doe - 719468;
+}
+
+# Inverse of dk_days_from_civil: returns [year, month, day].
+fn dk_civil_from_days(z_in: int) -> list {
+    let z: int = z_in + 719468;
+    let era: int = dk_floordiv(z, 146097);
+    let doe: int = z - era * 146097;                 # [0, 146096]
+    let yoe: int = floor((doe - floor(doe / 1460) +
+        floor(doe / 36524) - floor(doe / 146096)) / 365);
+    let y: int = yoe + era * 400;
+    let doy: int = doe - (365 * yoe + floor(yoe / 4) -
+        floor(yoe / 100));
+    let mp: int = floor((5 * doy + 2) / 153);        # Mar=0..Feb=11
+    let day: int = doy - floor((153 * mp + 2) / 5) + 1;
+    var month: int = mp + 3;
+    if (mp >= 10) { month = mp - 9; }
+    var year: int = y;
+    if (month <= 2) { year = y + 1; }
+    return [year, month, day];
+}
+
+# 0=Monday .. 6=Sunday. 1970-01-01 was a Thursday (=3).
+fn dk_weekday(year: int, month: int, day: int) -> int {
+    return dk_floormod(dk_days_from_civil(year, month, day) + 3, 7);
+}
+
+fn dk_add_days(year: int, month: int, day: int, n: int) -> list {
+    return dk_civil_from_days(
+        dk_days_from_civil(year, month, day) + n);
+}
+
+# Days from a to b (b - a), each [year, month, day].
+fn dk_diff_days(a: list, b: list) -> int {
+    return dk_days_from_civil(b[0], b[1], b[2]) -
+        dk_days_from_civil(a[0], a[1], a[2]);
+}
+
+fn dk_pad2(n: int) -> str {
+    if (n >= 0 and n < 10) { return "0" + str(n); }
+    return str(n);
+}
+
+# [2026, 1, 5] -> "2026-01-05". Years outside 0..9999 print as-is.
+fn dk_format(year: int, month: int, day: int) -> str {
+    var y: str = str(year);
+    while (len(y) < 4) { y = "0" + y; }
+    return y + "-" + dk_pad2(month) + "-" + dk_pad2(day);
+}
+
+fn dk_parse_int(s: str) -> map {
+    if (len(s) == 0) {
+        return {"ok": false, "value": 0, "error": "bad_date"};
+    }
+    var value: int = 0;
+    var i: int = 0;
+    while (i < len(s)) {
+        var idx: int = -1;
+        var d: int = 0;
+        while (d < 10) {
+            if (slice(s, i, i + 1) == slice("0123456789", d, d + 1)) {
+                idx = d;
+            }
+            d = d + 1;
+        }
+        if (idx < 0) {
+            return {"ok": false, "value": 0, "error": "bad_date"};
+        }
+        value = value * 10 + idx;
+        i = i + 1;
+    }
+    return {"ok": true, "value": value, "error": ""};
+}
+
+# "2026-01-05" -> {"ok": true, "value": [2026, 1, 5], ...}.
+# Strict shape and a real calendar date, else error "bad_date".
+fn dk_parse(s: str) -> map {
+    let parts: list = split(s, "-");
+    if (len(parts) != 3) {
+        return {"ok": false, "value": [], "error": "bad_date"};
+    }
+    let y: map = dk_parse_int(parts[0]);
+    let m: map = dk_parse_int(parts[1]);
+    let d: map = dk_parse_int(parts[2]);
+    if (not y["ok"] or not m["ok"] or not d["ok"] or
+            not dk_valid(y["value"], m["value"], d["value"])) {
+        return {"ok": false, "value": [], "error": "bad_date"};
+    }
+    return {"ok": true,
+            "value": [y["value"], m["value"], d["value"]],
+            "error": ""};
+}

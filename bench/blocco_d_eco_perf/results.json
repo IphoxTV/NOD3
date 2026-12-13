@@ -1,0 +1,238 @@
+{
+  "load": [
+    3.93505859375,
+    2.9033203125,
+    3.98974609375
+  ],
+  "cpu_count": 4,
+  "numpy": "1.26.4",
+  "blas_name": "blas",
+  "startup": {
+    "nod3": {
+      "min_ms": 1.1508069997034909,
+      "median_ms": 2.4451899998894078
+    },
+    "c -O2": {
+      "min_ms": 0.7569760000478709,
+      "median_ms": 0.9322589999101183
+    },
+    "python3": {
+      "min_ms": 28.586970000105794,
+      "median_ms": 89.72793499970066
+    },
+    "node": {
+      "min_ms": 178.74058699999296,
+      "median_ms": 242.02689100002317
+    }
+  },
+  "fib": {
+    "nod3": {
+      "min_ms": 3.1604330001755443,
+      "median_ms": 5.838921999838931
+    },
+    "c -O2": {
+      "min_ms": 2.395114000137255,
+      "median_ms": 5.194285000015952
+    },
+    "python3": {
+      "min_ms": 142.232439000054,
+      "median_ms": 204.83964400000332
+    },
+    "node": {
+      "min_ms": 220.26039599995784,
+      "median_ms": 294.39407899963044
+    }
+  },
+  "closure": {
+    "nod3 direct typed fn": {
+      "min_ms": 9.94370299986258,
+      "median_ms": 18.554895000306715
+    },
+    "nod3 lambda no capture": {
+      "min_ms": 908.9293249999173,
+      "median_ms": 973.108830000001
+    },
+    "nod3 lambda let capture (read)": {
+      "min_ms": 785.1820969999608,
+      "median_ms": 797.1617250000236
+    },
+    "nod3 lambda var capture (read)": {
+      "min_ms": 836.1361839997699,
+      "median_ms": 1095.409606999965
+    },
+    "nod3 lambda var capture (read/write)": {
+      "min_ms": 1463.2618250002452,
+      "median_ms": 1630.458648000058
+    },
+    "python3 closure": {
+      "min_ms": 2424.1148119999707,
+      "median_ms": 2603.3529559999806
+    },
+    "node closure": {
+      "min_ms": 414.1877739998563,
+      "median_ms": 491.7871969996668
+    },
+    "c fn-pointer (floor, no capture)": {
+      "min_ms": 18.16135499984739,
+      "median_ms": 20.07110999966244
+    }
+  },
+  "compile_fib": {
+    "nod3 check --no-cache": {
+      "min_ms": 137.33546000003116,
+      "median_ms": 157.92194499999823
+    },
+    "nod3c --general (emit C only)": {
+      "min_ms": 2.6313090002076933,
+      "median_ms": 2.6693460004025837
+    },
+    "gcc -O2 nod3-generated C (runtime header)": {
+      "min_ms": 569.7806230000424,
+      "median_ms": 904.9206299996513
+    },
+    "nod3 build cache-hit": {
+      "min_ms": 93.89652099980594,
+      "median_ms": 96.6777550002007
+    },
+    "nod3 build --no-cache (PCH warm)": {
+      "min_ms": 632.3468360001243,
+      "median_ms": 789.3182739999247
+    },
+    "nod3 build --no-cache NOD3_NO_PCH=1": {
+      "min_ms": 1002.8178339998703,
+      "median_ms": 1862.5961379998444
+    },
+    "nod3 build --opt1 --no-cache": {
+      "min_ms": 834.4262479999998,
+      "median_ms": 1081.321805999778
+    },
+    "gcc -O2 fib.c": {
+      "min_ms": 161.34882699998343,
+      "median_ms": 205.3486879999582
+    },
+    "gcc -O0 fib.c": {
+      "min_ms": 89.72632299992256,
+      "median_ms": 93.7911430000895
+    }
+  },
+  "compile_big300": {
+    "nod3 build --no-cache": {
+      "min_ms": 3300.0228319997404,
+      "median_ms": 3385.5927270001303
+    },
+    "nod3 check --no-cache": {
+      "min_ms": 315.47707800018543,
+      "median_ms": 376.57993599987094
+    },
+    "gcc -O2 big300.c": {
+      "min_ms": 299.63112799987357,
+      "median_ms": 302.9456629997185
+    }
+  },
+  "matmul": {
+    "128": {
+      "nod3 pack t=1": {
+        "min_ms": 0.884,
+        "median_ms": 1.245,
+        "gflops": 4.74468778280543,
+        "c00_ok": true
+      },
+      "nod3 pack t=4": {
+        "min_ms": 0.526,
+        "median_ms": 1.657,
+        "gflops": 7.973961977186312,
+        "c00_ok": true
+      },
+      "blas cblas_dgemm (local)": {
+        "min_ms": 1.139,
+        "median_ms": 2.255,
+        "gflops": 3.6824442493415277,
+        "c00_ok": true
+      },
+      "numpy @ (same BLAS)": {
+        "min_ms": 1.1454790001153015,
+        "median_ms": 1.2709369998447073,
+        "gflops": 3.661615795294205,
+        "c00_ok": true
+      }
+    },
+    "256": {
+      "nod3 pack t=1": {
+        "min_ms": 1.25,
+        "median_ms": 1.292,
+        "gflops": 26.843545600000002,
+        "c00_ok": true
+      },
+      "nod3 pack t=4": {
+        "min_ms": 0.849,
+        "median_ms": 1.575,
+        "gflops": 39.52229917550059,
+        "c00_ok": true
+      },
+      "blas cblas_dgemm (local)": {
+        "min_ms": 11.844,
+        "median_ms": 20.283,
+        "gflops": 2.8330320837554885,
+        "c00_ok": true
+      },
+      "numpy @ (same BLAS)": {
+        "min_ms": 11.86622700015505,
+        "median_ms": 13.535623000279884,
+        "gflops": 2.827725442936627,
+        "c00_ok": true
+      }
+    },
+    "512": {
+      "nod3 pack t=1": {
+        "min_ms": 8.342,
+        "median_ms": 8.938,
+        "gflops": 32.17878877966915,
+        "c00_ok": true
+      },
+      "nod3 pack t=4": {
+        "min_ms": 3.436,
+        "median_ms": 3.768,
+        "gflops": 78.12440512223516,
+        "c00_ok": true
+      },
+      "blas cblas_dgemm (local)": {
+        "min_ms": 90.568,
+        "median_ms": 94.99,
+        "gflops": 2.9639106086034808,
+        "c00_ok": true
+      },
+      "numpy @ (same BLAS)": {
+        "min_ms": 87.5891259997843,
+        "median_ms": 91.51196300035735,
+        "gflops": 3.0647121196375573,
+        "c00_ok": true
+      }
+    },
+    "1024": {
+      "nod3 pack t=1": {
+        "min_ms": 86.234,
+        "median_ms": 92.134,
+        "gflops": 24.90298081963031,
+        "c00_ok": true
+      },
+      "nod3 pack t=4": {
+        "min_ms": 21.969,
+        "median_ms": 83.771,
+        "gflops": 97.75063261868996,
+        "c00_ok": true
+      },
+      "blas cblas_dgemm (local)": {
+        "min_ms": 679.638,
+        "median_ms": 772.739,
+        "gflops": 3.15974628846533,
+        "c00_ok": true
+      },
+      "numpy @ (same BLAS)": {
+        "min_ms": 679.2340299998614,
+        "median_ms": 1089.7386669998923,
+        "gflops": 3.1616255269195483,
+        "c00_ok": true
+      }
+    }
+  }
+}

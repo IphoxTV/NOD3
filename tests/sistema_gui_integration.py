@@ -15,6 +15,7 @@ import pathlib
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import wave
 
@@ -654,6 +655,11 @@ def main():
         if os.name == "nt":
             check("win32 window opens", p.returncode == 0 and
                   "backend win32" in p.stdout, p.stdout)
+        elif sys.platform == "darwin":
+            # Blocco A: macOS has a real Cocoa backend now; a
+            # GUI session is expected on the runner.
+            check("cocoa window opens", p.returncode == 0 and
+                  "backend cocoa" in p.stdout, p.stdout)
         else:
             check("window without display is defined error",
                   "window_unavailable" in p.stdout, p.stdout)

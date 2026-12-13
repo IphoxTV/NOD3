@@ -1,0 +1,8 @@
+{
+  "name": "statkit",
+  "version": "1.0.0",
+  "entry": "main.n3",
+  "description": "Descriptive statistics: mean, median, percentile, stdev, moving average, histogram",
+  "dependencies": {},
+  "files": ["main.n3", "test.n3", "README.md"]
+}

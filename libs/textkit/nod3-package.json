@@ -1,0 +1,8 @@
+{
+  "name": "textkit",
+  "version": "1.0.0",
+  "entry": "main.n3",
+  "description": "ASCII text helpers: slug, truncate, wrap, initials, title, centering",
+  "dependencies": {},
+  "files": ["main.n3", "test.n3", "README.md"]
+}

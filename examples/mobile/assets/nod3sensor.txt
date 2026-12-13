@@ -1,0 +1,5 @@
+NOD3 Sensor bundled asset (Blocco E).
+Read at startup through AAssetManager; the glue draws its byte
+length and FNV-1a checksum and logs both to logcat.
+One NOD3 program (examples/mobile/sensor_app.n3), NativeActivity
+glue, no Java/Kotlin, no dex.

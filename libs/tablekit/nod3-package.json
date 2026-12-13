@@ -1,0 +1,8 @@
+{
+  "name": "tablekit",
+  "version": "1.0.0",
+  "entry": "main.n3",
+  "description": "ASCII tables and one-line numeric summaries (depends on textkit + statkit)",
+  "dependencies": {"textkit": "^1.0.0", "statkit": "^1.0.0"},
+  "files": ["main.n3", "test.n3", "README.md"]
+}

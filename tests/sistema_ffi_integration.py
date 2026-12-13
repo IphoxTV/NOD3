@@ -17,7 +17,12 @@ Covers, end to end on General C11:
      generates the declarations, --check verifies them, and a
      deliberately wrong signature is caught by --check with
      file:line + repair before anything runs;
-  6. ALSA playback on the "null" plugin device (real frames, no
+  6. no-header mitigations: runtime fault guard on unverified
+     declarations (native_call_fault exit 2, not a segfault;
+     NOD3_NATIVE_NO_GUARD=1 restores the raw crash) and
+     nod3ffi --audit classification + ELF .dynsym metadata
+     (object-as-function caught without loading the library);
+  7. ALSA playback on the "null" plugin device (real frames, no
      hardware) and the defined error for an absent device. When
      libasound is absent this section is a SKIP with evidence.
 
@@ -377,6 +382,115 @@ fn main() -> int {
           bad.stdout + bad.stderr)
 
 
+
+def test_no_header_mitigations(tmp):
+    print("no-header mitigations (guard + audit + metadata):")
+    if os.name != "posix":
+        skip("fault guard + ELF metadata audit",
+             "POSIX/ELF evidence only; Windows VEH path unexecuted")
+        return
+    src = tmp / "boom.c"
+    src.write_text(
+        "int boom_data = 7;\n"
+        "int boom_ok(int x) { return x + 1; }\n"
+        "int boom_deref(void) {"
+        " return *(volatile int*)0; }\n", encoding="utf-8")
+    cc = runner.find_cc()
+    proc = subprocess.run(
+        [*cc, "-shared", "-fPIC", str(src), "-o",
+         str(tmp / "libboom.so")], capture_output=True, text=True)
+    check("custom libboom builds", proc.returncode == 0,
+          proc.stderr)
+    env = {"LD_LIBRARY_PATH": str(tmp)}
+    rc, out, err = run_program(tmp, "ffi_boom", """
+capabilities native;
+native fn boom_deref() -> int from "boom" symbol "boom_deref";
+fn main() -> int { print(boom_deref()); return 0; }
+""", env_extra=env)
+    check("unverified fault contained as native_call_fault exit 2",
+          rc == 2 and "native_call_fault" in err
+          and "boom_deref" in err,
+          f"rc={rc} out={out!r} err={err!r}")
+    rc, out, err = run_program(
+        tmp, "ffi_boom", """
+capabilities native;
+native fn boom_deref() -> int from "boom" symbol "boom_deref";
+fn main() -> int { print(boom_deref()); return 0; }
+""", env_extra={**env, "NOD3_NATIVE_NO_GUARD": "1"})
+    check("NOD3_NATIVE_NO_GUARD=1 restores the raw crash",
+          rc == -11, f"rc={rc} out={out!r} err={err!r}")
+    rc, out, err = run_program(tmp, "ffi_boom_ok", """
+capabilities native;
+native fn boom_ok(x: int) -> int from "boom" symbol "boom_ok";
+fn main() -> int { print(boom_ok(41)); return 0; }
+""", env_extra=env)
+    check("unverified correct signature still runs under guard",
+          rc == 0 and out == "42\n",
+          f"rc={rc} out={out!r} err={err!r}")
+
+    audit_prog = tmp / "ffi_audit.n3"
+    audit_prog.write_text(
+        "capabilities native;\n"
+        'native fn c_hypot(x: num, y: num) -> num from "m" '
+        'symbol "hypot";\n'
+        'native fn boom_ok(x: int) -> int from "boom" '
+        'symbol "boom_ok";\n'
+        'native fn boom_data() -> int from "boom" '
+        'symbol "boom_data";\n'
+        'native fn boom_nope() -> int from "boom" '
+        'symbol "boom_nope";\n'
+        "fn main() -> int { return 0; }\n", encoding="utf-8")
+    audit_env = dict(os.environ, **env)
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "nod3ffi.py"),
+         "--audit", "--json", str(audit_prog)],
+        capture_output=True, text=True, env=audit_env)
+    import json as _json
+    rows = {}
+    try:
+        rows = {r["symbol"]: r for r in
+                _json.loads(proc.stdout)["declarations"]}
+    except Exception:
+        pass
+    check("audit classifies verified-known vs unverified",
+          proc.returncode == 0 and rows.get("hypot", {})
+          .get("verified_known") is True
+          and rows.get("boom_ok", {}).get("verified_known")
+          is False
+          and rows.get("boom_ok", {}).get("probe") == "present"
+          and rows.get("boom_nope", {}).get("probe") == "missing",
+          proc.stdout + proc.stderr)
+    check("audit ELF metadata: FUNC vs OBJECT vs absent",
+          rows.get("boom_ok", {}).get("metadata", {})
+          .get("symbol_type") == "FUNC"
+          and rows.get("boom_data", {}).get("metadata", {})
+          .get("symbol_type") == "OBJECT"
+          and any("data OBJECT" in risk for risk in
+                  rows.get("boom_data", {}).get("risks", []))
+          and rows.get("boom_nope", {}).get("metadata", {})
+          .get("state") == "absent",
+          proc.stdout + proc.stderr)
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "nod3ffi.py"),
+         "--audit", "--strict", str(audit_prog)],
+        capture_output=True, text=True, env=audit_env)
+    check("audit --strict fails on unverified/object/missing",
+          proc.returncode == 1 and "STRICT FAIL" in proc.stdout,
+          proc.stdout + proc.stderr)
+    known_prog = tmp / "ffi_audit_known.n3"
+    known_prog.write_text(
+        "capabilities native;\n"
+        'native fn c_hypot(x: num, y: num) -> num from "m" '
+        'symbol "hypot";\n'
+        "fn main() -> int { return 0; }\n", encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "nod3ffi.py"),
+         "--audit", "--strict", str(known_prog)],
+        capture_output=True, text=True, env=audit_env)
+    check("audit --strict passes verified-known only",
+          proc.returncode == 0, proc.stdout + proc.stderr)
+
+
 def test_alsa(tmp):
     print("ALSA playback:")
     example = ROOT / "examples" / "general" / "native_audio.n3"
@@ -416,6 +530,7 @@ def main() -> int:
         test_compile_rejections(tmp)
         test_runtime_validation(tmp)
         test_custom_library(tmp)
+        test_no_header_mitigations(tmp)
         test_alsa(tmp)
     print(f"\nsistema ffi: {CHECKS} checks, {len(FAILURES)} "
           f"failures, {len(SKIPS)} skips")

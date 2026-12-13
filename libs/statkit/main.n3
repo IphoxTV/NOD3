@@ -1,0 +1,142 @@
+# statkit 1.0.0 - descriptive statistics over lists of numbers.
+# Pure NOD3, no imports. Fallible functions return the usual result
+# map {"ok": bool, "value": num, "error": str}; empty input is a
+# defined error, never a silent 0. The input list is never mutated
+# (median/percentile sort a copy; the copy sort is insertion sort,
+# O(n^2) - declared boundary: right for report-size lists, not for
+# million-element arrays, which belong to std/ml).
+# Import: import "pkg:statkit";
+
+fn sk_err(error: str) -> map {
+    return {"ok": false, "value": 0, "error": error};
+}
+
+fn sk_ok(value: num) -> map {
+    return {"ok": true, "value": value, "error": ""};
+}
+
+fn sk_sum(xs: list) -> num {
+    var total: num = 0;
+    for x in xs { total = total + x; }
+    return total;
+}
+
+fn sk_mean(xs: list) -> map {
+    if (len(xs) == 0) { return sk_err("empty_list"); }
+    return sk_ok(sk_sum(xs) / len(xs));
+}
+
+fn sk_min(xs: list) -> map {
+    if (len(xs) == 0) { return sk_err("empty_list"); }
+    var best: num = xs[0];
+    for x in xs { if (x < best) { best = x; } }
+    return sk_ok(best);
+}
+
+fn sk_max(xs: list) -> map {
+    if (len(xs) == 0) { return sk_err("empty_list"); }
+    var best: num = xs[0];
+    for x in xs { if (x > best) { best = x; } }
+    return sk_ok(best);
+}
+
+fn sk_sorted_copy(xs: list) -> list {
+    var out: list = [];
+    for x in xs { push(out, x); }
+    var i: int = 1;
+    while (i < len(out)) {
+        let v: num = out[i];
+        var j: int = i - 1;
+        while (j >= 0 and out[j] > v) {
+            out[j + 1] = out[j];
+            j = j - 1;
+        }
+        out[j + 1] = v;
+        i = i + 1;
+    }
+    return out;
+}
+
+fn sk_median(xs: list) -> map {
+    if (len(xs) == 0) { return sk_err("empty_list"); }
+    let s: list = sk_sorted_copy(xs);
+    let mid: int = floor(len(s) / 2);
+    if (len(s) % 2 == 1) { return sk_ok(s[mid]); }
+    return sk_ok((s[mid - 1] + s[mid]) / 2);
+}
+
+# Linear-interpolation percentile, p in [0, 100] (the numpy
+# "linear" method): rank = p/100 * (n-1), interpolate neighbours.
+fn sk_percentile(xs: list, p: num) -> map {
+    if (len(xs) == 0) { return sk_err("empty_list"); }
+    if (p < 0 or p > 100) { return sk_err("percentile_out_of_range"); }
+    let s: list = sk_sorted_copy(xs);
+    if (len(s) == 1) { return sk_ok(s[0]); }
+    let rank: num = p / 100 * (len(s) - 1);
+    let lo: int = floor(rank);
+    let frac: num = rank - lo;
+    if (lo + 1 >= len(s)) { return sk_ok(s[len(s) - 1]); }
+    return sk_ok(s[lo] + frac * (s[lo + 1] - s[lo]));
+}
+
+# Population standard deviation (divide by n, not n-1).
+fn sk_stdev(xs: list) -> map {
+    if (len(xs) == 0) { return sk_err("empty_list"); }
+    let mean: num = sk_sum(xs) / len(xs);
+    var acc: num = 0;
+    for x in xs {
+        let d: num = x - mean;
+        acc = acc + d * d;
+    }
+    return sk_ok(sqrt(acc / len(xs)));
+}
+
+# Trailing moving average: result[i] averages xs[i-window+1..i];
+# the first window-1 entries average what is available so far.
+# window < 1 is a defined error (result map wrapping the list).
+fn sk_moving_average(xs: list, window: int) -> map {
+    if (window < 1) {
+        return {"ok": false, "value": [], "error": "bad_window"};
+    }
+    var out: list = [];
+    var acc: num = 0;
+    var i: int = 0;
+    while (i < len(xs)) {
+        acc = acc + xs[i];
+        if (i >= window) { acc = acc - xs[i - window]; }
+        var count: int = i + 1;
+        if (count > window) { count = window; }
+        push(out, acc / count);
+        i = i + 1;
+    }
+    return {"ok": true, "value": out, "error": ""};
+}
+
+# Counts per equal-width bin over [min, max]; the last bin also
+# includes max. Returns a result map wrapping a list of `bins`
+# counts. Constant input puts everything in bin 0.
+fn sk_histogram(xs: list, bins: int) -> map {
+    if (len(xs) == 0) {
+        return {"ok": false, "value": [], "error": "empty_list"};
+    }
+    if (bins < 1) {
+        return {"ok": false, "value": [], "error": "bad_bins"};
+    }
+    let lo: num = sk_min(xs)["value"];
+    let hi: num = sk_max(xs)["value"];
+    var counts: list = [];
+    var b: int = 0;
+    while (b < bins) { push(counts, 0); b = b + 1; }
+    if (hi == lo) {
+        counts[0] = len(xs);
+        return {"ok": true, "value": counts, "error": ""};
+    }
+    let width: num = (hi - lo) / bins;
+    for x in xs {
+        var idx: int = floor((x - lo) / width);
+        if (idx >= bins) { idx = bins - 1; }
+        if (idx < 0) { idx = 0; }
+        counts[idx] = counts[idx] + 1;
+    }
+    return {"ok": true, "value": counts, "error": ""};
+}

@@ -1,0 +1,117 @@
+# Real OpenGL through typed native declarations (blocco A,
+# Windows). Run on Windows:
+#   python tools\nod3.py run examples\general\native_gl_wgl.n3
+#
+# The window is the graphics pack's Win32 window; its HWND is
+# exposed as native_handle in the gfx_open result precisely so
+# this program can declare WGL against the real window (GetDC,
+# ChoosePixelFormat with a PIXELFORMATDESCRIPTOR built as bytes,
+# wglCreateContext) and then plain opengl32 calls. Same scene
+# and same exact-pixel memcmp proof as native_gl_glx.n3. The
+# renderer string is printed as-is: on a CI runner that is
+# Microsoft's software GDI renderer, declared, not a GPU claim.
+# No window / no pixel format is a defined exit 2.
+import "std/graphics.n3";
+capabilities graphics, native;
+
+native fn get_dc(hwnd: handle) -> handle from "user32"
+    symbol "GetDC";
+native fn choose_format(dc: handle, pfd: bytes) -> i32
+    from "gdi32" symbol "ChoosePixelFormat";
+native fn set_format(dc: handle, format: i32, pfd: bytes) -> bool
+    from "gdi32" symbol "SetPixelFormat";
+native fn swap_buffers(dc: handle) -> bool from "gdi32"
+    symbol "SwapBuffers";
+native fn wgl_ctx(dc: handle) -> handle from "opengl32"
+    symbol "wglCreateContext";
+native fn wgl_current(dc: handle, ctx: handle) -> bool
+    from "opengl32" symbol "wglMakeCurrent";
+native fn gl_clear_color(r: f32, g: f32, b: f32, a: f32) -> nil
+    from "opengl32" symbol "glClearColor";
+native fn gl_clear(mask: i32) -> nil from "opengl32"
+    symbol "glClear";
+native fn gl_viewport(x: i32, y: i32, w: i32, h: i32) -> nil
+    from "opengl32" symbol "glViewport";
+native fn gl_begin(mode: i32) -> nil from "opengl32"
+    symbol "glBegin";
+native fn gl_color(r: f32, g: f32, b: f32) -> nil
+    from "opengl32" symbol "glColor3f";
+native fn gl_vertex(x: f32, y: f32, z: f32) -> nil
+    from "opengl32" symbol "glVertex3f";
+native fn gl_end() -> nil from "opengl32" symbol "glEnd";
+native fn gl_flush() -> nil from "opengl32" symbol "glFlush";
+native fn gl_finish() -> nil from "opengl32" symbol "glFinish";
+native fn gl_error() -> i32 from "opengl32" symbol "glGetError";
+native fn gl_string(name: i32) -> str from "opengl32"
+    symbol "glGetString";
+native fn gl_read(x: i32, y: i32, w: i32, h: i32, format: i32,
+                  typ: i32, buf: handle) -> nil from "opengl32"
+    symbol "glReadPixels";
+native fn c_calloc(n: int, size: int) -> handle from "c"
+    symbol "calloc";
+native fn c_free(p: handle) -> nil from "c" symbol "free";
+native fn c_memcmp(a: handle, b: bytes, n: int) -> int from "c"
+    symbol "memcmp";
+
+fn main() -> int {
+    let opened: map = gfx_open(64, 64, "NOD3 GL", "window");
+    if (not opened["ok"]) {
+        print("gl unavailable:", opened["error"]);
+        return 2;
+    }
+    let handle: int = opened["value"]["handle"];
+    let hwnd: handle = opened["value"]["native_handle"];
+    print("backend", opened["value"]["backend"]);
+    let dc: handle = get_dc(hwnd);
+    # PIXELFORMATDESCRIPTOR (40 bytes): nSize, nVersion,
+    # dwFlags=DOUBLEBUFFER|DRAW_TO_WINDOW|SUPPORT_OPENGL (0x25),
+    # iPixelType=RGBA, cColorBits=32, cDepthBits=24 (offset 23).
+    var pfd: bytes = list();
+    var i: int = 0;
+    while (i < 40) { push(pfd, 0); i = i + 1; }
+    pfd[0] = 40; pfd[2] = 1; pfd[4] = 37; pfd[9] = 32;
+    pfd[23] = 24;
+    let format: int = choose_format(dc, pfd);
+    if (dc == 0 or format == 0 or
+        not set_format(dc, format, pfd)) {
+        print("gl unavailable: pixel format failed");
+        gfx_close(handle);
+        return 2;
+    }
+    let ctx: handle = wgl_ctx(dc);
+    if (ctx == 0 or not wgl_current(dc, ctx)) {
+        print("gl unavailable: wgl context failed");
+        gfx_close(handle);
+        return 2;
+    }
+    print("gl version", gl_string(7938));
+    print("gl renderer", gl_string(7937));
+    gl_viewport(0, 0, 64, 64);
+    gl_clear_color(0, 0, 1, 1);
+    gl_clear(16384);
+    gl_begin(4);
+    gl_color(1, 0, 0); gl_vertex(-1, -1, 0);
+    gl_color(1, 0, 0); gl_vertex(1, -1, 0);
+    gl_color(1, 0, 0); gl_vertex(0, 1, 0);
+    gl_end();
+    gl_flush();
+    gl_finish();
+    # i32 widens to int through a list element (any), the
+    # same shape ALSA status codes take in native_audio.n3.
+    var err_box: list = list(gl_error());
+    var err: int = err_box[0];
+    let buf: handle = c_calloc(64 * 64 * 3, 1);
+    gl_read(0, 0, 64, 64, 6407, 5121, buf);
+    err_box = list(gl_error());
+    err = err + err_box[0];
+    let red_ok: bool = c_memcmp(buf, list(255, 0, 0), 3) == 0;
+    gl_read(0, 63, 1, 1, 6407, 5121, buf);
+    let blue_ok: bool = c_memcmp(buf, list(0, 0, 255), 3) == 0;
+    c_free(buf);
+    swap_buffers(dc);
+    print("gl pixels red", red_ok, "blue", blue_ok,
+          "error", err);
+    gfx_close(handle);
+    if (err != 0 or not red_ok or not blue_ok) { return 2; }
+    return 0;
+}

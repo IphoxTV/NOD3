@@ -51,6 +51,7 @@ def cc_command(source: pathlib.Path, output: pathlib.Path) -> list[str]:
     cmd = [cc, "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror",
            "-I" + str(ROOT / "include"), str(source), "-o", str(output)]
     if os.name != "nt":
+        cmd.append("-pthread")  # thread pack (NOD3-LINK marker)
         cmd.append("-lm")
         cmd.append("-ldl") if sys.platform.startswith("linux") else None  # M14 packs
     else:

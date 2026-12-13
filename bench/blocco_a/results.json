@@ -1,0 +1,44 @@
+{
+  "cube_flat": {
+    "fps_median": 26,
+    "ms_frame_median": 38.3,
+    "pixels": 7515,
+    "clipped": 0,
+    "hash": 1936306460
+  },
+  "cube_tex_nearest": {
+    "fps_median": 20,
+    "ms_frame_median": 47.6,
+    "pixels": 6826,
+    "clipped": 0,
+    "hash": 1351650605
+  },
+  "cube_tex_bilinear": {
+    "fps_median": 13,
+    "ms_frame_median": 73.2,
+    "pixels": 6826,
+    "clipped": 0,
+    "hash": 474171910
+  },
+  "teapot_flat": {
+    "fps_median": 12,
+    "ms_frame_median": 81.2,
+    "pixels": 2761,
+    "clipped": 0,
+    "hash": 2018906184
+  },
+  "teapot_tex": {
+    "fps_median": 14,
+    "ms_frame_median": 67.8,
+    "pixels": 2761,
+    "clipped": 0,
+    "hash": 802012900
+  },
+  "cube_clipped_inside": {
+    "fps_median": 3,
+    "ms_frame_median": 274.5,
+    "pixels": 76800,
+    "clipped": 12,
+    "hash": 1149855142
+  }
+}

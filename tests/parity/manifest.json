@@ -585,8 +585,28 @@
    "file": "tests/parity/cases/thread_pack.n3",
    "expected_stdout": "true 42\n",
    "expected_exit": 0,
-   "parity": "declared_divergence",
-   "divergence_reason": "thread pack is General-only: PE64 IR79 rejects try_thread_* by name at compile time (docs/thread.md, TARGETS.md)"
+   "parity": "identical"
+  },
+  {
+   "id": "thread_channel",
+   "file": "tests/parity/cases/thread_channel.n3",
+   "expected_stdout": "true\ntrue\ntrue 42\nfalse timeout\ntrue\ntrue\ntrue 7\nfalse channel_closed\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "thread_copy_cancel",
+   "file": "tests/parity/cases/thread_copy_cancel.n3",
+   "expected_stdout": "true <list:3> <list:2>\ntrue\nfalse cancelled\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "thread_worker_error",
+   "file": "tests/parity/cases/thread_worker_error.n3",
+   "expected_stdout": "false worker_error:\nfalse unknown_thread\nfalse invalid_channel_capacity\n",
+   "expected_exit": 0,
+   "parity": "identical"
   }
  ]
 }

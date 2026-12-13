@@ -1,0 +1,8 @@
+{
+  "name": "datekit",
+  "version": "1.0.0",
+  "entry": "main.n3",
+  "description": "Proleptic Gregorian civil dates: conversion, weekday, add/diff, parse/format",
+  "dependencies": {},
+  "files": ["main.n3", "test.n3", "README.md"]
+}

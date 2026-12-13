@@ -1,19 +1,93 @@
-# Mobile sensor app (SUPERARE2 blocco 5, docs/mobile.md).
-# One real NOD3 program, three hosts, same output line:
-#   x86_64 hosted, Android ARM64 executable (NDK clang, qemu-user),
-#   Android APK (NativeActivity glue in native_glue.c captures this
-#   line, draws the 8 bucket bars + alarm share, touch x position
-#   sets the threshold input and re-runs the program).
+# Mobile sensor app (SUPERARE2 blocco 5 + Blocco D/E Android,
+# docs/mobile.md). One real NOD3 program, same output lines on
+# every host: x86_64 hosted, Android ARM64 executable (NDK clang,
+# qemu-user), Android APK/AAB (NativeActivity glue in
+# native_glue.c captures the output, draws bars + text labels,
+# touch/key input sets the threshold and re-runs the program).
 # Input: argv[0] = alarm threshold 0..100 (default 95),
-#        argv[1] = simulated samples (default 200000).
+#        argv[1] = simulated samples (default 200000),
+#        argv[2] = optional state file (relative to cwd; the glue
+#                  chdirs into the app internal storage dir, so
+#                  this is the Android sandbox). When given, the
+#                  previous run count is read, incremented and
+#                  written back atomically; a "storage ..." line
+#                  reports runs/prev_threshold or the error.
+#        argv[3] = optional network probe host, argv[4] = port.
+#                  When given, one TCP connect + HTTP HEAD +
+#                  first-recv probe runs and a "net ..." line
+#                  reports ok/bytes or the defined error. The
+#                  glue only passes these on an explicit user
+#                  gesture (double tap / Enter key), never on
+#                  startup or plain touch.
 # Deterministic simulated sensor (LCG + drift, clamped 0..100):
-# same threshold/steps -> byte-identical line on every host.
-capabilities;
+# same threshold/steps -> byte-identical first two lines on every
+# host. Declared capabilities are exactly the file/network surface
+# above, rooted at the cwd (the app sandbox on Android).
+capabilities file_read ".", file_write ".", network;
 
 fn clamp(x: num, lo: num, hi: num) -> num {
     if (x < lo) { return lo; }
     if (x > hi) { return hi; }
     return x;
+}
+
+fn storage_probe(path: str, threshold: num, checksum: int) {
+    var runs: int = 1;
+    var prev_threshold: num = -1;
+    let read_result: map = try_read_text(path);
+    if (read_result["ok"]) {
+        # Format written below: "runs N threshold T checksum C".
+        let parts: list = split(read_result["value"], " ");
+        if (len(parts) >= 4) {
+            let parsed_runs: map = try_parse_int(parts[1]);
+            if (parsed_runs["ok"]) {
+                runs = parsed_runs["value"] + 1;
+            }
+            let parsed_thr: map = try_parse_int(parts[3]);
+            if (parsed_thr["ok"]) {
+                prev_threshold = parsed_thr["value"];
+            }
+        }
+    }
+    let body: str = "runs " + str(runs) + " threshold " +
+                    str(floor(threshold)) + " checksum " +
+                    str(checksum) + "\n";
+    let written: map = try_write_text_atomic(path, body);
+    if (written["ok"]) {
+        print("storage ok runs", runs,
+              "prev_threshold", prev_threshold);
+        return;
+    }
+    print("storage error", written["error"]);
+    return;
+}
+
+fn net_probe(host: str, port_num: int) {
+    let conn: map = try_tcp_connect(host, port_num, 3000);
+    if (not conn["ok"]) {
+        print("net error", conn["error"]);
+        return;
+    }
+    let handle: int = conn["value"];
+    let sent: map = try_tcp_send(
+        handle,
+        "HEAD / HTTP/1.0\r\nHost: " + host + "\r\n\r\n",
+        3000);
+    if (not sent["ok"]) {
+        print("net error", sent["error"]);
+        let closed: map = try_tcp_close(handle);
+        return;
+    }
+    let received: map = try_tcp_recv(handle, 1024, 3000);
+    let closed: map = try_tcp_close(handle);
+    if (not received["ok"]) {
+        print("net error", received["error"]);
+        return;
+    }
+    let first_line: str = split(received["value"], "\r\n")[0];
+    print("net ok bytes", len(received["value"]),
+          "status", first_line);
+    return;
 }
 
 fn main() -> int {
@@ -64,5 +138,16 @@ fn main() -> int {
           "bar5", buckets[5] / per_bucket,
           "bar6", buckets[6] / per_bucket,
           "bar7", buckets[7] / per_bucket);
+    if (len(argv) >= 3) {
+        storage_probe(argv[2], threshold, checksum);
+    }
+    if (len(argv) >= 5) {
+        let parsed_port: map = try_parse_int(argv[4]);
+        if (parsed_port["ok"]) {
+            net_probe(argv[3], parsed_port["value"]);
+        } else {
+            print("net error invalid_port");
+        }
+    }
     return 0;
 }

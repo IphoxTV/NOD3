@@ -23,7 +23,10 @@ This is emulator evidence only: it does not prove execution on real
 Windows / real winsqlite3.dll.
 
 Run: PYTHONNOUSERSITE=0 python3 tests/parity/pe64_emu_parity.py [case_id ...]
-Default: the three Fronte C cases plus their error/audit companions.
+Default: the Fronte C cases plus their error/audit companions
+and the Blocco C thread-pack cases (cooperative guest-thread
+scheduler in Emu below; see its docstring for what that does
+and does not prove).
 Set NOD3_EMU_NO_SQLITE=1 to make winsqlite3.dll absent (defined
 sqlite_unavailable path; General side is then not compared).
 """
@@ -51,7 +54,8 @@ def load_module(name, path):
 agent = load_module("pe64_agent_emu",
                     ROOT / "tests/superare2_pe64_agent_integration.py")
 parity = load_module("run_parity", ROOT / "tests/parity/run_parity.py")
-from unicorn.x86_const import (UC_X86_REG_RCX, UC_X86_REG_RDX,
+from unicorn.x86_const import (UC_X86_REG_RAX, UC_X86_REG_RCX,
+                               UC_X86_REG_RDX,
                                UC_X86_REG_R8, UC_X86_REG_R9,
                                UC_X86_REG_RSP)
 
@@ -232,10 +236,319 @@ class SqliteDouble:
 
 
 class Emu(agent.Emu):
+    """Base emulator + cooperative guest-thread scheduler (Blocco C).
+
+    Guest threads are register contexts on one Unicorn instance,
+    switched only at blocking WinAPI calls (WaitForSingleObject,
+    SRW acquire, condition-variable sleep, Sleep, thread exit).
+    That proves the thread blob's spawn/join/channel/cancel logic
+    and its WinAPI surface; it does NOT prove true parallel
+    execution, preemption (a busy worker that never blocks starves
+    a join/recv timeout, where real Windows would fire it), or
+    memory-model races. Virtual tick clock advances only when no
+    guest thread is runnable, to the earliest blocked deadline.
+    """
+
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self.sqlite = None
         self.sqlite_stub_base = self.stub_base + 0x8000
+        self.stub_names[self.stub_base + 0xFE00] = "__thread_exit"
+        # Nonzero like a real GetTickCount64 after boot: the
+        # thread blob uses deadline 0 as wait-forever sentinel.
+        self.tick_ms = 100000
+        self.current_tid = 1
+        self.next_tid = 2
+        self.threads = {1: {"tid": 1, "handle": None,
+                            "state": "runnable", "regs": None,
+                            "tls": {}, "exit_code": None,
+                            "wait": None, "result": 0}}
+        self.srw_owner = {}
+        self.tls_next = 1
+        self.thread_stack_next = 0x400000000
+
+    # -- guest-thread scheduler ------------------------------------
+    def _reg_ids(self):
+        from unicorn import x86_const as x
+        names = ["RAX", "RBX", "RCX", "RDX", "RSI", "RDI", "RBP",
+                 "RSP", "R8", "R9", "R10", "R11", "R12", "R13",
+                 "R14", "R15", "RIP", "RFLAGS"]
+        ids = [getattr(x, f"UC_X86_REG_{n}") for n in names]
+        ids += [getattr(x, f"UC_X86_REG_XMM{i}") for i in range(16)]
+        return ids
+
+    def _save_regs(self, uc, rip, rsp):
+        regs = [uc.reg_read(r) for r in self._reg_ids()]
+        regs[7] = rsp          # RSP
+        regs[16] = rip         # RIP
+        return regs
+
+    def _restore_regs(self, uc, thread):
+        regs = list(thread["regs"])
+        regs[0] = thread["result"] & 0xFFFFFFFFFFFFFFFF  # RAX
+        for reg, val in zip(self._reg_ids(), regs):
+            uc.reg_write(reg, val)
+
+    def _try_wake(self, t):
+        """Result if blocked thread t can proceed now, else None.
+        Reserving side effects (SRW acquire) happen here."""
+        wait = t["wait"]
+        if wait is None:
+            return t["result"]
+        kind = wait[0]
+        if kind == "wait_single":
+            target = self.threads.get(wait[1])
+            if target is None or target["state"] == "done":
+                return 0                       # WAIT_OBJECT_0
+            if wait[2] is not None and self.tick_ms >= wait[2]:
+                return 0x102                   # WAIT_TIMEOUT
+            return None
+        if kind == "srw":
+            if self.srw_owner.get(wait[1]) is None:
+                self.srw_owner[wait[1]] = t["tid"]
+                return 0
+            return None
+        if kind == "cond":
+            _, cond, srw, deadline, signaled = wait
+            timed_out = deadline is not None and \
+                self.tick_ms >= deadline
+            if not signaled and not timed_out:
+                return None
+            if self.srw_owner.get(srw) is not None:
+                return None        # woken, waiting to re-acquire
+            self.srw_owner[srw] = t["tid"]
+            return 1 if signaled else 0
+        if kind == "sleep":
+            if wait[1] is None:
+                return None
+            return 0 if self.tick_ms >= wait[1] else None
+        return 0
+
+    def _wake_blocked(self):
+        for t in sorted(self.threads.values(),
+                        key=lambda t: t["tid"]):
+            if t["state"] != "blocked":
+                continue
+            result = self._try_wake(t)
+            if result is not None:
+                t["state"] = "runnable"
+                t["wait"] = None
+                t["result"] = result
+
+    def _schedule(self, uc):
+        """Switch to a runnable guest thread; advance the virtual
+        clock when all are blocked. Deadlock is an error, not a
+        hang."""
+        while True:
+            self._wake_blocked()
+            runnable = [t for t in self.threads.values()
+                        if t["state"] == "runnable"
+                        and t["tid"] != self.current_tid]
+            if runnable:
+                nxt = min(runnable, key=lambda t: t["tid"])
+                self.current_tid = nxt["tid"]
+                self._restore_regs(uc, nxt)
+                return
+            deadlines = []
+            for t in self.threads.values():
+                if t["state"] != "blocked" or t["wait"] is None:
+                    continue
+                wait = t["wait"]
+                if wait[0] == "wait_single" and wait[2] is not None:
+                    deadlines.append(wait[2])
+                elif wait[0] == "cond" and wait[3] is not None:
+                    deadlines.append(wait[3])
+                elif wait[0] == "sleep" and wait[1] is not None:
+                    deadlines.append(wait[1])
+            if not deadlines:
+                raise RuntimeError(
+                    "guest thread deadlock: no runnable thread, "
+                    "no pending deadline")
+            advance = max(0, min(deadlines) - self.tick_ms)
+            self.tick_ms += advance
+            self.now += advance * (self.FREQ // 1000)
+
+    def _block(self, uc, wait):
+        rsp = uc.reg_read(UC_X86_REG_RSP)
+        ret = struct.unpack("<Q", uc.mem_read(rsp, 8))[0]
+        cur = self.threads[self.current_tid]
+        cur["regs"] = self._save_regs(uc, ret, rsp + 8)
+        cur["state"] = "blocked"
+        cur["wait"] = wait
+        self._schedule(uc)
+
+    def _thread_exit(self, uc, code):
+        cur = self.threads[self.current_tid]
+        cur["state"] = "done"
+        cur["exit_code"] = code & 0xFFFFFFFF
+        cur["wait"] = None
+        if self.current_tid == 1:
+            self.exit_code = code & 0xFFFFFFFF
+            uc.emu_stop()
+            return
+        self._schedule(uc)
+
+    def _release_srw(self, addr):
+        if self.srw_owner.get(addr) == self.current_tid:
+            del self.srw_owner[addr]
+        self._wake_blocked()
+
+    def _thread_hook(self, uc, nm, rcx, rdx, r8, r9, stack_arg):
+        """Returns True when the call was handled here."""
+        cur = self.threads[self.current_tid]
+        if nm == "__thread_exit":
+            self._thread_exit(uc, uc.reg_read(UC_X86_REG_RAX))
+            return True
+        if nm == "ExitThread":
+            self._thread_exit(uc, rcx)
+            return True
+        if nm == "GetCurrentThreadId":
+            self._ret(uc, self.current_tid)
+            return True
+        if nm == "GetCurrentThread":
+            self._ret(uc, 0xFFFFFFFFFFFFFFFE)
+            return True
+        if nm == "GetTickCount64" or nm == "GetTickCount":
+            self._ret(uc, self.tick_ms)
+            return True
+        if nm == "TlsAlloc":
+            idx = self.tls_next
+            self.tls_next += 1
+            self._ret(uc, idx)
+            return True
+        if nm == "TlsFree":
+            self._ret(uc, 1)
+            return True
+        if nm == "TlsGetValue":
+            self._ret(uc, cur["tls"].get(rcx & 0xFFFFFFFF, 0))
+            return True
+        if nm == "TlsSetValue":
+            cur["tls"][rcx & 0xFFFFFFFF] = rdx
+            self._ret(uc, 1)
+            return True
+        if nm == "CreateThread":
+            start, param = r8, r9
+            tid = self.next_tid
+            self.next_tid += 1
+            handle = self.new_handle("thread", tid=tid)
+            stack_size = 8 * 1024 * 1024
+            stack_base = self.thread_stack_next
+            self.thread_stack_next += stack_size
+            uc.mem_map(stack_base, stack_size)
+            rsp = stack_base + stack_size - 0x1000
+            uc.mem_write(stack_base + stack_size - 0x10000,
+                         b"\xaa" * 0x10000)   # dirty stack top
+            uc.mem_write(rsp, struct.pack(
+                "<Q", self.stub_base + 0xFE00))
+            regs = [0] * len(self._reg_ids())
+            regs[2] = param                    # RCX
+            regs[7] = rsp                      # RSP
+            regs[16] = start                   # RIP
+            regs[17] = 0x202                   # RFLAGS (IF)
+            self.threads[tid] = {"tid": tid, "handle": handle,
+                                 "state": "runnable", "regs": regs,
+                                 "tls": {}, "exit_code": None,
+                                 "wait": None, "result": 0}
+            tid_ptr = stack_arg(5)
+            if tid_ptr:
+                uc.mem_write(tid_ptr, struct.pack("<I", tid))
+            self._ret(uc, handle)
+            return True
+        if nm == "WaitForSingleObject":
+            ent = self.handles.get(rcx)
+            if not ent or ent.get("kind") != "thread":
+                self._ret(uc, 0)   # non-thread handle: signaled
+                return True
+            target = self.threads[ent["tid"]]
+            timeout = rdx & 0xFFFFFFFF
+            if target["state"] == "done":
+                self._ret(uc, 0)
+            elif timeout == 0:
+                self._ret(uc, 0x102)
+            else:
+                deadline = None if timeout == 0xFFFFFFFF \
+                    else self.tick_ms + timeout
+                self._block(uc, ("wait_single", ent["tid"],
+                                 deadline))
+            return True
+        if nm == "CloseHandle":
+            ent = self.handles.get(rcx)
+            if ent and ent.get("kind") == "thread":
+                self._ret(uc, 1)   # thread record survives close
+                return True
+            return False
+        if nm in ("InitializeSRWLock", "InitializeConditionVariable"):
+            uc.mem_write(rcx, b"\0" * 8)
+            self._ret(uc, 0)
+            return True
+        if nm == "AcquireSRWLockExclusive":
+            if self.srw_owner.get(rcx) is None:
+                self.srw_owner[rcx] = self.current_tid
+                self._ret(uc, 0)
+            else:
+                self._block(uc, ("srw", rcx))
+            return True
+        if nm == "TryAcquireSRWLockExclusive":
+            if self.srw_owner.get(rcx) is None:
+                self.srw_owner[rcx] = self.current_tid
+                self._ret(uc, 1)
+            else:
+                self._ret(uc, 0)
+            return True
+        if nm == "ReleaseSRWLockExclusive":
+            self._release_srw(rcx)
+            self._ret(uc, 0)
+            return True
+        if nm == "SleepConditionVariableSRW":
+            cond, srw = rcx, rdx
+            timeout = r8 & 0xFFFFFFFF
+            deadline = None if timeout == 0xFFFFFFFF \
+                else self.tick_ms + timeout
+            self._release_srw(srw)
+            self._block(uc, ("cond", cond, srw, deadline, False))
+            return True
+        if nm in ("WakeAllConditionVariable",
+                  "WakeConditionVariable"):
+            woken = 0
+            for t in sorted(self.threads.values(),
+                            key=lambda t: t["tid"]):
+                if t["state"] == "blocked" and t["wait"] and \
+                        t["wait"][0] == "cond" and \
+                        t["wait"][1] == rcx and not t["wait"][4]:
+                    t["wait"] = t["wait"][:4] + (True,)
+                    woken += 1
+                    if nm == "WakeConditionVariable":
+                        break
+            self._wake_blocked()
+            self._ret(uc, 0)
+            return True
+        if nm == "Sleep":
+            ms = rcx & 0xFFFFFFFF
+            if ms == 0xFFFFFFFF:
+                self._block(uc, ("sleep", None))
+            elif ms and any(t["state"] == "runnable"
+                            and t["tid"] != self.current_tid
+                            for t in self.threads.values()):
+                self._block(uc, ("sleep", self.tick_ms + ms))
+            else:
+                self.tick_ms += ms
+                self.now += ms * (self.FREQ // 1000)
+                self._ret(uc, 0)
+            return True
+        if nm == "SwitchToThread":
+            if any(t["state"] == "runnable"
+                   and t["tid"] != self.current_tid
+                   for t in self.threads.values()):
+                cur["result"] = 1
+                self._block(uc, None)
+                # _block with wait None wakes immediately in
+                # _wake_blocked only after another thread ran:
+                # state was blocked during _schedule, so the
+                # other thread was picked first.
+            else:
+                self._ret(uc, 0)
+            return True
+        return False
 
     def _wstr(self, uc, addr):
         out = bytearray()
@@ -261,6 +574,8 @@ class Emu(agent.Emu):
             return struct.unpack(
                 "<Q", uc.mem_read(rsp + 0x28 + (i - 4) * 8, 8))[0]
 
+        if self._thread_hook(uc, nm, rcx, rdx, r8, r9, stack_arg):
+            return
         if nm == "MultiByteToWideChar":
             cch = r9 & 0xffffffff
             raw = (self._cstr(uc, r8) if cch == 0xffffffff
@@ -364,6 +679,8 @@ class Emu(agent.Emu):
 DEFAULT_CASES = [
     "unicode_filename", "std_sqlite_pack", "std_ml_pack",
     "unicode_file_ops", "sqlite_errors", "ml_ops_errors",
+    "thread_pack", "thread_channel", "thread_copy_cancel",
+    "thread_worker_error",
 ]
 
 

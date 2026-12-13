@@ -1,0 +1,24 @@
+capabilities thread;
+fn main() -> int {
+    let box: list = [1, 2];
+    let f: fn = fn(x: list) -> list {
+        push(x, 99);
+        push(box, 99);
+        return x;
+    };
+    let s: map = try_thread_spawn(f, box);
+    let r: map = try_thread_join(s["value"], 5000);
+    print(r["ok"], r["value"], box);
+    let loop: fn = fn(x: int) -> int {
+        let cell: list = [x];
+        while (cell[0] >= 0) {
+            set(cell, 0, cell[0] + 1);
+        }
+        return cell[0];
+    };
+    let s2: map = try_thread_spawn(loop, 0);
+    print(try_thread_cancel(s2["value"])["ok"]);
+    let r2: map = try_thread_join(s2["value"], 5000);
+    print(r2["ok"], r2["error"]);
+    return 0;
+}

@@ -347,16 +347,18 @@ fn main() -> int {
         check("thread+graphics combination refused by name",
               "cannot be combined" in err, err[:200])
         if os.name == "nt":
-            skip("PE64 refuses try_thread_* by name",
+            skip("PE64 emits try_thread_* (thread blob)",
                  "unified PE64 compiler build is POSIX-stub here; "
                  "Windows CI exercises it")
         else:
-            src = tmp / "pe64_refused.n3"
+            src = tmp / "pe64_thread.n3"
             src.write_text("""
 capabilities thread;
 fn main() -> int {
-    let c: map = try_thread_channel(1);
-    print(c["ok"]);
+    let f: fn = fn(x: int) -> int { return x * 2; };
+    let s: map = try_thread_spawn(f, 21);
+    let r: map = try_thread_join(s["value"], -1);
+    print(r["ok"], r["value"]);
     return 0;
 }
 """, encoding="utf-8")
@@ -370,18 +372,22 @@ fn main() -> int {
                  "-o", str(unified), "-lm"],
                 capture_output=True, text=True)
             if build_proc.returncode != 0:
-                skip("PE64 refuses try_thread_* by name",
+                skip("PE64 emits try_thread_* (thread blob)",
                      "unified compiler build failed: " +
                      build_proc.stderr.strip()[-160:])
             else:
+                exe = tmp / "pe64_thread.exe"
                 proc = subprocess.run(
                     [str(unified),
                      "--ir79-native-auto-gc-aslr-unwind",
-                     str(src), str(tmp / "pe64_refused.exe")],
+                     str(src), str(exe)],
                     capture_output=True, text=True, env=runner.ENV)
-                err = proc.stderr if proc.returncode != 0 else ""
-                check("PE64 refuses try_thread_* by name",
-                      "thread pack is General-only" in err, err[:300])
+                blob = exe.read_bytes() if exe.exists() else b""
+                check("PE64 emits try_thread_* (thread blob)",
+                      proc.returncode == 0
+                      and b"CreateThread" in blob
+                      and b"SleepConditionVariableSRW" in blob,
+                      proc.stderr[:300])
 
         # Sanitizer builds of a parallel program (real races/leaks).
         source = """

@@ -1,0 +1,89 @@
+# tablekit 1.0.0 - ASCII tables and one-line numeric summaries.
+# Depends on textkit (centering) and statkit (summary statistics):
+# the dependency graph is real, installing tablekit pulls both.
+# Import: import "pkg:tablekit";
+import "pkg:textkit";
+import "pkg:statkit";
+
+fn tb_cell(s: str, width: int) -> str {
+    var out: str = " " + s;
+    while (len(out) < width + 1) { out = out + " "; }
+    return out + " ";
+}
+
+fn tb_rule(widths: list) -> str {
+    var out: str = "+";
+    for w in widths {
+        var i: int = 0;
+        while (i < w + 2) { out = out + "-"; i = i + 1; }
+        out = out + "+";
+    }
+    return out;
+}
+
+# headers: list of str; rows: list of lists of str (short rows are
+# padded with "", extra cells ignored). Returns the whole table as
+# one string with "\n" line joins, header centered.
+fn tb_render(headers: list, rows: list) -> str {
+    var widths: list = [];
+    for h in headers { push(widths, len(h)); }
+    for row in rows {
+        var i: int = 0;
+        while (i < len(headers)) {
+            var cell: str = "";
+            if (i < len(row)) { cell = str(row[i]); }
+            if (len(cell) > widths[i]) { widths[i] = len(cell); }
+            i = i + 1;
+        }
+    }
+    var lines: list = [];
+    push(lines, tb_rule(widths));
+    var header_line: str = "";
+    var i: int = 0;
+    while (i < len(headers)) {
+        header_line = header_line + "|" +
+            tb_cell(tk_pad_center(headers[i], widths[i]), widths[i]);
+        i = i + 1;
+    }
+    push(lines, header_line + "|");
+    push(lines, tb_rule(widths));
+    for row in rows {
+        var line: str = "";
+        i = 0;
+        while (i < len(headers)) {
+            var cell: str = "";
+            if (i < len(row)) { cell = str(row[i]); }
+            line = line + "|" + tb_cell(cell, widths[i]);
+            i = i + 1;
+        }
+        push(lines, line + "|");
+    }
+    push(lines, tb_rule(widths));
+    return join(lines, "\n");
+}
+
+# Two decimals, half-up on magnitude: 3 -> "3.00", -1.005 -> "-1.01"
+# (subject to binary floating point, like every %.2f).
+fn tb_round2(x: num) -> str {
+    var sign: str = "";
+    var mag: num = x;
+    if (x < 0) { sign = "-"; mag = -x; }
+    let scaled: int = floor(mag * 100 + 0.5);
+    let whole: int = floor(scaled / 100);
+    let frac: int = scaled - whole * 100;
+    var frac_s: str = str(frac);
+    if (len(frac_s) < 2) { frac_s = "0" + frac_s; }
+    return sign + str(whole) + "." + frac_s;
+}
+
+# "latency n=5 mean=3.00 median=3.00 min=1.00 max=5.00"
+# Empty input is a defined string, not a crash.
+fn tb_summary(name: str, xs: list) -> str {
+    if (len(xs) == 0) { return name + " n=0 (no data)"; }
+    return name + " n=" + str(len(xs)) +
+        " mean=" + tb_round2(sk_mean(xs)["value"]) +
+        " median=" + tb_round2(sk_median(xs)["value"]) +
+        " min=" + tb_round2(sk_min(xs)["value"]) +
+        " max=" + tb_round2(sk_max(xs)["value"]) +
+        " stdev=" + tb_round2(sk_stdev(xs)["value"]);
+}

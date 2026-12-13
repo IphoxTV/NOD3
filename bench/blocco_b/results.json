@@ -1,0 +1,42 @@
+{
+  "cube_tex_nearest": {
+    "fps_median": 118,
+    "ms_per_frame_median": 8.4,
+    "pixels": 6826,
+    "clipped": 0,
+    "hash": 1351650605,
+    "hash_stable": true
+  },
+  "near_cross_tex": {
+    "fps_median": 51,
+    "ms_per_frame_median": 19.3,
+    "pixels": 25600,
+    "clipped": 1,
+    "hash": 414985986,
+    "hash_stable": true
+  },
+  "cube_clipped_inside": {
+    "fps_median": 13,
+    "ms_per_frame_median": 76.2,
+    "pixels": 76800,
+    "clipped": 12,
+    "hash": 1149855142,
+    "hash_stable": true
+  },
+  "dup_clip_verts": {
+    "fps_median": 526,
+    "ms_per_frame_median": 1.8,
+    "pixels": 12800,
+    "clipped": 1,
+    "hash": 62242375,
+    "hash_stable": true
+  },
+  "tex256_small_viewport": {
+    "fps_median": 1410,
+    "ms_per_frame_median": 0.7,
+    "pixels": 362,
+    "clipped": 0,
+    "hash": 307948270,
+    "hash_stable": true
+  }
+}

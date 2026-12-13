@@ -1,0 +1,22 @@
+import "main.n3";
+fn main() -> int {
+    assert(tk_slug("Hello, World! 2026") == "hello-world-2026");
+    assert(tk_slug("  --Already--Slugged-- ") == "already-slugged");
+    assert(tk_slug("") == "");
+    assert(tk_truncate("hello world", 8) == "hello...");
+    assert(tk_truncate("hi", 8) == "hi");
+    assert(tk_truncate("hello", 3) == "hel");
+    assert(tk_truncate("hello", 0) == "");
+    let wrapped: list = tk_wrap("the quick brown fox jumps", 10);
+    assert(len(wrapped) == 3);
+    assert(wrapped[0] == "the quick");
+    assert(wrapped[1] == "brown fox");
+    assert(wrapped[2] == "jumps");
+    assert(tk_initials("ada lovelace") == "AL");
+    assert(tk_initials("") == "");
+    assert(tk_pad_center("hi", 6) == "  hi  ");
+    assert(tk_pad_center("hello", 3) == "hello");
+    assert(tk_title("the quick BROWN fox") == "The Quick Brown Fox");
+    print("textkit test ok");
+    return 0;
+}

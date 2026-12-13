@@ -1,0 +1,33 @@
+import "main.n3";
+fn main() -> int {
+    let xs: list = [1, 2, 3, 4, 5];
+    assert(sk_sum(xs) == 15);
+    assert(sk_mean(xs)["value"] == 3);
+    assert(sk_median(xs)["value"] == 3);
+    assert(sk_median([4, 1, 3, 2])["value"] == 2.5);
+    assert(sk_min(xs)["value"] == 1);
+    assert(sk_max(xs)["value"] == 5);
+    assert(sk_percentile(xs, 0)["value"] == 1);
+    assert(sk_percentile(xs, 50)["value"] == 3);
+    assert(sk_percentile(xs, 90)["value"] == 4.6);
+    assert(sk_percentile(xs, 100)["value"] == 5);
+    assert(not sk_percentile(xs, 101)["ok"]);
+    assert(not sk_mean([])["ok"]);
+    assert(sk_mean([])["error"] == "empty_list");
+    let sd: num = sk_stdev(xs)["value"];
+    assert(sd > 1.4142 and sd < 1.4143);
+    let ma: list = sk_moving_average(xs, 3)["value"];
+    assert(ma[0] == 1 and ma[1] == 1.5 and ma[2] == 2 and
+        ma[4] == 4);
+    assert(not sk_moving_average(xs, 0)["ok"]);
+    let hist: list = sk_histogram([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 5)["value"];
+    assert(hist[0] == 2 and hist[4] == 2);
+    let flat: list = sk_histogram([7, 7, 7], 4)["value"];
+    assert(flat[0] == 3 and flat[1] == 0);
+    # input not mutated by median/percentile
+    let ys: list = [3, 1, 2];
+    let unused: map = sk_median(ys);
+    assert(ys[0] == 3 and ys[1] == 1 and ys[2] == 2);
+    print("statkit test ok");
+    return 0;
+}

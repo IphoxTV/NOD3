@@ -1,0 +1,139 @@
+# textkit 1.0.0 - small ASCII text helpers, pure NOD3, no imports.
+# Byte-string semantics (as everywhere in NOD3): len/slice are bytes
+# and case folding is ASCII-only, so non-ASCII bytes pass through
+# slug/title unchanged apart from being treated as separators in
+# tk_slug. Import: import "pkg:textkit";
+
+fn tk_is_alnum(c: str) -> bool {
+    return contains("abcdefghijklmnopqrstuvwxyz0123456789", c);
+}
+
+# "Hello, World! 2026" -> "hello-world-2026". Runs of non-alnum
+# bytes collapse to one "-", leading/trailing "-" are dropped.
+fn tk_slug(s: str) -> str {
+    let lower_s: str = lower(s);
+    var out: str = "";
+    var pending_dash: bool = false;
+    var i: int = 0;
+    while (i < len(lower_s)) {
+        let c: str = slice(lower_s, i, i + 1);
+        if (tk_is_alnum(c)) {
+            if (pending_dash and len(out) > 0) { out = out + "-"; }
+            pending_dash = false;
+            out = out + c;
+        } else {
+            pending_dash = true;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+# Truncate to at most `width` bytes, ending with "..." when cut.
+# width < 4 returns a plain slice (no room for the ellipsis).
+fn tk_truncate(s: str, width: int) -> str {
+    if (width <= 0) { return ""; }
+    if (len(s) <= width) { return s; }
+    if (width < 4) { return slice(s, 0, width); }
+    return slice(s, 0, width - 3) + "...";
+}
+
+fn tk_words(s: str) -> list {
+    var out: list = [];
+    var start: int = -1;
+    var i: int = 0;
+    while (i <= len(s)) {
+        var c: str = " ";
+        if (i < len(s)) { c = slice(s, i, i + 1); }
+        if (c == " " or c == "\t" or c == "\n" or c == "\r") {
+            if (start >= 0) { push(out, slice(s, start, i)); }
+            start = -1;
+        } else if (start < 0) {
+            start = i;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+# Greedy word wrap to lines of at most `width` bytes. A single word
+# longer than width stays whole on its own line (never split).
+fn tk_wrap(s: str, width: int) -> list {
+    var lines: list = [];
+    if (width <= 0) { return lines; }
+    var line: str = "";
+    for w in tk_words(s) {
+        if (len(line) == 0) {
+            line = w;
+        } else if (len(line) + 1 + len(w) <= width) {
+            line = line + " " + w;
+        } else {
+            push(lines, line);
+            line = w;
+        }
+    }
+    if (len(line) > 0) { push(lines, line); }
+    return lines;
+}
+
+# "ada lovelace" -> "AL"; empty input -> "".
+fn tk_initials(name: str) -> str {
+    var out: str = "";
+    for w in tk_words(name) {
+        out = out + slice(w, 0, 1);
+    }
+    # ASCII upper: lower() is a builtin, upper is not; map a-z by hand.
+    var up: str = "";
+    var i: int = 0;
+    while (i < len(out)) {
+        let c: str = slice(out, i, i + 1);
+        let idx: int = tk_index_of("abcdefghijklmnopqrstuvwxyz", c);
+        if (idx >= 0) {
+            up = up + slice("ABCDEFGHIJKLMNOPQRSTUVWXYZ", idx, idx + 1);
+        } else {
+            up = up + c;
+        }
+        i = i + 1;
+    }
+    return up;
+}
+
+fn tk_index_of(haystack: str, needle: str) -> int {
+    var i: int = 0;
+    while (i + len(needle) <= len(haystack)) {
+        if (slice(haystack, i, i + len(needle)) == needle) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+# Center in `width` bytes with spaces (extra space goes right).
+fn tk_pad_center(s: str, width: int) -> str {
+    if (len(s) >= width) { return s; }
+    let total: int = width - len(s);
+    let left: int = floor(total / 2);
+    var out: str = "";
+    var i: int = 0;
+    while (i < left) { out = out + " "; i = i + 1; }
+    out = out + s;
+    i = 0;
+    while (i < total - left) { out = out + " "; i = i + 1; }
+    return out;
+}
+
+# "the quick BROWN fox" -> "The Quick Brown Fox" (ASCII).
+fn tk_title(s: str) -> str {
+    var parts: list = [];
+    for w in tk_words(s) {
+        let lw: str = lower(w);
+        var first: str = slice(lw, 0, 1);
+        let idx: int = tk_index_of("abcdefghijklmnopqrstuvwxyz", first);
+        if (idx >= 0) {
+            first = slice("ABCDEFGHIJKLMNOPQRSTUVWXYZ", idx, idx + 1);
+        }
+        push(parts, first + slice(lw, 1, len(lw)));
+    }
+    return join(parts, " ");
+}
