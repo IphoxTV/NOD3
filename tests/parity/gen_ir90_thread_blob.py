@@ -3,7 +3,11 @@
 
 Freestanding x86-64, position-independent, zero relocations, zero
 undefined symbols; entry wrapper first. Fails loudly if any of
-that stops holding. The produced PE has no C dependency: this is
+that stops holding. ALIGNMENT REQUIREMENT: the blob must be
+emitted at a 16-byte-aligned RVA (n43_align_blob16 in the
+emitter): it contains movdqa on .rodata.cst16 constants, which
+fault on real Windows when the blob base is unaligned (CI47;
+the Unicorn emulator does not enforce movdqa alignment). The produced PE has no C dependency: this is
 a dev-time compile of audited reference C, like decimal15/args.
 
 Run: python3 tests/parity/gen_ir90_thread_blob.py
@@ -89,7 +93,9 @@ def main():
         "/* Generated from nod3_ir90_thread_blob.c by",
         " * tests/parity/gen_ir90_thread_blob.py (freestanding gcc,",
         " * PIC, zero relocations, entry at offset 0).",
-        " * DO NOT edit bytes independently of the reference C. */",
+        " * DO NOT edit bytes independently of the reference C.",
+        " * REQUIREMENT: emit at a 16-byte-aligned RVA (movdqa on",
+        " * .rodata.cst16 constants; CI47 Windows 0xC0000005). */",
         "#ifndef NOD3_IR90_THREAD_BLOB_H",
         "#define NOD3_IR90_THREAD_BLOB_H",
         f"static const unsigned n90_thread_blob_size={len(data)}u;",

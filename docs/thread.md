@@ -64,7 +64,14 @@ with a cooperative guest-thread scheduler
 `thread_channel`, `thread_copy_cancel`, `thread_worker_error`,
 all `identical`): that proves the blob logic and WinAPI surface,
 not true parallel execution, preemption, or real Windows, which
-remains unverified. WASI / the embedded-arena profile return
+remains unverified. CI47 (2026-12-13) proved the gap matters:
+real Windows faulted 0xC0000005 on all four thread cases while
+the emulator passed, because the thread blob was emitted at an
+unaligned RVA and its init `movdqa` loaded a .rodata.cst16
+constant (Unicorn does not enforce movdqa alignment). Every
+freestanding blob is now emitted 16-byte aligned
+(`n43_align_blob16`) and the emulator harness scans emitted PEs
+for unaligned RIP-relative movdqa/movaps targets. WASI / the embedded-arena profile return
 `thread_unavailable`. POSIX generated C carries a
 `NOD3-LINK: pthread` marker; `tools/nod3.py` adds `-pthread`, and
 manual compiles need it too. Windows needs nothing extra.

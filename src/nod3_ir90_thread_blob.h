@@ -1,7 +1,9 @@
 /* Generated from nod3_ir90_thread_blob.c by
  * tests/parity/gen_ir90_thread_blob.py (freestanding gcc,
  * PIC, zero relocations, entry at offset 0).
- * DO NOT edit bytes independently of the reference C. */
+ * DO NOT edit bytes independently of the reference C.
+ * REQUIREMENT: emit at a 16-byte-aligned RVA (movdqa on
+ * .rodata.cst16 constants; CI47 Windows 0xC0000005). */
 #ifndef NOD3_IR90_THREAD_BLOB_H
 #define NOD3_IR90_THREAD_BLOB_H
 static const unsigned n90_thread_blob_size=7608u;

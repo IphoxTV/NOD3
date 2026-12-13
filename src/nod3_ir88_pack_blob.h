@@ -1,7 +1,8 @@
 /* Generated from nod3_ir88_pack_blob.c by
  * tests/parity/gen_ir88_pack_blob.py (freestanding gcc,
  * PIC, zero relocations, entry at offset 0).
- * DO NOT edit bytes independently of the reference C. */
+ * DO NOT edit bytes independently of the reference C.
+ * REQUIREMENT: emit at a 16-byte-aligned RVA (CI47). */
 #ifndef NOD3_IR88_PACK_BLOB_H
 #define NOD3_IR88_PACK_BLOB_H
 static const unsigned n88_pack_blob_size=28672u;

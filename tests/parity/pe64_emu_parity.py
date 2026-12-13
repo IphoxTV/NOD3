@@ -684,6 +684,45 @@ DEFAULT_CASES = [
 ]
 
 
+def aligned_sse_violations(exe):
+    """CI47 regression guard: Unicorn does not enforce movdqa/
+    movaps memory alignment, real Windows faults 0xC0000005.
+    Scan .text for RIP-relative aligned SSE loads/stores
+    (66 0f 6f / 66 0f 7f movdqa, 0f 28 / 0f 29 movaps, modrm
+    mod=00 r/m=101) and require the target RVA 16-aligned.
+    Byte-pattern scan: a false positive inside other bytes or
+    constants fails loudly here rather than passing silently;
+    none exists in the current corpus."""
+    import struct as _st
+    data = exe.read_bytes()
+    pe = _st.unpack_from("<I", data, 0x3c)[0]
+    nsec = _st.unpack_from("<H", data, pe + 6)[0]
+    opt = pe + 24
+    sec = opt + _st.unpack_from("<H", data, pe + 20)[0]
+    bad = []
+    for i in range(nsec):
+        o = sec + i * 40
+        name = data[o:o + 8].rstrip(b"\0")
+        vsize, vaddr, rsize, rptr = _st.unpack_from("<IIII", data, o + 8)
+        if name != b".text":
+            continue
+        text = data[rptr:rptr + rsize]
+        for j in range(len(text) - 8):
+            b = text[j:j + 4]
+            if b[:3] in (b"\x66\x0f\x6f", b"\x66\x0f\x7f") \
+                    and b[3] & 0xc7 == 0x05:
+                disp = _st.unpack_from("<i", text, j + 4)[0]
+                target = vaddr + j + 8 + disp
+                if target % 16:
+                    bad.append((hex(vaddr + j), hex(target)))
+            elif b[:2] in (b"\x0f\x28", b"\x0f\x29") \
+                    and b[2] & 0xc7 == 0x05:
+                disp = _st.unpack_from("<i", text, j + 3)[0]
+                target = vaddr + j + 7 + disp
+                if target % 16:
+                    bad.append((hex(vaddr + j), hex(target)))
+    return bad
+
 def main(argv):
     manifest = json.loads(
         (ROOT / "tests/parity/manifest.json").read_text())
@@ -712,6 +751,13 @@ def main(argv):
             if emit.returncode != 0 or not exe.exists():
                 print(f"FAIL {cid}: emit rc={emit.returncode} "
                       f"{emit.stderr.strip()}")
+                failures += 1
+                continue
+            violations = aligned_sse_violations(exe)
+            if violations:
+                print(f"FAIL {cid}: unaligned movdqa/movaps target(s) "
+                      f"{violations} (CI47: faults on real Windows, "
+                      f"emulator would pass)")
                 failures += 1
                 continue
             fixtures = {k: v.encode()

@@ -3,7 +3,10 @@
 
 Freestanding x86-64, position-independent, zero relocations, zero
 undefined symbols; entry wrapper first. Fails loudly if any of
-that stops holding. The produced PE has no C dependency: this is
+that stops holding. ALIGNMENT REQUIREMENT: emit at a
+16-byte-aligned RVA (n43_align_blob16): blob constants may be
+loaded with aligned SSE (CI47 thread-blob Windows fault). The
+produced PE has no C dependency: this is
 a dev-time compile of audited reference C, like decimal15/args.
 
 Run: python3 tests/parity/gen_ir88_pack_blob.py
@@ -82,7 +85,8 @@ def main():
         "/* Generated from nod3_ir88_pack_blob.c by",
         " * tests/parity/gen_ir88_pack_blob.py (freestanding gcc,",
         " * PIC, zero relocations, entry at offset 0).",
-        " * DO NOT edit bytes independently of the reference C. */",
+        " * DO NOT edit bytes independently of the reference C.",
+        " * REQUIREMENT: emit at a 16-byte-aligned RVA (CI47). */",
         "#ifndef NOD3_IR88_PACK_BLOB_H",
         "#define NOD3_IR88_PACK_BLOB_H",
         f"static const unsigned n88_pack_blob_size={len(data)}u;",

@@ -615,6 +615,16 @@ static void n90_main_exit(Compiler*c,N90Patches*p){
  }
  exit_process(c,0);
 }
+/* CI47: freestanding blobs carry .rodata.cst16 constants the blob
+ * compiler assumed 16-byte aligned (thread blob init uses movdqa
+ * on one). Emitting a blob at an unaligned code offset made that
+ * constant unaligned in the PE: real Windows faulted 0xC0000005
+ * on the first thread call, while the Unicorn emulator does not
+ * enforce movdqa alignment and passed. Code RVA is 0x1000, so
+ * aligning the code offset aligns the RVA. Align every blob. */
+static void n43_align_blob16(Compiler*c){
+ while(!c->err&&(c->n&15u))emit8(c,0x90); /* nop padding */
+}
 static int n43_emit_pe(const N3IR31Module*m,const char*destination){
  char error[220]={0};
  if(!n43_validate(m,error,sizeof(error))){
@@ -1077,6 +1087,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
  }
  for(int i=0;i<ngc&&!c->err;i++)rel(c,gc_calls[i],gc_entry);
  if(!c->err&&nformatter){
+  n43_align_blob16(c);
   const size_t decimal_blob=c->n;
   if(n3ir75_unwind_active){
    /* IR77: reuse every MSVC COFF RUNTIME_FUNCTION + UNWIND_INFO
@@ -1097,6 +1108,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
    rel(c,formatter_calls[i],decimal_blob+n63_decimal15_offset);
  }
  if(!c->err&&nargs){
+  n43_align_blob16(c);
   const size_t args_blob=c->n;
   if(n3ir75_unwind_active){
    /* The N69 MSVC freestanding parser is a single stack-neutral
@@ -1145,6 +1157,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
   }
   if(!c->err)n88_emit_alloc_sub(c);
   if(alloc_slot>=0)c->n75_end[alloc_slot]=c->n;
+  n43_align_blob16(c);
   const size_t blob_entry=c->n;
   if(!c->err&&n3ir75_unwind_active){
    blob_slot=c->n75_count++;
@@ -1181,6 +1194,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
   }
   if(!c->err)n88_emit_alloc_sub(c);
   if(alloc_slot>=0)c->n75_end[alloc_slot]=c->n;
+  n43_align_blob16(c);
   const size_t blob_entry=c->n;
   if(!c->err&&n3ir75_unwind_active){
    blob_slot=c->n75_count++;

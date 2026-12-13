@@ -1575,16 +1575,20 @@ static int image_pe(Compiler*c,const char*destination){
      * the original call frame regardless of subsequent RSP changes.
      * 9 unwind codes (8 pushes + SET_FPREG), padded to 10 slots.
      */
-    pe[u]=1;pe[u+1]=15;pe[u+2]=9;pe[u+3]=5;
-    pe[u+4]=15;pe[u+5]=0x03; /* SET_FPREG RBP */
-    pe[u+6]=12;pe[u+7]=0x50; /* PUSH RBP */
-    pe[u+8]=11;pe[u+9]=0xF0; /* PUSH R15 */
-    pe[u+10]=9;pe[u+11]=0xE0; /* PUSH R14 */
-    pe[u+12]=7;pe[u+13]=0xD0; /* PUSH R13 */
-    pe[u+14]=5;pe[u+15]=0xC0; /* PUSH R12 */
-    pe[u+16]=3;pe[u+17]=0x60; /* PUSH RSI */
-    pe[u+18]=2;pe[u+19]=0x70; /* PUSH RDI */
-    pe[u+20]=1;pe[u+21]=0x30; /* PUSH RBX */
+    /* CI47 audit: blob entries start with endbr64 (4 bytes)
+     * before the same 8 pushes + mov rbp,rsp, so their prologue
+     * is 19 bytes and every code offset shifts by 4 vs the GC. */
+    const unsigned char po=(frame==N88_BLOB_FRAME)?4u:0u;
+    pe[u]=1;pe[u+1]=(unsigned char)(15+po);pe[u+2]=9;pe[u+3]=5;
+    pe[u+4]=(unsigned char)(15+po);pe[u+5]=0x03; /* SET_FPREG RBP */
+    pe[u+6]=(unsigned char)(12+po);pe[u+7]=0x50; /* PUSH RBP */
+    pe[u+8]=(unsigned char)(11+po);pe[u+9]=0xF0; /* PUSH R15 */
+    pe[u+10]=(unsigned char)(9+po);pe[u+11]=0xE0; /* PUSH R14 */
+    pe[u+12]=(unsigned char)(7+po);pe[u+13]=0xD0; /* PUSH R13 */
+    pe[u+14]=(unsigned char)(5+po);pe[u+15]=0xC0; /* PUSH R12 */
+    pe[u+16]=(unsigned char)(3+po);pe[u+17]=0x60; /* PUSH RSI */
+    pe[u+18]=(unsigned char)(2+po);pe[u+19]=0x70; /* PUSH RDI */
+    pe[u+20]=(unsigned char)(1+po);pe[u+21]=0x30; /* PUSH RBX */
     pe[u+22]=0;pe[u+23]=0; /* even-slot padding */
    }else if(frame==0u){
     /* N69 args parser, Windows x64 no stack allocation:
