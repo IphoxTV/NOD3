@@ -1,9 +1,12 @@
 # NOD3 Ledger - a native demo app composed from the std packs.
-#   nod3 run examples/app/ledger.n3 [headless|window|auto] [db] [png]
+#   nod3 run examples/app/ledger.n3 [headless|window|auto|frames] [db] [png]
 # Defaults: headless, ledger.db, ledger.png (cwd-relative; the
 # declared file roots are "." so db/png paths must live under the
 # working directory). The WAV confirmation tone is written next to
-# the PNG (ledger.png -> ledger.wav).
+# the PNG (ledger.png -> ledger.wav). In frames mode [png] is a
+# frame prefix instead: the scripted events run one step at a
+# time and each step is saved as <prefix>_00.png, _01.png, ...
+# (see tools/make_ledger_gif.py and examples/app/GIF.md).
 #
 # Real widgets (std/ui.n3) over the software framebuffer
 # (std/graphics.n3), transactions in a real SQLite file
@@ -687,13 +690,96 @@ fn lg_cat_color(index: int, income: int) -> list {
     if(not drawn["ok"]) {
         return drawn;
     } return gfx_present(handle);
+}
+# Frames mode: the same events as lg_script, in the same order,
+# capturing one real rendered frame after each step so the whole
+# interaction (opening, tab click, typing -12.50, totals/chart
+# changing on submit) can be assembled into an animation.
+fn lg_capture(led: map, handle: int, prefix: str, index: int) -> map {
+    let presented: map = lg_draw_present(led, handle);
+    if(not presented["ok"]) {
+        return presented;
+    } let path: str = prefix + "_" + lg_two(index) + ".png";
+    let saved: map = try_gfx_save(handle, path, "png");
+    if(not saved["ok"]) {
+        return saved;
+    } print("frame", index, path, presented["value"]["hash"]);
+    var value: map = map();
+    set(value, "hash", presented["value"]["hash"]);
+    set(value, "bytes", floor(saved["value"]));
+    var out: map = map();
+    set(out, "ok", true);
+    set(out, "value", value);
+    set(out, "error", nil);
+    return out;
+} fn lg_capture_next(led: map, handle: int, prefix: str, acc: map) -> nil {
+    if(not acc["ok"]) {
+        return nil;
+    } let shot: map = lg_capture(led, handle, prefix, acc["index"]);
+    if(not shot["ok"]) {
+        set(acc, "ok", false);
+        set(acc, "error", shot["error"]);
+        return nil;
+    } set(acc, "index", acc["index"] + 1);
+    set(acc, "bytes", acc["bytes"] + shot["value"]["bytes"]);
+    set(acc, "hash", shot["value"]["hash"]);
+    return nil;
+} fn lg_frames(led: map, handle: int, prefix: str) -> map {
+    var acc: map = map();
+    set(acc, "ok", true);
+    set(acc, "error", nil);
+    set(acc, "index", 0);
+    set(acc, "bytes", 0);
+    set(acc, "hash", "");
+    lg_capture_next(led, handle, prefix, acc);
+    # 00 opening frame, as the app starts
+    lg_mouse(led, 480, 97, 1, true);
+    lg_capture_next(led, handle, prefix, acc);
+    # 01 EXPENSES tab clicked
+    lg_mouse(led, 120, 190, 1, true);
+    lg_capture_next(led, handle, prefix, acc);
+    # 02 list row selected (FOOD)
+    lg_mouse(led, 246, 351, 1, true);
+    lg_capture_next(led, handle, prefix, acc);
+    # 03 CHART INCOME off: income bar leaves the chart
+    lg_mouse(led, 323, 403, 1, true);
+    lg_mouse(led, 323, 403, 1, false);
+    lg_capture_next(led, handle, prefix, acc);
+    # 04 budget slider -> 2100
+    lg_mouse(led, 100, 481, 1, true);
+    lg_capture_next(led, handle, prefix, acc);
+    # 05 amount field focused
+    lg_key(led, "-");
+    lg_capture_next(led, handle, prefix, acc);
+    # 06 typed "-"
+    lg_key(led, "1");
+    lg_key(led, "2");
+    lg_capture_next(led, handle, prefix, acc);
+    # 07 typed "-12"
+    lg_key(led, ".");
+    lg_key(led, "5");
+    lg_key(led, "0");
+    lg_capture_next(led, handle, prefix, acc);
+    # 08 typed "-12.50"
+    lg_key(led, "Return");
+    lg_capture_next(led, handle, prefix, acc);
+    # 09 submitted: row inserted, totals and chart updated
+    var value: map = map();
+    set(value, "hash", acc["hash"]);
+    set(value, "bytes", acc["bytes"]);
+    set(value, "frames", acc["index"]);
+    var out: map = map();
+    set(out, "ok", acc["ok"]);
+    set(out, "value", value);
+    set(out, "error", acc["error"]);
+    return out;
 } fn main() -> int {
     var mode: str = "headless";
     var db_path: str = "ledger.db";
     var png_path: str = "ledger.png";
     let argv: list = args();
     if(len(argv) > 3) {
-        print("usage: ledger [headless|window|auto] [db] [png]");
+        print("usage: ledger [headless|window|auto|frames] [db] [png-or-frame-prefix]");
         return 2;
     } if(len(argv) >= 1) {
         mode = argv[0];
@@ -701,8 +787,8 @@ fn lg_cat_color(index: int, income: int) -> list {
         db_path = argv[1];
     } if(len(argv) >= 3) {
         png_path = argv[2];
-    } if(mode != "headless" and mode != "window" and mode != "auto") {
-        print("usage: ledger [headless|window|auto] [db] [png]");
+    } if(mode != "headless" and mode != "window" and mode != "auto" and mode != "frames") {
+        print("usage: ledger [headless|window|auto|frames] [db] [png-or-frame-prefix]");
         return 2;
     } let opened_db: map = lg_db_open(db_path);
     if(not opened_db["ok"]) {
@@ -716,7 +802,10 @@ fn lg_cat_color(index: int, income: int) -> list {
         return 1;
     } set(led, "nodes", lg_build_nodes(led));
     lg_refresh_list(led, - 1);
-    let opened: map = gfx_open(960, 600, "NOD3 Ledger", mode);
+    var gfx_mode: str = mode;
+    if(mode == "frames") {
+        gfx_mode = "headless";
+    } let opened: map = gfx_open(960, 600, "NOD3 Ledger", gfx_mode);
     if(not opened["ok"]) {
         print("open failed", opened["error"]);
         sqlite_close(led["db"]);
@@ -726,7 +815,22 @@ fn lg_cat_color(index: int, income: int) -> list {
     var hash: str = "";
     var png_bytes: int = 0;
     var frames: int = 0;
-    if(backend == "headless") {
+    if(backend == "headless" and mode == "frames") {
+        # Scripted events one step at a time, one PNG per step;
+        # png_bytes is the total of the frame PNGs.
+        let shot: map = lg_frames(led, handle, png_path);
+        if(not shot["ok"]) {
+            print("draw failed", shot["error"]);
+            gfx_close(handle);
+            sqlite_close(led["db"]);
+            return 1;
+        } hash = shot["value"]["hash"];
+        frames = shot["value"]["frames"];
+        png_bytes = shot["value"]["bytes"];
+        if(led["wav_bytes"] == 0) {
+            lg_save_tone(led);
+        }
+    } else if(backend == "headless") {
         # Scripted events, then one deterministic frame.
         lg_script(led);
         let presented: map = lg_draw_present(led, handle);

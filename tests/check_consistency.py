@@ -225,6 +225,7 @@ EXEMPT_CITATIONS = {
     "MACRO_A_NATIVE_GC_ROOT_DECISION.json": "historical gate receipt, generated",
     "RUN_NATIVE_WINDOWS.bat": "historical dated README section, script not in repo",
     "examples/app/ledger.png": "generated app screenshot, excluded from source snapshots, regeneration in examples/app/README.md",
+    "examples/app/ledger.gif": "generated app animation, excluded from source snapshots, regeneration in examples/app/GIF.md",
     "examples/app/ledger.db": "generated app database, regeneration in examples/app/README.md",
     "examples/app/ledger.wav": "generated app tone, regeneration in examples/app/README.md",
 }

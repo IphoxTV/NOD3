@@ -82,7 +82,7 @@ ledger [headless|window|auto] [db] [png]
 Headless summary values are measured, not asserted here:
 `24` rows, total `965.50 EUR (96,550 cents)`, frame hash
 `37ddcc4229b7a5c4` (measured 2026-12-13 on the reference VM, fresh database, canonical paths above). Executable size
-`513,400` bytes and headless startup
+`529,912` bytes and headless startup
 `52` ms measured the same day; the 52 ms is the whole standalone headless run, not startup alone.
 
 ## What it proves

@@ -32,9 +32,9 @@ fn main() {
   choosing a license and making the repository public are the
   maintainer's decisions, deliberately not taken here) and the
   remaining 1.0 decisions are listed in `RELEASE_GATE.md`.
-- CI run #48 is green 4/4 at head `e51ef03` (Linux GCC/Clang,
+- CI run #53 is green 4/4 at head `446303d` (Linux GCC/Clang,
   Windows MSVC + PE64 parity incl. native threads, macOS executed).
-  Regression 100/100, General↔PE64 parity with no divergences
+  Regression 100/100, General↔PE64 parity 81/81 with no divergences
   (maintainer-attested state, 2026-12-13; see `COVERAGE.md`).
 - What is covered, partial, or not covered — zone by zone, with
   evidence and limits — is declared in `COVERAGE.md`. Ceilings and
@@ -122,6 +122,15 @@ copy): see `examples/public/README.md`.
 
 ![NOD3 Ledger, headless frame at 960×600](examples/app/ledger.png)
 
+![NOD3 Ledger in motion: tab click, amount entry, totals and chart update](examples/app/ledger.gif)
+
+The GIF is rendered frame by frame by the app itself (no screen
+recording, no overlays): tab click, row selection, chart toggle,
+budget slider, typing `-12.50`, submit — balance and category bars
+update. Regenerate it deterministically with
+`python3 tools/make_ledger_gif.py` (`examples/app/GIF.md`); like
+the PNG, the GIF binary may be excluded from source snapshots.
+
 `examples/app/ledger.n3` is a complete desktop-style application
 written in NOD3 and compiled to a single native executable — not a
 snippet, not a mock-up. It is the existence proof that the pieces
@@ -192,7 +201,7 @@ python3 tests/app_ledger_integration.py
 ```
 
 Measured 2026-12-13 on the reference VM, fresh database, canonical paths above: executable
-`513,400` bytes, headless startup
+`529,912` bytes, headless startup
 `52` ms, seeded ledger
 `24` rows / total `965.50 EUR (96,550 cents)`,
 headless frame hash `37ddcc4229b7a5c4`.
@@ -214,6 +223,41 @@ decisions. What the app proves is narrower and, for that reason,
 checkable: one NOD3 source file, compiled to one native
 executable, doing GUI + database + threads + audio + a
 hash-verifiable headless frame.
+
+## Try it in 60 seconds — and where we lose
+
+```sh
+python3 tools/try60.py            # clean copy: build + compile Ledger + run/open it
+python3 tools/try60.py --headless # no window, CI-friendly
+```
+
+One command, four timed phases (preflight, compiler build, Ledger
+compile, headless run verified against the seeded totals), then
+the native window opens when a display is available. Honest
+measurement on our throttled shared VM: **82.9 s wall / 25.6 s CPU**
+from a clean copy, so the 60 s wall budget is **not** demonstrated
+on that machine — the script says so and exits 1 instead of
+rounding down. The CPU total is the evidence it fits with margin
+on an unthrottled machine; details and boundaries in
+`docs/try60.md`.
+
+Three small complete apps, one per audience: **Ledger**
+(desktop GUI + SQLite + threads + audio, above),
+**backup-report** (CLI/automation: recursive copy, SHA-256
+verification, lock, retries, deterministic manifest) and
+**agent-triage** (declared intent, capability roots, budgets,
+audit/replay, denied-probe verdict) — see `examples/apps/`,
+each with the exact command and verified output.
+
+And the honest comparison, same task in NOD3 and Python with
+sources side by side: `docs/confronto.md`. Short version,
+measured interleaved in one session: on an 80,000-row CSV report
+**Python is 3.3–4.1× faster and uses far less memory** (its `csv`
+module is C and streams; ours is written in NOD3 and materialises
+rows — a declared limit, with the fix named there). On startup
+**NOD3 is ~35× faster** (3 ms vs 113 ms) because it is a native
+executable. Output byte-identical on every dataset. We publish
+the loss next to the win because both are checkable.
 
 ## A serious demo: logvault
 

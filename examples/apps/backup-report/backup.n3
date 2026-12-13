@@ -1,0 +1,159 @@
+# backup-report: a real CLI/automation app in NOD3.
+#
+# Copies every file under --source (default data/) into --dest
+# (default out/backup/), preserving relative paths, then writes a
+# sorted SHA-256 manifest to out/manifest.txt and prints a
+# deterministic one-line report. Each copy is verified by re-reading
+# the destination and comparing hashes; a failed copy or manifest
+# write is retried up to --retries attempts with a short backoff.
+# A cooperative file lock (out/.backup.lock, held until exit) makes
+# a second concurrent run fail fast instead of interleaving writes.
+#
+# Declared capabilities are the minimum the job needs: read the
+# source tree and the destination (for verification), write only
+# under out/. No process, environment, network or stdin access, so
+# --source must stay under data/ and --dest under out/; anything
+# else is refused before any file is touched.
+import "std/cli.n3";
+import "std/fs.n3";
+import "std/hash.n3";
+capabilities file_read "data", file_read "out", file_write "out";
+fn spec() -> list {
+    return list(list("source", "str", "data", "directory to back up (under data/)"), list("dest", "str", "out/backup", "backup directory (under out/)"), list("retries", "int", 3, "attempts per file, manifest included", 1), list("dry-run", "flag", false, "print the plan, write nothing"));
+} fn under(path: str, root: str) -> bool {
+    if(path == root) {
+        return true;
+    } if(len(path) <= len(root)) {
+        return false;
+    } if(slice(path, 0, len(root) + 1) != root + "/") {
+        return false;
+    }
+    # No parent escapes anywhere in the path.
+    var i: int = 0;
+    while(i + 1 < len(path)) {
+        if(slice(path, i, i + 2) == "..") {
+            return false;
+        } i = i + 1;
+    } return true;
+}
+# One verified copy attempt. Returns "" on success, else the error
+# code of the step that failed.
+fn copy_once(dst: str, content: str, digest: str) -> str {
+    let parent: str = path_dirname(dst);
+    if(parent != "." and parent != dst) {
+        let made: map = fs_mkdir_p(parent);
+        if(made["ok"] == false) {
+            return made["error"];
+        }
+    } let written: map = try_write_text_atomic(dst, content);
+    if(written["ok"] == false) {
+        return written["error"];
+    } let back: map = try_read_text(dst);
+    if(back["ok"] == false) {
+        return back["error"];
+    } let check: map = sha256(back["value"]);
+    if(check["ok"] == false) {
+        return check["error"];
+    } if(check["value"] != digest) {
+        return "verify_mismatch";
+    } return "";
+} fn main() -> int {
+    let argv: list = args();
+    var a: int = 0;
+    while(a < len(argv)) {
+        if(argv[a] == "-h" or argv[a] == "--help") {
+            print(cli_usage("backup", spec()));
+            return 0;
+        } a = a + 1;
+    } let parsed: map = cli_spec(argv, spec());
+    if(parsed["ok"] == false) {
+        print("error: " + parsed["error"]);
+        return 2;
+    } let opts: map = parsed["value"];
+    if(len(opts["positional"]) > 0) {
+        print("error: unexpected_argument:" + opts["positional"][0]);
+        return 2;
+    } let source: str = opts["source"];
+    let dest: str = opts["dest"];
+    let retries: int = opts["retries"];
+    let dry_run: bool = opts["dry-run"];
+    if(under(source, "data") == false) {
+        print("error: source_outside_data:" + source);
+        return 2;
+    } if(under(dest, "out") == false or dest == "out") {
+        print("error: dest_outside_out:" + dest);
+        return 2;
+    } let walked: map = fs_walk(source);
+    if(walked["ok"] == false) {
+        print("error: walk:" + walked["error"]);
+        return 1;
+    } let files: list = walked["value"];
+    if(dry_run == false) {
+        let made_out: map = fs_mkdir_p("out");
+        if(made_out["ok"] == false) {
+            print("error: mkdir:" + made_out["error"]);
+            return 1;
+        } if(claim_lock("out/.backup.lock", "error:") == false) {
+            return 3;
+        }
+    } var manifest: str = "";
+    var total_bytes: int = 0;
+    var attempts: int = 0;
+    var i: int = 0;
+    while(i < len(files)) {
+        let rel: str = files[i];
+        let read: map = try_read_text(path_join(source, rel));
+        if(read["ok"] == false) {
+            print("error: read:" + rel + ":" + read["error"]);
+            return 1;
+        } let content: str = read["value"];
+        let hashed: map = sha256(content);
+        if(hashed["ok"] == false) {
+            print("error: hash:" + rel + ":" + hashed["error"]);
+            return 1;
+        } let digest: str = hashed["value"];
+        if(dry_run) {
+            print("plan " + rel + " " + str(len(content)) + " " + digest);
+        } else {
+            var err: str = "";
+            var attempt: int = 0;
+            while(attempt < retries) {
+                attempt = attempt + 1;
+                attempts = attempts + 1;
+                err = copy_once(path_join(dest, rel), content, digest);
+                if(err == "") {
+                    attempt = retries;
+                } else if(attempt < retries) {
+                    sleep_ms(10 * attempt);
+                }
+            } if(err != "") {
+                print("error: copy:" + rel + ":" + err + " attempts=" + str(attempts));
+                return 1;
+            }
+        } manifest = manifest + digest + "  " + str(len(content)) + "  " + rel + "\n";
+        total_bytes = total_bytes + len(content);
+        i = i + 1;
+    } if(dry_run) {
+        print("status=dry-run files=" + str(len(files)) + " bytes=" + str(total_bytes) + " dest=" + dest);
+        return 0;
+    } var manifest_err: str = "";
+    var m_attempt: int = 0;
+    while(m_attempt < retries) {
+        m_attempt = m_attempt + 1;
+        attempts = attempts + 1;
+        let written: map = try_write_text_atomic("out/manifest.txt", manifest);
+        if(written["ok"]) {
+            manifest_err = "";
+            m_attempt = retries;
+        } else {
+            manifest_err = written["error"];
+            if(m_attempt < retries) {
+                sleep_ms(10 * m_attempt);
+            }
+        }
+    } if(manifest_err != "") {
+        print("error: manifest:" + manifest_err + " attempts=" + str(attempts));
+        return 1;
+    } print("status=ok files=" + str(len(files)) + " bytes=" + str(total_bytes) + " attempts=" + str(attempts) + " dest=" + dest + " manifest=out/manifest.txt");
+    return 0;
+}
