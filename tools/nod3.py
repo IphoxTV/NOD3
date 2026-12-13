@@ -152,6 +152,17 @@ def find_cc() -> list[str] | None:
     return None
 
 
+def needs_pthread(source: Path) -> bool:
+    """Thread pack: generated C carries a link marker when the
+    program uses try_thread_*; POSIX needs -pthread, Windows
+    (CreateThread/SRWLOCK) and MSVC need nothing."""
+    try:
+        with source.open("rb") as fh:
+            return b"NOD3-LINK: pthread" in fh.read(4096)
+    except OSError:
+        return False
+
+
 def needs_dl(source: Path) -> bool:
     """M14 capability packs: generated C carries a link marker when
     the program uses native declarations / HTTPS / SQLite packs.
@@ -187,8 +198,12 @@ def cc_compile(cc: list[str], source: Path, output: Path, debug: bool = False,
             cmd.append("-lm")
             if sys.platform.startswith("linux") and needs_dl(source):
                 cmd.append("-ldl")
+            if needs_pthread(source):
+                cmd.append("-pthread")
         else:
             cmd.append("-lws2_32")  # M10 sockets (MSVC: runtime pragma)
+            if needs_pthread(source):
+                cmd.append("-pthread")  # MinGW thread pack
     if capture:
         proc = subprocess.run(cmd, capture_output=True, text=True)
         return proc.returncode, proc.stdout, proc.stderr

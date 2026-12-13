@@ -6,8 +6,11 @@
 # into a PCM16 byte list and wrapped as a WAV byte list, written
 # with try_write_bytes (file_write capability) or handed to a host
 # player. Deterministic: same parameters, same bytes, every machine
-# (noise is a seeded LCG). Playback on a real device is the host's
-# job (declared boundary, docs/graphics.md); synthesis is ours.
+# (noise is a seeded LCG). Playback on a real device goes through
+# typed native declarations in the root program (native fn is
+# root-only, so no playback wrapper can live here):
+# examples/general/native_audio.n3 plays a tone via ALSA
+# handle/bytes/out handle declarations (docs/native.md).
 #
 #   audio_tone(freq, ms, rate, wave, seed) -> result list of bytes
 #       wave: "sine"|"square"|"triangle"|"noise"; freq 20..20000,
@@ -45,8 +48,11 @@ fn audio_tone(freq: int, ms: int, rate: int, wave: str,
         not audio_rate_ok(rate)) {
         return audio_err("invalid_tone");
     }
+    # sawtooth/pulse joined the set in sistema GUI; the four
+    # original waves produce byte-identical output.
     if (wave != "sine" and wave != "square" and
-        wave != "triangle" and wave != "noise") {
+        wave != "triangle" and wave != "noise" and
+        wave != "sawtooth" and wave != "pulse") {
         return audio_err("invalid_wave");
     }
     let frames: int = floor(rate * ms / 1000);
@@ -66,6 +72,10 @@ fn audio_tone(freq: int, ms: int, rate: int, wave: str,
         } else if (wave == "triangle") {
             if (frac < 0.5) { value = frac * 4 - 1; }
             else { value = 3 - frac * 4; }
+        } else if (wave == "sawtooth") {
+            value = frac * 2 - 1;
+        } else if (wave == "pulse") {
+            if (frac < 0.25) { value = 0.6; } else { value = -0.2; }
         } else {
             state = (state * 1103515245 + 12345) % 2147483648;
             value = state / 1073741824 - 1;
@@ -165,11 +175,10 @@ fn audio_save_wav(path: str, pcm: list, rate: int) -> map {
 # ---- PCM tools (SUPERARE2 blocco 6) ----
 # Verifiable synthesis: stats/gain/concat over PCM16 byte lists,
 # so a host/test can prove what was synthesized (peak, RMS, frame
-# count) without an audio device. Playback boundary unchanged:
-# typed native declarations cover scalar/str signatures only, so
-# libasound can be probed (snd_asoundlib_version) but its
-# pointer-based PCM API cannot be declared honestly yet; see
-# docs/graphics.md. Synthesis + WAV remain the portable path.
+# count) without an audio device. Playback: ALSA through
+# handle/bytes/out handle declarations in the root program
+# (examples/general/native_audio.n3); synthesis + WAV remain the
+# portable path.
 #   audio_stats(pcm) -> {frames, peak, rms} (peak/rms 0..32768)
 #   audio_gain(pcm, gain_num) -> PCM16 scaled, clamped
 #   audio_concat(a, b) -> PCM16 a followed by b
@@ -216,4 +225,499 @@ fn audio_concat(a: list, b: list) -> map {
     i = 0;
     while (i < len(b)) { push(out, b[i]); i = i + 1; }
     return audio_ok(out);
+}
+
+# ---- Decode / resample / ADSR / mixer (sistema GUI) ----
+# Playback on a device is the root program's ALSA declarations
+# (examples/general/native_audio.n3); everything before the device is
+# ours and verifiable here: WAV decoding (PCM 8/16/24-bit, mono
+# or stereo downmixed to mono PCM16), linear resampling, ADSR
+# envelopes, sawtooth/pulse/chirp oscillators, multi-channel
+# mixing with gain/pan to mono or interleaved stereo, fades,
+# trim, reverse and normalize. Errors: invalid_wav,
+# truncated_wav, unsupported_wav_format, invalid_rate,
+# invalid_adsr, invalid_channel, invalid_trim.
+fn audio_byte_at(bytes: list, index: int) -> int {
+    return bytes[index];
+}
+fn audio_u16le(bytes: list, index: int) -> int {
+    return bytes[index] + bytes[index + 1] * 256;
+}
+fn audio_u32le(bytes: list, index: int) -> int {
+    return bytes[index] + bytes[index + 1] * 256 +
+           bytes[index + 2] * 65536 + bytes[index + 3] * 16777216;
+}
+fn audio_tag_is(bytes: list, index: int, tag: str) -> bool {
+    # tag is one of the ASCII chunk names below; compare codes.
+    var i: int = 0;
+    while (i < 4) {
+        let ch: str = slice(tag, i, i + 1);
+        var code: int = 32;
+        if (ch == "R") { code = 82; }
+        if (ch == "I") { code = 73; }
+        if (ch == "F") { code = 70; }
+        if (ch == "W") { code = 87; }
+        if (ch == "A") { code = 65; }
+        if (ch == "V") { code = 86; }
+        if (ch == "E") { code = 69; }
+        if (ch == "f") { code = 102; }
+        if (ch == "m") { code = 109; }
+        if (ch == "t") { code = 116; }
+        if (ch == "d") { code = 100; }
+        if (ch == "a") { code = 97; }
+        if (bytes[index + i] != code) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+# Decode a RIFF/WAVE byte list to mono PCM16. Unknown chunks are
+# skipped (odd sizes are padded to even, per RIFF). Stereo is
+# downmixed by averaging; 8-bit samples are unsigned, 24-bit are
+# shifted down. Float/IEEE and compressed formats are the defined
+# error unsupported_wav_format, never a silent misread.
+fn audio_decode_wav(bytes: list) -> map {
+    if (len(bytes) < 44) { return audio_err("truncated_wav"); }
+    var i: int = 0;
+    while (i < len(bytes)) {
+        if (type(bytes[i]) != "num" or bytes[i] < 0 or
+            bytes[i] > 255 or floor(bytes[i]) != bytes[i]) {
+            return audio_err("invalid_wav");
+        }
+        i = i + 1;
+    }
+    if (not audio_tag_is(bytes, 0, "RIFF") or
+        not audio_tag_is(bytes, 8, "WAVE")) {
+        return audio_err("invalid_wav");
+    }
+    var format: int = -1;
+    var channels: int = 0;
+    var rate: int = 0;
+    var bits: int = 0;
+    var data_at: int = -1;
+    var data_len: int = 0;
+    var pos: int = 12;
+    while (pos + 8 <= len(bytes)) {
+        let chunk_len: int = audio_u32le(bytes, pos + 4);
+        if (pos + 8 + chunk_len > len(bytes)) {
+            return audio_err("truncated_wav");
+        }
+        if (audio_tag_is(bytes, pos, "fmt ")) {
+            if (chunk_len < 16) {
+                return audio_err("invalid_wav");
+            }
+            format = audio_u16le(bytes, pos + 8);
+            channels = audio_u16le(bytes, pos + 10);
+            rate = audio_u32le(bytes, pos + 12);
+            bits = audio_u16le(bytes, pos + 22);
+        } else if (audio_tag_is(bytes, pos, "data")) {
+            data_at = pos + 8;
+            data_len = chunk_len;
+        }
+        pos = pos + 8 + chunk_len + (chunk_len % 2);
+    }
+    if (format < 0 or data_at < 0) {
+        return audio_err("invalid_wav");
+    }
+    if (format != 1 or (channels != 1 and channels != 2) or
+        (bits != 8 and bits != 16 and bits != 24) or
+        rate < 4000 or rate > 192000) {
+        return audio_err("unsupported_wav_format");
+    }
+    let bytes_per_frame: int = channels * floor(bits / 8);
+    if (data_len % bytes_per_frame != 0) {
+        return audio_err("truncated_wav");
+    }
+    let frames: int = floor(data_len / bytes_per_frame);
+    var pcm: list = list();
+    var frame: int = 0;
+    while (frame < frames) {
+        var sum: int = 0;
+        var ch: int = 0;
+        while (ch < channels) {
+            let at: int = data_at + frame * bytes_per_frame +
+                          ch * floor(bits / 8);
+            var sample: int = 0;
+            if (bits == 8) {
+                sample = (bytes[at] - 128) * 256;
+            } else if (bits == 16) {
+                sample = audio_u16le(bytes, at);
+                if (sample >= 32768) { sample = sample - 65536; }
+            } else {
+                sample = bytes[at] + bytes[at + 1] * 256 +
+                         bytes[at + 2] * 65536;
+                if (sample >= 8388608) {
+                    sample = sample - 16777216;
+                }
+                sample = floor(sample / 256);
+            }
+            sum = sum + sample;
+            ch = ch + 1;
+        }
+        audio_push16(pcm, floor(sum / channels));
+        frame = frame + 1;
+    }
+    var value: map = map();
+    set(value, "rate", rate);
+    set(value, "channels", channels);
+    set(value, "bits", bits);
+    set(value, "frames", frames);
+    set(value, "pcm", pcm);
+    return audio_ok(value);
+}
+# Linear-interpolation resample of mono PCM16. Rates may be any
+# 4000..192000 (decode accepts files the tone synth would not
+# generate); the output frame count is round(frames*to/from).
+fn audio_resample(pcm: list, from_rate: int, to_rate: int) -> map {
+    if (len(pcm) % 2 != 0) { return audio_err("invalid_pcm"); }
+    if (from_rate < 4000 or from_rate > 192000 or
+        to_rate < 4000 or to_rate > 192000) {
+        return audio_err("invalid_rate");
+    }
+    let frames: int = floor(len(pcm) / 2);
+    if (frames == 0) { return audio_ok(list()); }
+    var out_frames: int = floor(frames * to_rate / from_rate + 0.5);
+    if (out_frames < 1) { out_frames = 1; }
+    var out: list = list();
+    var i: int = 0;
+    while (i < out_frames) {
+        let pos: num = i * from_rate / to_rate;
+        var index: int = floor(pos);
+        if (index >= frames - 1) {
+            audio_push16(out, audio_sample_at(pcm, frames - 1));
+        } else {
+            let frac: num = pos - index;
+            let a: int = audio_sample_at(pcm, index);
+            let b: int = audio_sample_at(pcm, index + 1);
+            audio_push16(out, floor(a + (b - a) * frac + 0.5));
+        }
+        i = i + 1;
+    }
+    return audio_ok(out);
+}
+# ADSR gain at a frame: linear attack, linear decay to sustain,
+# hold, linear release ending at the last frame.
+fn audio_adsr_gain(frame: int, frames: int, rate: int,
+                    attack_ms: int, decay_ms: int, sustain: num,
+                    release_ms: int) -> num {
+    let attack: int = floor(rate * attack_ms / 1000);
+    let decay: int = floor(rate * decay_ms / 1000);
+    let release: int = floor(rate * release_ms / 1000);
+    if (attack > 0 and frame < attack) {
+        return frame / attack;
+    }
+    if (decay > 0 and frame < attack + decay) {
+        return 1 - (1 - sustain) * (frame - attack) / decay;
+    }
+    if (release > 0 and frame >= frames - release) {
+        var left: num = (frames - frame) / release;
+        if (left < 0) { left = 0; }
+        return sustain * left;
+    }
+    return sustain;
+}
+fn audio_adsr_check(ms: int, attack_ms: int, decay_ms: int,
+                     sustain: num, release_ms: int) -> bool {
+    return attack_ms >= 0 and decay_ms >= 0 and release_ms >= 0 and
+           sustain >= 0 and sustain <= 1 and
+           attack_ms + decay_ms + release_ms <= ms;
+}
+# Apply an ADSR envelope to existing mono PCM16.
+fn audio_envelope_adsr(pcm: list, rate: int, attack_ms: int,
+                       decay_ms: int, sustain: num,
+                       release_ms: int) -> map {
+    if (len(pcm) % 2 != 0 or rate < 4000 or rate > 192000) {
+        return audio_err("invalid_pcm");
+    }
+    let frames: int = floor(len(pcm) / 2);
+    let ms: int = floor(frames * 1000 / rate);
+    if (not audio_adsr_check(ms, attack_ms, decay_ms, sustain,
+                             release_ms)) {
+        return audio_err("invalid_adsr");
+    }
+    var out: list = list();
+    var i: int = 0;
+    while (i < frames) {
+        let gain: num = audio_adsr_gain(i, frames, rate, attack_ms,
+                                        decay_ms, sustain,
+                                        release_ms);
+        audio_push16(out, floor(audio_sample_at(pcm, i) * gain));
+        i = i + 1;
+    }
+    return audio_ok(out);
+}
+# One oscillator sample in [-1,1]; wave also accepts "sawtooth"
+# and "pulse" (duty 0.25) beyond audio_tone's original set.
+fn audio_osc_sample(wave: str, phase: num, state: int) -> num {
+    let frac: num = phase - floor(phase);
+    if (wave == "sine") { return sin(6.283185307179586 * phase); }
+    if (wave == "square") {
+        if (frac < 0.5) { return 0.6; }
+        return -0.6;
+    }
+    if (wave == "pulse") {
+        if (frac < 0.25) { return 0.6; }
+        return -0.2;
+    }
+    if (wave == "triangle") {
+        if (frac < 0.5) { return frac * 4 - 1; }
+        return 3 - frac * 4;
+    }
+    if (wave == "sawtooth") { return frac * 2 - 1; }
+    return state / 1073741824 - 1;
+}
+fn audio_wave_ok(wave: str) -> bool {
+    return wave == "sine" or wave == "square" or
+           wave == "triangle" or wave == "noise" or
+           wave == "sawtooth" or wave == "pulse";
+}
+# Tone with an ADSR envelope instead of audio_tone's fixed decay.
+fn audio_tone_adsr(freq: int, ms: int, rate: int, wave: str,
+                   seed: int, attack_ms: int, decay_ms: int,
+                   sustain: num, release_ms: int) -> map {
+    if (freq < 20 or freq > 20000 or ms < 1 or ms > 5000 or
+        not audio_rate_ok(rate)) {
+        return audio_err("invalid_tone");
+    }
+    if (not audio_wave_ok(wave)) {
+        return audio_err("invalid_wave");
+    }
+    if (not audio_adsr_check(ms, attack_ms, decay_ms, sustain,
+                             release_ms)) {
+        return audio_err("invalid_adsr");
+    }
+    let frames: int = floor(rate * ms / 1000);
+    var out: list = list();
+    var state: int = seed % 2147483648;
+    if (state < 0) { state = state + 2147483648; }
+    if (state == 0) { state = 1234567; }
+    var i: int = 0;
+    while (i < frames) {
+        if (wave == "noise") {
+            state = (state * 1103515245 + 12345) % 2147483648;
+        }
+        let value: num = audio_osc_sample(wave, freq * i / rate,
+                                          state);
+        let gain: num = audio_adsr_gain(i, frames, rate, attack_ms,
+                                        decay_ms, sustain,
+                                        release_ms);
+        audio_push16(out, floor(value * gain * 26000));
+        i = i + 1;
+    }
+    return audio_ok(out);
+}
+# Frequency sweep f0 -> f1 (linear) with the decay envelope.
+fn audio_chirp(freq_from: int, freq_to: int, ms: int, rate: int,
+               wave: str) -> map {
+    if (freq_from < 20 or freq_from > 20000 or freq_to < 20 or
+        freq_to > 20000 or ms < 1 or ms > 5000 or
+        not audio_rate_ok(rate)) {
+        return audio_err("invalid_tone");
+    }
+    if (not audio_wave_ok(wave) or wave == "noise") {
+        return audio_err("invalid_wave");
+    }
+    let frames: int = floor(rate * ms / 1000);
+    var out: list = list();
+    var phase: num = 0;
+    var i: int = 0;
+    while (i < frames) {
+        let freq: num = freq_from +
+            (freq_to - freq_from) * i / frames;
+        phase = phase + freq / rate;
+        let value: num = audio_osc_sample(wave, phase, 0);
+        let envelope: num = exp(-3 * i / frames);
+        audio_push16(out, floor(value * envelope * 26000));
+        i = i + 1;
+    }
+    return audio_ok(out);
+}
+# Multi-channel mixer. Each channel is {pcm, gain, pan} with
+# gain >= 0 and pan in [-1,1] (pan only affects stereo). Output
+# length is the longest channel; shorter ones are silence after
+# their end. Sums are clamped, never wrapped.
+fn audio_mixer_check(channels: list) -> str {
+    if (len(channels) < 1 or len(channels) > 32) {
+        return "invalid_channel";
+    }
+    var i: int = 0;
+    while (i < len(channels)) {
+        let ch: any = channels[i];
+        if (type(ch) != "map" or type(get(ch, "pcm")) != "list" or
+            len(get(ch, "pcm")) % 2 != 0 or
+            type(get(ch, "gain")) != "num" or get(ch, "gain") < 0 or
+            type(get(ch, "pan")) != "num" or get(ch, "pan") < -1 or
+            get(ch, "pan") > 1) {
+            return "invalid_channel";
+        }
+        i = i + 1;
+    }
+    return "";
+}
+fn audio_channel(gain: num, pan: num, pcm: list) -> map {
+    var ch: map = map();
+    set(ch, "pcm", pcm);
+    set(ch, "gain", gain);
+    set(ch, "pan", pan);
+    return ch;
+}
+fn audio_mix_channels(channels: list) -> map {
+    let bad: str = audio_mixer_check(channels);
+    if (len(bad) > 0) { return audio_err(bad); }
+    var frames: int = 0;
+    var i: int = 0;
+    while (i < len(channels)) {
+        let ch_frames: int = floor(len(channels[i]["pcm"]) / 2);
+        if (ch_frames > frames) { frames = ch_frames; }
+        i = i + 1;
+    }
+    var out: list = list();
+    var frame: int = 0;
+    while (frame < frames) {
+        var sum: num = 0;
+        i = 0;
+        while (i < len(channels)) {
+            let pcm: list = channels[i]["pcm"];
+            if (frame * 2 < len(pcm)) {
+                sum = sum + audio_sample_at(pcm, frame) *
+                      channels[i]["gain"];
+            }
+            i = i + 1;
+        }
+        audio_push16(out, floor(sum));
+        frame = frame + 1;
+    }
+    return audio_ok(out);
+}
+# Interleaved stereo PCM16 (L,R,L,R...). Pan law: constant-power
+# approximation left = gain*(1-pan)/... linear taper declared:
+# left gain = gain * (1 - max(pan,0)), right = gain*(1+min(pan,0)).
+fn audio_mix_stereo(channels: list) -> map {
+    let bad: str = audio_mixer_check(channels);
+    if (len(bad) > 0) { return audio_err(bad); }
+    var frames: int = 0;
+    var i: int = 0;
+    while (i < len(channels)) {
+        let ch_frames: int = floor(len(channels[i]["pcm"]) / 2);
+        if (ch_frames > frames) { frames = ch_frames; }
+        i = i + 1;
+    }
+    var out: list = list();
+    var frame: int = 0;
+    while (frame < frames) {
+        var left: num = 0;
+        var right: num = 0;
+        i = 0;
+        while (i < len(channels)) {
+            let pcm: list = channels[i]["pcm"];
+            if (frame * 2 < len(pcm)) {
+                let sample: num = audio_sample_at(pcm, frame) *
+                                  channels[i]["gain"];
+                let pan: num = channels[i]["pan"];
+                var left_gain: num = 1;
+                var right_gain: num = 1;
+                if (pan > 0) { left_gain = 1 - pan; }
+                if (pan < 0) { right_gain = 1 + pan; }
+                left = left + sample * left_gain;
+                right = right + sample * right_gain;
+            }
+            i = i + 1;
+        }
+        audio_push16(out, floor(left));
+        audio_push16(out, floor(right));
+        frame = frame + 1;
+    }
+    return audio_ok(out);
+}
+fn audio_wav_stereo(pcm: list, rate: int) -> map {
+    if (len(pcm) % 4 != 0 or not audio_rate_ok(rate)) {
+        return audio_err("invalid_pcm");
+    }
+    var out: list = list();
+    audio_push_text(out, "RIFF");
+    audio_push32(out, 36 + len(pcm));
+    audio_push_text(out, "WAVE");
+    audio_push_text(out, "fmt ");
+    audio_push32(out, 16);
+    audio_push16(out, 1);
+    audio_push16(out, 2);
+    audio_push32(out, rate);
+    audio_push32(out, rate * 4);
+    audio_push16(out, 4);
+    audio_push16(out, 16);
+    audio_push_text(out, "data");
+    audio_push32(out, len(pcm));
+    var i: int = 0;
+    while (i < len(pcm)) {
+        push(out, pcm[i]);
+        i = i + 1;
+    }
+    return audio_ok(out);
+}
+fn audio_fade(pcm: list, rate: int, fade_in_ms: int,
+              fade_out_ms: int) -> map {
+    if (len(pcm) % 2 != 0 or rate < 4000 or rate > 192000 or
+        fade_in_ms < 0 or fade_out_ms < 0) {
+        return audio_err("invalid_pcm");
+    }
+    let frames: int = floor(len(pcm) / 2);
+    let fade_in: int = floor(rate * fade_in_ms / 1000);
+    let fade_out: int = floor(rate * fade_out_ms / 1000);
+    var out: list = list();
+    var i: int = 0;
+    while (i < frames) {
+        var gain: num = 1;
+        if (fade_in > 0 and i < fade_in) { gain = i / fade_in; }
+        if (fade_out > 0 and i >= frames - fade_out) {
+            let tail: num = (frames - i) / fade_out;
+            if (tail < gain) { gain = tail; }
+        }
+        audio_push16(out, floor(audio_sample_at(pcm, i) * gain));
+        i = i + 1;
+    }
+    return audio_ok(out);
+}
+fn audio_trim(pcm: list, rate: int, start_ms: int,
+              end_ms: int) -> map {
+    if (len(pcm) % 2 != 0 or rate < 4000 or rate > 192000) {
+        return audio_err("invalid_pcm");
+    }
+    let frames: int = floor(len(pcm) / 2);
+    let start: int = floor(rate * start_ms / 1000);
+    let end: int = floor(rate * end_ms / 1000);
+    if (start < 0 or end <= start or start >= frames) {
+        return audio_err("invalid_trim");
+    }
+    var last: int = end;
+    if (last > frames) { last = frames; }
+    var out: list = list();
+    var i: int = start;
+    while (i < last) {
+        audio_push16(out, audio_sample_at(pcm, i));
+        i = i + 1;
+    }
+    return audio_ok(out);
+}
+fn audio_reverse(pcm: list) -> map {
+    if (len(pcm) % 2 != 0) { return audio_err("invalid_pcm"); }
+    let frames: int = floor(len(pcm) / 2);
+    var out: list = list();
+    var i: int = frames - 1;
+    while (i >= 0) {
+        audio_push16(out, audio_sample_at(pcm, i));
+        i = i - 1;
+    }
+    return audio_ok(out);
+}
+# Scale so the peak hits target_peak (1..32767); silence is
+# returned unchanged (declared: there is nothing to normalize).
+fn audio_normalize(pcm: list, target_peak: int) -> map {
+    if (len(pcm) % 2 != 0 or target_peak < 1 or
+        target_peak > 32767) {
+        return audio_err("invalid_pcm");
+    }
+    let stats: map = audio_stats(pcm);
+    if (not stats["ok"]) { return stats; }
+    let peak: int = stats["value"]["peak"];
+    if (peak == 0) { return audio_ok(pcm); }
+    return audio_gain(pcm, target_peak / peak);
 }

@@ -171,7 +171,7 @@ as external-model performance yet.
 
 - **Language**: functions, closures, lists/maps/records, result-map
   error handling (no exceptions), `graph`/`seek` numerical modules,
-  92 builtins. Byte-string semantics (`len`/`slice` are bytes,
+  99 builtins (incl. thread pack). Byte-string semantics (`len`/`slice` are bytes,
   `lower` is ASCII-only).
 - **Standard library** in `std/` (written in NOD3): text, JSON, CSV,
   regex subset, datetime, hash/encoding, filesystem, CLI tables,

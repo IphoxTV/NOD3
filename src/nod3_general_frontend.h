@@ -61,7 +61,8 @@ typedef struct {int owner_file;char alias[64],target_ns[64];} GPImportAlias;
  * category it does not name, at compile time, on both backends. */
 enum { GP_CAP_FILE_READ=1, GP_CAP_FILE_WRITE=2, GP_CAP_ENV=4,
        GP_CAP_PROCESS=8, GP_CAP_NETWORK=16, GP_CAP_STDIN=32,
-       GP_CAP_NATIVE=64, GP_CAP_GRAPHICS=128 }; /* M14 native + Blocco B graphics */
+       GP_CAP_NATIVE=64, GP_CAP_GRAPHICS=128,
+       GP_CAP_THREAD=256 }; /* M14 native/graphics + thread pack */
 /* M14 native declarations collected by the token pass in
  * nod3_capabilities.h (root file only, max 64). */
 #define GP_MAXNATIVE 64
@@ -72,7 +73,25 @@ typedef struct {char name[64],ret[64],params[8][64],types[8][64];
                  * (double/float/int32/uint32/int64/pointer/void/
                  * long double); empty when the symbol is not in the
                  * known table (declared signature trusted as-is). */
-                char known[16];} GPNativeDecl;
+                char known[16];
+                /* FFI front: the declared signature as written
+                 * (handle/bytes/out handle), filled by the
+                 * pre/postprocess around the capability pass, which
+                 * only knows num/int/bool/str/nil and therefore sees
+                 * handle/out as int and bytes as str. After the
+                 * postprocess, ret/params/types/nargs above are the
+                 * CALLER-visible signature (out parameters removed,
+                 * ret list/handle when outs are returned), while
+                 * orig_* + out_mask are the C signature the wrapper
+                 * emitter calls through. orig_types[j] is "handle"
+                 * for an out parameter too; out_mask bit j says the
+                 * C type is void** and the caller passes nothing. */
+                char orig_ret[64],orig_types[8][64];
+                int orig_nargs,out_mask;} GPNativeDecl;
+/* Declared native signatures as written, recorded by the FFI
+ * preprocess before the capability pass rewrites the tokens. */
+typedef struct {char name[64],ret[64],types[8][64];
+                int nargs,out_mask;} GPNativeOrig;
 #define GP_CAP_MAXROOTS 8
 typedef struct {GPToken* ts;int size,pos,tok_cap;GPFunc funcs[GP_MAXFUNC];int nf;GPGraph graphs[GP_MAXGRAPH];int ng;GPType types[GP_MAXTYPE];int nt;GPVar vars[GP_MAXVAR];int nv,depth,loops,serial,slot_used,loop_slot_floor[GP_MAXDEPTH],current_function,temp_count,current_file,files; unsigned char slot_native[GP_MAXVAR]; char filenames[GP_MAXMOD][GP_MAXPATH];char file_identity[GP_MAXMOD][1024]; GPBuffer out; jmp_buf abort; char error[512];void** temps;int ntemps,maxtemps;char file_ns[GP_MAXMOD][64];GPImportAlias aliases[GP_MAXMOD*4];int alias_count;char import_stack[12][1024];int import_stack_size;void* pending_allocation;
  int cap_declared,cap_mask,cap_rootless_mask;
@@ -82,6 +101,7 @@ typedef struct {GPToken* ts;int size,pos,tok_cap;GPFunc funcs[GP_MAXFUNC];int nf
  long long agent_time_ms,agent_ops,agent_memory_kb,agent_output_bytes,agent_seed;
  char agent_hosts[8][128];int agent_nhosts;
  GPNativeDecl native_decls[GP_MAXNATIVE];int n_native_decls;
+ GPNativeOrig native_orig[GP_MAXNATIVE];int n_native_orig;
  char cap_roots[2][GP_CAP_MAXROOTS][256];int cap_nroots[2];
  /* MATURITA2 blocco D: anchored roots ("./data" in the declaration)
   * resolve against the main source directory, not the process cwd.
@@ -94,6 +114,7 @@ typedef struct {GPToken* ts;int size,pos,tok_cap;GPFunc funcs[GP_MAXFUNC];int nf
  /* SUPERARE blocco1 codegen state, reset per function. */
  int scalar_count,fn_uses_boxed,fn_max_temp,fn_max_scalar;
  int last_stmt_line; /* blocco A2: missing-return position */
+ int fn_enter_line; /* perf: frame line enter already stored */
  int dt_count,bt_count,it_count,fn_max_dt,fn_max_bt,fn_max_it;
  char proven_list[GP_MAXDEPTH][64],proven_index[GP_MAXDEPTH][64];
  int n_proven;
@@ -519,7 +540,12 @@ static const char* gp_builtins[]={"print","str","type","list","map","push","get"
  "try_arr_get","try_arr_close",
  /* SUPERARE blocco 5: binary TCP (WebSocket frames carry NUL/mask
   * bytes a str cannot). General-only, like the M14 packs. */
- "try_tcp_send_bytes","try_tcp_recv_bytes",NULL};
+ "try_tcp_send_bytes","try_tcp_recv_bytes",
+ /* Thread pack (7, General only, capability thread): real OS
+  * threads, values cross by deep copy (docs/thread.md). */
+ "try_thread_spawn","try_thread_join","try_thread_cancel",
+ "try_thread_channel","try_thread_send","try_thread_recv",
+ "try_thread_close",NULL};
 /* Shared by the frontend and the closure desugar pass, whichever
  * validates first: common LLM alias errors carry a mechanical
  * repair:{...} suffix for tools/nod3_agent.py repair. */
@@ -661,6 +687,8 @@ static void gp_fail_undefined_function(GPParser* p,const char* name){
             {"http_get","std/http.n3"},{"https_get","std/https.n3"},
             {"schema_validate","std/schema.n3"},
             {"run_tasks","std/task.n3"},{"data_query","std/data.n3"},
+            {"thread_spawn","std/thread.n3"},
+            {"thread_map","std/thread.n3"},
             {"clamp","std/math.n3"},{"sum_num","std/list.n3"},
             {"db_open","std/db.n3"},{"event_loop","std/event.n3"},
             {"format_iso","std/datetime.n3"},
@@ -800,7 +828,11 @@ static void gp_check_builtin_arity(GPParser* p,const char* name,int argc) {
         {"try_arr_create",3,3},{"try_arr_op",4,4},
         {"try_arr_stats",2,2},{"try_arr_shape",1,1},
         {"try_arr_get",1,1},{"try_arr_close",1,1},
-        {"try_tcp_send_bytes",3,3},{"try_tcp_recv_bytes",3,3}
+        {"try_tcp_send_bytes",3,3},{"try_tcp_recv_bytes",3,3},
+        {"try_thread_spawn",2,2},{"try_thread_join",2,2},
+        {"try_thread_cancel",1,1},{"try_thread_channel",1,1},
+        {"try_thread_send",3,3},{"try_thread_recv",2,2},
+        {"try_thread_close",1,1}
     };
     for(size_t i=0;i<sizeof(rules)/sizeof(rules[0]);++i) {
         if(!strcmp(name,rules[i].name)) {
@@ -847,7 +879,7 @@ static const char* gp_name(GPParser* p,int declaration){
 }
 static GPType* gp_findtype(GPParser* p,const char* name){for(int i=0;i<p->nt;++i)if(!strcmp(name,p->types[i].name))return &p->types[i];return NULL;}
 static void gp_type(GPParser* p,char type[64]) {
-    const char* kinds[]={"any","num","int","bool","str","list","map","nil","fn",NULL};
+    const char* kinds[]={"any","num","int","bool","str","list","map","nil","fn","handle","bytes","i32","f32",NULL};
     int ok=0;for(int i=0;kinds[i];++i)if(gp_is(p,kinds[i]))ok=1;
     if(!ok && p->ts[p->pos].kind==GP_IDENT && gp_findtype(p,p->ts[p->pos].s))ok=1;
     if(!ok)gp_fail(p,"unknown type");
@@ -888,7 +920,7 @@ static void gp_collect_types(GPParser* p){
             if(p->nt>=GP_MAXTYPE)gp_fail(p,"too many record types");
             const char* name=gp_name(p,1);
             if(gp_findtype(p,name))gp_fail(p,"duplicate record type");
-            const char* primitives[]={"any","num","int","bool","str","list","map","nil","fn",NULL};
+            const char* primitives[]={"any","num","int","bool","str","list","map","nil","fn","handle","bytes","i32","f32",NULL};
             for(int i=0;primitives[i];++i)if(!strcmp(name,primitives[i]))gp_fail(p,"reserved type name");
             GPType* t=&p->types[p->nt++];gp_copy_checked(p,t->name,sizeof(t->name),name);gp_expect(p,"{");
             while(!gp_take(p,"}")){
@@ -1111,7 +1143,14 @@ static const char* gp_known_type(GPParser* p,int begin,int end){
                !strcmp(name,"try_arr_create")||!strcmp(name,"try_arr_op")||
                !strcmp(name,"try_arr_stats")||!strcmp(name,"try_arr_shape")||
                !strcmp(name,"try_arr_get")||
-               !strcmp(name,"try_arr_close"))return "map";
+               !strcmp(name,"try_arr_close")||
+               !strcmp(name,"try_thread_spawn")||
+               !strcmp(name,"try_thread_join")||
+               !strcmp(name,"try_thread_cancel")||
+               !strcmp(name,"try_thread_channel")||
+               !strcmp(name,"try_thread_send")||
+               !strcmp(name,"try_thread_recv")||
+               !strcmp(name,"try_thread_close"))return "map";
             if(!strcmp(name,"try_sqlite_available"))return "bool";
             if(!strcmp(name,"print")||!strcmp(name,"assert")||
                !strcmp(name,"sleep_ms")||!strcmp(name,"exit"))return "nil";
@@ -1146,6 +1185,17 @@ static int gp_type_accepts(const char* expected,const char* actual){
     if(!strcmp(expected,"any")||!strcmp(actual,"any"))return 1;
     if(!strcmp(expected,"num")&&(!strcmp(actual,"int")||!strcmp(actual,"num_nonint_literal")))return 1;
     if(!strcmp(expected,"int")&&!strcmp(actual,"num"))return 1;
+    /* FFI front: a handle is an integer pointer (0=NULL), bytes is
+     * a byte list; both directions are statically compatible, the
+     * boundary helpers validate values at runtime. */
+    if(!strcmp(expected,"handle")&&!strcmp(actual,"int"))return 1;
+    if(!strcmp(expected,"int")&&!strcmp(actual,"handle"))return 1;
+    if(!strcmp(expected,"bytes")&&!strcmp(actual,"list"))return 1;
+    if(!strcmp(expected,"list")&&!strcmp(actual,"bytes"))return 1;
+    if(!strcmp(expected,"i32")&&!strcmp(actual,"int"))return 1;
+    if(!strcmp(expected,"int")&&!strcmp(actual,"i32"))return 1;
+    if(!strcmp(expected,"f32")&&(!strcmp(actual,"num")||!strcmp(actual,"int")))return 1;
+    if(!strcmp(expected,"num")&&!strcmp(actual,"f32"))return 1;
     return !strcmp(expected,actual);
 }
 static void gp_static_check(GPParser* p,const char* expected,int begin,int end){
@@ -2162,6 +2212,14 @@ static GPExpr gp_typed_expr(GPParser* p,const char* type,GPExpr expr,const char*
             gp_box(p,expr)),2,0);
     }
     if(!strcmp(type,known))return gp_ex(gp_box(p,expr),0,0);
+    /* Fast kind checks (same errors as n3g_typed): the closure
+     * dispatch/env path checks fn/list on every indirect call and
+     * paid the strcmp chain in n3g_typed there. */
+    if(!strcmp(type,"str")||!strcmp(type,"list")||
+       !strcmp(type,"map")||!strcmp(type,"fn")||
+       !strcmp(type,"nil"))
+        return gp_ex(gp_fmt(p,"n3g_check_%s(%s)",type,
+                            gp_box(p,expr)),0,0);
     return gp_ex(gp_fmt(p,"n3g_typed(%s,\"%s\")",gp_box(p,expr),type),0,0);
 }
 /* Conservative non-negativity proof for the bounds-elision guard:
@@ -2667,7 +2725,9 @@ static int gp_statement(GPParser* p,int level){
 }
 static int gp_block(GPParser* p,int level){
     gp_expect(p,"{");gp_emit(p,"{\n");int save=p->nv,start_slot=p->slot_used;p->depth++;int last_terminal=0;
-    int known_line=-1;
+    /* Enter already stored the body-brace line in the frame: a first
+     * statement on that line needs no tick store (perf, same trace). */
+    int known_line=level==0?p->fn_enter_line:-1;
     while(!gp_is(p,"}")){
         if(p->ts[p->pos].kind==GP_END)gp_fail(p,"unterminated block");
         const int terminal=gp_is(p,"return")?2:((gp_is(p,"break")||gp_is(p,"continue"))?1:0);
@@ -2721,6 +2781,10 @@ static const char* gp_native_ctype(const char* type){
     if(!strcmp(type,"int"))return "long long";
     if(!strcmp(type,"bool"))return "int";
     if(!strcmp(type,"str"))return "const char*";
+    if(!strcmp(type,"handle"))return "void*";
+    if(!strcmp(type,"bytes"))return "const unsigned char*";
+    if(!strcmp(type,"i32"))return "int";
+    if(!strcmp(type,"f32"))return "float";
     return "void"; /* nil */
 }
 /* M14: emit the checked FFI wrapper for one native declaration.
@@ -2738,7 +2802,13 @@ static const char* gp_native_ctype(const char* type){
  * float, not double. Category mismatches (strlen -> str) and wrong
  * declared arity are compile errors in the capability pass, so they
  * never reach this emitter. Unknown symbols keep the declared
- * mapping exactly (trusted FFI, docs/native.md). */
+ * mapping exactly (trusted FFI, docs/native.md).
+ *
+ * FFI front: handle is void* carried as an integer (0=NULL),
+ * bytes is a byte list copied to a temporary const unsigned char*
+ * buffer, out handle is void** into a NULL-initialized local whose
+ * stored pointer returns to NOD3 (lone out + nil return = the
+ * handle itself; otherwise a list, declared return first). */
 static const char* gp_native_known_ctype(char cls){
     switch(cls){
     case 'd':return "double";
@@ -2752,6 +2822,17 @@ static const char* gp_native_known_ctype(char cls){
 }
 static void gp_emit_native_wrapper(GPParser* p,int f){
     GPFunc* fn=&p->funcs[f];
+    /* Declared C signature (orig_*) vs caller-visible fn signature:
+     * out handle parameters are not passed by the caller. */
+    GPNativeDecl* decl=NULL;
+    for(int i=0;i<p->n_native_decls;++i)
+        if(!strcmp(p->native_decls[i].name,fn->name)){
+            decl=&p->native_decls[i];break;}
+    const char* orig_ret=decl?decl->orig_ret:fn->ret;
+    int orig_nargs=decl?decl->orig_nargs:fn->nargs;
+    int out_mask=decl?decl->out_mask:0;
+    int outs=0;
+    for(int j=0;j<orig_nargs;++j)if(out_mask&(1<<j))outs++;
     /* known encoding: ret ':' param-classes ['.' if variadic] */
     const char* known=fn->native_known[0]?fn->native_known:NULL;
     int variadic=known&&known[strlen(known)-1]=='.';
@@ -2759,83 +2840,116 @@ static void gp_emit_native_wrapper(GPParser* p,int f){
     if(!fn->nargs)gp_emit(p,"void");
     for(int j=0;j<fn->nargs;++j)
         gp_emit(p,"%sN3GValue n3g_p_%d_%d",j?",":"",f,j);
-    {int decl_file=-1,decl_line=0;
-     for(int i=0;i<p->n_native_decls;++i)
-         if(!strcmp(p->native_decls[i].name,fn->name)){
-             decl_file=p->native_decls[i].file_id;
-             decl_line=p->native_decls[i].line;break;}
-     char escaped[GP_MAXPATH*2+1];
-     gp_escape_filename(p,decl_file,escaped,sizeof(escaped));
+    {char escaped[GP_MAXPATH*2+1];
+     gp_escape_filename(p,decl?decl->file_id:-1,escaped,sizeof(escaped));
      gp_emit(p,"){\nn3g_enter_native_at(\"%s\",\"%s\",%d);\n",
-             fn->name,escaped,decl_line);}
+             fn->name,escaped,decl?decl->line:0);}
     if(known){
         gp_emit(p,"typedef %s (*n3g_native_t)(",
                 gp_native_known_ctype(known[0]));
-        if(!fn->nargs&&!variadic)gp_emit(p,"void");
-        for(int j=0;j<fn->nargs;++j)
+        if(!orig_nargs&&!variadic)gp_emit(p,"void");
+        for(int j=0;j<orig_nargs;++j)
             gp_emit(p,"%s%s",j?",":"",
                     gp_native_known_ctype(known[2+j]));
-        if(variadic)gp_emit(p,"%s...",fn->nargs?",":"");
+        if(variadic)gp_emit(p,"%s...",orig_nargs?",":"");
         gp_emit(p,");\n");
     }else{
-        gp_emit(p,"typedef %s (*n3g_native_t)(",gp_native_ctype(fn->ret));
-        if(!fn->nargs)gp_emit(p,"void");
-        for(int j=0;j<fn->nargs;++j)
-            gp_emit(p,"%s%s",j?",":"",gp_native_ctype(fn->types[j]));
+        gp_emit(p,"typedef %s (*n3g_native_t)(",gp_native_ctype(orig_ret));
+        if(!orig_nargs)gp_emit(p,"void");
+        for(int j=0;j<orig_nargs;++j)
+            gp_emit(p,"%s%s",j?",":"",
+                    (out_mask&(1<<j))?"void**":
+                    gp_native_ctype(decl?decl->orig_types[j]
+                                         :fn->types[j]));
         gp_emit(p,");\n");
     }
     gp_emit(p,"static n3g_native_t n3g_native_fn=NULL;\n"
               "if(!n3g_native_fn){void* sym=n3g_native_resolve(\"%s\",\"%s\");"
               "memcpy(&n3g_native_fn,&sym,sizeof(sym));}\n",
             fn->native_lib,fn->native_symbol);
-    int discard=!strcmp(fn->ret,"nil");
+    /* Boundary materialization: bytes buffers (freed after the
+     * return value is copied/validated) and out locals (NULL-init,
+     * so a failing callee yields handle 0, never garbage). */
+    {int caller=0;
+     for(int j=0;j<orig_nargs;++j){
+        const char* type=decl?decl->orig_types[j]:fn->types[j];
+        if(out_mask&(1<<j)){
+            gp_emit(p,"void* n3g_out_%d=NULL;\n",j);
+            continue;
+        }
+        if(!strcmp(type,"bytes"))
+            gp_emit(p,"unsigned char* n3g_bytes_%d="
+                      "n3g_native_bytes_arg(n3g_p_%d_%d,\"%s\");\n",
+                    j,f,caller,fn->name);
+        caller++;
+     }}
+    int discard=!strcmp(orig_ret,"nil");
     if(!discard)
         gp_emit(p,"%s n3g_native_result=n3g_native_fn(",
                 known?gp_native_known_ctype(known[0])
-                     :gp_native_ctype(fn->ret));
+                     :gp_native_ctype(orig_ret));
     else
         gp_emit(p,"n3g_native_fn(");
-    for(int j=0;j<fn->nargs;++j){
-        const char* type=fn->types[j];
+    {int caller=0;
+     for(int j=0;j<orig_nargs;++j){
+        const char* type=decl?decl->orig_types[j]:fn->types[j];
         char cls=known?known[2+j]:0;
         if(j)gp_emit(p,",");
+        if(out_mask&(1<<j)){
+            gp_emit(p,cls=='p'?"(void*)&n3g_out_%d":"&n3g_out_%d",j);
+            continue;
+        }
+        int c=caller++;
         if(!strcmp(type,"num")){
             if(cls=='f')
-                gp_emit(p,"(float)n3g_check_value(n3g_p_%d_%d,\"num\").as.number",f,j);
+                gp_emit(p,"(float)n3g_check_value(n3g_p_%d_%d,\"num\").as.number",f,c);
             else
-                gp_emit(p,"n3g_check_value(n3g_p_%d_%d,\"num\").as.number",f,j);
+                gp_emit(p,"n3g_check_value(n3g_p_%d_%d,\"num\").as.number",f,c);
         }else if(!strcmp(type,"int")){
             if(cls=='i')
-                gp_emit(p,"n3g_native_i32(n3g_check_value(n3g_p_%d_%d,\"int\").as.number)",f,j);
+                gp_emit(p,"n3g_native_i32(n3g_check_value(n3g_p_%d_%d,\"int\").as.number)",f,c);
             else if(cls=='u')
-                gp_emit(p,"n3g_native_u32(n3g_check_value(n3g_p_%d_%d,\"int\").as.number)",f,j);
+                gp_emit(p,"n3g_native_u32(n3g_check_value(n3g_p_%d_%d,\"int\").as.number)",f,c);
             else if(cls=='p')
-                gp_emit(p,"(void*)(intptr_t)(long long)n3g_check_value(n3g_p_%d_%d,\"int\").as.number",f,j);
+                gp_emit(p,"(void*)(intptr_t)(long long)n3g_check_value(n3g_p_%d_%d,\"int\").as.number",f,c);
             else
-                gp_emit(p,"(long long)n3g_check_value(n3g_p_%d_%d,\"int\").as.number",f,j);
+                gp_emit(p,"(long long)n3g_check_value(n3g_p_%d_%d,\"int\").as.number",f,c);
         }else if(!strcmp(type,"bool")){
             if(cls=='l')
-                gp_emit(p,"(long long)n3g_check_value(n3g_p_%d_%d,\"bool\").as.boolean",f,j);
+                gp_emit(p,"(long long)n3g_check_value(n3g_p_%d_%d,\"bool\").as.boolean",f,c);
             else if(cls=='u')
-                gp_emit(p,"(unsigned int)n3g_check_value(n3g_p_%d_%d,\"bool\").as.boolean",f,j);
+                gp_emit(p,"(unsigned int)n3g_check_value(n3g_p_%d_%d,\"bool\").as.boolean",f,c);
             else
-                gp_emit(p,"n3g_check_value(n3g_p_%d_%d,\"bool\").as.boolean",f,j);
-        }else{
+                gp_emit(p,"n3g_check_value(n3g_p_%d_%d,\"bool\").as.boolean",f,c);
+        }else if(!strcmp(type,"i32")){
+            gp_emit(p,"n3g_native_i32(n3g_check_value(n3g_p_%d_%d,\"int\").as.number)",f,c);
+        }else if(!strcmp(type,"f32")){
+            gp_emit(p,"(float)n3g_check_value(n3g_p_%d_%d,\"num\").as.number",f,c);
+        }else if(!strcmp(type,"handle")){
+            gp_emit(p,"n3g_native_handle_arg(n3g_p_%d_%d,\"%s\")",
+                    f,c,fn->name);
+        }else if(!strcmp(type,"bytes")){
+            gp_emit(p,cls=='p'?"(void*)n3g_bytes_%d":"n3g_bytes_%d",j);
+        }else{ /* str */
             if(cls=='p')
-                gp_emit(p,"(void*)n3g_check_value(n3g_p_%d_%d,\"str\").as.str",f,j);
+                gp_emit(p,"(void*)n3g_check_value(n3g_p_%d_%d,\"str\").as.str",f,c);
             else
-                gp_emit(p,"n3g_check_value(n3g_p_%d_%d,\"str\").as.str",f,j);
+                gp_emit(p,"n3g_check_value(n3g_p_%d_%d,\"str\").as.str",f,c);
         }
-    }
+     }}
     gp_emit(p,");\n");
+    /* Validate/copy the declared return BEFORE freeing bytes
+     * buffers: a str return may point into one of them. */
     if(discard){
-        gp_emit(p,"return n3g_return(n3g_nil(),\"nil\");\n}\n\n");
-    }else if(!strcmp(fn->ret,"num")){
+        gp_emit(p,"N3GValue n3g_native_value=n3g_nil();"
+                  "(void)n3g_native_value;\n");
+    }else if(!strcmp(orig_ret,"num")||!strcmp(orig_ret,"f32")){
         gp_emit(p,"if(!isfinite((double)n3g_native_result))"
                   "n3g_error(\"native num return non-finite: %s\");\n"
-                  "return n3g_return(n3g_num((double)n3g_native_result),\"num\");\n}\n\n",
+                  "N3GValue n3g_native_value="
+                  "n3g_num((double)n3g_native_result);\n",
                 fn->name);
-    }else if(!strcmp(fn->ret,"int")){
+    }else if(!strcmp(orig_ret,"int")||!strcmp(orig_ret,"i32")){
         if(known&&known[0]=='p')
             gp_emit(p,"long long n3g_native_i64="
                       "(long long)(intptr_t)n3g_native_result;\n");
@@ -2847,38 +2961,87 @@ static void gp_emit_native_wrapper(GPParser* p,int f){
         gp_emit(p,"if(n3g_native_i64>9007199254740991LL||"
                   "n3g_native_i64<-9007199254740991LL)"
                   "n3g_error(\"native int return out of range\");\n"
-                  "return n3g_return(n3g_num((double)n3g_native_i64),\"int\");\n}\n\n");
-    }else if(!strcmp(fn->ret,"bool")){
-        if(known&&known[0]=='p')
-            gp_emit(p,"return n3g_return(n3g_bool(n3g_native_result!=NULL),\"bool\");\n}\n\n");
-        else
-            gp_emit(p,"return n3g_return(n3g_bool(n3g_native_result!=0),\"bool\");\n}\n\n");
+                  "N3GValue n3g_native_value="
+                  "n3g_num((double)n3g_native_i64);\n");
+    }else if(!strcmp(orig_ret,"bool")){
+        gp_emit(p,"N3GValue n3g_native_value=n3g_bool("
+                  "n3g_native_result!=%s);\n",
+                known&&known[0]=='p'?"NULL":"0");
+    }else if(!strcmp(orig_ret,"handle")){
+        gp_emit(p,"N3GValue n3g_native_value="
+                  "n3g_native_handle_return("
+                  "(void*)n3g_native_result);\n");
     }else{ /* str: bounded scan + single copy in the pack header */
-        gp_emit(p,"return n3g_return(n3g_native_str_return("
-                  "(const char*)n3g_native_result,\"%s\"),\"str\");\n}\n\n",
+        gp_emit(p,"N3GValue n3g_native_value=n3g_native_str_return("
+                  "(const char*)n3g_native_result,\"%s\");\n",
                 fn->name);
     }
+    for(int j=0;j<orig_nargs;++j){
+        const char* type=decl?decl->orig_types[j]:fn->types[j];
+        if(!(out_mask&(1<<j))&&!strcmp(type,"bytes"))
+            gp_emit(p,"n3g_native_bytes_free(n3g_bytes_%d);\n",j);
+    }
+    if(!outs){
+        gp_emit(p,"return n3g_return(n3g_native_value,\"%s\");\n}\n\n",
+                orig_ret);
+    }else if(outs==1&&discard){
+        for(int j=0;j<orig_nargs;++j)
+            if(out_mask&(1<<j))
+                gp_emit(p,"return n3g_return("
+                          "n3g_native_handle_return(n3g_out_%d),"
+                          "\"handle\");\n}\n\n",j);
+    }else{
+        gp_emit(p,"{N3GValue n3g_native_list=n3g_list();\n");
+        if(!discard)
+            gp_emit(p,"n3g_push(n3g_native_list,n3g_native_value);\n");
+        for(int j=0;j<orig_nargs;++j)
+            if(out_mask&(1<<j))
+                gp_emit(p,"n3g_push(n3g_native_list,"
+                          "n3g_native_handle_return(n3g_out_%d));\n",j);
+        gp_emit(p,"return n3g_return(n3g_native_list,\"list\");}\n}\n\n");
+    }
+}
+static int gp_synthetic_fn(const char* name){
+    return !strncmp(name,"__lambda_",9)||
+           !strncmp(name,"__ref_",6)||
+           !strncmp(name,"__fn_dispatch",13);
 }
 static void gp_generate(GPParser* p){
     /* M14 capability packs: define only the packs this program uses,
      * so unused packs cost nothing and link nothing. The link marker
      * tells tools/nod3.py to add -ldl on Linux (glibc < 2.34). */
-    int pack_native=p->n_native_decls>0,pack_tls=0,pack_sqlite=0,pack_graphics=0,pack_array=0;
+    int pack_native=p->n_native_decls>0,pack_tls=0,pack_sqlite=0,pack_graphics=0,pack_array=0,pack_thread=0;
     for(int i=0;i<p->size;++i){
         if(p->ts[i].kind!=GP_IDENT)continue;
         if(!strcmp(p->ts[i].s,"try_https_request"))pack_tls=1;
         else if(!strncmp(p->ts[i].s,"try_sqlite_",11))pack_sqlite=1;
         else if(!strncmp(p->ts[i].s,"try_gfx_",8))pack_graphics=1;
         else if(!strncmp(p->ts[i].s,"try_arr_",8))pack_array=1;
+        else if(!strncmp(p->ts[i].s,"try_thread_",11))pack_thread=1;
+    }
+    if(pack_thread&&(pack_native||pack_tls||pack_sqlite||
+                     pack_graphics||pack_array)){
+        /* Those packs keep process-global tables/handles that are
+         * not thread-safe; refuse the combination by name instead
+         * of racing (docs/thread.md). */
+        for(int i=0;i<p->size;++i)
+            if(p->ts[i].kind==GP_IDENT&&
+               !strncmp(p->ts[i].s,"try_thread_",11)){p->pos=i;break;}
+        gp_fail(p,"thread pack cannot be combined with native/https/"
+                  "sqlite/graphics/array packs (their process-global "
+                  "state is not thread-safe)");
     }
     gp_emit(p,"/* GENERATED BY NOD3 --general. C11 backend. */\n");
     if(pack_native||pack_tls||pack_sqlite||pack_graphics)
         gp_emit(p,"/* NOD3-LINK: dl */\n");
+    if(pack_thread)
+        gp_emit(p,"/* NOD3-LINK: pthread */\n");
     if(pack_native)gp_emit(p,"#define NOD3_PACK_NATIVE 1\n");
     if(pack_tls)gp_emit(p,"#define NOD3_PACK_TLS 1\n");
     if(pack_sqlite)gp_emit(p,"#define NOD3_PACK_SQLITE 1\n");
     if(pack_graphics)gp_emit(p,"#define NOD3_PACK_GRAPHICS 1\n");
     if(pack_array)gp_emit(p,"#define NOD3_PACK_ARRAY 1\n");
+    if(pack_thread)gp_emit(p,"#define NOD3_PACK_THREAD 1\n");
     gp_emit(p,"#include \"nod3_general_runtime.h\"\n\n");
     /* M9 declared capability roots (lexical, relative). Always emitted
      * so __cap_check sites link even when a category has no roots. */
@@ -2991,7 +3154,13 @@ static void gp_generate(GPParser* p){
                 gp_emit(p,",%s n3g_v_%d",gp_native_ctype_of(gp_native_kind(fn->types[j])),j);
             gp_emit(p,");\n");
         }
-        gp_emit(p,"static N3GValue n3g_fn_%s(",fn->name);
+        /* Synthetic closure functions are small and called through
+         * the dispatch on every indirect call: let the C compiler
+         * inline them (perf; user functions keep external shape for
+         * compile time, CI #21). */
+        gp_emit(p,"%s N3GValue n3g_fn_%s(",
+                gp_synthetic_fn(fn->name)?"static inline":"static",
+                fn->name);
         if(!fn->nargs)gp_emit(p,"void");
         for(int j=0;j<fn->nargs;++j)gp_emit(p,"%sN3GValue n3g_p_%d_%d",j?",":"",f,j);
         gp_emit(p,");\n");}
@@ -3004,6 +3173,7 @@ static void gp_generate(GPParser* p){
         p->fn_max_temp=0;p->fn_max_scalar=0;p->n_proven=0;
         p->fn_max_dt=0;p->fn_max_bt=0;p->fn_max_it=0;
         p->last_stmt_line=p->ts[fn->body].line;
+        p->fn_enter_line=p->ts[fn->body].line;
         /* Params+body go to a side buffer first: the frame header
          * then declares exactly the temporaries/slots used, zeroing
          * only boxed storage. Native-only functions register no GC
@@ -3042,7 +3212,9 @@ static void gp_generate(GPParser* p){
                 gp_emit(p,",%s n3g_v_%d",gp_native_ctype_of(gp_native_kind(fn->types[j])),j);
             gp_emit(p,"){\n");
         }else{
-            gp_emit(p,"static N3GValue n3g_fn_%s(",fn->name);
+            gp_emit(p,"%s N3GValue n3g_fn_%s(",
+                    gp_synthetic_fn(fn->name)?"static inline":"static",
+                    fn->name);
             if(!fn->nargs)gp_emit(p,"void");
             for(int j=0;j<fn->nargs;++j)gp_emit(p,"%sN3GValue n3g_p_%d_%d",j?",":"",f,j);
             gp_emit(p,"){\n");
@@ -3143,6 +3315,8 @@ static void gp_generate(GPParser* p){
             p->agent_output_bytes,p->agent_seed,p->agent_seed_set,
             p->agent_nhosts);
     }
+    if(pack_thread)
+        gp_emit(p,"n3g_thread_set_dispatch(n3g_fn___fn_dispatch1);\n");
     for(int f=0;f<p->nf;++f)gp_emit(p,"(void)n3g_fn_%s;\n",p->funcs[f].name);
     for(int ti=0;ti<p->nt;++ti)gp_emit(p,"(void)n3g_record_%d_names;(void)n3g_record_%d_types;\n",ti,ti);
     gp_emit(p,"N3GValue result=n3g_fn_main();int code=0;\n"
@@ -5899,10 +6073,240 @@ static void gp_d_key_check(GPParser* p){
     gp_release_if_tracked(p,types);
 }
 
+/* ---- FFI front: handle / bytes / out handle in native fn --------
+ * The capability pass (nod3_capabilities.h) parses native
+ * declarations and knows only num/int/bool/str/nil, including the
+ * Leva5 known libc/libm signature table. Rather than fork that
+ * parser, this pass runs BEFORE it: it records each declaration as
+ * written in p->native_orig and rewrites the new type tokens to the
+ * closest legacy type (handle/out handle -> int, bytes -> str), so
+ * arity, base-name, capability, agent-refusal and known-signature
+ * category checks all run unchanged (int and str are exactly the
+ * two legacy spellings of a C pointer). The postprocess below then
+ * restores the declared types, adds the pointer-category checks the
+ * legacy spellings cannot express, and derives the caller-visible
+ * signature. Malformed declarations are left untouched here so the
+ * capability pass reports them with its own messages. */
+static int gp_ffi_is(GPParser* p,int at,const char* s){
+    return at>=0&&at<p->size&&p->ts[at].kind!=GP_STRING&&
+           !strcmp(p->ts[at].s,s);
+}
+static void gp_native_ffi_preprocess(GPParser* p){
+    unsigned char* deleted=(unsigned char*)gp_temp(p,(size_t)p->size+1);
+    memset(deleted,0,(size_t)p->size+1);
+    int any_deleted=0,depth=0;
+    for(int i=0;i<p->size;++i){
+        if(gp_ffi_is(p,i,"{")){depth++;continue;}
+        if(gp_ffi_is(p,i,"}")){depth--;continue;}
+        if(depth!=0||!gp_ffi_is(p,i,"native")||
+           !gp_ffi_is(p,i+1,"fn")||i+3>=p->size||
+           p->ts[i+2].kind!=GP_IDENT||!gp_ffi_is(p,i+3,"("))
+            continue;
+        /* Find the matching ')' and the '->' return type; bail out
+         * (leave for the capability pass) on any other shape. */
+        int close=-1,par=0;
+        for(int j=i+3;j<p->size;++j){
+            if(gp_ffi_is(p,j,"("))par++;
+            else if(gp_ffi_is(p,j,")")){if(--par==0){close=j;break;}}
+            else if(gp_ffi_is(p,j,";")||gp_ffi_is(p,j,"{"))break;
+        }
+        if(close<0||!gp_ffi_is(p,close+1,"->")||close+2>=p->size||
+           p->ts[close+2].kind!=GP_IDENT)
+            continue;
+        if(p->n_native_orig>=GP_MAXNATIVE)continue;
+        GPNativeOrig* rec=&p->native_orig[p->n_native_orig];
+        memset(rec,0,sizeof(*rec));
+        gp_copy_checked(p,rec->name,sizeof(rec->name),p->ts[i+2].s);
+        /* Parameters: name ':' type, comma separated. */
+        int ok=1,j=i+4;
+        if(!gp_ffi_is(p,j,")")){
+            for(;;){
+                if(rec->nargs>=8||j>=close||
+                   p->ts[j].kind!=GP_IDENT||!gp_ffi_is(p,j+1,":")||
+                   j+2>=p->size||p->ts[j+2].kind!=GP_IDENT){ok=0;break;}
+                int at=j+2;
+                if(gp_ffi_is(p,at,"out")){
+                    if(!gp_ffi_is(p,at+1,"handle")){
+                        p->pos=at;
+                        gp_fail(p,"native out parameter must be "
+                            "'out handle' repair:{\"action\":\"hint\","
+                            "\"text\":\"only an opaque handle can be "
+                            "returned through an out parameter\"}");
+                    }
+                    gp_copy_checked(p,rec->types[rec->nargs],
+                                    sizeof(rec->types[0]),"handle");
+                    rec->out_mask|=1<<rec->nargs;
+                    gp_token_set(p,&p->ts[at],"int");
+                    deleted[at+1]=1;any_deleted=1;
+                    j=at+2;
+                }else{
+                    gp_copy_checked(p,rec->types[rec->nargs],
+                                    sizeof(rec->types[0]),p->ts[at].s);
+                    if(gp_ffi_is(p,at,"handle")||
+                       gp_ffi_is(p,at,"i32"))
+                        gp_token_set(p,&p->ts[at],"int");
+                    else if(gp_ffi_is(p,at,"bytes"))
+                        gp_token_set(p,&p->ts[at],"str");
+                    else if(gp_ffi_is(p,at,"f32"))
+                        gp_token_set(p,&p->ts[at],"num");
+                    j=at+1;
+                }
+                rec->nargs++;
+                if(gp_ffi_is(p,j,",")){j++;continue;}
+                if(j==close)break;
+                ok=0;break;
+            }
+        }
+        if(!ok)continue;
+        int ret_at=close+2;
+        if(gp_ffi_is(p,ret_at,"bytes")){
+            p->pos=ret_at;
+            gp_fail(p,"native bytes return is not supported (the "
+                "length is unknown) repair:{\"action\":\"hint\","
+                "\"text\":\"return handle and read through a "
+                "declared length, or return str for C strings\"}");
+        }
+        if(gp_ffi_is(p,ret_at,"out")){
+            p->pos=ret_at;
+            gp_fail(p,"native return type cannot be 'out handle' "
+                "repair:{\"action\":\"hint\",\"text\":\"declare "
+                "the out parameter and a plain return type\"}");
+        }
+        gp_copy_checked(p,rec->ret,sizeof(rec->ret),p->ts[ret_at].s);
+        if(gp_ffi_is(p,ret_at,"handle")||gp_ffi_is(p,ret_at,"i32"))
+            gp_token_set(p,&p->ts[ret_at],"int");
+        else if(gp_ffi_is(p,ret_at,"f32"))
+            gp_token_set(p,&p->ts[ret_at],"num");
+        p->n_native_orig++;
+        i=close+2;
+    }
+    if(any_deleted){
+        int write=0;
+        for(int i=0;i<p->size;++i)
+            if(!deleted[i])p->ts[write++]=p->ts[i];
+        p->size=write;
+    }
+}
+/* Known libc/libm parameters the callee WRITES through: bytes is an
+ * input-only copy, so declaring it there would silently lose the
+ * output. "symbol:index" into the known signature's parameters. */
+static const char* gp_native_bytes_output_table[]={
+    "fread:0","fgets:0","memcpy:0","memmove:0","memset:0",
+    "strcpy:0","strncpy:0","strcat:0","strncat:0","strtok:0",
+    "read:1","recv:1","getcwd:0","sprintf:0","snprintf:0",
+    "realpath:1","readlink:1","pipe:0","wait:0","waitpid:1",
+    "timespec_get:0","clock_gettime:1","frexp:1","modf:1",
+    "remquo:2","strtol:1","strtoll:1","strtoul:1","strtoull:1",
+    "strtod:1","strtof:1","strtold:1","getaddrinfo:3",
+    "accept:1","accept:2","getsockopt:3","getsockopt:4",NULL};
+static void gp_native_ffi_postprocess(GPParser* p){
+    for(int i=0;i<p->n_native_decls;++i){
+        GPNativeDecl* d=&p->native_decls[i];
+        GPNativeOrig* rec=NULL;
+        for(int k=0;k<p->n_native_orig;++k)
+            if(!strcmp(p->native_orig[k].name,d->name)){rec=&p->native_orig[k];break;}
+        if(!rec){
+            /* No record (shape the preprocess left alone but the
+             * capability pass accepted): declared == legacy. */
+            gp_copy_checked(p,d->orig_ret,sizeof(d->orig_ret),d->ret);
+            d->orig_nargs=d->nargs;d->out_mask=0;
+            for(int j=0;j<d->nargs;++j)
+                gp_copy_checked(p,d->orig_types[j],
+                                sizeof(d->orig_types[0]),d->types[j]);
+            continue;
+        }
+        gp_copy_checked(p,d->orig_ret,sizeof(d->orig_ret),rec->ret);
+        d->orig_nargs=rec->nargs;d->out_mask=rec->out_mask;
+        for(int j=0;j<rec->nargs;++j)
+            gp_copy_checked(p,d->orig_types[j],
+                            sizeof(d->orig_types[0]),rec->types[j]);
+        /* Pointer-category checks the legacy spellings cannot say:
+         * against a known signature, handle/bytes/out must land on
+         * a true pointer parameter/return, and bytes must not be
+         * an output buffer. */
+        if(d->known[0]){
+            int bad=0;
+            if(!strcmp(d->orig_ret,"handle")&&d->known[0]!='p')bad=1;
+            if(!strcmp(d->orig_ret,"i32")&&d->known[0]!='i')bad=1;
+            if(!strcmp(d->orig_ret,"f32")&&d->known[0]!='f')bad=1;
+            for(int j=0;j<d->orig_nargs&&!bad;++j){
+                const char* t=d->orig_types[j];
+                if((!strcmp(t,"handle")||!strcmp(t,"bytes"))&&
+                   d->known[2+j]!='p')bad=1;
+                if(!strcmp(t,"i32")&&d->known[2+j]!='i')bad=1;
+                if(!strcmp(t,"f32")&&d->known[2+j]!='f')bad=1;
+            }
+            if(bad){
+                char msg[384];
+                snprintf(msg,sizeof(msg),
+                    "native signature mismatch: \"%.63s\" from "
+                    "\"%.63s\" has no pointer there; handle/bytes/"
+                    "out handle/i32/f32 need the matching C type "
+                    "(known libc/libm signature: fix the declaration)",
+                    d->symbol,d->lib);
+                snprintf(p->error,sizeof(p->error),"%.160s:%d:1: %.300s",
+                         d->file_id>=0&&d->file_id<p->files?
+                             p->filenames[d->file_id]:"<source>",
+                         d->line,msg);
+                longjmp(p->abort,1);
+            }
+            for(int k=0;gp_native_bytes_output_table[k];++k){
+                const char* entry=gp_native_bytes_output_table[k];
+                size_t n=strlen(d->symbol);
+                if(strncmp(entry,d->symbol,n)||entry[n]!=':')continue;
+                int at=entry[n+1]-'0';
+                if(at<d->orig_nargs&&
+                   !strcmp(d->orig_types[at],"bytes")){
+                    char msg[448];
+                    snprintf(msg,sizeof(msg),
+                        "native bytes parameter %d of \"%.63s\" is an "
+                        "output buffer in C; bytes is input-only and "
+                        "the writes would be lost repair:{\"action\":"
+                        "\"hint\",\"text\":\"declare handle (e.g. "
+                        "from malloc) for output buffers\"}",
+                        at+1,d->symbol);
+                    snprintf(p->error,sizeof(p->error),
+                             "%.160s:%d:1: %.300s",
+                             d->file_id>=0&&d->file_id<p->files?
+                                 p->filenames[d->file_id]:"<source>",
+                             d->line,msg);
+                    longjmp(p->abort,1);
+                }
+            }
+        }
+        /* Caller-visible signature: out parameters are not passed;
+         * their handles come back in the result (a lone out with a
+         * nil return IS the result, otherwise a list: declared
+         * return first when non-nil, then each out handle). */
+        int outs=0;
+        for(int j=0;j<d->orig_nargs;++j)
+            if(d->out_mask&(1<<j))outs++;
+        int write=0;
+        for(int j=0;j<d->orig_nargs;++j){
+            if(d->out_mask&(1<<j))continue;
+            if(write!=j){
+                gp_copy_checked(p,d->params[write],
+                                sizeof(d->params[0]),d->params[j]);
+            }
+            gp_copy_checked(p,d->types[write],sizeof(d->types[0]),
+                            d->orig_types[j]);
+            write++;
+        }
+        d->nargs=write;
+        if(!outs)
+            gp_copy_checked(p,d->ret,sizeof(d->ret),d->orig_ret);
+        else if(outs==1&&!strcmp(d->orig_ret,"nil"))
+            gp_copy_checked(p,d->ret,sizeof(d->ret),"handle");
+        else
+            gp_copy_checked(p,d->ret,sizeof(d->ret),"list");
+    }
+}
 static void gp_rewrite_namespaces(GPParser* p){
     gp_mark_local_calls(p);
     gp_d_cap_preprocess(p);
+    gp_native_ffi_preprocess(p);
     gp_capabilities_process(p);
+    gp_native_ffi_postprocess(p);
     gp_d_cap_postprocess(p);
     GPNamespaceSymbol* definitions=(GPNamespaceSymbol*)gp_temp(p,
         (size_t)(GP_MAXFUNC+GP_MAXGRAPH+GP_MAXTYPE)*sizeof(GPNamespaceSymbol));

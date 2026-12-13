@@ -46,6 +46,9 @@ fn ui_render(nodes: list, bg: list) -> map {
         } else {
             if (kind == "text") {
                 cmds = push(cmds, list("text", get(n, "x"), get(n, "y"), 2, get(n, "r"), get(n, "g"), get(n, "b"), get(n, "text")));
+            } else if (ui_is_widget(kind)) {
+                let werr: str = ui_widget_cmds(cmds, n, "", false);
+                if (len(werr) > 0) { return ui_err(werr); }
             } else { return ui_err("invalid_ui_node:" + kind); }
         }
         i = i + 1;
@@ -57,7 +60,7 @@ fn ui_hit(nodes: list, x: int, y: int) -> any {
     var i: int = len(nodes) - 1;
     while (i >= 0) {
         let n: map = nodes[i];
-        if (len(get(n, "id")) > 0 and x >= get(n, "x") and x < get(n, "x") + get(n, "w") and y >= get(n, "y") and y < get(n, "y") + get(n, "h")) {
+        if (len(get(n, "id")) > 0 and x >= get(n, "x") and x < get(n, "x") + get(n, "w") and y >= get(n, "y") and y < get(n, "y") + ui_node_h(n)) {
             return get(n, "id");
         }
         i = i - 1;
@@ -145,6 +148,7 @@ fn ui_focus_ids(nodes: list) -> list {
     var i: int = 0;
     while (i < len(nodes)) {
         if (len(get(nodes[i], "id")) > 0 and
+            get(nodes[i], "kind") != "progress" and
             not (has(nodes[i], "disabled") and
                  get(nodes[i], "disabled"))) {
             push(ids, get(nodes[i], "id"));
@@ -160,11 +164,18 @@ fn ui_input_new() -> map {
     set(state, "clicked", "");
     set(state, "closed", false);
     set(state, "hover", "");
+    set(state, "changed", "");
+    set(state, "submitted", "");
+    set(state, "dragging", "");
     return state;
 }
 fn ui_input_event(state: map, nodes: list, event: map) -> map {
     set(state, "pressed", "");
     set(state, "clicked", "");
+    set(state, "changed", "");
+    set(state, "submitted", "");
+    if (not has(state, "dragging")) { set(state, "dragging", ""); }
+    if (not has(state, "hover")) { set(state, "hover", ""); }
     let kind: str = get(event, "kind");
     if (kind == "close") {
         set(state, "closed", true);
@@ -173,7 +184,8 @@ fn ui_input_event(state: map, nodes: list, event: map) -> map {
     let ids: list = ui_focus_ids(nodes);
     if (kind == "mouse") {
         # Hover tracks every mouse event; clicks only on down,
-        # and disabled nodes are transparent to both.
+        # and disabled nodes are transparent to both. An open
+        # menu's dropdown is part of its hit area (ui_node_h).
         var i2: int = len(nodes) - 1;
         var hit2: any = nil;
         while (i2 >= 0 and type(hit2) != "str") {
@@ -183,7 +195,7 @@ fn ui_input_event(state: map, nodes: list, event: map) -> map {
                 get(event, "x") >= get(n2, "x") and
                 get(event, "x") < get(n2, "x") + get(n2, "w") and
                 get(event, "y") >= get(n2, "y") and
-                get(event, "y") < get(n2, "y") + get(n2, "h")) {
+                get(event, "y") < get(n2, "y") + ui_node_h(n2)) {
                 hit2 = get(n2, "id");
             }
             i2 = i2 - 1;
@@ -192,7 +204,21 @@ fn ui_input_event(state: map, nodes: list, event: map) -> map {
         else { set(state, "hover", ""); }
         if (get(event, "down") and type(hit2) == "str") {
             set(state, "clicked", hit2);
-            set(state, "focus", hit2);
+            if (get(ui_find(nodes, hit2), "kind") != "progress") {
+                set(state, "focus", hit2);
+            }
+            ui_widget_mouse(nodes, ui_find(nodes, hit2), state, event);
+        } else if (not get(event, "down") and
+                   get(event, "button") == 0 and
+                   len(get(state, "dragging")) > 0) {
+            # Motion while dragging a slider/scrollbar thumb.
+            let drag: any = ui_find(nodes, get(state, "dragging"));
+            if (type(drag) == "map" and not ui_disabled(drag)) {
+                ui_widget_drag(drag, state, event);
+            }
+        } else if (not get(event, "down") and
+                   get(event, "button") >= 1) {
+            set(state, "dragging", "");
         }
         return state;
     }
@@ -204,6 +230,18 @@ fn ui_input_event(state: map, nodes: list, event: map) -> map {
         while (i < len(ids)) {
             if (ids[i] == get(state, "focus")) { at = i; }
             i = i + 1;
+        }
+        # A focused widget consumes its own keys first (arrows
+        # adjust a slider instead of moving focus, printable
+        # keys edit a textinput). Tab always traverses, so no
+        # widget can trap the keyboard. Old node kinds consume
+        # nothing: their behavior below is unchanged.
+        if (key != "Tab" and at >= 0) {
+            let focused: any = ui_find(nodes, ids[at]);
+            if (type(focused) == "map" and
+                ui_widget_key(nodes, focused, state, key)) {
+                return state;
+            }
         }
         if (key == "Tab" or key == "Down" or key == "Right") {
             set(state, "focus", ids[(at + 1) % len(ids)]);
@@ -262,7 +300,7 @@ fn ui_hit_enabled(nodes: list, x: int, y: int) -> any {
         let n: map = nodes[i];
         if (not ui_disabled(n) and len(get(n, "id")) > 0 and
             x >= get(n, "x") and x < get(n, "x") + get(n, "w") and
-            y >= get(n, "y") and y < get(n, "y") + get(n, "h")) {
+            y >= get(n, "y") and y < get(n, "y") + ui_node_h(n)) {
             return get(n, "id");
         }
         i = i - 1;
@@ -329,6 +367,10 @@ fn ui_render_state(nodes: list, bg: list, focus: str,
         } else if (kind == "text") {
             push(cmds, list("text", get(n, "x"), get(n, "y"), 2,
                             r, g, b, get(n, "text")));
+        } else if (ui_is_widget(kind)) {
+            let werr: str = ui_widget_cmds(cmds, n, focus,
+                                           ui_disabled(n));
+            if (len(werr) > 0) { return ui_err(werr); }
         } else { return ui_err("invalid_ui_node:" + kind); }
         i = i + 1;
     }
@@ -349,4 +391,991 @@ fn ui_render_state(nodes: list, bg: list, focus: str,
         i = i + 1;
     }
     return ui_ok(cmds);
+}
+
+# ---- Real widgets as data (sistema GUI) ----
+# checkbox, radio (grouped), slider, textinput (keyboard edit),
+# listbox, scrollbar (vertical or horizontal by shape), progress,
+# menu (dropdown), tabs. A widget is still just a node map with
+# state fields; ui_render/ui_render_state lower it to the existing
+# draw commands, ui_input_event folds mouse/key events into its
+# state, and hit/focus/disabled follow the same rules as buttons
+# (progress never takes focus; an open menu's dropdown is part of
+# its hit area). Constructors return a result map {ok,value,error}
+# because widget parameters can be invalid in defined ways:
+#   invalid_widget_id, invalid_widget_geometry,
+#   invalid_slider_range, invalid_scrollbar_range, invalid_items,
+#   invalid_selection, invalid_textinput
+# Values are clamped into range; selection indices are not (an
+# out-of-range selection is invalid_selection). Rendering a node
+# whose state was mutated into an invalid shape fails the whole
+# render with "invalid_widget:<id>:<reason>" and draws nothing.
+# Input state gains "changed" (id whose value changed this event),
+# "submitted" (textinput id on Return) and "dragging" (slider /
+# scrollbar id between mouse down and up; motion events are
+# {kind:"mouse",button:0,down:false}). A focused widget consumes
+# its own keys (arrows adjust, printable keys edit); Tab always
+# traverses focus, so no widget traps the keyboard.
+fn ui_is_widget(kind: str) -> bool {
+    return kind == "checkbox" or kind == "radio" or
+           kind == "slider" or kind == "textinput" or
+           kind == "listbox" or kind == "scrollbar" or
+           kind == "progress" or kind == "menu" or kind == "tabs";
+}
+# Effective hit height: an open menu includes its dropdown.
+fn ui_node_h(n: map) -> int {
+    if (type(get(n, "kind")) == "str" and get(n, "kind") == "menu" and
+        has(n, "open") and get(n, "open") and
+        type(get(n, "items")) == "list") {
+        return get(n, "h") + len(get(n, "items")) * 18;
+    }
+    return get(n, "h");
+}
+fn ui_find(nodes: list, id: str) -> any {
+    var i: int = 0;
+    while (i < len(nodes)) {
+        if (get(nodes[i], "id") == id) { return nodes[i]; }
+        i = i + 1;
+    }
+    return nil;
+}
+fn ui_wfield_num(n: map, key: str) -> bool {
+    return has(n, key) and type(get(n, key)) == "num";
+}
+fn ui_wfield_int(n: map, key: str) -> bool {
+    return ui_wfield_num(n, key) and
+           floor(get(n, key)) == get(n, key);
+}
+fn ui_items_ok(items: any) -> bool {
+    if (type(items) != "list" or len(items) < 1) { return false; }
+    var i: int = 0;
+    while (i < len(items)) {
+        if (type(items[i]) != "str") { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+# "" when the widget state is renderable, else the defined error.
+fn ui_widget_check(n: map) -> str {
+    let kind: any = get(n, "kind");
+    if (type(kind) != "str" or not ui_is_widget(kind)) {
+        return "invalid_widget::kind";
+    }
+    var id: str = "";
+    if (type(get(n, "id")) == "str") { id = get(n, "id"); }
+    if (kind != "progress" and len(id) == 0) {
+        return "invalid_widget::id";
+    }
+    if (not ui_wfield_int(n, "x") or not ui_wfield_int(n, "y") or
+        not ui_wfield_int(n, "w") or not ui_wfield_int(n, "h") or
+        get(n, "w") < 8 or get(n, "h") < 8) {
+        return "invalid_widget:" + id + ":geometry";
+    }
+    if (not ui_wfield_int(n, "r") or not ui_wfield_int(n, "g") or
+        not ui_wfield_int(n, "b") or
+        get(n, "r") < 0 or get(n, "r") > 255 or
+        get(n, "g") < 0 or get(n, "g") > 255 or
+        get(n, "b") < 0 or get(n, "b") > 255) {
+        return "invalid_widget:" + id + ":color";
+    }
+    if (type(get(n, "text")) != "str") {
+        return "invalid_widget:" + id + ":text";
+    }
+    if (kind == "checkbox" or kind == "radio") {
+        if (type(get(n, "checked")) != "bool") {
+            return "invalid_widget:" + id + ":checked";
+        }
+        if (kind == "radio" and
+            (type(get(n, "group")) != "str" or
+             len(get(n, "group")) == 0)) {
+            return "invalid_widget:" + id + ":group";
+        }
+    } else if (kind == "slider" or kind == "scrollbar" or
+               kind == "progress") {
+        if (not ui_wfield_num(n, "value") or
+            not ui_wfield_num(n, "min") or
+            not ui_wfield_num(n, "max") or
+            not ui_wfield_num(n, "step") or
+            get(n, "min") >= get(n, "max") or
+            get(n, "step") <= 0 or
+            get(n, "value") < get(n, "min") or
+            get(n, "value") > get(n, "max")) {
+            return "invalid_widget:" + id + ":range";
+        }
+        if (kind == "scrollbar" and
+            (not ui_wfield_num(n, "page") or get(n, "page") <= 0)) {
+            return "invalid_widget:" + id + ":page";
+        }
+    } else if (kind == "textinput") {
+        if (not ui_wfield_int(n, "cursor") or
+            not ui_wfield_int(n, "max_len") or
+            get(n, "max_len") < 1 or
+            len(get(n, "text")) > get(n, "max_len") or
+            get(n, "cursor") < 0 or
+            get(n, "cursor") > len(get(n, "text")) or
+            type(get(n, "placeholder")) != "str") {
+            return "invalid_widget:" + id + ":textinput";
+        }
+    } else {
+        # listbox, menu, tabs
+        if (not ui_items_ok(get(n, "items")) or
+            not ui_wfield_int(n, "selected") or
+            get(n, "selected") < 0 or
+            get(n, "selected") >= len(get(n, "items"))) {
+            return "invalid_widget:" + id + ":selection";
+        }
+        if (kind == "listbox" and
+            (not ui_wfield_int(n, "visible") or
+             not ui_wfield_int(n, "offset") or
+             get(n, "visible") < 1 or get(n, "offset") < 0 or
+             get(n, "visible") * 10 > get(n, "h"))) {
+            return "invalid_widget:" + id + ":listbox";
+        }
+        if (kind == "menu" and type(get(n, "open")) != "bool") {
+            return "invalid_widget:" + id + ":open";
+        }
+    }
+    return "";
+}
+fn ui_widget_base(kind: str, id: str, x: int, y: int, w: int,
+                  h: int, label: str) -> map {
+    let n: map = ui_node(kind, x, y, w, h);
+    set(n, "id", id);
+    set(n, "text", label);
+    set(n, "r", 70); set(n, "g", 160); set(n, "b", 255);
+    return n;
+}
+fn ui_widget_geometry_ok(id: str, w: int, h: int, min_w: int,
+                         min_h: int) -> str {
+    if (len(id) == 0) { return "invalid_widget_id"; }
+    if (w < min_w or h < min_h) { return "invalid_widget_geometry"; }
+    return "";
+}
+fn ui_clamp_num(v: num, lo: num, hi: num) -> num {
+    if (v < lo) { return lo; }
+    if (v > hi) { return hi; }
+    return v;
+}
+fn ui_checkbox(id: str, x: int, y: int, w: int, h: int,
+               label: str, checked: bool) -> map {
+    let bad: str = ui_widget_geometry_ok(id, w, h, 24, 14);
+    if (len(bad) > 0) { return ui_err(bad); }
+    let n: map = ui_widget_base("checkbox", id, x, y, w, h, label);
+    set(n, "checked", checked);
+    return ui_ok(n);
+}
+fn ui_radio(id: str, x: int, y: int, w: int, h: int, label: str,
+            group: str, checked: bool) -> map {
+    let bad: str = ui_widget_geometry_ok(id, w, h, 24, 14);
+    if (len(bad) > 0) { return ui_err(bad); }
+    if (len(group) == 0) { return ui_err("invalid_widget_id"); }
+    let n: map = ui_widget_base("radio", id, x, y, w, h, label);
+    set(n, "group", group);
+    set(n, "checked", checked);
+    return ui_ok(n);
+}
+fn ui_slider(id: str, x: int, y: int, w: int, h: int, label: str,
+             value: num, min_v: num, max_v: num, step: num) -> map {
+    let bad: str = ui_widget_geometry_ok(id, w, h, 40, 14);
+    if (len(bad) > 0) { return ui_err(bad); }
+    if (min_v >= max_v or step <= 0 or step > max_v - min_v) {
+        return ui_err("invalid_slider_range");
+    }
+    let n: map = ui_widget_base("slider", id, x, y, w, h, label);
+    set(n, "min", min_v); set(n, "max", max_v); set(n, "step", step);
+    set(n, "value", ui_clamp_num(value, min_v, max_v));
+    return ui_ok(n);
+}
+fn ui_textinput(id: str, x: int, y: int, w: int, h: int,
+                text: str, placeholder: str, max_len: int) -> map {
+    let bad: str = ui_widget_geometry_ok(id, w, h, 40, 16);
+    if (len(bad) > 0) { return ui_err(bad); }
+    if (max_len < 1 or len(text) > max_len) {
+        return ui_err("invalid_textinput");
+    }
+    let n: map = ui_widget_base("textinput", id, x, y, w, h, text);
+    set(n, "placeholder", placeholder);
+    set(n, "max_len", max_len);
+    set(n, "cursor", len(text));
+    return ui_ok(n);
+}
+fn ui_listbox(id: str, x: int, y: int, w: int, h: int,
+              items: list, selected: int, visible: int) -> map {
+    let bad: str = ui_widget_geometry_ok(id, w, h, 40, 20);
+    if (len(bad) > 0) { return ui_err(bad); }
+    if (not ui_items_ok(items)) { return ui_err("invalid_items"); }
+    if (selected < 0 or selected >= len(items)) {
+        return ui_err("invalid_selection");
+    }
+    if (visible < 1 or visible * 10 > h) {
+        return ui_err("invalid_widget_geometry");
+    }
+    let n: map = ui_widget_base("listbox", id, x, y, w, h, "");
+    set(n, "items", items);
+    set(n, "selected", selected);
+    set(n, "visible", visible);
+    set(n, "offset", 0);
+    ui_listbox_ensure_visible(n);
+    return ui_ok(n);
+}
+fn ui_scrollbar(id: str, x: int, y: int, w: int, h: int,
+                value: num, max_v: num, page: num,
+                step: num) -> map {
+    if (len(id) == 0) { return ui_err("invalid_widget_id"); }
+    let shape_ok: bool = (w >= 16 and h >= 40) or
+                         (w >= 40 and h >= 16);
+    if (not shape_ok) { return ui_err("invalid_widget_geometry"); }
+    if (max_v <= 0 or page <= 0 or step <= 0) {
+        return ui_err("invalid_scrollbar_range");
+    }
+    let n: map = ui_widget_base("scrollbar", id, x, y, w, h, "");
+    set(n, "min", 0); set(n, "max", max_v);
+    set(n, "page", page); set(n, "step", step);
+    set(n, "value", ui_clamp_num(value, 0, max_v));
+    return ui_ok(n);
+}
+fn ui_progress(id: str, x: int, y: int, w: int, h: int,
+               label: str, value: num) -> map {
+    if (w < 40 or h < 10) {
+        return ui_err("invalid_widget_geometry");
+    }
+    let n: map = ui_widget_base("progress", id, x, y, w, h, label);
+    set(n, "min", 0); set(n, "max", 1); set(n, "step", 0.01);
+    set(n, "value", ui_clamp_num(value, 0, 1));
+    return ui_ok(n);
+}
+fn ui_menu(id: str, x: int, y: int, w: int, h: int, label: str,
+           items: list) -> map {
+    let bad: str = ui_widget_geometry_ok(id, w, h, 60, 16);
+    if (len(bad) > 0) { return ui_err(bad); }
+    if (not ui_items_ok(items)) { return ui_err("invalid_items"); }
+    let n: map = ui_widget_base("menu", id, x, y, w, h, label);
+    set(n, "items", items);
+    set(n, "selected", 0);
+    set(n, "open", false);
+    return ui_ok(n);
+}
+fn ui_tabs(id: str, x: int, y: int, w: int, h: int,
+           items: list, selected: int) -> map {
+    let bad: str = ui_widget_geometry_ok(id, w, h, 60, 16);
+    if (len(bad) > 0) { return ui_err(bad); }
+    if (not ui_items_ok(items)) { return ui_err("invalid_items"); }
+    if (selected < 0 or selected >= len(items)) {
+        return ui_err("invalid_selection");
+    }
+    let n: map = ui_widget_base("tabs", id, x, y, w, h, "");
+    set(n, "items", items);
+    set(n, "selected", selected);
+    return ui_ok(n);
+}
+# Programmatic setters, same defined errors. ui_set_value clamps
+# and returns the value actually set.
+fn ui_set_value(n: map, value: num) -> map {
+    let kind: str = get(n, "kind");
+    if (kind != "slider" and kind != "scrollbar" and
+        kind != "progress") {
+        return ui_err("invalid_widget_kind");
+    }
+    let clamped: num = ui_clamp_num(value, get(n, "min"),
+                                    get(n, "max"));
+    set(n, "value", clamped);
+    return ui_ok(clamped);
+}
+fn ui_set_checked(n: map, checked: bool) -> map {
+    let kind: str = get(n, "kind");
+    if (kind != "checkbox" and kind != "radio") {
+        return ui_err("invalid_widget_kind");
+    }
+    set(n, "checked", checked);
+    return ui_ok(checked);
+}
+fn ui_select(n: map, index: int) -> map {
+    let kind: str = get(n, "kind");
+    if (kind != "listbox" and kind != "menu" and kind != "tabs") {
+        return ui_err("invalid_widget_kind");
+    }
+    if (index < 0 or index >= len(get(n, "items"))) {
+        return ui_err("invalid_selection");
+    }
+    set(n, "selected", index);
+    if (kind == "listbox") { ui_listbox_ensure_visible(n); }
+    return ui_ok(index);
+}
+fn ui_set_text(n: map, text: str) -> map {
+    if (get(n, "kind") != "textinput") {
+        return ui_err("invalid_widget_kind");
+    }
+    if (len(text) > get(n, "max_len")) {
+        return ui_err("text_too_long");
+    }
+    set(n, "text", text);
+    set(n, "cursor", len(text));
+    return ui_ok(text);
+}
+# The widget's current value: checked / value / text / selected.
+fn ui_widget_value(n: map) -> any {
+    let kind: str = get(n, "kind");
+    if (kind == "checkbox" or kind == "radio") {
+        return get(n, "checked");
+    }
+    if (kind == "slider" or kind == "scrollbar" or
+        kind == "progress") {
+        return get(n, "value");
+    }
+    if (kind == "textinput") { return get(n, "text"); }
+    if (kind == "listbox" or kind == "menu" or kind == "tabs") {
+        return get(n, "selected");
+    }
+    return nil;
+}
+# Enforce at most one checked radio per group (first checked
+# wins); returns how many were unchecked. Mouse/key selection
+# maintains this itself; this repairs hand-built node lists.
+fn ui_radio_group_fix(nodes: list, group: str) -> int {
+    var seen: bool = false;
+    var fixed: int = 0;
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let n: map = nodes[i];
+        if (get(n, "kind") == "radio" and
+            get(n, "group") == group and get(n, "checked")) {
+            if (seen) {
+                set(n, "checked", false);
+                fixed = fixed + 1;
+            } else { seen = true; }
+        }
+        i = i + 1;
+    }
+    return fixed;
+}
+fn ui_listbox_ensure_visible(n: map) -> nil {
+    let selected: int = get(n, "selected");
+    let visible: int = get(n, "visible");
+    var offset: int = get(n, "offset");
+    if (selected < offset) { offset = selected; }
+    if (selected >= offset + visible) {
+        offset = selected - visible + 1;
+    }
+    var max_offset: int = len(get(n, "items")) - visible;
+    if (max_offset < 0) { max_offset = 0; }
+    if (offset > max_offset) { offset = max_offset; }
+    if (offset < 0) { offset = 0; }
+    set(n, "offset", offset);
+    return nil;
+}
+
+# ---- Widget rendering: existing draw commands only ----
+fn ui_shade(v: int, dim: bool) -> int {
+    if (dim) { return floor(v / 2); }
+    return v;
+}
+fn ui_wtext(cmds: list, x: int, y: int, scale: int, r: int,
+             g: int, b: int, text: str, max_w: int) -> nil {
+    var max_chars: int = floor(max_w / (4 * scale));
+    if (max_chars < 0) { max_chars = 0; }
+    var shown: str = text;
+    if (len(shown) > max_chars) {
+        shown = slice(shown, 0, max_chars);
+    }
+    if (len(shown) > 0) {
+        push(cmds, list("text", x, y, scale, r, g, b, shown));
+    }
+    return nil;
+}
+fn ui_wpanel(cmds: list, x: int, y: int, w: int, h: int,
+              dim: bool) -> nil {
+    push(cmds, list("rect", x, y, w, h, ui_shade(30, dim),
+                    ui_shade(34, dim), ui_shade(42, dim)));
+    push(cmds, list("box", x, y, w, h, 1, ui_shade(130, dim),
+                    ui_shade(140, dim), ui_shade(150, dim)));
+    return nil;
+}
+fn ui_text_scale(n: map) -> int {
+    if (get(n, "h") >= 22) { return 2; }
+    return 1;
+}
+# First visible character index of a textinput (cursor kept in
+# view); shared by rendering and mouse cursor placement.
+fn ui_text_start(n: map) -> int {
+    let scale: int = ui_text_scale(n);
+    let max_chars: int = floor((get(n, "w") - 12) / (4 * scale));
+    var start: int = 0;
+    if (get(n, "cursor") > max_chars) {
+        start = get(n, "cursor") - max_chars;
+    }
+    return start;
+}
+fn ui_widget_cmds(cmds: list, n: map, focus: str,
+                   dim: bool) -> str {
+    let bad: str = ui_widget_check(n);
+    if (len(bad) > 0) { return bad; }
+    let kind: str = get(n, "kind");
+    let x: int = get(n, "x");
+    let y: int = get(n, "y");
+    let w: int = get(n, "w");
+    let h: int = get(n, "h");
+    let ar: int = ui_shade(get(n, "r"), dim);
+    let ag: int = ui_shade(get(n, "g"), dim);
+    let ab: int = ui_shade(get(n, "b"), dim);
+    let fr: int = ui_shade(235, dim);
+    let fg: int = ui_shade(240, dim);
+    let fb: int = ui_shade(245, dim);
+    let mr: int = ui_shade(150, dim);
+    let mg: int = ui_shade(158, dim);
+    let mb: int = ui_shade(168, dim);
+    let focused: bool = len(focus) > 0 and focus == get(n, "id");
+    if (kind == "checkbox" or kind == "radio") {
+        let scale: int = ui_text_scale(n);
+        let cy: int = y + floor(h / 2);
+        if (kind == "checkbox") {
+            ui_wpanel(cmds, x, cy - 7, 14, 14, dim);
+            if (get(n, "checked")) {
+                push(cmds, list("line", x + 3, cy, x + 6, cy + 4,
+                                2, ar, ag, ab));
+                push(cmds, list("line", x + 6, cy + 4, x + 11,
+                                cy - 4, 2, ar, ag, ab));
+            }
+        } else {
+            push(cmds, list("circle", x + 8, cy, 7, 0,
+                            mr, mg, mb));
+            if (get(n, "checked")) {
+                push(cmds, list("circle", x + 8, cy, 3, 1,
+                                ar, ag, ab));
+            }
+        }
+        ui_wtext(cmds, x + 20, cy - floor(5 * scale / 2), scale,
+                 fr, fg, fb, get(n, "text"), w - 20);
+    } else if (kind == "slider") {
+        var track_y: int = y + floor(h / 2) - 2;
+        if (len(get(n, "text")) > 0) {
+            ui_wtext(cmds, x, y, 1, fr, fg, fb, get(n, "text"),
+                     w - 40);
+            let vtext: str = str(get(n, "value"));
+            ui_wtext(cmds, x + w - len(vtext) * 4, y, 1,
+                     mr, mg, mb, vtext, 40);
+            track_y = y + h - 9;
+        }
+        let frac: num = (get(n, "value") - get(n, "min")) /
+                        (get(n, "max") - get(n, "min"));
+        push(cmds, list("rect", x + 6, track_y, w - 12, 4,
+                        ui_shade(52, dim), ui_shade(58, dim),
+                        ui_shade(68, dim)));
+        let fill_w: int = floor(frac * (w - 12));
+        if (fill_w > 0) {
+            push(cmds, list("rect", x + 6, track_y, fill_w, 4,
+                            ar, ag, ab));
+        }
+        let thumb_x: int = x + 6 + fill_w - 5;
+        push(cmds, list("rect", thumb_x, track_y - 5, 10, 14,
+                        ar, ag, ab));
+        push(cmds, list("box", thumb_x, track_y - 5, 10, 14, 1,
+                        fr, fg, fb));
+    } else if (kind == "textinput") {
+        ui_wpanel(cmds, x, y, w, h, dim);
+        if (focused) {
+            push(cmds, list("box", x, y, w, h, 1, ar, ag, ab));
+        }
+        let scale: int = ui_text_scale(n);
+        let ty: int = y + floor((h - 5 * scale) / 2);
+        if (len(get(n, "text")) == 0) {
+            ui_wtext(cmds, x + 6, ty, scale, mr, mg, mb,
+                     get(n, "placeholder"), w - 12);
+        } else {
+            let start: int = ui_text_start(n);
+            let shown: str = slice(get(n, "text"), start,
+                                   len(get(n, "text")));
+            ui_wtext(cmds, x + 6, ty, scale, fr, fg, fb, shown,
+                     w - 12);
+        }
+        if (focused) {
+            let cx: int = x + 6 + (get(n, "cursor") -
+                                   ui_text_start(n)) * 4 * scale;
+            push(cmds, list("rect", cx, y + 4, 2, h - 8,
+                            ar, ag, ab));
+        }
+    } else if (kind == "listbox") {
+        ui_wpanel(cmds, x, y, w, h, dim);
+        let items: list = get(n, "items");
+        let visible: int = get(n, "visible");
+        let row_h: int = floor(h / visible);
+        var row: int = 0;
+        while (row < visible) {
+            let index: int = get(n, "offset") + row;
+            if (index < len(items)) {
+                let ry: int = y + row * row_h;
+                if (index == get(n, "selected")) {
+                    push(cmds, list("rect", x + 1, ry + 1, w - 2,
+                                    row_h - 2, ar, ag, ab));
+                    ui_wtext(cmds, x + 6,
+                             ry + floor((row_h - 5) / 2), 1,
+                             10, 14, 20, items[index], w - 18);
+                } else {
+                    ui_wtext(cmds, x + 6,
+                             ry + floor((row_h - 5) / 2), 1,
+                             fr, fg, fb, items[index], w - 18);
+                }
+            }
+            row = row + 1;
+        }
+        if (len(items) > visible) {
+            var thumb_h: int = floor(h * visible / len(items));
+            if (thumb_h < 10) { thumb_h = 10; }
+            let max_off: int = len(items) - visible;
+            let thumb_y: int = y + floor((h - thumb_h) *
+                                         get(n, "offset") / max_off);
+            push(cmds, list("rect", x + w - 7, y, 6, h,
+                            ui_shade(52, dim), ui_shade(58, dim),
+                            ui_shade(68, dim)));
+            push(cmds, list("rect", x + w - 7, thumb_y, 6,
+                            thumb_h, mr, mg, mb));
+        }
+    } else if (kind == "scrollbar") {
+        ui_wpanel(cmds, x, y, w, h, dim);
+        let range: num = get(n, "max") - get(n, "min");
+        let frac: num = (get(n, "value") - get(n, "min")) / range;
+        if (h >= w) {
+            var thumb_h: int = floor(h * get(n, "page") /
+                                     (range + get(n, "page")));
+            if (thumb_h < 12) { thumb_h = 12; }
+            let thumb_y: int = y + floor((h - thumb_h) * frac);
+            push(cmds, list("rect", x + 1, thumb_y, w - 2,
+                            thumb_h, ar, ag, ab));
+            ui_wtext(cmds, x + floor(w / 2) - 2, y + 2, 1,
+                     fr, fg, fb, "-", 4);
+            ui_wtext(cmds, x + floor(w / 2) - 2, y + h - 7, 1,
+                     fr, fg, fb, "+", 4);
+        } else {
+            var thumb_w: int = floor(w * get(n, "page") /
+                                     (range + get(n, "page")));
+            if (thumb_w < 12) { thumb_w = 12; }
+            let thumb_x: int = x + floor((w - thumb_w) * frac);
+            push(cmds, list("rect", thumb_x, y + 1, thumb_w,
+                            h - 2, ar, ag, ab));
+            ui_wtext(cmds, x + 2, y + floor(h / 2) - 2, 1,
+                     fr, fg, fb, "-", 4);
+            ui_wtext(cmds, x + w - 6, y + floor(h / 2) - 2, 1,
+                     fr, fg, fb, "+", 4);
+        }
+    } else if (kind == "progress") {
+        ui_wpanel(cmds, x, y, w, h, dim);
+        let frac: num = (get(n, "value") - get(n, "min")) /
+                        (get(n, "max") - get(n, "min"));
+        let fill_w: int = floor(frac * (w - 2));
+        if (fill_w > 0) {
+            push(cmds, list("rect", x + 1, y + 1, fill_w, h - 2,
+                            ar, ag, ab));
+        }
+        let pct: str = str(floor(frac * 100 + 0.5)) + "%";
+        ui_wtext(cmds, x + 6, y + floor((h - 5) / 2), 1,
+                 fr, fg, fb, get(n, "text"), w - 48);
+        ui_wtext(cmds, x + w - len(pct) * 4 - 4,
+                 y + floor((h - 5) / 2), 1, fr, fg, fb, pct, 44);
+    } else if (kind == "menu") {
+        ui_wpanel(cmds, x, y, w, h, dim);
+        let scale: int = ui_text_scale(n);
+        ui_wtext(cmds, x + 6, y + floor((h - 5 * scale) / 2),
+                 scale, fr, fg, fb, get(n, "text"), w - 20);
+        var mark: str = "+";
+        if (get(n, "open")) { mark = "-"; }
+        ui_wtext(cmds, x + w - 10, y + floor((h - 5) / 2), 1,
+                 mr, mg, mb, mark, 8);
+        if (get(n, "open")) {
+            let items: list = get(n, "items");
+            ui_wpanel(cmds, x, y + h, w, len(items) * 18, dim);
+            var i: int = 0;
+            while (i < len(items)) {
+                let ry: int = y + h + i * 18;
+                if (i == get(n, "selected")) {
+                    push(cmds, list("rect", x + 1, ry + 1, w - 2,
+                                    16, ar, ag, ab));
+                    ui_wtext(cmds, x + 6, ry + 6, 1, 10, 14, 20,
+                             items[i], w - 12);
+                } else {
+                    ui_wtext(cmds, x + 6, ry + 6, 1, fr, fg, fb,
+                             items[i], w - 12);
+                }
+                i = i + 1;
+            }
+        }
+    } else if (kind == "tabs") {
+        let items: list = get(n, "items");
+        let tab_w: int = floor(w / len(items));
+        var i: int = 0;
+        while (i < len(items)) {
+            let tx: int = x + i * tab_w;
+            var tw: int = tab_w;
+            if (i == len(items) - 1) { tw = x + w - tx; }
+            if (i == get(n, "selected")) {
+                push(cmds, list("rect", tx, y, tw, h, ar, ag, ab));
+                ui_wtext(cmds, tx + 6, y + floor((h - 5) / 2), 1,
+                         10, 14, 20, items[i], tw - 12);
+            } else {
+                ui_wpanel(cmds, tx, y, tw, h, dim);
+                ui_wtext(cmds, tx + 6, y + floor((h - 5) / 2), 1,
+                         fr, fg, fb, items[i], tw - 12);
+            }
+            i = i + 1;
+        }
+    }
+    return "";
+}
+
+# ---- Widget input: state transitions as data ----
+# Set a slider/scrollbar value (clamped, snapped to the step
+# grid) and record "changed" when it actually moved.
+fn ui_wset_value(n: map, state: map, value: num) -> nil {
+    let min_v: num = get(n, "min");
+    let step: num = get(n, "step");
+    var snapped: num = min_v +
+        floor((value - min_v) / step + 0.5) * step;
+    snapped = ui_clamp_num(snapped, min_v, get(n, "max"));
+    if (abs(snapped - get(n, "value")) > 0.0000001) {
+        set(n, "value", snapped);
+        set(state, "changed", get(n, "id"));
+    }
+    return nil;
+}
+fn ui_slider_from_x(n: map, state: map, mx: int) -> nil {
+    let frac: num = (mx - get(n, "x") - 6) / (get(n, "w") - 12);
+    ui_wset_value(n, state, get(n, "min") +
+                  ui_clamp_num(frac, 0, 1) *
+                  (get(n, "max") - get(n, "min")));
+    return nil;
+}
+fn ui_scroll_thumb(n: map) -> list {
+    # {thumb_start, thumb_len} along the scroll axis.
+    let range: num = get(n, "max") - get(n, "min");
+    let frac: num = (get(n, "value") - get(n, "min")) / range;
+    if (get(n, "h") >= get(n, "w")) {
+        var thumb_h: int = floor(get(n, "h") * get(n, "page") /
+                                 (range + get(n, "page")));
+        if (thumb_h < 12) { thumb_h = 12; }
+        return list(get(n, "y") +
+                    floor((get(n, "h") - thumb_h) * frac), thumb_h);
+    }
+    var thumb_w: int = floor(get(n, "w") * get(n, "page") /
+                             (range + get(n, "page")));
+    if (thumb_w < 12) { thumb_w = 12; }
+    return list(get(n, "x") +
+                floor((get(n, "w") - thumb_w) * frac), thumb_w);
+}
+fn ui_scroll_from_pos(n: map, state: map, mx: int,
+                      my: int) -> nil {
+    let thumb: list = ui_scroll_thumb(n);
+    var frac: num = 0;
+    if (get(n, "h") >= get(n, "w")) {
+        frac = (my - get(n, "y") - thumb[1] / 2) /
+               (get(n, "h") - thumb[1]);
+    } else {
+        frac = (mx - get(n, "x") - thumb[1] / 2) /
+               (get(n, "w") - thumb[1]);
+    }
+    ui_wset_value(n, state, get(n, "min") +
+                  ui_clamp_num(frac, 0, 1) *
+                  (get(n, "max") - get(n, "min")));
+    return nil;
+}
+fn ui_radio_select(nodes: list, n: map, state: map) -> nil {
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let other: map = nodes[i];
+        if (get(other, "kind") == "radio" and
+            get(other, "group") == get(n, "group")) {
+            set(other, "checked", get(other, "id") == get(n, "id"));
+        }
+        i = i + 1;
+    }
+    set(state, "changed", get(n, "id"));
+    set(state, "pressed", get(n, "id"));
+    return nil;
+}
+fn ui_widget_mouse(nodes: list, n: map, state: map,
+                   event: map) -> nil {
+    let kind: str = get(n, "kind");
+    if (not ui_is_widget(kind) or ui_disabled(n)) { return nil; }
+    let mx: int = get(event, "x");
+    let my: int = get(event, "y");
+    if (kind == "checkbox") {
+        set(n, "checked", not get(n, "checked"));
+        set(state, "changed", get(n, "id"));
+        set(state, "pressed", get(n, "id"));
+    } else if (kind == "radio") {
+        if (not get(n, "checked")) {
+            ui_radio_select(nodes, n, state);
+        } else { set(state, "pressed", get(n, "id")); }
+    } else if (kind == "slider") {
+        ui_slider_from_x(n, state, mx);
+        set(state, "dragging", get(n, "id"));
+    } else if (kind == "scrollbar") {
+        let thumb: list = ui_scroll_thumb(n);
+        var pos: int = my;
+        if (get(n, "h") < get(n, "w")) { pos = mx; }
+        if (pos >= thumb[0] and pos < thumb[0] + thumb[1]) {
+            set(state, "dragging", get(n, "id"));
+        } else if (pos < thumb[0]) {
+            ui_wset_value(n, state,
+                          get(n, "value") - get(n, "page"));
+        } else {
+            ui_wset_value(n, state,
+                          get(n, "value") + get(n, "page"));
+        }
+    } else if (kind == "listbox") {
+        let row_h: int = floor(get(n, "h") / get(n, "visible"));
+        let row: int = floor((my - get(n, "y")) / row_h) +
+                       get(n, "offset");
+        if (row >= 0 and row < len(get(n, "items")) and
+            row != get(n, "selected")) {
+            set(n, "selected", row);
+            ui_listbox_ensure_visible(n);
+            set(state, "changed", get(n, "id"));
+        }
+    } else if (kind == "menu") {
+        if (my < get(n, "y") + get(n, "h")) {
+            set(n, "open", not get(n, "open"));
+        } else {
+            let index: int = floor((my - get(n, "y") -
+                                    get(n, "h")) / 18);
+            if (index >= 0 and index < len(get(n, "items"))) {
+                set(n, "selected", index);
+                set(state, "changed", get(n, "id"));
+                set(state, "pressed", get(n, "id"));
+            }
+            set(n, "open", false);
+        }
+    } else if (kind == "tabs") {
+        let tab_w: int = floor(get(n, "w") /
+                               len(get(n, "items")));
+        var index: int = floor((mx - get(n, "x")) / tab_w);
+        if (index >= len(get(n, "items"))) {
+            index = len(get(n, "items")) - 1;
+        }
+        if (index >= 0 and index != get(n, "selected")) {
+            set(n, "selected", index);
+            set(state, "changed", get(n, "id"));
+        }
+    } else if (kind == "textinput") {
+        let scale: int = ui_text_scale(n);
+        var cursor: int = ui_text_start(n) +
+            floor((mx - get(n, "x") - 6) / (4 * scale));
+        if (cursor < 0) { cursor = 0; }
+        if (cursor > len(get(n, "text"))) {
+            cursor = len(get(n, "text"));
+        }
+        set(n, "cursor", cursor);
+    }
+    return nil;
+}
+fn ui_widget_drag(n: map, state: map, event: map) -> nil {
+    if (get(n, "kind") == "slider") {
+        ui_slider_from_x(n, state, get(event, "x"));
+    } else if (get(n, "kind") == "scrollbar") {
+        ui_scroll_from_pos(n, state, get(event, "x"),
+                           get(event, "y"));
+    }
+    return nil;
+}
+fn ui_listbox_select(n: map, state: map, index: int) -> nil {
+    var clamped: int = index;
+    if (clamped < 0) { clamped = 0; }
+    if (clamped >= len(get(n, "items"))) {
+        clamped = len(get(n, "items")) - 1;
+    }
+    if (clamped != get(n, "selected")) {
+        set(n, "selected", clamped);
+        ui_listbox_ensure_visible(n);
+        set(state, "changed", get(n, "id"));
+    }
+    return nil;
+}
+# True when the focused widget consumed the key. Tab is never
+# passed here (ui_input_event traverses first).
+fn ui_widget_key(nodes: list, n: map, state: map,
+                 key: str) -> bool {
+    let kind: str = get(n, "kind");
+    if (not ui_is_widget(kind) or ui_disabled(n)) { return false; }
+    if (kind == "checkbox") {
+        if (key == "space" or key == "Return") {
+            set(n, "checked", not get(n, "checked"));
+            set(state, "changed", get(n, "id"));
+            set(state, "pressed", get(n, "id"));
+            return true;
+        }
+        return false;
+    }
+    if (kind == "radio") {
+        if (key == "space" or key == "Return") {
+            if (not get(n, "checked")) {
+                ui_radio_select(nodes, n, state);
+            } else { set(state, "pressed", get(n, "id")); }
+            return true;
+        }
+        if (key == "Left" or key == "Right" or key == "Up" or
+            key == "Down") {
+            var group: list = list();
+            var i: int = 0;
+            while (i < len(nodes)) {
+                let other: map = nodes[i];
+                if (get(other, "kind") == "radio" and
+                    get(other, "group") == get(n, "group") and
+                    not ui_disabled(other)) {
+                    push(group, other);
+                }
+                i = i + 1;
+            }
+            var at: int = 0;
+            i = 0;
+            while (i < len(group)) {
+                if (get(group[i], "id") == get(n, "id")) { at = i; }
+                i = i + 1;
+            }
+            var next: int = at + 1;
+            if (key == "Left" or key == "Up") { next = at - 1; }
+            if (next < 0) { next = len(group) - 1; }
+            if (next >= len(group)) { next = 0; }
+            ui_radio_select(nodes, group[next], state);
+            set(state, "focus", get(group[next], "id"));
+            return true;
+        }
+        return false;
+    }
+    if (kind == "slider" or kind == "scrollbar") {
+        let step: num = get(n, "step");
+        var page_step: num = step * 10;
+        if (kind == "scrollbar") { page_step = get(n, "page"); }
+        # Slider: Right/Up increase. Scrollbar: Down/Right
+        # increase (scrolling down moves the thumb down).
+        if ((kind == "slider" and
+             (key == "Left" or key == "Down")) or
+            (kind == "scrollbar" and
+             (key == "Left" or key == "Up"))) {
+            ui_wset_value(n, state, get(n, "value") - step);
+        } else if ((kind == "slider" and
+                    (key == "Right" or key == "Up")) or
+                   (kind == "scrollbar" and
+                    (key == "Right" or key == "Down"))) {
+            ui_wset_value(n, state, get(n, "value") + step);
+        } else if (key == "PageDown") {
+            ui_wset_value(n, state, get(n, "value") - page_step);
+        } else if (key == "PageUp") {
+            ui_wset_value(n, state, get(n, "value") + page_step);
+        } else if (key == "Home") {
+            ui_wset_value(n, state, get(n, "min"));
+        } else if (key == "End") {
+            ui_wset_value(n, state, get(n, "max"));
+        } else if (key == "space" or key == "Return") {
+            set(state, "pressed", get(n, "id"));
+        } else { return false; }
+        return true;
+    }
+    if (kind == "textinput") {
+        let text: str = get(n, "text");
+        let cursor: int = get(n, "cursor");
+        if (key == "Return") {
+            set(state, "submitted", get(n, "id"));
+            set(state, "pressed", get(n, "id"));
+        } else if (key == "BackSpace") {
+            if (cursor > 0) {
+                set(n, "text", slice(text, 0, cursor - 1) +
+                    slice(text, cursor, len(text)));
+                set(n, "cursor", cursor - 1);
+                set(state, "changed", get(n, "id"));
+            }
+        } else if (key == "Delete") {
+            if (cursor < len(text)) {
+                set(n, "text", slice(text, 0, cursor) +
+                    slice(text, cursor + 1, len(text)));
+                set(state, "changed", get(n, "id"));
+            }
+        } else if (key == "Left") {
+            if (cursor > 0) { set(n, "cursor", cursor - 1); }
+        } else if (key == "Right") {
+            if (cursor < len(text)) {
+                set(n, "cursor", cursor + 1);
+            }
+        } else if (key == "Home") {
+            set(n, "cursor", 0);
+        } else if (key == "End") {
+            set(n, "cursor", len(text));
+        } else if (key == "space" or len(key) == 1) {
+            var ch: str = key;
+            if (key == "space") { ch = " "; }
+            if (len(text) < get(n, "max_len")) {
+                set(n, "text", slice(text, 0, cursor) + ch +
+                    slice(text, cursor, len(text)));
+                set(n, "cursor", cursor + 1);
+                set(state, "changed", get(n, "id"));
+            }
+        } else { return false; }
+        return true;
+    }
+    if (kind == "listbox") {
+        let selected: int = get(n, "selected");
+        if (key == "Up") {
+            ui_listbox_select(n, state, selected - 1);
+        } else if (key == "Down") {
+            ui_listbox_select(n, state, selected + 1);
+        } else if (key == "PageUp") {
+            ui_listbox_select(n, state,
+                              selected - get(n, "visible"));
+        } else if (key == "PageDown") {
+            ui_listbox_select(n, state,
+                              selected + get(n, "visible"));
+        } else if (key == "Home") {
+            ui_listbox_select(n, state, 0);
+        } else if (key == "End") {
+            ui_listbox_select(n, state,
+                              len(get(n, "items")) - 1);
+        } else if (key == "space" or key == "Return") {
+            set(state, "pressed", get(n, "id"));
+        } else { return false; }
+        return true;
+    }
+    if (kind == "menu") {
+        if (get(n, "open")) {
+            if (key == "Up" or key == "Down") {
+                var index: int = get(n, "selected") + 1;
+                if (key == "Up") {
+                    index = get(n, "selected") - 1;
+                }
+                if (index < 0) {
+                    index = len(get(n, "items")) - 1;
+                }
+                if (index >= len(get(n, "items"))) { index = 0; }
+                set(n, "selected", index);
+            } else if (key == "Return" or key == "space") {
+                set(n, "open", false);
+                set(state, "changed", get(n, "id"));
+                set(state, "pressed", get(n, "id"));
+            } else if (key == "Escape") {
+                set(n, "open", false);
+            } else { return false; }
+            return true;
+        }
+        if (key == "Down" or key == "Return" or key == "space") {
+            set(n, "open", true);
+            return true;
+        }
+        return false;
+    }
+    if (kind == "tabs") {
+        let count: int = len(get(n, "items"));
+        if (key == "Left" or key == "Right") {
+            var index: int = get(n, "selected") + 1;
+            if (key == "Left") { index = get(n, "selected") - 1; }
+            if (index < 0) { index = count - 1; }
+            if (index >= count) { index = 0; }
+            set(n, "selected", index);
+            set(state, "changed", get(n, "id"));
+        } else if (key == "Home") {
+            set(n, "selected", 0);
+            set(state, "changed", get(n, "id"));
+        } else if (key == "End") {
+            set(n, "selected", count - 1);
+            set(state, "changed", get(n, "id"));
+        } else if (key == "space" or key == "Return") {
+            set(state, "pressed", get(n, "id"));
+        } else { return false; }
+        return true;
+    }
+    return false;
 }

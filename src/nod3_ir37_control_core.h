@@ -96,7 +96,13 @@ enum {N3B_LIST=1,N3B_MAP,N3B_PUSH,N3B_GET,N3B_SET,
  /* Debolezze leva 2: internal native primitives behind std
   * to_json / text upper / idiom parse_int_or. Same append-only
   * rule; value = argument count (1, 1, 2). */
- N3B_JSON_WRITE,N3B_UPPER,N3B_PARSE_INT_OR};
+ N3B_JSON_WRITE,N3B_UPPER,N3B_PARSE_INT_OR,
+ /* Thread pack: names known to the IR so arity/type checks agree
+  * with General; PE64 refuses them by name in validate below
+  * (General-only, declared divergence in TARGETS.md). */
+ N3B_TRY_THREAD_SPAWN,N3B_TRY_THREAD_JOIN,N3B_TRY_THREAD_CANCEL,
+ N3B_TRY_THREAD_CHANNEL,N3B_TRY_THREAD_SEND,N3B_TRY_THREAD_RECV,
+ N3B_TRY_THREAD_CLOSE};
 static const char*n3ir38_builtin_name(int id){
  /* Internal closure primitives: not public builtins, not in the
   * 36-name catalogue below. */
@@ -130,13 +136,21 @@ static const char*n3ir38_builtin_name(int id){
   "try_gfx_present","try_gfx_save","try_gfx_close",
   "try_arr_create","try_arr_op","try_arr_stats","try_arr_shape",
   "try_arr_get","try_arr_close",
-  "try_tcp_send_bytes","try_tcp_recv_bytes"};
+  "try_tcp_send_bytes","try_tcp_recv_bytes",
+  "","","","","", /* internal primitives above, not public names */
+  "try_thread_spawn","try_thread_join","try_thread_cancel",
+  "try_thread_channel","try_thread_send","try_thread_recv",
+  "try_thread_close"};
  return (id>=N3B_LIST&&id<=N3B_POW)||
-        (id>=N3B_TRY_POLL&&id<=N3B_TRY_TCP_RECV_BYTES)?names[id]:NULL;
+        (id>=N3B_TRY_POLL&&id<=N3B_TRY_TCP_RECV_BYTES)||
+        (id>=N3B_TRY_THREAD_SPAWN&&id<=N3B_TRY_THREAD_CLOSE)
+        ?names[id]:NULL;
 }
 static int n3ir38_builtin_id(const char*name){
- for(int i=N3B_LIST;i<=N3B_TRY_TCP_RECV_BYTES;i++)
-  if(!strcmp(name,n3ir38_builtin_name(i)))return i;
+ for(int i=N3B_LIST;i<=N3B_TRY_THREAD_CLOSE;i++){
+  const char* candidate=n3ir38_builtin_name(i);
+  if(candidate&&!strcmp(name,candidate))return i;
+ }
  return 0;
 }
 static int n3ir38_type(const char*name){
@@ -338,6 +352,8 @@ static void n3ir40_builtin_validate(GPParser*p,int id,int argc,const int*types){
   if(argc!=want)gp_fail(p,"internal primitive arity");
   return;
  }
+ if(id>=N3B_TRY_THREAD_SPAWN&&id<=N3B_TRY_THREAD_CLOSE)
+  gp_fail(p,"thread pack is General-only: try_thread_* not available on PE64 IR79");
  gp_check_builtin_arity(p,n3ir38_builtin_name(id),argc);
  #define N3B_STRLIKE(t) ((t)==T_STR||(t)==N3T_ANY)
  #define N3B_NUMBERLIKE(t) (n3ir38_numeric(t)||(t)==N3T_ANY)
@@ -458,7 +474,11 @@ static int n3ir40_builtin_result(int id,int argc,const int*types){
  case N3B_TRY_ARR_CREATE:case N3B_TRY_ARR_OP:case N3B_TRY_ARR_STATS:
  case N3B_TRY_ARR_SHAPE:case N3B_TRY_ARR_GET:
  case N3B_TRY_ARR_CLOSE:case N3B_TRY_TCP_SEND_BYTES:
- case N3B_TRY_TCP_RECV_BYTES:return N3T_MAP;
+ case N3B_TRY_TCP_RECV_BYTES:
+ case N3B_TRY_THREAD_SPAWN:case N3B_TRY_THREAD_JOIN:
+ case N3B_TRY_THREAD_CANCEL:case N3B_TRY_THREAD_CHANNEL:
+ case N3B_TRY_THREAD_SEND:case N3B_TRY_THREAD_RECV:
+ case N3B_TRY_THREAD_CLOSE:return N3T_MAP;
  case N3B_SET:return types[0];
  case N3B_HAS:case N3B_CONTAINS:case N3B_FILE_EXISTS:
  case N3B_TRY_SQLITE_AVAILABLE:return T_BOOL;

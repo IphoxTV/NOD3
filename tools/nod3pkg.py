@@ -13,10 +13,27 @@
     python tools/nod3pkg.py gen     schema.json --out DIR
                                     [--registry DIR --key FILE]
                                     [--project DIR]
-    python tools/nod3pkg.py registry-keygen --key FILE
+    python tools/nod3pkg.py registry-keygen --key FILE [--signing ed25519]
     python tools/nod3pkg.py publish <pkg.nod3pkg|dir> --registry DIR --key FILE
     python tools/nod3pkg.py registry-verify --registry DIR --key FILE
     python tools/nod3pkg.py install --registry DIR --key FILE [--project DIR]
+    python tools/nod3pkg.py registry init DIR [--key FILE]
+                                    [--signing hmac|ed25519] [--name NAME]
+    python tools/nod3pkg.py registry add|publish <pkg> --registry DIR --key FILE
+    python tools/nod3pkg.py registry search [QUERY] --registry DIR [--key FILE]
+    python tools/nod3pkg.py registry list|info NAME --registry DIR [--key FILE]
+    python tools/nod3pkg.py registry install NAME[@CONSTRAINT] [...]
+                                    --registry DIR --key FILE [--project DIR]
+    python tools/nod3pkg.py registry yank|deprecate NAME [VERSION]
+                                    --registry DIR --key FILE [--reason TEXT]
+    python tools/nod3pkg.py registry export --registry DIR --key FILE -o BUNDLE
+    python tools/nod3pkg.py registry import BUNDLE --registry DIR --key FILE
+    python tools/nod3pkg.py install --locked --registry DIR --key FILE
+
+Every command accepts --json (machine-readable result on stdout;
+errors as {"ok": false, "error": {code, message, repair, detail}}).
+Install scripts are never executed: package files are data, the only
+code that runs is NOD3 modules the program imports.
 
 Format and rules: PACKAGES.md. In short: a package is a directory (or a
 zip archive with the .nod3pkg suffix) containing nod3-package.json
@@ -70,6 +87,37 @@ WINDOWS_RESERVED = ({"con", "prn", "aux", "nul"} |
                     {f"com{i}" for i in range(1, 10)} |
                     {f"lpt{i}" for i in range(1, 10)})
 EXCLUDE_DIRS = {".nod3", "vendor", "__pycache__", ".git"}
+# Package names that would collide with the language/tool itself or
+# with Windows devices (the install dir is the package name).
+RESERVED_NAMES = ({"std", "nod3", "nod3pkg", "pkg", "core", "vendor",
+                   "registry", "index"} | WINDOWS_RESERVED)
+MAX_INDEX_BYTES = 16 * 1024 * 1024
+MAX_REGISTRY_VERSIONS = 10000
+MAX_BUNDLE_BYTES = 1024 * 1024 * 1024        # mirror bundle container
+MAX_BUNDLE_ENTRIES = MAX_REGISTRY_VERSIONS + 8
+MAX_BUNDLE_UNCOMPRESSED = 1024 * 1024 * 1024
+RESOLVE_NODE_BUDGET = 10000
+JSON_MODE = False
+LAST_WARNINGS: list[str] = []
+
+
+def warn(message: str) -> None:
+    LAST_WARNINGS.append(message)
+    if not JSON_MODE:
+        print(f"nod3pkg: warning: {message}", file=sys.stderr)
+
+
+def emit(result: dict, human: list[str]) -> int:
+    """One result, two renderings: --json object or human lines."""
+    if LAST_WARNINGS:
+        result = {**result, "warnings": list(LAST_WARNINGS)}
+    if JSON_MODE:
+        print(json.dumps({"ok": True, **result}, indent=2,
+                         sort_keys=True))
+    else:
+        for line in human:
+            print(line)
+    return 0
 
 
 def file_digest(data: bytes) -> str:
@@ -86,7 +134,21 @@ def file_digest(data: bytes) -> str:
 
 
 class PkgError(Exception):
-    """Defined refusal: printed as `nod3pkg: error: ...`, exit 1."""
+    """Defined refusal: printed as `nod3pkg: error: ...`, exit 1.
+
+    Carries a stable machine-readable `code`, a `repair` list of
+    concrete next actions (strings for humans, dicts when an agent
+    can act on them) and structured `detail`. With --json the whole
+    refusal is one JSON object; without, message + `repair:` lines.
+    """
+
+    def __init__(self, message: str, code: str = "refused",
+                 repair: list | None = None,
+                 detail: dict | None = None):
+        super().__init__(message)
+        self.code = code
+        self.repair = repair or []
+        self.detail = detail or {}
 
 
 # ---------------------------------------------------------------- semver
@@ -187,6 +249,12 @@ def validate_manifest(data: object, origin: str) -> dict:
     if not isinstance(name, str) or not NAME_RE.match(name):
         raise PkgError(f"{origin}: invalid package name {name!r} "
                        "(^[a-z0-9][a-z0-9_-]{0,63}$)")
+    if name in RESERVED_NAMES:
+        raise PkgError(
+            f"{origin}: package name {name!r} is reserved "
+            "(collides with the language/tool or a Windows device)",
+            code="reserved_name",
+            repair=[{"action": "rename_package", "package": name}])
     version = parse_version(data.get("version"), f"{origin} version")
     entry = data.get("entry", "main.n3")
     safe_relpath(entry, f"{origin} entry")
@@ -198,6 +266,10 @@ def validate_manifest(data: object, origin: str) -> dict:
     for dep_name, constraint in deps.items():
         if not NAME_RE.match(dep_name):
             raise PkgError(f"{origin}: invalid dependency name {dep_name!r}")
+        if dep_name in RESERVED_NAMES:
+            raise PkgError(
+                f"{origin}: dependency name {dep_name!r} is reserved",
+                code="reserved_name")
         if dep_name == name:
             raise PkgError(f"{origin}: package {name} depends on itself")
         _constraint_clauses(constraint, f"{origin} dependency {dep_name}")
@@ -277,13 +349,34 @@ class Package:
                     f"{source}: over {MAX_ZIP_ENTRIES} archive entries")
             if len(names) != len(set(names)):
                 raise PkgError(f"{source}: duplicate entries in archive")
+            # Zip-bomb caps on the *declared* sizes, before any entry
+            # is decompressed: a tiny archive may not declare (and
+            # then expand to) more than the package caps.
+            declared_total = 0
             for info in self._zip.infolist():
                 safe_relpath(info.filename.rstrip("/"),
                              f"{source} archive entry")
+                if info.flag_bits & 0x1:
+                    raise PkgError(
+                        f"{source}: encrypted entry refused: "
+                        f"{info.filename!r}")
+                declared_total += info.file_size
+                if info.filename != MANIFEST and \
+                        info.file_size > MAX_FILE_BYTES:
+                    raise PkgError(
+                        f"{source}: file too large: {info.filename!r} "
+                        f"(declared {info.file_size} bytes)")
                 mode = info.external_attr >> 16
                 if mode and (mode & 0o170000) == 0o120000:
                     raise PkgError(
                         f"{source}: symlink entry refused: {info.filename!r}")
+            if declared_total > MAX_TOTAL_BYTES + MAX_MANIFEST_BYTES:
+                raise PkgError(
+                    f"{source}: archive declares {declared_total} "
+                    f"uncompressed bytes, over the "
+                    f"{MAX_TOTAL_BYTES}-byte package cap (zip-bomb "
+                    "refusal, nothing decompressed)",
+                    code="archive_too_large")
             if MANIFEST not in names:
                 raise PkgError(f"{source}: no {MANIFEST} in archive")
             info = self._zip.getinfo(MANIFEST)
@@ -442,9 +535,13 @@ def cmd_pack(args: argparse.Namespace) -> int:
             info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
             info.external_attr = 0o644 << 16
             zf.writestr(info, files[rel])
-    print(f"packed {pkg.name} {pkg.version} "
-          f"({len(files)} files) -> {out}")
-    return 0
+    return emit(
+        {"packed": {"name": pkg.name, "version": pkg.version,
+                    "files": len(files), "archive": str(out),
+                    "sha256": hashlib.sha256(
+                        out.read_bytes()).hexdigest()}},
+        [f"packed {pkg.name} {pkg.version} "
+         f"({len(files)} files) -> {out}"])
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
@@ -453,14 +550,20 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if not args.sources:
         print("nod3pkg: verify needs a package or --project", file=sys.stderr)
         return 2
+    results, human = [], []
     for source in args.sources:
         pkg = Package(Path(source))
         files = pkg.verified_files()
         hashed = isinstance(pkg.manifest["files"], dict)
-        print(f"ok {pkg.name} {pkg.version} ({len(files)} files, "
-              f"{'sha256 verified' if hashed else 'source dir, no hashes yet'})"
-              f" {source}")
-    return 0
+        results.append({"name": pkg.name, "version": pkg.version,
+                        "files": len(files),
+                        "sha256_verified": hashed,
+                        "source": source})
+        human.append(
+            f"ok {pkg.name} {pkg.version} ({len(files)} files, "
+            f"{'sha256 verified' if hashed else 'source dir, no hashes yet'})"
+            f" {source}")
+    return emit({"verified": results}, human)
 
 
 # --------------------------------------------------------------- install
@@ -487,92 +590,232 @@ def _scan_pool(from_dir: Path | None) -> list[Package]:
 
 
 def resolve(roots: list[Package], root_deps: dict[str, str],
-            pool: list[Package]) -> dict[str, Package]:
+            pool: list[Package],
+            excluded: frozenset = frozenset(),
+            source_label: str = "the given sources or --from directory "
+                                "(offline: no registry is consulted)"
+            ) -> dict[str, Package]:
     """Pick one version per package satisfying every constraint.
 
-    Explicit root packages are pinned to the exact source given.
-    Dependencies are chosen as the highest available version that
-    satisfies all accumulated constraints; accumulation repeats until
-    stable. Conflicts, missing packages and dependency cycles are
-    defined errors. Offline: the pool is only what was given locally.
+    Backtracking search (highest versions first, most-constrained
+    package first): if the highest version of a dependency drags in
+    an unsatisfiable constraint, lower versions are tried before
+    giving up - the old greedy accumulation could refuse a solvable
+    graph. Explicit root packages are pinned to the exact source
+    given. `excluded` holds (name, version) pairs that must not be
+    newly selected (yanked registry versions); an exact `=version`
+    constraint still selects them, which is how an existing lockfile
+    keeps installing. Conflicts/missing/cycles are defined errors
+    carrying the constraints, their requirers, the available versions
+    and machine-readable repairs. Offline: the pool is only what was
+    given locally. Search is node-budgeted so a hostile graph cannot
+    make resolution exponential.
     """
     available: dict[str, list[Package]] = {}
     for pkg in pool:
         available.setdefault(pkg.name, []).append(pkg)
-    for versions in available.values():
-        versions.sort(key=lambda p: p.manifest["version_tuple"],
-                      reverse=True)
     pinned: dict[str, Package] = {}
     for pkg in roots:
         if pkg.name in pinned and pinned[pkg.name].version != pkg.version:
             raise PkgError(
                 f"conflicting explicit packages for {pkg.name}: "
-                f"{pinned[pkg.name].version} and {pkg.version}")
+                f"{pinned[pkg.name].version} and {pkg.version}",
+                code="version_conflict",
+                repair=[{"action": "drop_one_explicit_package",
+                         "package": pkg.name}])
         pinned[pkg.name] = pkg
         available.setdefault(pkg.name, [])
         if pkg not in available[pkg.name]:
             available[pkg.name].insert(0, pkg)
+    for name, versions in available.items():
+        # Same name+version from two sources with different content
+        # is a collision, not a choice: refuse instead of picking
+        # whichever came first.
+        by_version: dict[str, Package] = {}
+        deduped = []
+        for pkg in versions:
+            other = by_version.get(pkg.version)
+            if other is not None:
+                mine, theirs = pkg.manifest["files"], \
+                    other.manifest["files"]
+                if isinstance(mine, dict) and isinstance(theirs, dict) \
+                        and mine != theirs:
+                    raise PkgError(
+                        f"package collision: {name} {pkg.version} "
+                        f"exists with different content at "
+                        f"{other.source} and {pkg.source}",
+                        code="package_collision",
+                        repair=[{"action": "remove_one_source",
+                                 "package": name,
+                                 "version": pkg.version}])
+                continue
+            by_version[pkg.version] = pkg
+            deduped.append(pkg)
+        deduped.sort(key=lambda p: p.manifest["version_tuple"],
+                     reverse=True)
+        available[name] = deduped
 
-    chosen: dict[str, Package] = {}
-    for _round in range(64):
-        # Recompute constraints from roots + currently chosen packages
-        # each round, so a downgraded choice drops its old constraints.
-        constraints: dict[str, list[tuple[str, str]]] = {}
+    def exact_pin(cons: list[tuple[str, str]], version: str) -> bool:
+        return any(c.strip() in (f"={version}", f"=={version}",
+                                 version) for c, _ in cons)
 
-        def add(name: str, constraint: str, requirer: str) -> None:
-            entry = (constraint, requirer)
-            if entry not in constraints.setdefault(name, []):
-                constraints[name].append(entry)
+    failures: list[tuple[int, PkgError]] = []
+    nodes = [0]
 
-        for name, constraint in sorted(root_deps.items()):
-            add(name, constraint, "project manifest")
-        for pkg in roots:
-            add(pkg.name, f"={pkg.version}", "command line")
-        for pkg in chosen.values():
-            for dep, constraint in sorted(
-                    pkg.manifest["dependencies"].items()):
-                add(dep, constraint, f"{pkg.name} {pkg.version}")
-        next_chosen: dict[str, Package] = {}
-        for name in sorted(constraints):
+    def conflict(name: str, cons: list[tuple[str, str]],
+                 depth: int) -> None:
+        versions = [p.version for p in available.get(name, [])]
+        cons_text = ", ".join(f"{c!r} (from {r})" for c, r in cons)
+        detail = {"package": name,
+                  "constraints": [{"constraint": c, "from": r}
+                                  for c, r in cons],
+                  "available": versions}
+        if name not in available:
+            failures.append((depth, PkgError(
+                f"missing dependency {name!r} "
+                f"({', '.join(c for c, _ in cons)}): not among "
+                f"{source_label}",
+                code="missing_dependency",
+                repair=[{"action": "provide_package", "package": name,
+                         "constraints": [c for c, _ in cons]},
+                        "publish it to the registry or add its "
+                        ".nod3pkg to the local sources, then retry"],
+                detail=detail)))
+        elif all((name, v) in excluded and not exact_pin(cons, v)
+                 for v in versions):
+            failures.append((depth, PkgError(
+                f"version conflict for {name}: every available "
+                f"version {versions} is yanked and none is pinned "
+                f"exactly; constraints {cons_text}",
+                code="yanked",
+                repair=[{"action": "pin_exact_version",
+                         "package": name, "versions": versions},
+                        {"action": "unyank", "package": name}],
+                detail=detail)))
+        else:
+            failures.append((depth, PkgError(
+                f"version conflict for {name}: available {versions} "
+                f"satisfy none of all constraints {cons_text}",
+                code="version_conflict",
+                repair=[{"action": "relax_constraint",
+                         "package": name,
+                         "constraints": detail["constraints"]},
+                        {"action": "provide_version",
+                         "package": name,
+                         "constraints": [c for c, _ in cons]}],
+                detail=detail)))
+
+    def search(chosen: dict[str, Package],
+               constraints: dict[str, list[tuple[str, str]]]
+               ) -> dict[str, Package] | None:
+        nodes[0] += 1
+        if len(chosen) > 512:
+            raise PkgError(
+                "dependency graph over 512 packages; refusing "
+                "(split the project or pin a smaller graph)",
+                code="resolution_budget",
+                repair=[{"action": "pin_exact_versions"}])
+        if nodes[0] > RESOLVE_NODE_BUDGET:
+            raise PkgError(
+                "dependency resolution exceeded its search budget "
+                f"({RESOLVE_NODE_BUDGET} nodes); pin exact versions "
+                "in the project manifest to shrink the graph",
+                code="resolution_budget",
+                repair=[{"action": "pin_exact_versions"}])
+        # A constraint added after a package was chosen can
+        # invalidate the choice: that is a dead branch, backtrack.
+        for name, pkg in chosen.items():
+            bad = [(c, r) for c, r in constraints.get(name, [])
+                   if not satisfies(pkg.manifest["version_tuple"],
+                                    c, name)]
+            if bad:
+                conflict(name, constraints[name], len(chosen))
+                return None
+        pending = [n for n in constraints if n not in chosen]
+        if not pending:
+            # Cycle check on the complete graph; a cycle kills this
+            # branch (another version may break it), not the search.
+            cycle = _find_cycle(chosen)
+            if cycle:
+                failures.append((len(chosen), PkgError(
+                    "dependency cycle: " + " -> ".join(cycle),
+                    code="dependency_cycle",
+                    repair=[{"action": "break_cycle",
+                             "cycle": cycle}],
+                    detail={"cycle": cycle})))
+                return None
+            return chosen
+        # Most-constrained first (fewest candidates), name tie-break:
+        # deterministic, and conflicts surface before deep choices.
+        def candidates(name: str) -> list[Package]:
             cons = constraints[name]
             if name in pinned:
-                candidate = pinned[name]
+                pkg = pinned[name]
+                return [pkg] if all(
+                    satisfies(pkg.manifest["version_tuple"], c, name)
+                    for c, _ in cons) else []
+            return [p for p in available.get(name, [])
+                    if all(satisfies(p.manifest["version_tuple"], c,
+                                     name) for c, _ in cons)
+                    and ((name, p.version) not in excluded
+                         or exact_pin(cons, p.version))]
+        name = min(pending, key=lambda n: (len(candidates(n)), n))
+        options = candidates(name)
+        if not options:
+            if name in pinned:
+                cons = constraints[name]
                 bad = [(c, r) for c, r in cons
-                       if not satisfies(candidate.manifest["version_tuple"],
-                                        c, name)]
-                if bad:
-                    raise PkgError(
-                        f"version conflict for {name}: pinned "
-                        f"{candidate.version} does not satisfy "
-                        + ", ".join(f"{c!r} (from {r})" for c, r in bad))
+                       if not satisfies(
+                           pinned[name].manifest["version_tuple"],
+                           c, name)]
+                failures.append((len(chosen), PkgError(
+                    f"version conflict for {name}: pinned "
+                    f"{pinned[name].version} does not satisfy "
+                    + ", ".join(f"{c!r} (from {r})" for c, r in bad),
+                    code="version_conflict",
+                    repair=[{"action": "change_pinned_package",
+                             "package": name,
+                             "pinned": pinned[name].version}],
+                    detail={"package": name,
+                            "pinned": pinned[name].version,
+                            "constraints": [
+                                {"constraint": c, "from": r}
+                                for c, r in cons]})))
             else:
-                options = [p for p in available.get(name, [])
-                           if all(satisfies(p.manifest["version_tuple"], c,
-                                            name) for c, _ in cons)]
-                if not options:
-                    if name not in available:
-                        raise PkgError(
-                            f"missing dependency {name!r} "
-                            f"({', '.join(c for c, _ in cons)}): not among "
-                            "the given sources or --from directory "
-                            "(offline: no registry is consulted)")
-                    raise PkgError(
-                        f"version conflict for {name}: available "
-                        f"{[p.version for p in available[name]]} satisfy "
-                        "none of all constraints "
-                        + ", ".join(f"{c!r} (from {r})" for c, r in cons))
-                candidate = options[0]
-            next_chosen[name] = candidate
-        if next_chosen == chosen:
-            break
-        chosen = next_chosen
-    else:
-        raise PkgError("dependency resolution did not converge")
+                conflict(name, constraints[name], len(chosen))
+            return None
+        for pkg in options:
+            next_constraints = {n: list(cs)
+                                for n, cs in constraints.items()}
+            for dep, constraint in sorted(
+                    pkg.manifest["dependencies"].items()):
+                entry = (constraint, f"{pkg.name} {pkg.version}")
+                if entry not in next_constraints.setdefault(dep, []):
+                    next_constraints[dep].append(entry)
+            result = search({**chosen, name: pkg}, next_constraints)
+            if result is not None:
+                return result
+        return None
 
-    # Cycle detection over the chosen graph (compiler import cycles are
-    # also rejected, but a package cycle is refused here, up front).
-    # Iterative DFS: a dependency chain longer than the Python
-    # recursion limit crashed with a traceback, not a refusal.
+    initial: dict[str, list[tuple[str, str]]] = {}
+    for name, constraint in sorted(root_deps.items()):
+        initial.setdefault(name, []).append(
+            (constraint, "project manifest"))
+    for pkg in roots:
+        entry = (f"={pkg.version}", "command line")
+        if entry not in initial.setdefault(pkg.name, []):
+            initial[pkg.name].append(entry)
+    chosen = search({}, initial)
+    if chosen is None:
+        # Deepest failure is the most specific explanation.
+        failures.sort(key=lambda item: item[0])
+        raise failures[-1][1]
+    return chosen
+
+
+def _find_cycle(chosen: dict[str, Package]) -> list[str] | None:
+    """Iterative DFS cycle finder (a long chain must not hit the
+    Python recursion limit)."""
     done: set[str] = set()
     for root_name in sorted(chosen):
         if root_name in done:
@@ -586,10 +829,8 @@ def resolve(roots: list[Package], root_deps: dict[str, str],
                 done.add(name)
                 continue
             if name in path:
-                cycle = path[path.index(name):] + [name]
-                raise PkgError(
-                    "dependency cycle: " + " -> ".join(cycle))
-            if name in done:
+                return path[path.index(name):] + [name]
+            if name in done or name not in chosen:
                 continue
             path.append(name)
             stack.append((name, True))
@@ -597,12 +838,22 @@ def resolve(roots: list[Package], root_deps: dict[str, str],
                     chosen[name].manifest["dependencies"],
                     reverse=True):
                 stack.append((dep, False))
-    return chosen
+    return None
 
 
 def _install_tree(project: Path, vendor: bool,
                   chosen: dict[str, Package],
                   graph_hashes: dict[str, str] | None = None) -> dict:
+    """Stage, verify, then swap in atomically with rollback.
+
+    Every package is hash-verified in a staging directory first.
+    The swap moves replaced trees aside (not deleted) and writes
+    the lockfile by tmp+rename last; any failure mid-swap removes
+    the new trees, restores the old ones and the old lockfile
+    bytes, so a failed install leaves the project exactly as it
+    was. Package files are only ever copied as data: no install
+    script, hook or executable in a package is ever run.
+    """
     dest_root = _packages_dir(project, vendor)
     # A symlinked vendor/ (or .nod3/, .nod3/packages/) redirected
     # the whole install outside the project, and a symlinked
@@ -614,18 +865,26 @@ def _install_tree(project: Path, vendor: bool,
         if cursor.is_symlink():
             raise PkgError(
                 f"refusing to install through symlink {cursor}")
-    if (project / LOCKFILE).is_symlink():
+    lock_path = project / LOCKFILE
+    if lock_path.is_symlink():
         raise PkgError(
-            f"refusing to overwrite lockfile symlink "
-            f"{project / LOCKFILE}")
+            f"refusing to overwrite lockfile symlink {lock_path}")
+    old_lock_bytes = lock_path.read_bytes() if lock_path.is_file() \
+        else None
+    lock = {"version": 1, "packages": {}}
+    if old_lock_bytes is not None:
+        # Same validation as list/verify: hostile entries are not
+        # carried forward into the new lockfile.
+        try:
+            lock["packages"] = _load_lock(project)["packages"]
+        except PkgError as exc:
+            raise PkgError(f"{exc}; fix or delete the lockfile, "
+                           "refusing to overwrite blindly")
     dest_root.mkdir(parents=True, exist_ok=True)
-    # Stage everything first (hash verification included); only when
-    # every package staged cleanly do we swap directories in, so a
-    # refused package installs nothing.
-    staged: dict[str, tuple[Path, dict]] = {}
     with tempfile.TemporaryDirectory(prefix=".staging-",
                                      dir=dest_root) as tmp:
         tmp_path = Path(tmp)
+        staged: dict[str, tuple[Path, dict]] = {}
         for name in sorted(chosen):
             pkg = chosen[name]
             files = pkg.verified_files()
@@ -640,97 +899,216 @@ def _install_tree(project: Path, vendor: bool,
                 json.dumps(manifest, indent=2, sort_keys=True) + "\n",
                 encoding="utf-8")
             staged[name] = (stage, manifest)
-        for name in sorted(staged):
-            stage, _manifest = staged[name]
-            dest = dest_root / name
-            if dest.resolve().parent != dest_root.resolve():
-                raise PkgError(f"refusing install outside {dest_root}: {name}")
-            if dest.is_symlink():
-                raise PkgError(f"refusing to replace symlink {dest}")
-            if dest.is_file():
-                raise PkgError(
-                    f"refusing to replace non-directory {dest}")
-            if dest.exists():
-                shutil.rmtree(dest)
-            shutil.move(str(stage), str(dest))
-    lock = {"version": 1, "packages": {}}
-    lock_path = project / LOCKFILE
-    if lock_path.is_file():
-        # Same validation as list/verify: hostile entries are not
-        # carried forward into the new lockfile.
+        for name in sorted(chosen):
+            # Reuse the staged manifest: re-running verified_files()
+            # here re-read and re-hashed every package (2x install
+            # I/O) and, worse, recorded hashes of whatever the
+            # source had become after the swap, not of the tree
+            # just installed.
+            manifest = staged[name][1]
+            lock["packages"][name] = {
+                "version": chosen[name].version,
+                "entry": manifest["entry"],
+                "dependencies": manifest["dependencies"],
+                "installed_in": "vendor" if vendor
+                else ".nod3/packages",
+                "files": manifest["files"],
+            }
+            if graph_hashes and name in graph_hashes:
+                lock["packages"][name]["graph_hash"] = \
+                    graph_hashes[name]
+        # Reproducible lockfile: sorted keys, no timestamps, no
+        # absolute paths - same resolution, same bytes anywhere.
+        lock_bytes = (json.dumps(lock, indent=2, sort_keys=True)
+                      + "\n").encode("utf-8")
+        backup_root = tmp_path / ".backup"
+        backup_root.mkdir()
+        placed: list[str] = []
+        backed_up: list[str] = []
         try:
-            lock["packages"] = _load_lock(project)["packages"]
-        except PkgError as exc:
-            raise PkgError(f"{exc}; fix or delete the lockfile, "
-                           "refusing to overwrite blindly")
-    for name in sorted(chosen):
-        pkg = chosen[name]
-        # Reuse the staged manifest: re-running verified_files()
-        # here re-read and re-hashed every package (2x install I/O)
-        # and, worse, recorded hashes of whatever the source had
-        # become after the swap, not of the tree just installed.
-        manifest = staged[name][1]
-        lock["packages"][name] = {
-            "version": pkg.version,
-            "entry": manifest["entry"],
-            "dependencies": manifest["dependencies"],
-            "installed_in": "vendor" if vendor else ".nod3/packages",
-            "files": manifest["files"],
-        }
-        if graph_hashes and name in graph_hashes:
-            lock["packages"][name]["graph_hash"] = graph_hashes[name]
-    lock_path.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n",
-                         encoding="utf-8")
+            for name in sorted(staged):
+                stage, _manifest = staged[name]
+                dest = dest_root / name
+                if dest.resolve().parent != dest_root.resolve():
+                    raise PkgError(
+                        f"refusing install outside {dest_root}: {name}")
+                if dest.is_symlink():
+                    raise PkgError(f"refusing to replace symlink {dest}")
+                if dest.is_file():
+                    raise PkgError(
+                        f"refusing to replace non-directory {dest}")
+                if dest.exists():
+                    shutil.move(str(dest), str(backup_root / name))
+                    backed_up.append(name)
+                shutil.move(str(stage), str(dest))
+                placed.append(name)
+            lock_tmp = project / (LOCKFILE + ".tmp")
+            if lock_tmp.is_symlink():
+                raise PkgError(
+                    f"refusing to write lockfile through symlink "
+                    f"{lock_tmp}")
+            with open(lock_tmp, "wb") as fh:
+                fh.write(lock_bytes)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(lock_tmp, lock_path)
+        except BaseException:
+            # Rollback: drop what was placed, restore what was
+            # replaced and the previous lockfile, then re-raise.
+            for name in placed:
+                dest = dest_root / name
+                if dest.is_dir() and not dest.is_symlink():
+                    shutil.rmtree(dest, ignore_errors=True)
+            for name in backed_up:
+                saved = backup_root / name
+                if saved.exists() and not (dest_root / name).exists():
+                    shutil.move(str(saved), str(dest_root / name))
+            try:
+                if old_lock_bytes is None:
+                    lock_path.unlink(missing_ok=True)
+                else:
+                    lock_path.write_bytes(old_lock_bytes)
+            except OSError:
+                pass
+            raise
     return lock
 
 
 def cmd_install(args: argparse.Namespace) -> int:
     project = Path(args.project)
     project.mkdir(parents=True, exist_ok=True)
+    locked = getattr(args, "locked", False)
     # A signed registry is verified before anything else: a tampered
     # index/archive is a refusal even if the install itself would
     # then be a usage error.
-    index = None
     if getattr(args, "registry", None):
         if not args.key:
             print("nod3pkg: install --registry needs --key FILE "
                   "(the registry index is signed)", file=sys.stderr)
             return 2
-        index = verify_registry(Path(args.registry), Path(args.key))
-    roots = [Package(Path(s)) for s in args.sources]
-    root_deps: dict[str, str] = {}
-    if not roots:
-        manifest_path = project / MANIFEST
-        if not manifest_path.is_file():
-            print("nod3pkg: install needs package sources, or a project "
-                  f"{MANIFEST} declaring dependencies", file=sys.stderr)
-            return 2
-        project_manifest = _read_manifest_bytes(
-            manifest_path.read_bytes(), str(project))
-        root_deps = project_manifest["dependencies"]
-        if not root_deps:
-            print("nod3pkg: project manifest declares no dependencies",
+        # Verify first, before any usage error: a tampered registry
+        # is a refusal even if the install would then be malformed.
+        verify_registry(Path(args.registry), Path(args.key),
+                        cache=_cache_dir(args),
+                        trust_cache=_cache_dir(args) is not None)
+        specs = [s for s in args.sources if not Path(s).exists()]
+        pinned_sources = [s for s in args.sources if Path(s).exists()]
+        if locked and args.sources:
+            print("nod3pkg: install --locked takes no sources",
                   file=sys.stderr)
             return 2
-    graph_hashes = {} if index is not None else None
-    if index is not None:
-        pool = _scan_pool(Path(args.registry))
-    else:
-        pool = _scan_pool(Path(args.from_dir) if args.from_dir else None)
-    chosen = resolve(roots, root_deps, pool)
-    if graph_hashes is not None:
-        # Record the exact version's graph hash, not any version's.
+        if not pinned_sources:
+            if not specs and not locked:
+                manifest_path = project / MANIFEST
+                if manifest_path.is_file():
+                    deps = _read_manifest_bytes(
+                        manifest_path.read_bytes(),
+                        str(project))["dependencies"]
+                    specs = [f"{n}@{c}" for n, c in
+                             sorted(deps.items())]
+                if not specs:
+                    print("nod3pkg: install needs package sources, "
+                          "NAME[@CONSTRAINT] specs, --locked, or a "
+                          f"project {MANIFEST} declaring "
+                          "dependencies", file=sys.stderr)
+                    return 2
+            result = _install_from_registry(
+                Path(args.registry), Path(args.key), project,
+                args.vendor, specs, locked, _cache_dir(args))
+            dest = _packages_dir(project, args.vendor)
+            human = [f"installed {i['name']} {i['version']} -> "
+                     f"{dest / i['name']}"
+                     for i in result["installed"]]
+            human.append(f"lockfile {result['lockfile']} "
+                         f"({result['recorded']} packages recorded)")
+            return emit(result, human)
+        # Pinned local sources + registry for their dependencies:
+        # the pinned packages themselves must be in the signed
+        # index at that exact version, or the lockfile graph hash
+        # would be a lie.
+        index = verify_registry(Path(args.registry), Path(args.key),
+                                cache=_cache_dir(args),
+                                trust_cache=_cache_dir(args) is not None)
+        roots = [Package(Path(s)) for s in pinned_sources]
+        for pkg in roots:
+            if pkg.version not in index["packages"].get(pkg.name, {}):
+                raise PkgError(
+                    f"{pkg.name} {pkg.version} is not in registry "
+                    f"{args.registry}; refusing to mix an unsigned "
+                    "pinned source into a registry install",
+                    code="missing_dependency",
+                    repair=[{"action": "publish_first",
+                             "package": pkg.name,
+                             "version": pkg.version},
+                            "or install it without --registry"])
+        root_deps = {}
+        for spec in specs:
+            name, constraint = _parse_spec(spec)
+            root_deps[name] = constraint
+        pool = _registry_pool(Path(args.registry), index,
+                              cache=_cache_dir(args))
+        chosen = resolve(
+            roots, root_deps, pool, excluded=_yanked_set(index),
+            source_label=f"registry {args.registry} (offline "
+                         "mirror; publish or import it first)")
+        _deprecated_warnings(index, chosen)
         graph_hashes = {
             name: index["packages"][name][pkg.version]["graph_hash"]
             for name, pkg in chosen.items()}
-    lock = _install_tree(project, args.vendor, chosen, graph_hashes)
+        lock = _install_tree(project, args.vendor, chosen,
+                             graph_hashes)
+    else:
+        if locked and args.sources:
+            print("nod3pkg: install --locked takes no sources",
+                  file=sys.stderr)
+            return 2
+        roots = [Package(Path(s)) for s in args.sources]
+        root_deps = {}
+        lock_recorded = None
+        if locked:
+            lock_recorded = _load_lock(project)
+            root_deps = {name: f"={info['version']}"
+                         for name, info in
+                         lock_recorded["packages"].items()}
+        elif not roots:
+            manifest_path = project / MANIFEST
+            if not manifest_path.is_file():
+                print("nod3pkg: install needs package sources, or "
+                      f"a project {MANIFEST} declaring "
+                      "dependencies", file=sys.stderr)
+                return 2
+            project_manifest = _read_manifest_bytes(
+                manifest_path.read_bytes(), str(project))
+            root_deps = project_manifest["dependencies"]
+            if not root_deps:
+                print("nod3pkg: project manifest declares no "
+                      "dependencies", file=sys.stderr)
+                return 2
+        pool = _scan_pool(Path(args.from_dir)
+                          if args.from_dir else None)
+        chosen = resolve(roots, root_deps, pool)
+        if locked and lock_recorded is not None:
+            for name, pkg in chosen.items():
+                recorded = lock_recorded["packages"].get(name)
+                files = pkg.manifest["files"]
+                if recorded is not None and isinstance(files, dict) \
+                        and files != recorded.get("files", {}):
+                    raise PkgError(
+                        f"locked install refused: {name} files "
+                        "differ from the lockfile",
+                        code="registry_tampered")
+        lock = _install_tree(project, args.vendor, chosen)
     dest = _packages_dir(project, args.vendor)
-    for name in sorted(chosen):
-        pkg = chosen[name]
-        print(f"installed {name} {pkg.version} -> {dest / name}")
-    print(f"lockfile {project / LOCKFILE} "
-          f"({len(lock['packages'])} packages recorded)")
-    return 0
+    result = {"installed": [
+                  {"name": name, "version": chosen[name].version}
+                  for name in sorted(chosen)],
+              "lockfile": str(project / LOCKFILE),
+              "recorded": len(lock["packages"])}
+    human = [f"installed {name} {chosen[name].version} -> "
+             f"{dest / name}" for name in sorted(chosen)]
+    human.append(f"lockfile {project / LOCKFILE} "
+                 f"({len(lock['packages'])} packages recorded)")
+    return emit(result, human)
 
 
 def _load_lock(project: Path) -> dict:
@@ -770,27 +1148,35 @@ def _load_lock(project: Path) -> dict:
 def cmd_list(args: argparse.Namespace) -> int:
     project = Path(args.project)
     lock = _load_lock(project)
+    results, human = [], []
     for name in sorted(lock["packages"]):
         info = lock["packages"][name]
         where = info.get("installed_in", ".nod3/packages")
         present = (project / where / name).is_dir()
-        print(f"{name} {info.get('version', '?')} "
-              f"entry={info.get('entry', '?')} in {where}/"
-              f"{'' if present else '  (MISSING on disk)'}")
-    return 0
+        results.append({"name": name,
+                        "version": info.get("version"),
+                        "entry": info.get("entry"),
+                        "installed_in": where, "present": present,
+                        "graph_hash": info.get("graph_hash")})
+        human.append(f"{name} {info.get('version', '?')} "
+                     f"entry={info.get('entry', '?')} in {where}/"
+                     f"{'' if present else '  (MISSING on disk)'}")
+    return emit({"packages": results}, human)
 
 
 def _verify_project(project: Path, vendor: bool) -> int:
     lock = _load_lock(project)
-    problems = 0
+    problems = []
+    results, human = [], []
     for name in sorted(lock["packages"]):
         info = lock["packages"][name]
         where = info.get("installed_in",
                          "vendor" if vendor else ".nod3/packages")
         pkg_dir = project / where / name
         if not pkg_dir.is_dir():
-            print(f"missing {name} {info.get('version')} at {pkg_dir}")
-            problems += 1
+            line = f"missing {name} {info.get('version')} at {pkg_dir}"
+            human.append(line)
+            problems.append({"name": name, "problem": line})
             continue
         try:
             pkg = Package(pkg_dir)
@@ -799,18 +1185,33 @@ def _verify_project(project: Path, vendor: bool) -> int:
             actual = {rel: file_digest(data)
                       for rel, data in files.items()}
             if actual != recorded or pkg.version != info.get("version"):
-                print(f"mismatch {name}: installed tree differs from "
-                      f"{LOCKFILE}")
-                problems += 1
+                line = (f"mismatch {name}: installed tree differs "
+                        f"from {LOCKFILE}")
+                human.append(line)
+                problems.append({"name": name, "problem": line})
             else:
-                print(f"ok {name} {pkg.version} ({len(files)} files, "
-                      "sha256 verified against lockfile)")
+                results.append({"name": name,
+                                "version": pkg.version,
+                                "files": len(files)})
+                human.append(
+                    f"ok {name} {pkg.version} ({len(files)} files, "
+                    "sha256 verified against lockfile)")
         except PkgError as exc:
-            print(f"bad {name}: {exc}")
-            problems += 1
+            line = f"bad {name}: {exc}"
+            human.append(line)
+            problems.append({"name": name, "problem": line})
     if problems:
-        raise PkgError(f"{problems} installed package(s) failed verification")
-    return 0
+        if not JSON_MODE:
+            for line in human:
+                print(line)
+        raise PkgError(
+            f"{len(problems)} installed package(s) failed "
+            "verification", code="verify_failed",
+            repair=["reinstall from the registry/sources to restore "
+                    "the locked trees (install --locked)"],
+            detail={"problems": problems, "ok": results})
+    return emit({"project": str(project), "verified": results},
+                human)
 
 
 # ------------------------------------------- generation + signed registry
@@ -844,6 +1245,7 @@ def _graph_hash(name: str, version: str, files: dict,
 
 
 def _read_key(key_path: Path) -> bytes:
+    """Legacy HMAC key: hex in a file, >=16 bytes."""
     try:
         raw = key_path.read_text(encoding="utf-8").strip()
     except OSError as exc:
@@ -863,33 +1265,295 @@ def _sign_index(index: dict, key: bytes) -> str:
     return hmac.new(key, _canonical(body), hashlib.sha256).hexdigest()
 
 
+# Trust model (declared, PACKAGES.md): the index is canonical JSON;
+# its signature covers every entry incl. yank/deprecate flags, and
+# each entry pins archive SHA-256 + per-file hashes + a graph hash
+# over exact dependency versions. Two signature algorithms:
+#  - hmac-sha256 (default, zero dependencies): symmetric - whoever
+#    can verify can also forge, so the key file itself is the trust
+#    root and must stay private on every machine that installs.
+#  - ed25519 (opt-in): asymmetric via the system `openssl` CLI at
+#    runtime (no new mandatory dependency; absent openssl is a
+#    defined refusal). The publisher keeps the private key; anyone
+#    may hold the public key file, obtained out of band, and can
+#    verify but not forge. This is the mode for a registry that
+#    travels (mirror bundle, shared drive, USB stick).
+# No home-grown cryptography anywhere: SHA-256/HMAC from hashlib,
+# Ed25519 from OpenSSL. There is no revocation list in either mode;
+# yank/deprecate are signed index state, key custody is the root.
+
+def _key_material(key_path: Path) -> dict:
+    try:
+        raw = key_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PkgError(f"cannot read registry key {key_path}: {exc}",
+                       code="key_unreadable",
+                       repair=["pass --key FILE with the registry "
+                               "key (registry-keygen creates one)"])
+    if "BEGIN" in raw and "PRIVATE KEY" in raw:
+        return {"alg": "ed25519", "path": key_path, "private": True}
+    if "BEGIN" in raw and "PUBLIC KEY" in raw:
+        return {"alg": "ed25519", "path": key_path, "private": False}
+    return {"alg": "hmac-sha256", "secret": _read_key(key_path)}
+
+
+def _openssl() -> str:
+    exe = shutil.which("openssl")
+    if not exe:
+        raise PkgError(
+            "ed25519 registry keys need the `openssl` CLI, which is "
+            "not on PATH; nothing was signed or verified",
+            code="openssl_missing",
+            repair=["install OpenSSL, or use an HMAC key "
+                    "(registry-keygen without --signing ed25519)"])
+    return exe
+
+
+def _ed25519_sign(body: bytes, key_path: Path) -> str:
+    # -rawin is a one-shot operation: OpenSSL needs a seekable
+    # input file, stdin is refused ("0 bytes for oneshot buffer").
+    with tempfile.TemporaryDirectory(prefix="nod3pkg-sig-") as tmp:
+        msg_path = Path(tmp) / "index.bin"
+        msg_path.write_bytes(body)
+        proc = subprocess.run(
+            [_openssl(), "pkeyutl", "-sign", "-inkey",
+             str(key_path), "-rawin", "-in", str(msg_path)],
+            capture_output=True, timeout=30)
+    if proc.returncode != 0 or len(proc.stdout) != 64:
+        raise PkgError(
+            f"openssl could not sign with {key_path} (is it an "
+            "Ed25519 private key?)", code="sign_failed",
+            repair=["create one with: registry-keygen --key FILE "
+                    "--signing ed25519"])
+    return proc.stdout.hex()
+
+
+def _ed25519_verify(body: bytes, signature_hex: str,
+                    material: dict) -> bool:
+    try:
+        signature = bytes.fromhex(signature_hex)
+    except ValueError:
+        return False
+    if len(signature) != 64:
+        return False
+    with tempfile.TemporaryDirectory(prefix="nod3pkg-sig-") as tmp:
+        sig_path = Path(tmp) / "sig.bin"
+        sig_path.write_bytes(signature)
+        pub_path = material["path"]
+        if material["private"]:
+            pub_path = Path(tmp) / "pub.pem"
+            proc = subprocess.run(
+                [_openssl(), "pkey", "-in", str(material["path"]),
+                 "-pubout", "-out", str(pub_path)],
+                capture_output=True, timeout=30)
+            if proc.returncode != 0:
+                return False
+        msg_path = Path(tmp) / "index.bin"
+        msg_path.write_bytes(body)
+        proc = subprocess.run(
+            [_openssl(), "pkeyutl", "-verify", "-pubin", "-inkey",
+             str(pub_path), "-rawin", "-sigfile", str(sig_path),
+             "-in", str(msg_path)],
+            capture_output=True, timeout=30)
+        return proc.returncode == 0
+
+
+def _index_body(index: dict) -> bytes:
+    return _canonical({k: v for k, v in index.items()
+                       if k != "signature"})
+
+
+def _sign_with(index: dict, material: dict) -> str:
+    if material["alg"] == "hmac-sha256":
+        return _sign_index(index, material["secret"])
+    if not material["private"]:
+        raise PkgError(
+            "this is an Ed25519 public key: it can verify the "
+            "registry but not sign it",
+            code="public_key_cannot_sign",
+            repair=["pass the publisher private key file to "
+                    "publish/yank/deprecate/export"])
+    return _ed25519_sign(_index_body(index), material["path"])
+
+
+def _signature_ok(index: dict, material: dict) -> bool:
+    signature = index.get("signature")
+    if not isinstance(signature, str):
+        return False
+    declared = index.get("signature_alg", "hmac-sha256")
+    if declared != material["alg"]:
+        return False
+    if material["alg"] == "hmac-sha256":
+        return hmac.compare_digest(
+            signature, _sign_index(index, material["secret"]))
+    return _ed25519_verify(_index_body(index), signature, material)
+
+
 def _load_index(registry: Path) -> dict:
     path = registry / REGISTRY_INDEX
     if not path.is_file():
         return {"version": 1, "packages": {}}
+    if path.is_symlink():
+        raise PkgError(f"{path}: registry index is a symlink, "
+                       "refusing", code="registry_tampered")
+    if path.stat().st_size > MAX_INDEX_BYTES:
+        raise PkgError(f"{path}: registry index over "
+                       f"{MAX_INDEX_BYTES} bytes", code="registry_tampered")
     try:
         index = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, RecursionError) as exc:
-        raise PkgError(f"{path}: malformed registry index: {exc}")
+        raise PkgError(f"{path}: malformed registry index: {exc}",
+                       code="registry_tampered",
+                       repair=["restore the index from a mirror "
+                               "bundle (registry import) or "
+                               "re-publish; do not hand-edit it"])
     if not isinstance(index, dict) or \
             not isinstance(index.get("packages"), dict):
-        raise PkgError(f"{path}: malformed registry index shape")
+        raise PkgError(f"{path}: malformed registry index shape",
+                       code="registry_tampered")
+    _validate_index_shape(index, path)
     return index
 
 
-def verify_registry(registry: Path, key_path: Path) -> dict:
+def _validate_index_shape(index: dict, path: Path) -> None:
+    """Strict shape check so a hostile (even validly signed by a
+    wrong/compromised key) index fails as a defined refusal, never
+    a crash or a path escape."""
+    total = 0
+    for name, versions in index["packages"].items():
+        if not NAME_RE.match(name) or name in RESERVED_NAMES or \
+                not isinstance(versions, dict):
+            raise PkgError(f"{path}: bad package entry {name!r}",
+                           code="registry_tampered")
+        for version, info in versions.items():
+            total += 1
+            parse_version(version, f"{path} {name} version")
+            if not isinstance(info, dict):
+                raise PkgError(
+                    f"{path}: bad entry {name} {version}",
+                    code="registry_tampered")
+            for field in ("archive", "archive_sha256", "graph_hash",
+                          "entry"):
+                if not isinstance(info.get(field), str):
+                    raise PkgError(
+                        f"{path}: {name} {version} missing {field}",
+                        code="registry_tampered")
+            if not SHA_RE.match(info["archive_sha256"]) or \
+                    not SHA_RE.match(info["graph_hash"]):
+                raise PkgError(
+                    f"{path}: {name} {version} bad hash field",
+                    code="registry_tampered")
+            safe_relpath(info["entry"], f"{path} {name} entry")
+            for field in ("dependencies", "resolved_dependencies",
+                          "files"):
+                if not isinstance(info.get(field, {}), dict):
+                    raise PkgError(
+                        f"{path}: {name} {version} bad {field}",
+                        code="registry_tampered")
+            for dep, constraint in info.get("dependencies",
+                                            {}).items():
+                if not NAME_RE.match(dep):
+                    raise PkgError(
+                        f"{path}: {name} bad dependency {dep!r}",
+                        code="registry_tampered")
+                _constraint_clauses(constraint,
+                                    f"{path} {name} dependency {dep}")
+            for dep, dep_version in info.get(
+                    "resolved_dependencies", {}).items():
+                if not NAME_RE.match(dep):
+                    raise PkgError(
+                        f"{path}: {name} bad resolved dep {dep!r}",
+                        code="registry_tampered")
+                parse_version(dep_version,
+                              f"{path} {name} resolved {dep}")
+            for rel, digest in info.get("files", {}).items():
+                safe_relpath(rel, f"{path} {name} file")
+                if not isinstance(digest, str) or \
+                        not SHA_RE.match(digest):
+                    raise PkgError(
+                        f"{path}: {name} bad file hash {rel!r}",
+                        code="registry_tampered")
+            for flag in ("yanked", "deprecated"):
+                if flag in info and not isinstance(info[flag], bool):
+                    raise PkgError(
+                        f"{path}: {name} {version} bad {flag} flag",
+                        code="registry_tampered")
+            for text in ("description", "yank_reason",
+                         "deprecation_message"):
+                if text in info and \
+                        not isinstance(info[text], str):
+                    raise PkgError(
+                        f"{path}: {name} {version} bad {text}",
+                        code="registry_tampered")
+    if total > MAX_REGISTRY_VERSIONS:
+        raise PkgError(
+            f"{path}: registry over {MAX_REGISTRY_VERSIONS} "
+            "package versions", code="registry_tampered")
+
+
+def _cache_path(cache: Path, digest: str) -> Path:
+    return cache / f"{digest}.nod3pkg"
+
+
+def _cache_store(cache: Path, digest: str, data: bytes) -> None:
+    """Content-addressed verified-archive cache. Only bytes whose
+    SHA-256 equals the signed index entry are ever stored or
+    trusted; a corrupt entry is evicted, never used."""
+    if hashlib.sha256(data).hexdigest() != digest:
+        return
+    cache.mkdir(parents=True, exist_ok=True)
+    target = _cache_path(cache, digest)
+    if target.is_file() and not target.is_symlink():
+        return
+    fd, tmp_name = tempfile.mkstemp(prefix=".cache-", dir=cache)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp_name, target)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
+def verify_registry(registry: Path, key_path: Path,
+                    cache: Path | None = None,
+                    trust_cache: bool = False,
+                    allow_unindexed: frozenset = frozenset()) -> dict:
     """Verify signature, every archive hash, manifest/file hashes and
-    the dependency hash graph. Returns the verified index."""
+    the dependency hash graph. Returns the verified index.
+
+    With a cache, an archive whose cached bytes hash to exactly the
+    signed index digest skips the zip/manifest re-parse (the digest
+    is the proof); a corrupt cache entry is evicted and the registry
+    archive is verified in full instead. `trust_cache` (install
+    path only) additionally lets a digest-matching cache entry stand
+    in for the registry archive bytes themselves - the pool then
+    installs from the cache, so a tampered/missing registry archive
+    cannot affect the install. `registry verify` never trusts the
+    cache: it verifies the registry as it stands.
+    """
     if not registry.is_dir():
-        raise PkgError(f"registry directory not found: {registry}")
-    key = _read_key(key_path)
+        raise PkgError(f"registry directory not found: {registry}",
+                       code="registry_missing",
+                       repair=[{"action": "registry_init",
+                                "registry": str(registry)},
+                               "or point --registry at an existing "
+                               "registry / import a mirror bundle"])
+    material = _key_material(key_path)
     index = _load_index(registry)
-    signature = index.get("signature")
-    if not isinstance(signature, str) or \
-            not hmac.compare_digest(signature, _sign_index(index, key)):
+    if not _signature_ok(index, material):
         raise PkgError(
             f"{registry}: registry index signature mismatch "
-            "(tampered index or wrong key); refusing registry")
+            "(tampered index or wrong key); refusing registry",
+            code="registry_tampered",
+            repair=["check --key is the key this registry was "
+                    "signed with",
+                    "restore index+archives from a trusted mirror "
+                    "bundle (registry import); never hand-edit "
+                    "index.json"],
+            detail={"registry": str(registry),
+                    "signature_alg": index.get("signature_alg",
+                                               "hmac-sha256")})
     # Graph hashes first (dependencies before dependents, cycle-safe).
     computed: dict[tuple[str, str], str] = {}
 
@@ -904,7 +1568,8 @@ def verify_registry(registry: Path, key_path: Path) -> dict:
         versions = index["packages"].get(name)
         if not isinstance(versions, dict) or version not in versions:
             raise PkgError(
-                f"registry graph: {name} {version} is not in the index")
+                f"registry graph: {name} {version} is not in the index",
+                code="registry_tampered")
         info = versions[version]
         dep_graph = {}
         for dep, dep_version in sorted(
@@ -916,10 +1581,12 @@ def verify_registry(registry: Path, key_path: Path) -> dict:
         if digest != info.get("graph_hash"):
             raise PkgError(
                 f"registry graph hash mismatch for {name} {version} "
-                "(index does not match its own hash graph)")
+                "(index does not match its own hash graph)",
+                code="registry_tampered")
         computed[(name, version)] = digest
         return digest
 
+    indexed_archives = set()
     for name in sorted(index["packages"]):
         for version in sorted(index["packages"][name]):
             info = index["packages"][name][version]
@@ -927,137 +1594,921 @@ def verify_registry(registry: Path, key_path: Path) -> dict:
             archive_name = info.get("archive", "")
             if not isinstance(archive_name, str) or \
                     "/" in archive_name or "\\" in archive_name or \
-                    archive_name in ("", ".", ".."):
+                    archive_name in ("", ".", "..") or \
+                    archive_name != f"{name}-{version}.nod3pkg":
                 raise PkgError(
                     f"registry archive name unsafe for "
-                    f"{name} {version}: {archive_name!r}")
+                    f"{name} {version}: {archive_name!r}",
+                    code="registry_tampered")
+            indexed_archives.add(archive_name)
             archive = registry / archive_name
-            if not archive.is_file():
-                raise PkgError(f"registry archive missing: {archive}")
+            if cache is not None and trust_cache:
+                cached = _cache_path(
+                    cache, info["archive_sha256"])
+                if cached.is_file() and not cached.is_symlink() and \
+                        hashlib.sha256(cached.read_bytes()
+                                       ).hexdigest() == \
+                        info["archive_sha256"]:
+                    continue  # bytes used come from cache, pinned
+                if cached.is_file():
+                    warn(f"cache entry for {name} {version} is "
+                         "corrupt; evicted and re-verified from "
+                         "the registry")
+                    cached.unlink(missing_ok=True)
+            if archive.is_symlink() or not archive.is_file():
+                raise PkgError(f"registry archive missing: {archive}",
+                               code="registry_tampered",
+                               repair=["restore the archive from a "
+                                       "mirror bundle or re-publish"])
             if archive.stat().st_size > MAX_ARCHIVE_BYTES:
                 raise PkgError(
                     f"registry archive over {MAX_ARCHIVE_BYTES} "
-                    f"bytes: {archive}")
-            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                    f"bytes: {archive}", code="registry_tampered")
+            data = archive.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
             if digest != info.get("archive_sha256"):
                 raise PkgError(
                     f"registry archive sha256 mismatch for "
-                    f"{name} {version} (tampered archive); refusing")
+                    f"{name} {version} (tampered archive); refusing",
+                    code="registry_tampered",
+                    repair=["restore the archive from a trusted "
+                            "mirror bundle or re-publish the "
+                            "package; do not edit archives in place"])
+            if cache is not None:
+                cached = _cache_path(cache, digest)
+                if cached.is_file() and not cached.is_symlink():
+                    if hashlib.sha256(
+                            cached.read_bytes()).hexdigest() == digest:
+                        continue  # digest pinned by signed index
+                    warn(f"cache entry for {name} {version} is "
+                         "corrupt; evicted and re-verified from "
+                         "the registry")
+                    cached.unlink(missing_ok=True)
             pkg = Package(archive)
             files = pkg.verified_files()  # per-file hashes vs manifest
             actual = {rel: file_digest(data)
                       for rel, data in sorted(files.items())}
             if pkg.name != name or pkg.version != version or \
-                    actual != info.get("files"):
+                    actual != info.get("files") or \
+                    pkg.manifest["dependencies"] != \
+                    info.get("dependencies", {}):
                 raise PkgError(
                     f"registry entry {name} {version} does not match "
-                    "the archive manifest/files; refusing")
+                    "the archive manifest/files; refusing",
+                    code="registry_tampered")
+            if cache is not None:
+                _cache_store(cache, digest, data)
+    # An archive sitting in the registry but absent from the signed
+    # index must never become installable by proximity.
+    for entry in sorted(registry.iterdir()):
+        if entry.suffix == ".nod3pkg" and \
+                entry.name not in indexed_archives and \
+                entry.name not in allow_unindexed:
+            raise PkgError(
+                f"registry contains unindexed archive {entry.name} "
+                "(not in the signed index); refusing registry",
+                code="registry_tampered",
+                repair=[{"action": "publish_or_remove",
+                         "archive": entry.name},
+                        "publish it properly (registry add) or "
+                        "remove it from the registry directory"])
     return index
 
 
-def cmd_registry_keygen(args: argparse.Namespace) -> int:
-    key_path = Path(args.key)
+def _registry_pool(registry: Path, index: dict,
+                   cache: Path | None = None) -> list[Package]:
+    """Installable pool = exactly the signed index entries, never a
+    directory scan. A digest-matching cache entry is preferred as
+    the byte source (see verify_registry trust_cache)."""
+    pool = []
+    for name in sorted(index["packages"]):
+        for version in sorted(index["packages"][name]):
+            info = index["packages"][name][version]
+            source = registry / info["archive"]
+            if cache is not None:
+                cached = _cache_path(cache, info["archive_sha256"])
+                if cached.is_file() and not cached.is_symlink() and \
+                        hashlib.sha256(cached.read_bytes()
+                                       ).hexdigest() == \
+                        info["archive_sha256"]:
+                    source = cached
+            pool.append(Package(source))
+    return pool
+
+
+def _yanked_set(index: dict) -> frozenset:
+    return frozenset(
+        (name, version)
+        for name, versions in index["packages"].items()
+        for version, info in versions.items() if info.get("yanked"))
+
+
+def _deprecated_warnings(index: dict,
+                         chosen: dict[str, Package]) -> None:
+    for name in sorted(chosen):
+        info = index["packages"].get(name, {}).get(
+            chosen[name].version, {})
+        if info.get("deprecated"):
+            message = info.get("deprecation_message", "")
+            warn(f"{name} {chosen[name].version} is deprecated"
+                 + (f": {message}" if message else ""))
+
+
+def _write_key_file(key_path: Path, signing: str) -> dict:
+    """Create a signing key; returns {key, public_key|None, alg}.
+    Refuses to overwrite anything. Ed25519 private key is 0600, the
+    public half lands in `<key>.pub` for out-of-band distribution."""
     if key_path.exists() or key_path.is_symlink():
         raise PkgError(f"key file already exists: {key_path} "
-                       "(refusing to overwrite a signing key)")
+                       "(refusing to overwrite a signing key)",
+                       code="key_exists",
+                       repair=["use the existing key, or choose a "
+                               "new --key path for a new registry"])
     key_path.parent.mkdir(parents=True, exist_ok=True)
+    if signing == "ed25519":
+        pub_path = Path(str(key_path) + ".pub")
+        if pub_path.exists() or pub_path.is_symlink():
+            raise PkgError(f"public key file already exists: "
+                           f"{pub_path}", code="key_exists")
+        fd = os.open(key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                     0o600)
+        os.close(fd)
+        try:
+            proc = subprocess.run(
+                [_openssl(), "genpkey", "-algorithm", "ED25519",
+                 "-out", str(key_path)],
+                capture_output=True, text=True, timeout=30)
+            if proc.returncode != 0:
+                raise PkgError(
+                    f"openssl genpkey failed: {proc.stderr.strip()}",
+                    code="keygen_failed")
+            os.chmod(key_path, 0o600)
+            proc = subprocess.run(
+                [_openssl(), "pkey", "-in", str(key_path),
+                 "-pubout", "-out", str(pub_path)],
+                capture_output=True, text=True, timeout=30)
+            if proc.returncode != 0:
+                raise PkgError(
+                    f"openssl pubout failed: {proc.stderr.strip()}",
+                    code="keygen_failed")
+        except BaseException:
+            key_path.unlink(missing_ok=True)
+            pub_path.unlink(missing_ok=True)
+            raise
+        return {"key": str(key_path), "public_key": str(pub_path),
+                "signature_alg": "ed25519"}
     try:
         fd = os.open(key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY,
                      0o600)
     except FileExistsError:
         raise PkgError(f"key file already exists: {key_path} "
-                       "(refusing to overwrite a signing key)")
+                       "(refusing to overwrite a signing key)",
+                       code="key_exists")
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(secrets.token_hex(32) + "\n")
     try:
         os.chmod(key_path, 0o600)
     except OSError:
         pass
-    print(f"registry key written to {key_path} (keep it private; "
-          "whoever holds it can sign the registry)")
-    return 0
+    return {"key": str(key_path), "public_key": None,
+            "signature_alg": "hmac-sha256"}
+
+
+def cmd_registry_keygen(args: argparse.Namespace) -> int:
+    info = _write_key_file(Path(args.key),
+                           getattr(args, "signing", None) or "hmac")
+    if info["signature_alg"] == "ed25519":
+        human = [f"ed25519 private key written to {info['key']} "
+                 "(keep it private; it signs the registry)",
+                 f"public key written to {info['public_key']} "
+                 "(distribute this file out of band; verifiers "
+                 "need only it)"]
+    else:
+        human = [f"registry key written to {info['key']} (keep it "
+                 "private; whoever holds it can sign the registry)"]
+    return emit(info, human)
+
+
+def _write_index(registry: Path, index: dict, material: dict) -> None:
+    index["signature_alg"] = material["alg"]
+    index["signature"] = _sign_with(index, material)
+    tmp = registry / (REGISTRY_INDEX + ".tmp")
+    if tmp.is_symlink():
+        raise PkgError(f"refusing to write index through symlink "
+                       f"{tmp}", code="registry_tampered")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(index, indent=2, sort_keys=True) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, registry / REGISTRY_INDEX)
 
 
 def _publish(pkg: Package, registry: Path, key_path: Path) -> dict:
     """Pack (deterministically) into the registry and re-sign the
     index with the updated hash graph. Dependencies must already be
     published at a version satisfying the constraint: the graph hash
-    names exact dependency versions, never a floating constraint."""
-    key = _read_key(key_path)
+    names exact dependency versions, never a floating constraint.
+    Published versions are immutable: re-publishing the same
+    name+version with different content is refused (bump the
+    version); identical re-publish is idempotent and keeps
+    yank/deprecate flags."""
+    material = _key_material(key_path)
     registry.mkdir(parents=True, exist_ok=True)
+    archive_name = f"{pkg.name}-{pkg.version}.nod3pkg"
     index = _load_index(registry)
-    if index["packages"] and index.get("signature") != \
-            _sign_index(index, key):
-        raise PkgError(f"{registry}: existing index signature "
-                       "mismatch; refusing to publish over it")
+    if index["packages"] or "signature" in index:
+        # Never bless a tampered registry by signing over it. The
+        # one allowed orphan is this very archive (crash between
+        # archive write and index write on a previous publish).
+        index = verify_registry(
+            registry, key_path,
+            allow_unindexed=frozenset({archive_name}))
     files = pkg.verified_files()
     file_hashes = {rel: file_digest(data)
                    for rel, data in sorted(files.items())}
     resolved = {}
     for dep, constraint in sorted(pkg.manifest["dependencies"].items()):
         versions = index["packages"].get(dep, {})
-        candidates = [v for v in versions
-                      if satisfies(parse_version(v), constraint, dep)]
+        candidates = [v for v, info in versions.items()
+                      if not info.get("yanked")
+                      and satisfies(parse_version(v), constraint, dep)]
         if not candidates:
+            yanked_only = [v for v in versions
+                           if satisfies(parse_version(v), constraint,
+                                        dep)]
             raise PkgError(
                 f"cannot publish {pkg.name}: dependency {dep} "
-                f"{constraint!r} is not in the registry yet "
-                "(publish dependencies first; the graph hash pins "
-                "exact versions)")
+                f"{constraint!r} is not in the registry"
+                + (" (only yanked versions match)" if yanked_only
+                   else " yet")
+                + " (publish dependencies first; the graph hash "
+                  "pins exact versions)",
+                code="missing_dependency",
+                repair=[{"action": "publish_dependency",
+                         "package": dep, "constraint": constraint}]
+                + ([{"action": "unyank", "package": dep,
+                     "versions": yanked_only}] if yanked_only
+                   else []))
         resolved[dep] = max(candidates, key=parse_version)
     dep_graph = {dep: index["packages"][dep][ver]["graph_hash"]
                  for dep, ver in sorted(resolved.items())}
-    archive_name = f"{pkg.name}-{pkg.version}.nod3pkg"
-    archive_path = registry / archive_name
-    if archive_path.is_symlink() or \
-            (registry / (REGISTRY_INDEX + ".tmp")).is_symlink():
+    graph_hash = _graph_hash(pkg.name, pkg.version, file_hashes,
+                             dep_graph)
+    existing = index["packages"].get(pkg.name, {}).get(pkg.version)
+    if existing is not None and existing["graph_hash"] != graph_hash:
         raise PkgError(
-            f"refusing to publish through a symlink in {registry}")
+            f"{pkg.name} {pkg.version} is already published with "
+            "different content; published versions are immutable",
+            code="version_immutable",
+            repair=[{"action": "bump_version", "package": pkg.name,
+                     "version": pkg.version},
+                    "yank the bad version and publish a fixed one "
+                    "under a new version number"])
+    archive_path = registry / archive_name
+    if archive_path.is_symlink():
+        raise PkgError(
+            f"refusing to publish through a symlink in {registry}",
+            code="registry_tampered")
     manifest = pkg.packed_manifest(files)
-    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        stamp = zipfile.ZipInfo(MANIFEST, date_time=(1980, 1, 1, 0, 0, 0))
-        stamp.external_attr = 0o644 << 16
-        zf.writestr(stamp, json.dumps(manifest, indent=2, sort_keys=True)
-                    + "\n")
-        for rel in sorted(files):
-            info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
-            info.external_attr = 0o644 << 16
-            zf.writestr(info, files[rel])
+    fd, tmp_name = tempfile.mkstemp(prefix=".publish-",
+                                    dir=registry)
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp_name, "w",
+                             zipfile.ZIP_DEFLATED) as zf:
+            stamp = zipfile.ZipInfo(
+                MANIFEST, date_time=(1980, 1, 1, 0, 0, 0))
+            stamp.external_attr = 0o644 << 16
+            zf.writestr(stamp, json.dumps(manifest, indent=2,
+                                          sort_keys=True) + "\n")
+            for rel in sorted(files):
+                info = zipfile.ZipInfo(
+                    rel, date_time=(1980, 1, 1, 0, 0, 0))
+                info.external_attr = 0o644 << 16
+                zf.writestr(info, files[rel])
+        os.replace(tmp_name, archive_path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
     entry = {
         "archive": archive_name,
         "archive_sha256": hashlib.sha256(
             archive_path.read_bytes()).hexdigest(),
         "entry": manifest["entry"],
+        "description": manifest["description"],
         "dependencies": manifest["dependencies"],
         "resolved_dependencies": resolved,
         "files": file_hashes,
-        "graph_hash": _graph_hash(pkg.name, pkg.version, file_hashes,
-                                  dep_graph),
+        "graph_hash": graph_hash,
     }
+    if existing is not None:  # idempotent re-publish keeps flags
+        for flag in ("yanked", "yank_reason", "deprecated",
+                     "deprecation_message"):
+            if flag in existing:
+                entry[flag] = existing[flag]
     index["packages"].setdefault(pkg.name, {})[pkg.version] = entry
-    index["signature"] = _sign_index(index, key)
-    tmp = registry / (REGISTRY_INDEX + ".tmp")
-    tmp.write_text(json.dumps(index, indent=2, sort_keys=True) + "\n",
-                   encoding="utf-8")
-    os.replace(tmp, registry / REGISTRY_INDEX)
+    _write_index(registry, index, material)
     return entry
 
 
 def cmd_publish(args: argparse.Namespace) -> int:
-    entry = _publish(Package(Path(args.source)), Path(args.registry),
-                     Path(args.key))
-    print(f"published {args.source} -> {args.registry}/"
-          f"{entry['archive']} graph={entry['graph_hash'][:16]}... "
-          "(index re-signed)")
-    return 0
+    pkg = Package(Path(args.source))
+    entry = _publish(pkg, Path(args.registry), Path(args.key))
+    return emit(
+        {"published": {"name": pkg.name, "version": pkg.version,
+                       "archive": entry["archive"],
+                       "graph_hash": entry["graph_hash"],
+                       "registry": args.registry}},
+        [f"published {pkg.name} {pkg.version} -> "
+         f"{args.registry}/{entry['archive']} "
+         f"graph={entry['graph_hash'][:16]}... (index re-signed)"])
 
 
 def cmd_registry_verify(args: argparse.Namespace) -> int:
     index = verify_registry(Path(args.registry), Path(args.key))
     total = sum(len(v) for v in index["packages"].values())
-    print(f"ok registry {args.registry}: {total} package version(s), "
-          "signature + archive hashes + hash graph verified")
-    return 0
+    return emit(
+        {"registry": args.registry, "verified": True,
+         "signature_alg": index.get("signature_alg", "hmac-sha256"),
+         "packages": len(index["packages"]), "versions": total},
+        [f"ok registry {args.registry}: {total} package "
+         "version(s), signature + archive hashes + hash graph "
+         "verified"])
+
+
+# ------------------------------------------------- registry commands
+
+def _registry_index_for_read(registry: Path,
+                             key: str | None) -> tuple[dict, bool]:
+    """Verified index when a key is given; otherwise the raw index,
+    clearly labelled unverified (search/list/info only - install
+    always verifies)."""
+    if not registry.is_dir():
+        raise PkgError(f"registry directory not found: {registry}",
+                       code="registry_missing",
+                       repair=[{"action": "registry_init",
+                                "registry": str(registry)}])
+    if key:
+        return verify_registry(registry, Path(key)), True
+    return _load_index(registry), False
+
+
+def _version_summaries(index: dict, name: str) -> list[dict]:
+    out = []
+    for version in sorted(index["packages"].get(name, {}),
+                          key=parse_version):
+        info = index["packages"][name][version]
+        out.append({
+            "version": version,
+            "description": info.get("description", ""),
+            "dependencies": info.get("dependencies", {}),
+            "yanked": bool(info.get("yanked")),
+            "deprecated": bool(info.get("deprecated")),
+            "graph_hash": info.get("graph_hash"),
+            "files": len(info.get("files", {})),
+        })
+    return out
+
+
+def cmd_registry_init(args: argparse.Namespace) -> int:
+    registry = Path(args.registry_dir)
+    signing = getattr(args, "signing", None) or "hmac"
+    if (registry / REGISTRY_INDEX).exists():
+        raise PkgError(
+            f"{registry} already has a registry index; refusing "
+            "to re-initialize over it", code="registry_exists",
+            repair=["use the existing registry, or init a new "
+                    "directory and mirror into it (registry import)"])
+    if registry.exists() and any(registry.iterdir()):
+        raise PkgError(
+            f"{registry} exists and is not empty; refusing to "
+            "init a registry over other files",
+            code="registry_exists",
+            repair=["choose an empty or new directory"])
+    key_path = Path(args.key) if args.key else Path(
+        str(registry) + ".key")
+    key_info = None
+    if key_path.exists():
+        material = _key_material(key_path)
+        want = "ed25519" if signing == "ed25519" else "hmac-sha256"
+        if getattr(args, "signing", None) and \
+                material["alg"] != want:
+            raise PkgError(
+                f"existing key {key_path} is {material['alg']}, "
+                f"not {want}", code="key_mismatch")
+        if material["alg"] == "ed25519" and not material["private"]:
+            raise PkgError(
+                "registry init needs a signing (private) key, not "
+                "a public key", code="public_key_cannot_sign")
+    else:
+        key_info = _write_key_file(key_path, signing)
+        material = _key_material(key_path)
+    registry.mkdir(parents=True, exist_ok=True)
+    index: dict = {"version": 1, "packages": {}}
+    if getattr(args, "name", None):
+        index["name"] = args.name
+    _write_index(registry, index, material)
+    result = {"registry": str(registry),
+              "signature_alg": material["alg"],
+              "key": str(key_path),
+              "public_key": key_info["public_key"] if key_info
+              else None}
+    human = [f"initialized empty signed registry at {registry} "
+             f"({material['alg']})",
+             f"signing key: {key_path} (keep private; it is NOT "
+             "inside the registry directory)"]
+    if result["public_key"]:
+        human.append(f"public key: {result['public_key']} "
+                     "(distribute out of band to verifiers)")
+    human.append("next: registry add <package> --registry "
+                 f"{registry} --key {key_path}")
+    return emit(result, human)
+
+
+def cmd_registry_search(args: argparse.Namespace) -> int:
+    registry = Path(args.registry)
+    index, verified = _registry_index_for_read(registry, args.key)
+    query = (args.query or "").lower()
+    results = []
+    for name in sorted(index["packages"]):
+        versions = _version_summaries(index, name)
+        live = [v for v in versions if not v["yanked"]]
+        latest = (live or versions)[-1] if versions else None
+        description = latest["description"] if latest else ""
+        if query and query not in name.lower() and \
+                query not in description.lower():
+            continue
+        results.append({
+            "name": name, "description": description,
+            "latest": latest["version"] if latest else None,
+            "versions": [v["version"] for v in versions],
+            "yanked": [v["version"] for v in versions if v["yanked"]],
+            "deprecated": bool(latest and latest["deprecated"]),
+        })
+    human = []
+    if not verified:
+        human.append("warning: no --key given, index NOT verified")
+    for item in results:
+        flags = ""
+        if item["yanked"]:
+            flags += f" yanked={','.join(item['yanked'])}"
+        if item["deprecated"]:
+            flags += " deprecated"
+        human.append(f"{item['name']} {item['latest']} - "
+                     f"{item['description'] or '(no description)'}"
+                     f"{flags}")
+    if not results:
+        human.append(f"no packages match {args.query!r}")
+    return emit({"registry": args.registry, "verified": verified,
+                 "results": results}, human)
+
+
+def cmd_registry_list(args: argparse.Namespace) -> int:
+    args.query = ""
+    return cmd_registry_search(args)
+
+
+def cmd_registry_info(args: argparse.Namespace) -> int:
+    registry = Path(args.registry)
+    index, verified = _registry_index_for_read(registry, args.key)
+    if args.name not in index["packages"]:
+        raise PkgError(
+            f"package {args.name!r} is not in registry {registry}",
+            code="missing_dependency",
+            repair=[{"action": "registry_search",
+                     "query": args.name}])
+    versions = _version_summaries(index, args.name)
+    if getattr(args, "version", None):
+        versions = [v for v in versions
+                    if v["version"] == args.version]
+        if not versions:
+            raise PkgError(
+                f"{args.name} {args.version} is not in the registry",
+                code="missing_dependency",
+                repair=[{"action": "registry_info",
+                         "package": args.name}])
+    human = []
+    if not verified:
+        human.append("warning: no --key given, index NOT verified")
+    for v in versions:
+        flags = (" yanked" if v["yanked"] else "") + \
+                (" deprecated" if v["deprecated"] else "")
+        deps = ", ".join(f"{d} {c}" for d, c in
+                         sorted(v["dependencies"].items())) or "-"
+        human.append(f"{args.name} {v['version']}{flags} "
+                     f"files={v['files']} deps: {deps}")
+        if v["description"]:
+            human.append(f"  {v['description']}")
+        human.append(f"  graph={str(v['graph_hash'])[:16]}... "
+                     f'import "pkg:{args.name}";')
+    return emit({"registry": args.registry, "verified": verified,
+                 "name": args.name, "versions": versions}, human)
+
+
+def _mutate_registry_entry(args, mutate, verb: str) -> int:
+    registry = Path(args.registry)
+    material = _key_material(Path(args.key))
+    index = verify_registry(registry, Path(args.key))
+    versions = index["packages"].get(args.name)
+    if not versions:
+        raise PkgError(
+            f"package {args.name!r} is not in registry {registry}",
+            code="missing_dependency",
+            repair=[{"action": "registry_search",
+                     "query": args.name}])
+    if getattr(args, "all", False):
+        targets = sorted(versions, key=parse_version)
+    elif getattr(args, "version", None):
+        if args.version not in versions:
+            raise PkgError(
+                f"{args.name} {args.version} is not in the registry",
+                code="missing_dependency",
+                repair=[{"action": "registry_info",
+                         "package": args.name}])
+        targets = [args.version]
+    else:
+        raise PkgError(
+            f"registry {verb} needs a VERSION or --all",
+            code="usage")
+    for version in targets:
+        mutate(versions[version])
+    _write_index(registry, index, material)
+    return emit(
+        {"registry": args.registry, "package": args.name,
+         verb: targets},
+        [f"{verb} {args.name} {', '.join(targets)} "
+         "(index re-signed)"])
+
+
+def cmd_registry_yank(args: argparse.Namespace) -> int:
+    def mutate(info: dict) -> None:
+        if args.undo:
+            info.pop("yanked", None)
+            info.pop("yank_reason", None)
+        else:
+            info["yanked"] = True
+            if args.reason:
+                info["yank_reason"] = args.reason
+    return _mutate_registry_entry(
+        args, mutate, "unyanked" if args.undo else "yanked")
+
+
+def cmd_registry_deprecate(args: argparse.Namespace) -> int:
+    def mutate(info: dict) -> None:
+        if args.undo:
+            info.pop("deprecated", None)
+            info.pop("deprecation_message", None)
+        else:
+            info["deprecated"] = True
+            if args.reason:
+                info["deprecation_message"] = args.reason
+    return _mutate_registry_entry(
+        args, mutate,
+        "undeprecated" if args.undo else "deprecated")
+
+
+BUNDLE_FORMAT = "nod3-registry-bundle/1"
+
+
+def cmd_registry_export(args: argparse.Namespace) -> int:
+    """Mirror export: the whole verified registry as one file."""
+    registry = Path(args.registry)
+    index = verify_registry(registry, Path(args.key))
+    out = Path(args.output)
+    if out.is_symlink():
+        raise PkgError(f"refusing to export over symlink {out}")
+    try:
+        if out.resolve().parent == registry.resolve():
+            raise PkgError(
+                "refusing to export the bundle inside the registry "
+                "directory itself", code="usage",
+                repair=["choose an output path outside --registry"])
+    except OSError:
+        pass
+    names = [REGISTRY_INDEX] + sorted(
+        info["archive"]
+        for versions in index["packages"].values()
+        for info in versions.values())
+    hashes = {}
+    total = 0
+    for name in names:
+        data = (registry / name).read_bytes()
+        total += len(data)
+        if total > MAX_BUNDLE_UNCOMPRESSED:
+            raise PkgError(
+                f"registry over {MAX_BUNDLE_UNCOMPRESSED} bytes; "
+                "too large for one mirror bundle",
+                code="archive_too_large")
+        hashes[name] = hashlib.sha256(data).hexdigest()
+    bundle_meta = {"format": BUNDLE_FORMAT,
+                   "registry_name": index.get("name"),
+                   "signature_alg": index.get("signature_alg",
+                                              "hmac-sha256"),
+                   "versions": sum(len(v) for v in
+                                   index["packages"].values()),
+                   "files": hashes}
+    fd, tmp_name = tempfile.mkstemp(prefix=".bundle-",
+                                    dir=str(out.parent)
+                                    if str(out.parent) else ".")
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp_name, "w",
+                             zipfile.ZIP_DEFLATED) as zf:
+            def write(name: str, data: bytes) -> None:
+                info = zipfile.ZipInfo(
+                    name, date_time=(1980, 1, 1, 0, 0, 0))
+                info.external_attr = 0o644 << 16
+                zf.writestr(info, data)
+            write("bundle.json", (json.dumps(
+                bundle_meta, indent=2, sort_keys=True) + "\n"
+            ).encode("utf-8"))
+            for name in names:
+                write(name, (registry / name).read_bytes())
+        os.replace(tmp_name, out)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+    return emit(
+        {"bundle": str(out), "versions": bundle_meta["versions"],
+         "bytes": out.stat().st_size,
+         "sha256": hashlib.sha256(out.read_bytes()).hexdigest()},
+        [f"exported registry mirror -> {out} "
+         f"({bundle_meta['versions']} version(s), "
+         f"{out.stat().st_size} bytes; import verifies the signed "
+         "index before trusting anything)"])
+
+
+def cmd_registry_import(args: argparse.Namespace) -> int:
+    """Mirror import: verify the bundle completely in staging, then
+    swap it in atomically. Nothing in a bundle is ever executed."""
+    bundle = Path(args.bundle)
+    registry = Path(args.registry)
+    if bundle.is_symlink() or not bundle.is_file():
+        raise PkgError(f"bundle not found: {bundle}",
+                       code="registry_missing")
+    if bundle.stat().st_size > MAX_BUNDLE_BYTES:
+        raise PkgError(
+            f"bundle over {MAX_BUNDLE_BYTES} bytes (zip-bomb "
+            "refusal)", code="archive_too_large")
+    try:
+        zf = zipfile.ZipFile(bundle)
+    except zipfile.BadZipFile as exc:
+        raise PkgError(f"{bundle}: not a registry bundle (zip)",
+                       code="registry_tampered") from exc
+    infos = zf.infolist()
+    if len(infos) > MAX_BUNDLE_ENTRIES:
+        raise PkgError(
+            f"bundle over {MAX_BUNDLE_ENTRIES} entries",
+            code="archive_too_large")
+    names = [i.filename for i in infos]
+    if len(names) != len(set(names)):
+        raise PkgError("bundle has duplicate entries",
+                       code="registry_tampered")
+    declared = 0
+    for info in infos:
+        name = info.filename
+        if "/" in name or "\\" in name or name in ("", ".", "..") \
+                or not (name in ("bundle.json", REGISTRY_INDEX)
+                        or name.endswith(".nod3pkg")):
+            raise PkgError(
+                f"bundle entry refused: {name!r} (flat "
+                "index/archives only, no traversal)",
+                code="registry_tampered")
+        if info.flag_bits & 0x1:
+            raise PkgError(f"bundle entry encrypted: {name!r}",
+                           code="registry_tampered")
+        mode = info.external_attr >> 16
+        if mode and (mode & 0o170000) == 0o120000:
+            raise PkgError(
+                f"bundle symlink entry refused: {name!r}",
+                code="registry_tampered")
+        declared += info.file_size
+        cap = MAX_INDEX_BYTES if name == REGISTRY_INDEX else \
+            MAX_ARCHIVE_BYTES if name.endswith(".nod3pkg") else \
+            1024 * 1024
+        if info.file_size > cap:
+            raise PkgError(
+                f"bundle entry {name!r} declares {info.file_size} "
+                f"bytes, over its {cap}-byte cap",
+                code="archive_too_large")
+    if declared > MAX_BUNDLE_UNCOMPRESSED:
+        raise PkgError(
+            f"bundle declares {declared} uncompressed bytes, over "
+            f"the {MAX_BUNDLE_UNCOMPRESSED}-byte cap (zip-bomb "
+            "refusal, nothing extracted)",
+            code="archive_too_large")
+    if "bundle.json" not in names or REGISTRY_INDEX not in names:
+        raise PkgError("bundle missing bundle.json/index.json",
+                       code="registry_tampered")
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(
+        prefix=".registry-import-", dir=registry.parent))
+    try:
+        for info in infos:
+            if info.filename == "bundle.json":
+                continue
+            # Stream out with a hard cap, never trust declared size.
+            cap = MAX_INDEX_BYTES if info.filename == REGISTRY_INDEX \
+                else MAX_ARCHIVE_BYTES
+            written = 0
+            with zf.open(info) as src, \
+                    open(staging / info.filename, "wb") as dst:
+                while True:
+                    chunk = src.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > cap:
+                        raise PkgError(
+                            f"bundle entry {info.filename!r} "
+                            "expanded past its cap; refusing",
+                            code="archive_too_large")
+                    dst.write(chunk)
+        try:
+            meta = json.loads(zf.read("bundle.json").decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise PkgError(f"bundle.json malformed: {exc}",
+                           code="registry_tampered")
+        if not isinstance(meta, dict) or \
+                meta.get("format") != BUNDLE_FORMAT or \
+                not isinstance(meta.get("files"), dict):
+            raise PkgError("bundle.json has an unknown format",
+                           code="registry_tampered")
+        for name, digest in meta["files"].items():
+            staged_file = staging / name
+            if name not in names or not staged_file.is_file() or \
+                    hashlib.sha256(staged_file.read_bytes()
+                                   ).hexdigest() != digest:
+                raise PkgError(
+                    f"bundle file {name!r} does not match "
+                    "bundle.json hashes; refusing bundle",
+                    code="registry_tampered")
+        verify_key = Path(args.from_key or args.key)
+        index = verify_registry(staging, verify_key)
+        if args.from_key:
+            # Explicit trust transfer: both keys present, index
+            # re-signed under the target key (e.g. HMAC -> Ed25519
+            # migration), then verified again under it.
+            material = _key_material(Path(args.key))
+            _write_index(staging, index, material)
+            index = verify_registry(staging, Path(args.key))
+        total = sum(len(v) for v in index["packages"].values())
+        if registry.exists() and any(registry.iterdir()) and \
+                not args.force:
+            raise PkgError(
+                f"{registry} is not empty; refusing to import over "
+                "it without --force", code="registry_exists",
+                repair=["import into a new directory, or pass "
+                        "--force to replace it atomically"])
+        backup = None
+        try:
+            if registry.exists() and any(registry.iterdir()):
+                backup = Path(tempfile.mkdtemp(
+                    prefix=".registry-old-", dir=registry.parent))
+                backup.rmdir()
+                os.replace(registry, backup)
+            elif registry.exists():
+                registry.rmdir()
+            os.replace(staging, registry)
+        except BaseException:
+            if backup is not None and backup.exists() and \
+                    not registry.exists():
+                os.replace(backup, registry)
+            raise
+        if backup is not None:
+            shutil.rmtree(backup, ignore_errors=True)
+        staging = None  # swapped in; do not clean up
+    finally:
+        zf.close()
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+    return emit(
+        {"registry": str(registry), "versions": total,
+         "bundle": str(bundle)},
+        [f"imported registry mirror {bundle} -> {registry} "
+         f"({total} version(s), signed index verified)"])
+
+
+def _parse_spec(spec: str) -> tuple[str, str]:
+    """NAME, NAME@CONSTRAINT or NAME@VERSION (exact)."""
+    name, sep, constraint = spec.partition("@")
+    if not NAME_RE.match(name) or name in RESERVED_NAMES:
+        raise PkgError(f"invalid package spec {spec!r}",
+                       code="usage",
+                       repair=["use NAME or NAME@CONSTRAINT, e.g. "
+                               "demo-greet@^1.0.0"])
+    if not sep or not constraint:
+        return name, "*"
+    _constraint_clauses(constraint, f"spec {spec}")
+    return name, constraint
+
+
+def _cache_dir(args) -> Path | None:
+    if getattr(args, "no_cache", False):
+        return None
+    chosen = getattr(args, "cache", None) or \
+        os.environ.get("NOD3PKG_CACHE")
+    return Path(chosen) if chosen else None
+
+
+def _install_from_registry(registry: Path, key_path: Path,
+                           project: Path, vendor: bool,
+                           specs: list[str], locked: bool,
+                           cache: Path | None) -> dict:
+    index = verify_registry(registry, key_path, cache=cache,
+                            trust_cache=cache is not None)
+    pool = _registry_pool(registry, index, cache=cache)
+    lock = None
+    if locked:
+        lock = _load_lock(project)
+        root_deps = {name: f"={info['version']}"
+                     for name, info in lock["packages"].items()}
+        if not root_deps:
+            raise PkgError("lockfile records no packages",
+                           code="usage")
+    else:
+        root_deps = {}
+        for spec in specs:
+            name, constraint = _parse_spec(spec)
+            if name in root_deps:
+                raise PkgError(
+                    f"duplicate install spec for {name}",
+                    code="usage")
+            root_deps[name] = constraint
+    chosen = resolve(
+        [], root_deps, pool, excluded=_yanked_set(index),
+        source_label=f"registry {registry} (offline mirror; "
+                     "publish or import it first)")
+    _deprecated_warnings(index, chosen)
+    graph_hashes = {
+        name: index["packages"][name][pkg.version]["graph_hash"]
+        for name, pkg in chosen.items()}
+    if locked and lock is not None:
+        for name, pkg in chosen.items():
+            recorded = lock["packages"].get(name)
+            if recorded is None:
+                continue  # transitive of a locked package
+            if recorded.get("graph_hash") not in (None,
+                                                  graph_hashes[name]):
+                raise PkgError(
+                    f"locked install refused: {name} "
+                    f"{pkg.version} graph hash differs from the "
+                    "lockfile (registry content changed under the "
+                    "same version)", code="registry_tampered",
+                    repair=["investigate the registry, or update "
+                            "the lockfile with a normal install"])
+            files = pkg.manifest["files"]
+            if isinstance(files, dict) and \
+                    files != recorded.get("files", {}):
+                raise PkgError(
+                    f"locked install refused: {name} files differ "
+                    "from the lockfile", code="registry_tampered")
+    new_lock = _install_tree(project, vendor, chosen, graph_hashes)
+    return {"installed": [
+                {"name": name, "version": chosen[name].version,
+                 "graph_hash": graph_hashes[name]}
+                for name in sorted(chosen)],
+            "lockfile": str(project / LOCKFILE),
+            "recorded": len(new_lock["packages"])}
+
+
+def cmd_registry_install(args: argparse.Namespace) -> int:
+    project = Path(args.project)
+    project.mkdir(parents=True, exist_ok=True)
+    # Tampered registry refused before any usage error (as install).
+    verify_registry(Path(args.registry), Path(args.key),
+                    cache=_cache_dir(args),
+                    trust_cache=_cache_dir(args) is not None)
+    if not args.specs and not args.locked:
+        manifest_path = project / MANIFEST
+        if manifest_path.is_file():
+            specs = []
+            deps = _read_manifest_bytes(
+                manifest_path.read_bytes(),
+                str(project))["dependencies"]
+            specs = [f"{n}@{c}" for n, c in sorted(deps.items())]
+            if not specs:
+                raise PkgError(
+                    "project manifest declares no dependencies",
+                    code="usage")
+            args.specs = specs
+        else:
+            raise PkgError(
+                "registry install needs NAME[@CONSTRAINT] specs, "
+                "--locked, or a project manifest",
+                code="usage",
+                repair=["registry search --registry DIR --key FILE "
+                        "to see what is available"])
+    result = _install_from_registry(
+        Path(args.registry), Path(args.key), project, args.vendor,
+        args.specs, args.locked, _cache_dir(args))
+    dest = _packages_dir(project, args.vendor)
+    human = [f"installed {i['name']} {i['version']} -> "
+             f"{dest / i['name']}" for i in result["installed"]]
+    human.append(f"lockfile {result['lockfile']} "
+                 f"({result['recorded']} packages recorded)")
+    return emit(result, human)
+
 
 
 def _gen_literal(value: object) -> str:
@@ -1228,8 +2679,9 @@ def cmd_gen(args: argparse.Namespace) -> int:
                            "--registry/--key so the generated tests "
                            "can resolve pkg: imports")
         index = verify_registry(Path(args.registry), Path(args.key))
-        pool = _scan_pool(Path(args.registry))
-        chosen = resolve([], deps, pool)
+        pool = _registry_pool(Path(args.registry), index)
+        chosen = resolve([], deps, pool,
+                         excluded=_yanked_set(index))
         _install_tree(out, False, chosen, {
             n: index["packages"][n][pkg.version]["graph_hash"]
             for n, pkg in chosen.items()})
@@ -1265,8 +2717,9 @@ def cmd_gen(args: argparse.Namespace) -> int:
         project = Path(args.project)
         project.mkdir(parents=True, exist_ok=True)
         index = verify_registry(Path(args.registry), Path(args.key))
-        pool = _scan_pool(Path(args.registry))
-        chosen = resolve([], {name: f"={version}"}, pool)
+        pool = _registry_pool(Path(args.registry), index)
+        chosen = resolve([], {name: f"={version}"}, pool,
+                         excluded=_yanked_set(index))
         graph_hashes = {
             n: index["packages"][n][pkg.version]["graph_hash"]
             for n, pkg in chosen.items()}
@@ -1278,63 +2731,248 @@ def cmd_gen(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="nod3pkg", description=__doc__)
+    global JSON_MODE
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--json", action="store_true",
+        help="machine-readable JSON result on stdout; errors as "
+             '{"ok": false, "error": {code, message, repair, '
+             'detail}}')
+    registry_args = argparse.ArgumentParser(add_help=False)
+    registry_args.add_argument(
+        "--registry", required=True,
+        help="signed offline registry directory")
+    registry_args.add_argument(
+        "--key",
+        help="registry key file (HMAC hex, or Ed25519 PEM; "
+             "public key suffices to verify/install)")
+    cache_args = argparse.ArgumentParser(add_help=False)
+    cache_args.add_argument(
+        "--cache",
+        help="content-addressed verified-archive cache directory "
+             "(or $NOD3PKG_CACHE)")
+    cache_args.add_argument("--no-cache", action="store_true",
+                            help="ignore $NOD3PKG_CACHE")
+
+    parser = argparse.ArgumentParser(
+        prog="nod3pkg", description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    p = sub.add_parser("pack", help="pack a package directory to .nod3pkg")
+
+    p = sub.add_parser("pack", parents=[common],
+                       help="pack a package directory to .nod3pkg")
     p.add_argument("source")
     p.add_argument("-o", "--output")
     p.set_defaults(fn=cmd_pack)
-    p = sub.add_parser("verify", help="verify hashes of packages/project")
+
+    p = sub.add_parser("verify", parents=[common],
+                       help="verify hashes of packages/project")
     p.add_argument("sources", nargs="*")
     p.add_argument("--project")
     p.add_argument("--vendor", action="store_true")
     p.set_defaults(fn=cmd_verify)
-    p = sub.add_parser("install", help="install packages (offline)")
-    p.add_argument("sources", nargs="*")
+
+    p = sub.add_parser(
+        "install", parents=[common, cache_args],
+        help="install packages (offline): sources, NAME[@CONSTRAINT] "
+             "specs with --registry, project manifest deps, or "
+             "--locked")
+    p.add_argument("sources", nargs="*",
+                   help=".nod3pkg/dir sources, or NAME[@CONSTRAINT] "
+                        "specs when --registry is given")
     p.add_argument("--from", dest="from_dir",
                    help="local directory of .nod3pkg/package dirs "
-                        "for dependency resolution (no network registry)")
+                        "for dependency resolution (no network)")
     p.add_argument("--project", default=".")
     p.add_argument("--vendor", action="store_true",
-                   help="install into vendor/ instead of .nod3/packages/")
+                   help="install into vendor/ instead of "
+                        ".nod3/packages/")
     p.add_argument("--registry",
                    help="signed offline registry directory "
                         "(verified before install)")
-    p.add_argument("--key", help="registry signing key file")
+    p.add_argument("--key", help="registry key file")
+    p.add_argument("--locked", action="store_true",
+                   help="install exactly the lockfile versions, "
+                        "refusing any content drift")
     p.set_defaults(fn=cmd_install)
-    p = sub.add_parser("gen", help="generate+verify a package from "
-                                   "a schema/intent JSON")
+
+    p = sub.add_parser("gen", parents=[common],
+                       help="generate+verify a package from a "
+                            "schema/intent JSON")
     p.add_argument("schema")
     p.add_argument("--out", required=True)
     p.add_argument("--force", action="store_true")
     p.add_argument("--registry")
     p.add_argument("--key")
     p.add_argument("--project",
-                   help="also install into this project from the registry")
+                   help="also install into this project from the "
+                        "registry")
     p.set_defaults(fn=cmd_gen)
-    p = sub.add_parser("registry-keygen", help="create a registry key")
+
+    p = sub.add_parser("registry-keygen", parents=[common],
+                       help="create a registry signing key")
     p.add_argument("--key", required=True)
+    p.add_argument("--signing", choices=("hmac", "ed25519"),
+                   default="hmac",
+                   help="hmac: symmetric hex key, zero dependencies "
+                        "(default). ed25519: asymmetric via the "
+                        "openssl CLI; writes <key>.pub for "
+                        "verifiers")
     p.set_defaults(fn=cmd_registry_keygen)
-    p = sub.add_parser("publish", help="publish to a signed offline "
-                                       "registry")
+
+    p = sub.add_parser("publish", parents=[common],
+                       help="publish to a signed offline registry "
+                            "(alias: registry add)")
     p.add_argument("source")
     p.add_argument("--registry", required=True)
     p.add_argument("--key", required=True)
     p.set_defaults(fn=cmd_publish)
-    p = sub.add_parser("registry-verify",
-                       help="verify a signed offline registry")
+
+    p = sub.add_parser("registry-verify", parents=[common],
+                       help="verify a signed offline registry "
+                            "(alias: registry verify)")
     p.add_argument("--registry", required=True)
     p.add_argument("--key", required=True)
     p.set_defaults(fn=cmd_registry_verify)
-    p = sub.add_parser("list", help="list installed packages from lockfile")
+
+    p = sub.add_parser("list", parents=[common],
+                       help="list installed packages from lockfile")
     p.add_argument("--project", default=".")
     p.add_argument("--vendor", action="store_true")
     p.set_defaults(fn=cmd_list)
+
+    # ---- registry <subcommand>: the offline registry as a tool
+    reg = sub.add_parser(
+        "registry", help="signed offline registry: init/add/search/"
+                         "list/info/install/yank/deprecate/export/"
+                         "import/verify")
+    reg_sub = reg.add_subparsers(dest="registry_command",
+                                 required=True)
+
+    p = reg_sub.add_parser(
+        "init", parents=[common],
+        help="create an empty signed registry (+ key if needed)")
+    p.add_argument("registry_dir")
+    p.add_argument("--key",
+                   help="signing key file (created if absent; "
+                        "default: <registry>.key next to the "
+                        "registry, never inside it)")
+    p.add_argument("--signing", choices=("hmac", "ed25519"),
+                   help="key type when creating a key (default "
+                        "hmac; ed25519 = public key for verifiers)")
+    p.add_argument("--name", help="registry display name")
+    p.set_defaults(fn=cmd_registry_init)
+
+    for verb in ("add", "publish"):
+        p = reg_sub.add_parser(
+            verb, parents=[common, registry_args],
+            help="publish a package dir/.nod3pkg into the registry "
+                 "(versions are immutable)")
+        p.add_argument("source")
+        p.set_defaults(fn=cmd_publish)
+
+    p = reg_sub.add_parser(
+        "search", parents=[common, registry_args],
+        help="search name/description (key optional; without it "
+             "the index is labelled unverified)")
+    p.add_argument("query", nargs="?", default="")
+    p.set_defaults(fn=cmd_registry_search)
+
+    p = reg_sub.add_parser(
+        "list", parents=[common, registry_args],
+        help="list every package in the registry")
+    p.set_defaults(fn=cmd_registry_list)
+
+    p = reg_sub.add_parser(
+        "info", parents=[common, registry_args],
+        help="versions/deps/flags of one package")
+    p.add_argument("name")
+    p.add_argument("--version")
+    p.set_defaults(fn=cmd_registry_info)
+
+    p = reg_sub.add_parser(
+        "install", parents=[common, registry_args, cache_args],
+        help="install NAME[@CONSTRAINT] specs from the verified "
+             "registry (or project manifest deps, or --locked)")
+    p.add_argument("specs", nargs="*")
+    p.add_argument("--project", default=".")
+    p.add_argument("--vendor", action="store_true")
+    p.add_argument("--locked", action="store_true",
+                   help="install exactly the lockfile versions "
+                        "(yanked versions still install when "
+                        "locked/exactly pinned)")
+    p.set_defaults(fn=cmd_registry_install)
+
+    for verb, fn, help_text in (
+            ("yank", cmd_registry_yank,
+             "yank a version: no new resolutions select it, "
+             "lockfiles/exact pins still install it"),
+            ("deprecate", cmd_registry_deprecate,
+             "deprecate a version: still installs, with a warning")):
+        p = reg_sub.add_parser(verb, parents=[common, registry_args],
+                               help=help_text)
+        p.add_argument("name")
+        p.add_argument("version", nargs="?")
+        p.add_argument("--all", action="store_true",
+                       help="apply to every version")
+        p.add_argument("--reason", "--message", dest="reason",
+                       help="reason recorded in the signed index")
+        p.add_argument("--undo", action="store_true")
+        p.set_defaults(fn=fn)
+
+    p = reg_sub.add_parser(
+        "export", parents=[common, registry_args],
+        help="export the verified registry as one mirror bundle "
+             "file")
+    p.add_argument("-o", "--output", required=True)
+    p.set_defaults(fn=cmd_registry_export)
+
+    p = reg_sub.add_parser(
+        "import", parents=[common, registry_args],
+        help="import a mirror bundle (verified in staging, "
+             "swapped in atomically)")
+    p.add_argument("bundle")
+    p.add_argument("--force", action="store_true",
+                   help="replace a non-empty registry directory")
+    p.add_argument("--from-key",
+                   help="verify the bundle with this (old) key and "
+                        "re-sign under --key: explicit trust "
+                        "transfer, e.g. HMAC -> Ed25519")
+    p.set_defaults(fn=cmd_registry_import)
+
+    p = reg_sub.add_parser(
+        "verify", parents=[common, registry_args],
+        help="verify signature + archive hashes + hash graph")
+    p.set_defaults(fn=cmd_registry_verify)
+
     args = parser.parse_args(argv[1:])
+    JSON_MODE = bool(getattr(args, "json", False))
+    LAST_WARNINGS.clear()
+    # Registry read commands make --key optional, write/install
+    # commands require it: one clear usage error, not a traceback.
+    if getattr(args, "registry", None) and not getattr(args, "key",
+                                                       None) and \
+            args.fn not in (cmd_registry_search, cmd_registry_list,
+                            cmd_registry_info, cmd_install):
+        print(f"nod3pkg: {args.command} needs --key FILE "
+              "(the registry index is signed)", file=sys.stderr)
+        return 2
     try:
         return args.fn(args)
     except PkgError as exc:
-        print(f"nod3pkg: error: {exc}", file=sys.stderr)
+        if JSON_MODE:
+            print(json.dumps(
+                {"ok": False,
+                 "error": {"code": exc.code, "message": str(exc),
+                           "repair": exc.repair,
+                           "detail": exc.detail}},
+                indent=2, sort_keys=True))
+        else:
+            print(f"nod3pkg: error: {exc}", file=sys.stderr)
+            for step in exc.repair:
+                text = step if isinstance(step, str) else \
+                    json.dumps(step, sort_keys=True)
+                print(f"nod3pkg: repair: {text}", file=sys.stderr)
         return 1
 
 

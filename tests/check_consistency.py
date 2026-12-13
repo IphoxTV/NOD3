@@ -11,7 +11,8 @@ TCP-server builtins bring it to 58; M13 blocco 3 numeric builtins
 bring it to 72; M14 capability-pack builtins bring it to 79;
 M14 Blocco B graphics builtins bring it to 84;
 M14 Blocco C array builtins bring it to 90, SUPERARE blocco 5
-binary-TCP builtins bring it to 92), and that
+binary-TCP builtins bring it to 92, thread-pack builtins
+bring it to 99), and that
 source files cited in README/ROADMAP/TARGETS/BUILDING exist.
 
 Historical reports (MACRO_A_*, PROJECT_CURRENT_STATUS, release gates)
@@ -103,7 +104,7 @@ def check_builtins() -> None:
         ("LLM_SPEC builtins", spec, f"LLM_SPEC.md:{s_line}"),
         ("General arity rules", arity, "src/nod3_general_frontend.h (arity table)"),
     ):
-        if len(names) != 92:
+        if len(names) != 99:
             errors.append(f"{where}: {label} has {len(names)} names, expected 84")
     for label, names, where in (
         ("IR37", ir37, f"src/nod3_ir37_control_core.h:{i_line}"),
@@ -124,7 +125,7 @@ def check_builtins() -> None:
             f"missing={sorted(general - grammar)} extra={sorted(grammar - general)}")
     print(f"builtins: General={len(general)} IR37={len(ir37)} "
           f"LLM_SPEC={len(spec)} arity={len(arity)} grammar={len(grammar)} "
-          f"(expected 92 each, identical sets)")
+          f"(expected 99 each, identical sets)")
 
 
 # ------------------------------------------------------------------- limits
@@ -184,7 +185,7 @@ def check_limits() -> None:
     for row in (r"\| File read / text ops \| 4 MiB \| 4 MiB",
                 r"\| Recursion \| explicit cap 256",
                 r"\| Heap budget \| 64 MiB \| 64 MiB \|",
-                r"\| Builtins \| 92 \| same 92 names"):
+                r"\| Builtins \| 99 \| same 99 names"):
         if not re.search(row, targets):
             errors.append(f"TARGETS.md: limits row missing/changed (pattern {row!r})")
     print(f"limits: {len(checks)} #define checks + {len(evidence)} code-evidence "
@@ -202,7 +203,7 @@ def check_stale_counts() -> None:
     for rel in current:
         for n, line in enumerate(read(rel).splitlines(), 1):
             if stale.search(line):
-                errors.append(f"{rel}:{n}: stale builtin count (real: 92): {line.strip()}")
+                errors.append(f"{rel}:{n}: stale builtin count (real: 99): {line.strip()}")
     print(f"stale-count scan: {len(current)} current-facing files, "
           "historical reports exempt")
 

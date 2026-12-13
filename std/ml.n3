@@ -123,6 +123,11 @@ fn ml_mul(a: int, b: int) -> map {
     return try_arr_op("mul", a, b, 0);
 }
 
+# Declared accumulation: acc = fma(a[i][k], b[k][j], acc), k
+# ascending, on every path (scalar, AVX2/AVX-512 FMA, packed
+# register-blocked microkernel, any thread count) -- bit-identical
+# across machines/configs, last-ulp different from naive mul+add.
+# See docs/ml.md. NOD3_MATMUL=simple|packed forces the path.
 fn ml_matmul(a: int, b: int) -> map {
     return try_arr_op("matmul", a, b, 0);
 }

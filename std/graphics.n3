@@ -19,6 +19,13 @@
 #     (builtin directly, no wrapper: importing this module must not
 #     force file_write on window-only programs)
 #   gfx_close(handle) -> result
+#   gfx_draw_chunked(handle, commands) -> result; splits lists
+#     over the 10000-command batch limit (3D spans) into atomic
+#     batches; value is commands drawn. Backend is "win32" on
+#     Windows, "x11" on POSIX with a display, else "headless".
+#     Window events also include mouse motion as
+#     {kind:"mouse",button:0,down:false} and named keys Tab,
+#     BackSpace, Delete, Home, End, PageUp, PageDown.
 #   gfx_run(handle, on_frame, fps, max_frames) -> result value
 #     {frames, last_hash, closed}; on_frame(frame, events) returns a
 #     command list, or nil to stop. Pacing is sleep_ms; for pacing
@@ -99,4 +106,27 @@ fn gfx_run(handle: int, on_frame: fn, fps: int,
     set(value, "last_hash", last_hash);
     set(value, "closed", closed);
     return gfx_ok(value);
+}
+
+# Draw more than the pack's 10000-command batch limit (a 3D span
+# frame, a dense UI) as consecutive validated batches. Each batch
+# is atomic; the whole list is not: if batch k fails, batches
+# before it are already drawn and the error says so by returning
+# that batch's result. Value is the total commands drawn.
+fn gfx_draw_chunked(handle: int, commands: list) -> map {
+    var drawn: int = 0;
+    var at: int = 0;
+    while (at < len(commands)) {
+        var batch: list = list();
+        var i: int = 0;
+        while (i < 10000 and at + i < len(commands)) {
+            push(batch, commands[at + i]);
+            i = i + 1;
+        }
+        let result: map = try_gfx_draw(handle, batch);
+        if (not result["ok"]) { return result; }
+        drawn = drawn + i;
+        at = at + i;
+    }
+    return gfx_ok(drawn);
 }

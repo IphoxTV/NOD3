@@ -341,3 +341,9 @@ symlinks, generic runtime errors for `for x in m` / `s[0]` on
 variables, no import did-you-mean. PE64 evidence is the Unicorn
 emulator where declared, never real Windows; native IR79 parity
 on Linux is SKIPPED, not PASS.
+
+## Sistema tutto (2026-12-13)
+Widget/3D software/Win32 window pack, FFI handle/bytes/out+nod3ffi,
+thread veri copy-semantics (builtin 99), registro firmato, install
+relocabile+bundle, matmul FMA packed. Dettagli e confini:
+`bench/sistema/REPORT.md`. Mobile store escluso per ordine Dario.

@@ -48,8 +48,20 @@ def main() -> int:
         tmp = Path(tmp_name)
         fib = build_nod3(ROOT / "bench" / "fib.n3", tmp)
         loop = build_nod3(ROOT / "bench" / "loop.n3", tmp)
+        closure_src = tmp / "closure.n3"
+        closure_src.write_text(
+            "fn apply(f: fn, n: int) -> int {\n"
+            "    var a: int = 0; var i: int = 0;\n"
+            "    while (i < n) { a = a + f(i); i = i + 1; }\n"
+            "    return a;\n}\n"
+            "fn main() -> int {\n"
+            "    let f: fn = fn(x: int) -> int { return x + 1; };\n"
+            "    print(apply(f, 10000000));\n    return 0;\n}\n",
+            encoding="utf-8")
+        closure = build_nod3(closure_src, tmp)
         bench("nod3 fib(25)", [str(fib)])
         bench("nod3 loop 10M", [str(loop)], runs=3)
+        bench("nod3 closure 10M", [str(closure)], runs=3)
         bench("nod3c --check fib",
               [str(runner.NOD3C), "--check", str(ROOT / "bench" / "fib.n3")],
               runs=10)

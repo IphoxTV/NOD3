@@ -49,11 +49,14 @@ def pkg(*args, cwd=None):
 
 
 def write_package(base: Path, name: str, version: str, files: dict,
-                  deps: dict | None = None, entry: str = "main.n3") -> Path:
+                  deps: dict | None = None, entry: str = "main.n3",
+                  description: str = "") -> Path:
     src = base / f"src-{name}-{version}"
     src.mkdir(parents=True)
     manifest = {"name": name, "version": version, "entry": entry,
                 "dependencies": deps or {}, "files": sorted(files)}
+    if description:
+        manifest["description"] = description
     (src / "nod3-package.json").write_text(json.dumps(manifest, indent=2))
     for rel, content in files.items():
         target = src / rel
@@ -371,6 +374,435 @@ def main() -> int:
         check("post-install tamper detected by verify --project",
               p.returncode == 1 and "demo-greet" in p.stdout and "sha256 mismatch" in p.stdout,
               p.stdout + p.stderr)
+
+        # ================= registry / resolver / hostile (fronte D)
+        # Backtracking: highest bt-lib drags bt-core ^2, but bt-app
+        # pins bt-core ^1; greedy resolution refuses, backtracking
+        # must downgrade bt-lib to 1.1.0.
+        bt_pool = base / "btpool"; bt_pool.mkdir()
+        write_package(bt_pool, "bt-core", "1.0.0",
+                      {"main.n3": "fn core() -> int { return 1; }\n"})
+        write_package(bt_pool, "bt-core", "2.0.0",
+                      {"main.n3": "fn core() -> int { return 2; }\n"})
+        write_package(bt_pool, "bt-lib", "1.2.0",
+                      {"main.n3": "fn lib() -> int { return 12; }\n"},
+                      deps={"bt-core": "^2.0.0"})
+        write_package(bt_pool, "bt-lib", "1.1.0",
+                      {"main.n3": "fn lib() -> int { return 11; }\n"},
+                      deps={"bt-core": "^1.0.0"})
+        bt_app = write_package(
+            bt_pool, "bt-app", "1.0.0",
+            {"main.n3": "fn app() -> int { return 0; }\n"},
+            deps={"bt-lib": "^1.0.0", "bt-core": "^1.0.0"})
+        proj = base / "bt-proj"; proj.mkdir()
+        p = pkg("install", bt_app, "--from", bt_pool,
+                "--project", proj)
+        bt_lock = json.loads((proj / "nod3.lock.json").read_text()) \
+            if p.returncode == 0 else {"packages": {}}
+        check("backtracking downgrades bt-lib to satisfy bt-core ^1",
+              p.returncode == 0
+              and bt_lock["packages"].get("bt-lib", {})
+              .get("version") == "1.1.0"
+              and bt_lock["packages"].get("bt-core", {})
+              .get("version") == "1.0.0",
+              p.stdout + p.stderr)
+
+        # Conflict as machine-readable JSON with repairs.
+        proj = base / "conf-json"; proj.mkdir()
+        p = pkg("install", need1, need2, "--from", conf_pool,
+                "--project", proj, "--json")
+        try:
+            err = json.loads(p.stdout)["error"]
+        except Exception:
+            err = {}
+        check("conflict --json code+repair+requirers",
+              p.returncode == 1
+              and err.get("code") == "version_conflict"
+              and err.get("detail", {}).get("package") == "lib-c"
+              and len(err.get("repair", [])) >= 1
+              and {c["from"] for c in
+                   err["detail"]["constraints"]} ==
+              {"need-one 1.0.0", "need-two 1.0.0"},
+              p.stdout + p.stderr)
+
+        # Reserved package name refused at pack time.
+        reserved = write_package(base, "std", "1.0.0",
+                                 {"main.n3": "fn s() -> int "
+                                             "{ return 0; }\n"})
+        p = pkg("pack", reserved, "-o", base / "std.nod3pkg")
+        check("reserved package name 'std' refused",
+              p.returncode == 1 and "reserved" in p.stderr, p.stderr)
+
+        # Zip-bomb: tiny archive declaring a >8MiB file.
+        bomb = base / "bomb.nod3pkg"
+        with zipfile.ZipFile(bomb, "w",
+                             zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("nod3-package.json", json.dumps({
+                "name": "bomb", "version": "1.0.0",
+                "entry": "main.n3",
+                "files": {"main.n3": "0" * 64}}))
+            zf.writestr("main.n3", b"\0" * (9 * 1024 * 1024))
+        p = pkg("verify", bomb)
+        check("zip-bomb declared size refused before decompression",
+              p.returncode == 1 and "too large" in p.stderr,
+              p.stdout + p.stderr)
+
+        # Install scripts are data, never executed.
+        marker = base / "install-script-ran"
+        scripted = write_package(
+            base, "scripted", "1.0.0",
+            {"main.n3": "fn s() -> int { return 0; }\n",
+             "install.sh": f"#!/bin/sh\ntouch {marker}\n",
+             "postinstall.py": f"open({str(marker)!r},'w')\n"})
+        proj = base / "scripted-proj"; proj.mkdir()
+        p = pkg("install", scripted, "--project", proj)
+        check("install script never executed (installed as data)",
+              p.returncode == 0 and not marker.exists()
+              and (proj / ".nod3/packages/scripted/install.sh")
+              .is_file(), p.stdout + p.stderr)
+
+        # ---- signed offline registry, end to end (HMAC)
+        reg = base / "registry"
+        reg_key = base / "registry.key"
+        p = pkg("registry", "init", reg, "--key", reg_key,
+                "--name", "test-reg", "--json")
+        init_info = json.loads(p.stdout) if p.returncode == 0 else {}
+        check("registry init (signed empty index, key outside)",
+              p.returncode == 0 and init_info.get("ok")
+              and (reg / "index.json").is_file()
+              and not (reg / "registry.key").exists(),
+              p.stdout + p.stderr)
+        reg_src = base / "reg-src"; reg_src.mkdir()
+        reg_lib100 = write_package(
+            reg_src, "reg-lib", "1.0.0",
+            {"main.n3": "fn reg_answer() -> int { return 40; }\n"},
+            description="registry demo library")
+        reg_lib110 = write_package(
+            reg_src, "reg-lib", "1.1.0",
+            {"main.n3": "fn reg_answer() -> int { return 42; }\n"},
+            description="registry demo library")
+        reg_app = write_package(
+            reg_src, "reg-app", "1.0.0",
+            {"main.n3": 'import "pkg:reg-lib";\n'
+                        "fn reg_run() -> int "
+                        "{ return reg_answer(); }\n"},
+            deps={"reg-lib": "^1.0.0"},
+            description="registry demo app")
+        for src in (reg_lib100, reg_lib110, reg_app):
+            p = pkg("registry", "add", src, "--registry", reg,
+                    "--key", reg_key)
+            check(f"registry add {src.name}", p.returncode == 0,
+                  p.stdout + p.stderr)
+        p = pkg("registry", "search", "demo", "--registry", reg,
+                "--key", reg_key, "--json")
+        found = json.loads(p.stdout) if p.returncode == 0 else {}
+        check("registry search --json verified",
+              found.get("verified") is True
+              and {r["name"] for r in found.get("results", [])} ==
+              {"reg-lib", "reg-app"}
+              and [r for r in found["results"]
+                   if r["name"] == "reg-lib"][0]["latest"] == "1.1.0",
+              p.stdout + p.stderr)
+        p = pkg("registry", "search", "demo", "--registry", reg)
+        check("registry search without key labelled unverified",
+              p.returncode == 0 and "NOT verified" in p.stdout,
+              p.stdout + p.stderr)
+        p = pkg("registry", "info", "reg-app", "--registry", reg,
+                "--key", reg_key)
+        check("registry info shows deps + import line",
+              p.returncode == 0 and "reg-lib ^1.0.0" in p.stdout
+              and 'import "pkg:reg-app";' in p.stdout,
+              p.stdout + p.stderr)
+        p = pkg("registry", "--help")
+        check("registry help lists yank/deprecate/export/import",
+              p.returncode == 0 and "yank" in p.stdout
+              and "export" in p.stdout and "import" in p.stdout,
+              p.stdout)
+
+        reg_proj = base / "reg-proj"; reg_proj.mkdir()
+        cache = base / "pkg-cache"
+        p = pkg("registry", "install", "reg-app@^1.0.0",
+                "--registry", reg, "--key", reg_key,
+                "--project", reg_proj, "--cache", cache, "--json")
+        installed = json.loads(p.stdout) if p.returncode == 0 else {}
+        reg_lock = json.loads(
+            (reg_proj / "nod3.lock.json").read_text()) \
+            if p.returncode == 0 else {"packages": {}}
+        check("registry install spec resolves highest + graph hash",
+              p.returncode == 0
+              and reg_lock["packages"]["reg-lib"]["version"]
+              == "1.1.0"
+              and len(reg_lock["packages"]["reg-lib"]
+                      ["graph_hash"]) == 64
+              # cache holds every verified registry archive (3)
+              and len(list(cache.glob("*.nod3pkg"))) == 3,
+              p.stdout + p.stderr)
+        # Reproducible lockfile: same install elsewhere, same bytes.
+        reg_proj2 = base / "reg-proj2"; reg_proj2.mkdir()
+        p = pkg("install", "reg-app@^1.0.0", "--registry", reg,
+                "--key", reg_key, "--project", reg_proj2)
+        check("lockfile reproducible across projects",
+              p.returncode == 0
+              and (reg_proj2 / "nod3.lock.json").read_bytes() ==
+              (reg_proj / "nod3.lock.json").read_bytes(),
+              p.stdout + p.stderr)
+        # Missing spec: machine-readable repair.
+        p = pkg("registry", "install", "ghost-pkg", "--registry",
+                reg, "--key", reg_key, "--project", reg_proj2,
+                "--json")
+        err = json.loads(p.stdout).get("error", {}) \
+            if p.stdout.strip().startswith("{") else {}
+        check("registry missing package --json repair",
+              p.returncode == 1
+              and err.get("code") == "missing_dependency"
+              and err["repair"][0]["action"] == "provide_package",
+              p.stdout + p.stderr)
+
+        # Yank: new resolutions skip 1.1.0, exact pin + lockfile
+        # still install it.
+        p = pkg("registry", "yank", "reg-lib", "1.1.0",
+                "--registry", reg, "--key", reg_key,
+                "--reason", "bad answer")
+        check("registry yank", p.returncode == 0, p.stdout + p.stderr)
+        yank_proj = base / "yank-proj"; yank_proj.mkdir()
+        p = pkg("registry", "install", "reg-app", "--registry", reg,
+                "--key", reg_key, "--project", yank_proj)
+        yank_lock = json.loads(
+            (yank_proj / "nod3.lock.json").read_text()) \
+            if p.returncode == 0 else {"packages": {}}
+        check("yanked version skipped by new resolution",
+              p.returncode == 0
+              and yank_lock["packages"]["reg-lib"]["version"]
+              == "1.0.0", p.stdout + p.stderr)
+        pin_proj = base / "pin-proj"; pin_proj.mkdir()
+        p = pkg("registry", "install", "reg-lib@=1.1.0",
+                "--registry", reg, "--key", reg_key,
+                "--project", pin_proj)
+        check("yanked version installs when exactly pinned",
+              p.returncode == 0, p.stdout + p.stderr)
+        p = pkg("install", "--locked", "--registry", reg,
+                "--key", reg_key, "--project", reg_proj)
+        check("locked install keeps yanked locked version",
+              p.returncode == 0, p.stdout + p.stderr)
+        p = pkg("registry", "yank", "reg-lib", "1.1.0", "--undo",
+                "--registry", reg, "--key", reg_key)
+        check("registry unyank", p.returncode == 0,
+              p.stdout + p.stderr)
+
+        # Deprecate: installs, with a warning.
+        pkg("registry", "deprecate", "reg-lib", "1.0.0",
+            "--registry", reg, "--key", reg_key,
+            "--message", "use 1.1.0")
+        dep_proj = base / "dep-proj"; dep_proj.mkdir()
+        p = pkg("registry", "install", "reg-lib@=1.0.0",
+                "--registry", reg, "--key", reg_key,
+                "--project", dep_proj)
+        check("deprecated version installs with warning",
+              p.returncode == 0 and "deprecated" in p.stderr
+              and "use 1.1.0" in p.stderr, p.stdout + p.stderr)
+        pkg("registry", "deprecate", "reg-lib", "1.0.0", "--undo",
+            "--registry", reg, "--key", reg_key)
+
+        # Immutable versions + idempotent re-publish.
+        p = pkg("registry", "add", reg_lib100, "--registry", reg,
+                "--key", reg_key)
+        check("identical re-publish idempotent", p.returncode == 0,
+              p.stdout + p.stderr)
+        (reg_lib100 / "main.n3").write_text(
+            "fn reg_answer() -> int { return 41; }\n")
+        p = pkg("registry", "add", reg_lib100, "--registry", reg,
+                "--key", reg_key)
+        check("re-publish same version, different content refused",
+              p.returncode == 1 and "immutable" in p.stderr,
+              p.stdout + p.stderr)
+        (reg_lib100 / "main.n3").write_text(
+            "fn reg_answer() -> int { return 40; }\n")
+
+        # Tamper: index, archive, unindexed archive, wrong key.
+        index_bytes = (reg / "index.json").read_bytes()
+        tampered = json.loads(index_bytes)
+        tampered["packages"]["reg-lib"]["1.0.0"]["description"] = \
+            "evil"
+        (reg / "index.json").write_text(json.dumps(tampered))
+        p = pkg("registry", "verify", "--registry", reg,
+                "--key", reg_key)
+        check("tampered index signature refused",
+              p.returncode == 1 and "signature mismatch" in p.stderr,
+              p.stdout + p.stderr)
+        (reg / "index.json").write_bytes(index_bytes)
+        archive = reg / "reg-lib-1.0.0.nod3pkg"
+        archive_bytes = archive.read_bytes()
+        archive.write_bytes(archive_bytes + b"x")
+        p = pkg("registry", "verify", "--registry", reg,
+                "--key", reg_key)
+        check("tampered archive refused by registry verify",
+              p.returncode == 1 and "archive sha256 mismatch"
+              in p.stderr, p.stdout + p.stderr)
+        # ...but a digest-pinned cache entry stands in for install.
+        cache_proj = base / "cache-proj"; cache_proj.mkdir()
+        p = pkg("registry", "install", "reg-lib@=1.1.0",
+                "--registry", reg, "--key", reg_key,
+                "--project", cache_proj, "--cache", cache)
+        check("install from verified cache despite tampered "
+              "registry archive", p.returncode == 0,
+              p.stdout + p.stderr)
+        archive.write_bytes(archive_bytes)
+        shutil.copy(archive, reg / "evil-1.0.0.nod3pkg")
+        p = pkg("registry", "verify", "--registry", reg,
+                "--key", reg_key)
+        check("unindexed archive in registry refused",
+              p.returncode == 1 and "unindexed" in p.stderr,
+              p.stdout + p.stderr)
+        (reg / "evil-1.0.0.nod3pkg").unlink()
+        wrong_key = base / "wrong.key"
+        pkg("registry-keygen", "--key", wrong_key)
+        p = pkg("registry", "verify", "--registry", reg,
+                "--key", wrong_key)
+        check("wrong key refused", p.returncode == 1,
+              p.stdout + p.stderr)
+        # Corrupt cache entry: evicted, re-verified, install ok.
+        victim = next(cache.glob("*.nod3pkg"))
+        victim.write_bytes(b"corrupt")
+        p = pkg("registry", "install", "reg-app", "--registry", reg,
+                "--key", reg_key, "--project", cache_proj,
+                "--cache", cache)
+        check("corrupt cache evicted and install still verified",
+              p.returncode == 0 and "corrupt" in p.stderr,
+              p.stdout + p.stderr)
+
+        # Mirror bundle: export, import elsewhere, hostile bundles.
+        bundle = base / "mirror.nod3reg"
+        p = pkg("registry", "export", "--registry", reg,
+                "--key", reg_key, "-o", bundle)
+        check("registry export mirror bundle", p.returncode == 0
+              and bundle.is_file(), p.stdout + p.stderr)
+        reg2 = base / "registry2"
+        p = pkg("registry", "import", bundle, "--registry", reg2,
+                "--key", reg_key)
+        check("registry import mirror bundle",
+              p.returncode == 0
+              and (reg2 / "index.json").is_file(),
+              p.stdout + p.stderr)
+        mirror_proj = base / "mirror-proj"; mirror_proj.mkdir()
+        p = pkg("registry", "install", "reg-app", "--registry", reg2,
+                "--key", reg_key, "--project", mirror_proj)
+        check("install from imported mirror", p.returncode == 0,
+              p.stdout + p.stderr)
+        p = pkg("registry", "import", bundle, "--registry", reg2,
+                "--key", reg_key)
+        check("import over non-empty registry refused w/o --force",
+              p.returncode == 1 and "--force" in p.stderr,
+              p.stdout + p.stderr)
+        with zipfile.ZipFile(bundle) as zf:
+            bundle_entries = {n: zf.read(n) for n in zf.namelist()}
+
+        def hostile_bundle(name, mutate):
+            data = dict(bundle_entries)
+            mutate(data)
+            out = base / f"{name}.nod3reg"
+            with zipfile.ZipFile(out, "w",
+                                 zipfile.ZIP_DEFLATED) as zf:
+                for entry, content in data.items():
+                    if entry == "__symlink__":
+                        info = zipfile.ZipInfo("link.nod3pkg")
+                        info.external_attr = 0o120777 << 16
+                        zf.writestr(info, "/etc/passwd")
+                    else:
+                        zf.writestr(entry, content)
+            target = base / f"import-{name}"
+            p = pkg("registry", "import", out, "--registry", target,
+                    "--key", reg_key)
+            check(f"hostile bundle {name} refused, nothing imported",
+                  p.returncode == 1 and not target.exists()
+                  and not (base / "evil.nod3pkg").exists(),
+                  f"rc={p.returncode} {p.stdout} {p.stderr}")
+
+        hostile_bundle("traversal", lambda d: d.__setitem__(
+            "../evil.nod3pkg", b"x"))
+        hostile_bundle("symlink",
+                       lambda d: d.__setitem__("__symlink__", b""))
+        hostile_bundle("bomb", lambda d: d.__setitem__(
+            "big-1.0.0.nod3pkg", b"\0" * (41 * 1024 * 1024)))
+        def tamper_bundle_index(d):
+            idx = json.loads(d["index.json"])
+            idx["packages"]["reg-lib"]["1.0.0"]["description"] = \
+                "evil"
+            d["index.json"] = json.dumps(idx).encode()
+        hostile_bundle("tampered-index", tamper_bundle_index)
+
+        # Ed25519: public key verifies/installs, cannot sign.
+        if shutil.which("openssl"):
+            ed_reg = base / "ed-registry"
+            ed_key = base / "ed.key"
+            p = pkg("registry", "init", ed_reg, "--key", ed_key,
+                    "--signing", "ed25519")
+            check("ed25519 registry init writes keypair",
+                  p.returncode == 0
+                  and Path(str(ed_key) + ".pub").is_file(),
+                  p.stdout + p.stderr)
+            p = pkg("registry", "add", reg_lib110, "--registry",
+                    ed_reg, "--key", ed_key)
+            check("ed25519 publish with private key",
+                  p.returncode == 0, p.stdout + p.stderr)
+            ed_proj = base / "ed-proj"; ed_proj.mkdir()
+            p = pkg("registry", "install", "reg-lib", "--registry",
+                    ed_reg, "--key", str(ed_key) + ".pub",
+                    "--project", ed_proj)
+            check("ed25519 install with public key only",
+                  p.returncode == 0, p.stdout + p.stderr)
+            p = pkg("registry", "add", reg_lib100, "--registry",
+                    ed_reg, "--key", str(ed_key) + ".pub")
+            check("ed25519 public key cannot publish",
+                  p.returncode == 1 and "public key" in p.stderr,
+                  p.stdout + p.stderr)
+            # HMAC -> Ed25519 migration via mirror trust transfer.
+            ed_reg2 = base / "ed-registry2"
+            p = pkg("registry", "import", bundle, "--registry",
+                    ed_reg2, "--key", ed_key, "--from-key", reg_key)
+            check("mirror import HMAC->Ed25519 trust transfer",
+                  p.returncode == 0, p.stdout + p.stderr)
+            p = pkg("registry", "verify", "--registry", ed_reg2,
+                    "--key", str(ed_key) + ".pub")
+            check("migrated registry verifies with public key",
+                  p.returncode == 0, p.stdout + p.stderr)
+        else:
+            print("SKIP ed25519 registry (no openssl CLI)")
+
+        # Atomic install rollback: fail mid-swap, old tree + lock
+        # must survive byte-identical.
+        rb_proj = base / "rollback-proj"; rb_proj.mkdir()
+        p = pkg("registry", "install", "reg-lib@=1.0.0",
+                "--registry", reg, "--key", reg_key,
+                "--project", rb_proj)
+        old_main = (rb_proj / ".nod3/packages/reg-lib/main.n3") \
+            .read_bytes()
+        old_lock = (rb_proj / "nod3.lock.json").read_bytes()
+        real_move = nod3pkg.shutil.move
+        moves = {"n": 0}
+        def flaky_move(src, dst):
+            moves["n"] += 1
+            if moves["n"] == 3:
+                raise OSError("injected mid-swap failure")
+            return real_move(src, dst)
+        nod3pkg.shutil.move = flaky_move
+        try:
+            nod3pkg._install_tree(
+                rb_proj, False,
+                {"reg-lib": nod3pkg.Package(reg_lib110),
+                 "reg-app": nod3pkg.Package(reg_app)})
+            rolled_back = False
+        except OSError:
+            rolled_back = True
+        finally:
+            nod3pkg.shutil.move = real_move
+        check("failed install rolls back tree + lockfile",
+              p.returncode == 0 and rolled_back
+              and (rb_proj / ".nod3/packages/reg-lib/main.n3")
+              .read_bytes() == old_main
+              and (rb_proj / "nod3.lock.json").read_bytes()
+              == old_lock
+              and not (rb_proj / ".nod3/packages/reg-app").exists(),
+              f"moves={moves}")
 
     print(f"\n{CHECKS - len(FAILURES)}/{CHECKS} package checks PASS")
     if FAILURES:
