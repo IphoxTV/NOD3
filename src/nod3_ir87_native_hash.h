@@ -170,19 +170,19 @@ static void n87_compress256(Compiler*c){
  /* t=16..63 */
  n87_mov_imm32(c,12,16);
  const size_t sched=c->n;
- n87_load_indexed(c,0,N87_W-120); /* x=w[t-15] */
+ n87_load_indexed(c,0,(uint32_t)(N87_W-120)); /* x=w[t-15] */
  n87_mov_rr(c,10,0);n87_shift(c,1,10,7);
  n87_mov_rr(c,11,0);n87_shift(c,1,11,18);
  n87_op_rr(c,0x31,10,11);n87_shift(c,5,0,3);
  n87_op_rr(c,0x31,10,0);n87_mov_rr(c,6,10); /* s0 in esi */
- n87_load_indexed(c,0,N87_W-16); /* y=w[t-2] */
+ n87_load_indexed(c,0,(uint32_t)(N87_W-16)); /* y=w[t-2] */
  n87_mov_rr(c,10,0);n87_shift(c,1,10,17);
  n87_mov_rr(c,11,0);n87_shift(c,1,11,19);
  n87_op_rr(c,0x31,10,11);n87_shift(c,5,0,10);
  n87_op_rr(c,0x31,10,0); /* s1 in r10d */
- n87_load_indexed(c,0,N87_W-128);
+ n87_load_indexed(c,0,(uint32_t)(N87_W-128));
  n87_op_rr(c,0x01,0,6);
- n87_op_indexed(c,0x03,0,N87_W-56);
+ n87_op_indexed(c,0x03,0,(uint32_t)(N87_W-56));
  n87_op_rr(c,0x01,0,10);
  n87_store_indexed(c,N87_W,0);
  n87_inc(c,12);n87_imm(c,7,12,64,1);
@@ -239,10 +239,10 @@ static void n87_compress1(Compiler*c){
  n87_schedule16(c);
  n87_mov_imm32(c,12,16);
  const size_t sched=c->n;
- n87_load_indexed(c,0,N87_W-24);
- n87_op_indexed(c,0x33,0,N87_W-64);
- n87_op_indexed(c,0x33,0,N87_W-112);
- n87_op_indexed(c,0x33,0,N87_W-128);
+ n87_load_indexed(c,0,(uint32_t)(N87_W-24));
+ n87_op_indexed(c,0x33,0,(uint32_t)(N87_W-64));
+ n87_op_indexed(c,0x33,0,(uint32_t)(N87_W-112));
+ n87_op_indexed(c,0x33,0,(uint32_t)(N87_W-128));
  n87_shift(c,0,0,1); /* rol eax,1 */
  n87_store_indexed(c,N87_W,0);
  n87_inc(c,12);n87_imm(c,7,12,80,1);
@@ -330,7 +330,7 @@ static void n87_pad(Compiler*c,int sha256,N87Patches*to_success){
  /* mov byte [r15+rax+BUF],0x80 */
  N82_BYTES(c,0x41,0xc6,0x84,0x07);u32(c,N87_BUF);emit8(c,0x80);
  N82_BYTES(c,0x48,0x83,0xf8,56); /* cmp rax,56 */
- size_t small=jcc(c,0x82);
+ size_t small_tail=jcc(c,0x82);
  /* zero BUF[tail+1..64), compress, TAIL=0 */
  N82_BYTES(c,0x49,0x89,0xc4,0x49,0xff,0xc4); /* r12=rax+1 */
  const size_t zero1=c->n;
@@ -341,7 +341,7 @@ static void n87_pad(Compiler*c,int sha256,N87Patches*to_success){
  n87_compress(c,sha256);
  n87_mov_slot_imm(c,N87_TAIL,0);
  N82_BYTES(c,0x41,0xc6,0x87);u32(c,N87_BUF);emit8(c,0);
- rel(c,small,c->n);
+ rel(c,small_tail,c->n);
  /* zero BUF[tail+1..56) */
  n87_mov_rax_slot(c,N87_TAIL);
  N82_BYTES(c,0x49,0x89,0xc4,0x49,0xff,0xc4);
