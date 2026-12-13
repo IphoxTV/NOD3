@@ -113,8 +113,11 @@ to amortize a call, which is exactly the demo-size row.
   are hand-derived in `std/ml.n3`), no GPU, no threads.
 - No plotting, no dataframe, no CSV-to-array shortcut (parse with
   `std/csv.n3`, convert with `ml_from`).
-- General C11 only: PE64 IR79 rejects the six `try_arr_*`
-  builtins at compile time (declared divergence 9, `TARGETS.md`;
-  parity case `std_ml_pack` is `declared_divergence`).
+- Both backends since Fronte C (2026-12-13): PE64 IR79 emits the
+  six `try_arr_*` builtins from the same freestanding pack blob
+  as SQLite (pure computation, nothing loaded); parity cases
+  `std_ml_pack` and `ml_ops_errors` are `identical` in the
+  74-case manifest, PE64 arm emulator-verified only, real
+  Windows not yet verified.
 - Windows/macOS: pure C11 + libm, expected to work, **not yet
   evidenced there** (local Linux only in this block).

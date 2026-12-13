@@ -1,4 +1,4 @@
-# NOD3 General — LLM spec,full(core:LLM_SPEC_CORE.md)
+# NOD3 full L2(core L0:LLM_SPEC_CORE.md;domain L1:docs/spec/)
 Checked->C11 subset.`tools/nod3.py check p.n3`/`run p.n3 args...`
 Errors `file:line:col:msg near 'tok'`,`did you mean`,some `repair:{...}`;
 near-miss map-key known map=compile error(probe has()).Exit2 runtime,trace
@@ -168,6 +168,6 @@ Source<=8MiB/mod imports<=32MiB/256mod/depth12 tokens<=262144 fns<=1024
 types<=256 fields<=24 params/args<=24 locals<=2048 nesting<=80 literal<1024B
 recursion<=256 alloc<=64MiB list/map<=1e6 index<=1e7 genC<=32MiB.PE64 IR79
 fns<=1024 tree-shaken params<=24 locals<=64 literal slots<=2048(<=1023B)
-graph<=12 read<=4MiB;packs poll/https/sqlite/gfx/arr/native General-only
+graph<=12 read<=4MiB;poll/https/gfx/native General-only;sqlite/arr both!
 (native compile error).WASI tcp=network_unsupported run=process_unsupported
 lock=lock_unsupported getpid=1.

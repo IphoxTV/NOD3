@@ -15,8 +15,22 @@ Evidence shorthand: parity case ids are in `tests/parity/manifest.json`
 (General run locally, IR79 run on Windows CI; a case counts as evidence
 for both backends only after a green Windows parity run — see
 `RELEASE_GATE.md`). "Regression" = `tests/general_regression.py`
-(90 checks at M13 blocco 3). Nothing below claims a Windows/CI result that has
-not happened yet for M8–M14. M14 pack evidence is local Linux only.
+(90 checks at M13 blocco 3; 100 checks verified 2026-12-13, `make test` PASS from a clean copy).
+
+Update 2026-12-13: CI run #33 is green at head `d97985d`, and the
+parity corpus has grown to 74 cases and the general regression to 100 checks (dated 90/90 and 69-case lines below are the evidence at their date). Rows below keep their dated
+evidence; where a row says "local Linux only" or "Windows evidence
+owed", that is the state at its measurement date — the green CI run
+covers the regression + Windows parity jobs in
+`.github/workflows/ci.yml`, not every pack/integration suite named
+in the rows. M14 pack evidence remains local Linux only unless a
+row says otherwise. Fronte C (2026-12-13) supersedes the rows below
+where they say native non-ASCII paths are rejected or that
+SQLite/ML are General-only: IR79 `try_*` file paths are WinAPI-W
+UTF-8 and `try_sqlite_*`/`try_arr_*` run on both backends (74-case
+parity manifest, all `identical`, General arm 74/74; PE64 arm
+Unicorn-emulator-verified only, real Windows unverified —
+`TARGETS.md` divergences 1 and 9).
 
 ## Matrix
 
@@ -61,13 +75,13 @@ not happened yet for M8–M14. M14 pack evidence is local Linux only.
   embedded tabular store, offline packages, and capability sandboxing.
   That is the zone the M8–M11 milestones built, each module entering
   only with a parity case.
-- The remaining not-covered rows are scope decisions with measured
-  boundaries, not oversights: mobile and embedded/realtime have no
-  supported surface, and `docs/mobile.md` / `docs/embedded.md`
-  record the exact evidence (missing sysroot; hosted libc + GC
-  pauses) and what would unlock each. A program that needs them
-  today needs another language or a future milestone with its own
-  parity evidence.
+- Mobile and embedded/realtime later moved from not-covered to
+  **partial** (see their rows: Android APK proven, on-device run
+  unverified, no iOS; freestanding/arena embedded profiles, no
+  specific board port). This bullet previously said they had "no
+  supported surface", which the rows had already superseded;
+  corrected 2026-12-13. `docs/mobile.md` / `docs/embedded.md`
+  record the exact evidence and what would unlock more.
 - M14 Blocco C moved ML/data science from not-covered to partial
   with a dense array pack we own (no BLAS/numpy dependency, no
   capability: pure computation) and measured advantage vs pure

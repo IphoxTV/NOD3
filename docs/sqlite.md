@@ -80,7 +80,14 @@ SQL and rows. Equivalent program: NOD3 19 lines, Python 9 lines.
 Evidence: `tests/m14_packs_integration.py` (injection string stored
 verbatim, rollback, BLOB round-trip, real `SQLite format 3` file).
 
-PE64 IR79: no SQLite surface (the only candidate, `winsqlite3.dll`,
-is undocumented); the builtins are rejected at compile time there —
-declared divergence, not a silent stub. `std/db.n3` remains the
-portable tabular engine for both backends.
+PE64 IR79: same surface since Fronte C (2026-12-13). The native
+emitter embeds a freestanding pack blob that loads only the
+System32 `winsqlite3.dll` by absolute path with the search
+restricted to System32 (the DLL is undocumented and
+version-varying; absence is the defined `sqlite_unavailable`,
+never a silent stub). Parity cases `std_sqlite_pack` and
+`sqlite_errors` are `identical` in the 74-case manifest: General
+arm 74/74, PE64 arm verified under the Unicorn emulator with a
+`winsqlite3.dll` test double forwarding to the host libsqlite3 —
+execution against the real DLL on real Windows is not yet
+verified. `std/db.n3` remains the pure-NOD3 tabular engine.

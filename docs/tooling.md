@@ -70,7 +70,7 @@ definizione. Dettagli in `docs/task.md`.
 
 ```sh
 python3 tools/nod3.py --version | --help [comando]
-python3 tools/nod3.py check prog.n3            # un solo file
+python3 tools/nod3.py check [--no-cache] prog.n3  # un solo file
 python3 tools/nod3.py build prog.n3 [-o out] [--debug] [--no-cache]
 python3 tools/nod3.py run [--debug] prog.n3 [--] [args...]
 python3 tools/nod3.py test [file-o-dir ...] [-k substr] [--timeout sec] [-v]
@@ -89,9 +89,15 @@ riga su stderr, niente traceback Python.
 import) + header runtime + compilatore C + flag danno la chiave in
 `build_general/.cache/<stem>-<hash>`; programma invariato = niente
 ricompilazione C (misurato: `run` hello 0,79 s → 0,08 s; in
-`test_b2.py` cached 0,10 s vs fresh 0,71 s). `nod3c` rigira sempre
-(millisecondi) ed è ciò che rende la chiave affidabile: modificare
-sorgente o un import cambia il C generato e quindi la chiave.
+`test_b2.py` cached 0,10 s vs fresh 0,71 s). Per build/run/test
+`nod3c` rigira sempre ed è ciò che rende la chiave affidabile:
+modificare sorgente o un import cambia il C generato e la chiave.
+**Cache check**: solo i successi, chiave = binario compilatore +
+sorgente + import transitivi risolti (path+byte) in
+`build_general/.cache/check-<hash>.ok`; gli errori non sono mai
+cachati (loop di repair sempre fresco) e programmi con
+capabilities/intent/native/graph/pkg: bypassano (stato esterno).
+`check --no-cache` forza. Gate: `bench/llm_fresh/test_spec_levels.py`.
 `--no-cache` forza, `--debug` compila `-g -O0` (MSVC `/Od /Zi`) per
 gdb/lldb. Senza `-o`, output e C generato restano in
 `build_general/<stem>[.exe]`/`<stem>.c` come prima (compatibilità

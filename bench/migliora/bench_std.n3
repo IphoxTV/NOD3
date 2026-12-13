@@ -1,0 +1,138 @@
+# bench/migliora/bench_std.n3 - real-program workloads for std/idiom,
+# std/text, std/path, std/fs. Usage: bench_std <workload> [scale]
+# Prints one checksum line; timing is external (run_bench.py) so the
+# same binary measures before/after a std change (rebuild between).
+import "std/idiom.n3";
+import "std/fs.n3";
+
+fn workload_words(n: int) -> int {
+    # Log-line tokenisation: words() over repeated realistic lines.
+    let line: str = "2026-12-13T10:02:11 INFO worker-7 request id=8412 path=/api/items status=200 ms=37 bytes=5120\n";
+    let text: str = repeat_str(line, n);
+    let ws: list = words(text);
+    var total: int = 0;
+    for w in ws { total = total + len(w); }
+    return total + len(ws);
+}
+
+fn workload_ints(n: int) -> int {
+    let line: str = "cpu=73 mem=8192 disk=-4 net=1024 queue=0 errors=12 retries=3 latency=250\n";
+    let text: str = repeat_str(line, n);
+    let xs: list = ints_in(text);
+    var total: int = 0;
+    for x in xs { total = total + x; }
+    return total + len(xs);
+}
+
+fn workload_group(n: int) -> int {
+    # Sales rows grouped/summed/counted by region, top report.
+    let rows: list = [];
+    var i: int = 0;
+    while (i < n) {
+        push(rows, list("region-" + str(i % 200), i % 97, i));
+        i += 1;
+    }
+    let grouped: map = group_by(rows, fn(r) { return r[0]; });
+    let sums: map = group_sum(rows, 0, 1);
+    let counts: map = group_count(rows, 0);
+    var total: int = 0;
+    for k in keys(grouped) {
+        total = total + len(grouped[k]) + sums[k] + counts[k];
+    }
+    return total;
+}
+
+fn workload_count_distinct(n: int) -> int {
+    # Word-frequency over mostly-distinct tokens (map-scan stress).
+    let xs: list = [];
+    var i: int = 0;
+    while (i < n) { push(xs, "tok" + str(i % 5000)); i += 1; }
+    let freq: map = count_by(xs);
+    var total: int = 0;
+    for k in keys(freq) { total = total + freq[k]; }
+    return total + len(keys(freq));
+}
+
+fn workload_sort_desc(n: int) -> int {
+    let xs: list = [];
+    var i: int = 0;
+    var seed: int = 12345;
+    while (i < n) {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        push(xs, list(seed % 100000, i));
+        i += 1;
+    }
+    let sorted: list = sort_desc_by(xs, fn(r) { return r[0]; });
+    return sorted[0][0] + sorted[n - 1][0] + sorted[n / 2][1];
+}
+
+fn workload_report(n: int) -> int {
+    let rows: list = [];
+    var i: int = 0;
+    while (i < n) {
+        push(rows, list("item-" + str(i), i * 3, "ok", i % 7));
+        i += 1;
+    }
+    let table: str = report_table(list("name", "value", "state", "n"), rows);
+    return len(table);
+}
+
+fn workload_stats(n: int) -> int {
+    let xs: list = [];
+    var i: int = 0;
+    while (i < n) { push(xs, i % 1000); i += 1; }
+    var total: int = 0;
+    var r: int = 0;
+    while (r < 20) { total = total + len(stats_line(xs)); r += 1; }
+    return total;
+}
+
+fn workload_glob(n: int) -> int {
+    # fs_glob + fs_walk over a directory prepared by run_bench.py
+    # (bench/migliora/fixture_files/, n files). Pattern matches all.
+    var total: int = 0;
+    var r: int = 0;
+    while (r < 1) {
+        let g: map = fs_glob("bench/migliora/fixture_files", "*.n3");
+        total = total + len(g["value"]);
+        let w: map = fs_walk("bench/migliora/fixture_files");
+        total = total + len(w["value"]);
+        r += 1;
+    }
+    return total + n;
+}
+
+fn workload_globmatch(n: int) -> int {
+    var total: int = 0;
+    var i: int = 0;
+    while (i < n) {
+        if (glob_match("*.n3", "module_" + str(i) + ".n3")) {
+            total += 1;
+        }
+        if (glob_match("src/[a-z]*_test?.n3", "src/parser_test1.n3")) {
+            total += 1;
+        }
+        i += 1;
+    }
+    return total;
+}
+
+fn main() -> int {
+    let argv: list = args();
+    let name: str = argv[0];
+    var n: int = 10000;
+    if (len(argv) > 1) { n = parse_int_or(argv[1], n); }
+    var result: int = 0;
+    if (name == "words") { result = workload_words(n); }
+    else if (name == "ints") { result = workload_ints(n); }
+    else if (name == "group") { result = workload_group(n); }
+    else if (name == "count") { result = workload_count_distinct(n); }
+    else if (name == "sort_desc") { result = workload_sort_desc(n); }
+    else if (name == "report") { result = workload_report(n); }
+    else if (name == "stats") { result = workload_stats(n); }
+    else if (name == "glob") { result = workload_glob(n); }
+    else if (name == "globmatch") { result = workload_globmatch(n); }
+    else { print("unknown workload"); return 2; }
+    print(name + " " + str(result));
+    return 0;
+}

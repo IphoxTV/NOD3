@@ -248,15 +248,27 @@ def score_answer_dir(answer_dir: Path, tasks: list[dict],
             if n else None,
         }
         # Two honest accountings: fresh context per task (spec paid
-        # every task) and one shared/cached context (spec paid once).
-        spec_bytes = (ROOT / "LLM_SPEC_CORE.md").stat().st_size
+        # every task) and prompt-cache/shared context (the byte-
+        # identical common prefix of the prompts paid once; L1
+        # mini-specs and tasks are suffix, paid per task).
         summary["total_tokens_est_fresh_context_each"] = (
             summary["context_tokens_est_total"]
             + summary["output_tokens_est_total"])
         if lang == "nod3" and n:
+            blobs = []
+            for task in tasks:
+                prompt = HERE / "prompts" / f"{task['id']}.nod3.txt"
+                if prompt.exists():
+                    blobs.append(prompt.read_bytes())
+            prefix = 0
+            if blobs:
+                while all(prefix < len(b) and b[prefix] == blobs[0][prefix]
+                          for b in blobs):
+                    prefix += 1
+            summary["common_prefix_bytes"] = prefix
             summary["total_tokens_est_spec_paid_once"] = (
                 summary["total_tokens_est_fresh_context_each"]
-                - (n - 1) * est_tokens(spec_bytes))
+                - (n - 1) * est_tokens(prefix))
         report["languages"][lang] = {"summary": summary, "tasks": rows}
     return report
 

@@ -1,0 +1,6 @@
+import idiom;
+var m={};
+for i,w in words("x y x") { inc_key(m,w); }
+var out=[];
+for k,v in m { push(out,f"{k}={v}"); }
+print(join(sort_str(out),";"),slice("abcdef",1,4),char_at("hi",1));

@@ -1,5 +1,15 @@
 # Tesi NOD3 contro le famiglie di codice — prove locali
 
+> **Errata 2026-12-13 (i numeri sotto restano la misura del
+> 2026-12-12, non sono stati rimisurati):** alcune sconfitte
+> dichiarate qui sono state nel frattempo ridotte — mobile è
+> partial (APK Android provato, run su device non verificato, niente
+> iOS), esiste un REPL (`tools/nod3repl.py`), il web pack ha
+> WebSocket RFC 6455, e la spec corrente è `LLM_SPEC.md` 13.218 byte
+> + `LLM_SPEC_CORE.md` 4.607 byte (qui: 14.026). Stato corrente per
+> zona: `COVERAGE.md`. CI run #33 verde a head `d97985d` supera il
+> "nessun push/CI" qui sotto.
+
 Data: 2026-12-12, Linux locale. Nessun push/CI. Metodo: per ogni famiglia,
 punto di forza reale, tesi NOD3 a modo nostro, prova eseguita, verdetto
 onesto. Prove riproducibili: `python3 bench/tesi/run_tesi.py`, risultati in

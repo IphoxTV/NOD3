@@ -10,19 +10,49 @@ Log format, one event per line:
 `2026-12-12T10:00:00 LEVEL service message...`
 (LEVEL ∈ DEBUG/INFO/WARN/ERROR; anything else counts as malformed.)
 
-## What it does
+## Guided walkthrough (verified 2026-12-13, clean copy, Linux/GCC)
+
+Run from the repository root. The sample is copied to `/tmp` first
+so the walkthrough writes nothing into the repo. The build compiles
+the std import graph (cli+json+fs+hash+web) with the C compiler:
+seconds of CPU, but wall time on a throttled shared VM was ~65 s
+here; the resulting exe is 585,400 bytes and starts in ~1.4 ms.
 
 ```sh
 python3 tools/nod3.py build demo/logvault/logvault.n3 -o /tmp/logvault
-cd demo/logvault/sample          # or any dir with logs/
-/tmp/logvault scan              # logs/*.log -> out/report.json + summary
-/tmp/logvault backup            # incremental copy to backup/ + manifest.json
-/tmp/logvault backup            # second run: copied=0 skipped=N
-/tmp/logvault verify            # re-hash every .bak against the manifest
-/tmp/logvault report            # human summary from out/report.json
-/tmp/logvault serve --port 8765 # /, /api/report, /health over HTTP
+cp -r demo/logvault/sample /tmp/lv-sample   # or any dir with logs/
+cd /tmp/lv-sample
+/tmp/logvault scan
+# files=2 lines=10 malformed=1
+# levels DEBUG=1 INFO=3 WARN=1 ERROR=4
+# services api=5,worker=4
+# window 2026-12-12T08:59:00..2026-12-12T09:07:00
+# error_rate_permille=400
+# top_errors:
+#   2 db timeout
+#   2 disk full
+# report out/report.json
+/tmp/logvault backup            # copied=2 skipped=0 files=2
+/tmp/logvault backup            # copied=0 skipped=2 files=2 (incremental)
+/tmp/logvault verify            # ok=2 bad=0
+/tmp/logvault report            # same summary as scan, from out/report.json
 /tmp/logvault --help            # generated from the same spec tables
+/tmp/logvault scan --dir ../logs
+# error scan_failed:capability_denied   (exit 1: declared roots refuse it)
 ```
+
+HTTP serve (`/`, `/api/report`, `/health`); `--max N` serves a
+finite number of requests and exits, which makes it smoke-testable:
+
+```sh
+/tmp/logvault serve --port 8765 --max 3 &
+curl -s http://127.0.0.1:8765/health      # ok
+curl -s http://127.0.0.1:8765/api/report  # the report JSON, one line
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8765/   # 200
+# server then prints: listening 8765 / served=3 errors=0, exit 0
+```
+
+Without `--max` it serves until killed (single-threaded, no TLS).
 
 - **CLI is declarative**: `std/cli` `cli_main` + `cli_spec` tables
   drive parsing, typed options, defaults, minimums, help text and
@@ -61,7 +91,9 @@ cd demo/logvault/sample          # or any dir with logs/
 ## Tests
 
 `python3 demo/logvault/test_logvault.py` — 19 checks, all passing
-2026-12-12: help/unknown/invalid-option transcripts, scan+backup+
+2026-12-12 and re-verified 2026-12-13 from a clean copy (19 `ok`
+lines + `ALL PASS`; ~2 min wall on the throttled shared VM because
+it builds both the CLI and agent variants): help/unknown/invalid-option transcripts, scan+backup+
 verify+report, dry-run writes nothing, traversal denied, missing
 inputs, tampered `.bak` detected, real HTTP serve (status and body
 identical; 404 body exempt as implementation-defined), agent run
@@ -126,4 +158,8 @@ NOD3, hand-rolled guard in Python.
   on bytes). This is a demo of a serious shape, not a product.
 - Timings are wall-clock on a throttled shared VM; ratios are
   indicative, absolute numbers will differ on a quiet machine.
-  Reproduce with `python3 demo/logvault/bench.py` (~30 s).
+  Reproduce with `python3 demo/logvault/bench.py` — note it
+  **rewrites `bench-results.json`** with the new measurements, and
+  on a throttled VM the rebuild alone can take over a minute of
+  wall clock (the 2026-12-13 walkthrough build took ~65 s wall,
+  vs 16.8 s recorded above: same code, different VM load).

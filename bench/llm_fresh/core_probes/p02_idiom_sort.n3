@@ -1,0 +1,5 @@
+import idiom;
+let c=count_by(words(lower("RED green red blue green red")));
+let rows=[{"k":"b","v":2},{"k":"a","v":2},{"k":"c","v":1}];
+let s=sort_by(rows,fn(r){return r["v"];});
+print(c["red"],join(map_list(s,fn(r){return r["k"];}),","));

@@ -10,7 +10,7 @@ referent. Everything else is historical or experimental.
 |---|---|---|
 | **General C11** | The language. Reference semantics; portable to Linux/macOS/Windows via any C11 compiler. | `nod3c --general source.n3 program.c`, then `cc program.c` |
 | **PE64 IR79** | Official native target: tagged values + auto-GC + ASLR + unwind, direct Win64 PE, no C compiler needed. | `nod3c_unified --ir79-native-auto-gc-aslr-unwind source.n3 program.exe` |
-| PE64 IR80 | Experimental: IR79 + strict UTF-8→UTF-16 WinAPI-W file paths. Not the contract until promoted here. | `--ir80-native-unicode-files` |
+| PE64 IR80 | Experimental historical profile: strict UTF-8→UTF-16 WinAPI-W file paths (now also in IR79, Fronte C) but rejects the M9/M10 system/network builtins. Not the contract. | `--ir80-native-unicode-files` |
 | WebAssembly/WASI | General C11 compiled to wasm32-wasip1 (M11): same language, WASI preview 1 surface limits declared below. Not a parity-proven target until `tests/wasm_parity.py` runs green with a real toolchain. | `python tools/nod3.py wasm program.n3` |
 | Legacy GP36 / IR42 / IR43 / IR74-76 / IR59 | Frozen historical profiles. Byte-identity and old receipts are preserved; new semantics work does **not** go here. | various `--irNN-*` flags |
 
@@ -62,7 +62,7 @@ be declared here, not discovered.
 | List / map size | up to ~1M entries | segments of 128 / 32 with checked growth |
 | Recursion | explicit cap 256, clean runtime error | no declared cap (Windows stack) |
 | Heap budget | 64 MiB | 64 MiB |
-| Builtins | 92 | same 92 names known to the IR (36 through M8, +14 system builtins in M9, +4 network builtins in M10, +4 binary-I/O/TCP-server and +14 numeric builtins in M13, +7 M14 Blocco A capability-pack, +5 M14 Blocco B graphics, +6 M14 Blocco C dense-array and +2 SUPERARE blocco 5 binary-TCP builtins implemented on General only and rejected by name on PE64) |
+| Builtins | 92 | same 92 names known to the IR (36 through M8, +14 system builtins in M9, +4 network builtins in M10, +4 binary-I/O/TCP-server and +14 numeric builtins in M13, +7 M14 Blocco A capability-pack (5 `try_sqlite_*` now on both backends, `try_poll`/`try_https_request` General only), +5 M14 Blocco B graphics (General only), +6 M14 Blocco C dense-array (both backends) and +2 SUPERARE blocco 5 binary-TCP builtins (General only, rejected by name on PE64)) |
 | Function values / closures | lambda arity <=23, captures <=256 | lambda arity <=23 (env + params <= 24, M13), captures <=256; each lambda/reference + one dispatch counts toward the 1024-function ceiling (dead-code lambdas stay reachable through dispatch: shaking is conservative there) |
 
 ## Capabilities and sandbox (M9)
@@ -122,7 +122,8 @@ max 10,000 names in OS order (std `fs_glob` sorts); `try_run` argv
 max 64 strings, no `"` in arguments, timeout 1..600,000 ms, stdout
 captured up to 32 KiB, no shell; `sleep_ms` 0..3,600,000; `exit`
 0..255. Native only: system paths max 259 bytes ASCII (divergence
-class 1), `try_cwd` result max 1023 bytes, `try_set_env` name/value
+classes 2+6; `try_*` file paths themselves are WinAPI-W UTF-8
+since Fronte C), `try_cwd` result max 1023 bytes, `try_set_env` name/value
 max 259 bytes, and the M9 system builtins are not yet available
 under experimental IR80 (compile-time rejection naming the builtin;
 capability root checks do work there).
@@ -226,10 +227,17 @@ The amalgamation obtained in M13 (SQLite 3.55.0, `sqlite3.c`
 9,796,105 bytes, ~38 s compile, ~1.2 MB binary) is deliberately
 **not vendored**: ~10.5 MB of repo and ~38 s per database program to
 replace a library every target OS ships is the sad dependency this
-project refuses. General only: PE64 rejects the `try_sqlite_*`
-builtins at compile time (divergence 9 below), because the hand
-emitter cannot embed the amalgamation and `winsqlite3.dll` is
-undocumented. `tests/network_integration.py` re-checks that no
+project refuses. Both backends since Fronte C (2026-12-13): PE64
+IR79 emits a freestanding pack blob (`src/nod3_ir88_native_pack.h`,
+`src/nod3_ir88_pack_blob.c`) that loads only the System32
+`winsqlite3.dll` by absolute path with the search restricted to
+System32, exactly like General on Windows; absence is the defined
+`sqlite_unavailable`, never a stub. Evidence is emulator-only
+(Unicorn dirty-stack parity, `tests/parity/pe64_emu_parity.py`, with
+a `winsqlite3.dll` test double forwarding to the host libsqlite3):
+execution against the real `winsqlite3.dll` on real Windows is
+**not yet verified**. Corpus cases `std_sqlite_pack` and
+`sqlite_errors` are `identical` in the 74-case manifest. `tests/network_integration.py` re-checks that no
 vendored `sqlite3.c` is in the repo.
 
 M14 also adds the enabling architecture (`docs/native.md`): typed
@@ -267,8 +275,11 @@ Evidence is local Linux only
 `sin cos tan asin acos atan atan2 sinh cosh tanh log log10 exp pow`
 join `sqrt abs floor ceil` on both backends (72 builtins at M13;
 79 since the M14 Blocco A pack builtins, 84 since the Blocco B
-graphics builtins and 90 since the Blocco C array builtins,
-General only).
+graphics builtins, 90 since the Blocco C array builtins and 92
+since the SUPERARE blocco 5 binary-TCP builtins; of these,
+`try_poll`/`try_https_request`, the graphics and binary-TCP
+builtins are General only, while `try_sqlite_*`/`try_arr_*` run on
+both backends since Fronte C).
 General uses the C library; IR79 uses x87 instructions
 (`src/nod3_ir60_native_math.h`, same no-CRT-import pattern as
 `sqrt`/`floor`: no msvcrt/ucrt surface is added). The native emit
@@ -372,15 +383,23 @@ the usual host/port/timeout validation), `try_run` returns
 filename encoding). M14 packs on WASI: `try_poll` is
 `network_unsupported`, HTTPS/SQLite/native declarations report
 their defined unavailable errors (no dynamic loading in preview 1).
+The corpus has since grown to 74 cases (Fronte C added
+`unicode_file_ops`, `sqlite_errors`, `ml_ops_errors`); the WASM
+evidence above is the dated 69-case run and a 74-case WASM re-run
+(with the new unicode/sqlite cases excluded on the same declared
+grounds) is still owed — not claimed here.
 
 ## IR80 promotion: residual decision (M11)
 
-IR80 (native Unicode filenames) is **not promoted** in M11: that
-promotion is Dario's decision and has not been taken. Until it is,
-IR79 remains the official native profile, IR80 stays experimental
-(and rejects the M9/M10 system/network builtins), and native
-non-ASCII filenames remain declared divergence 1 below. Nothing in
-M11 changes that state; this paragraph is the declared residual.
+IR80 (native Unicode filenames) was **not promoted** in M11, and
+that promotion decision was never taken. Fronte C (2026-12-13)
+closed the underlying divergence inside IR79 itself instead: IR79
+`try_*` file paths are now strict UTF-8→UTF-16 WinAPI-W, so IR79
+remains the official native profile with Unicode file paths, IR80
+stays an experimental historical profile (it still rejects the
+M9/M10 system/network builtins), and no IR80 promotion is needed
+for filenames. Evidence is emulator-only (see divergence 1 below);
+real-Windows execution is not yet verified.
 
 M14 Blocco C closes the remaining NON rows on the same rules.
 ML/data science (`docs/ml.md`, `std/ml.n3`): own dense f64 array
@@ -406,11 +425,18 @@ freestanding subset was faked.
 
 ## Declared semantic divergences (today)
 
-1. **Unicode filenames (native only).** IR79 rejects non-ASCII paths
-   (`invalid_path` for `try_*`). General opens UTF-8 paths on every
-   platform (wide `_wfopen`/WinAPI-W on Windows since this batch;
-   previously Windows General failed `not_found`, CI run #4). IR80 is
-   the native fix. Corpus case: `unicode_filename` (declared).
+1. **Unicode filenames — closed for `try_*` file paths (Fronte C,
+   2026-12-13).** IR79 file paths are strict UTF-8→UTF-16 WinAPI-W
+   (`MultiByteToWideChar` with `MB_ERR_INVALID_CHARS`), matching
+   General, which opens UTF-8 paths on every platform (wide
+   `_wfopen`/WinAPI-W on Windows). Corpus cases `unicode_filename`
+   and `unicode_file_ops` are `identical` in the 74-case manifest,
+   verified on the General arm (74/74) and on PE64 under the Unicorn
+   dirty-stack emulator (`tests/parity/pe64_emu_parity.py`);
+   execution on real Windows is **not yet verified**. Residual:
+   the M9 system/env surface stays WinAPI-A (classes 2+6 below) —
+   a non-ASCII system path/env name is the defined
+   `invalid_path`/`invalid_env`, never a mojibake alias.
    Single-arg numeric print is no longer divergent: native `print(x)`
    uses the same exact `%.15g` formatter as multi-arg print
    (corpus case `print_single_multi`, now identical).
@@ -445,16 +471,22 @@ freestanding subset was faked.
    programs that print transcendental results should round (the
    corpus rounds to 12 decimal digits, case `math_builtins`).
 
-9. **M14 capability packs (General only).** Typed `native fn`
-   declarations, `try_poll`, `try_https_request`, the
-   `try_sqlite_*` builtins, the Blocco B `try_gfx_*` graphics
-   builtins, and the Blocco C `try_arr_*` dense-array builtins
-   are implemented on General C11 (system libraries loaded
-   at runtime by declared base name where needed; the array pack
-   loads nothing) and rejected at
-   compile time by name on PE64 IR79. Corpus cases
-   `std_sqlite_pack` and `std_ml_pack` are `declared_divergence`.
-   This is a scope
+9. **Remaining General-only packs.** Typed `native fn`
+   declarations, `try_poll`, `try_https_request`, the Blocco B
+   `try_gfx_*` graphics builtins, and the binary-TCP
+   `try_tcp_send_bytes`/`try_tcp_recv_bytes` builtins are
+   implemented on General C11 (system libraries loaded at runtime
+   by declared base name where needed) and rejected at compile
+   time by name on PE64 IR79. The `try_sqlite_*` and `try_arr_*`
+   packs are **no longer in this class**: since Fronte C
+   (2026-12-13) PE64 IR79 emits them from a freestanding pack blob
+   (SQLite via the System32 `winsqlite3.dll` by absolute path,
+   absence = `sqlite_unavailable`; the array pack is pure
+   computation), and corpus cases `std_sqlite_pack`,
+   `sqlite_errors`, `std_ml_pack` and `ml_ops_errors` are
+   `identical` in the 74-case manifest — General arm 74/74, PE64
+   arm verified under the Unicorn emulator only, real Windows
+   **not yet verified**. The remaining class is a scope
    divergence, not a semantic one: no program silently changes
    meaning between backends. `std/task.n3` is pure NOD3 and runs on
    both; `std/web.n3` serving uses `try_poll`, so it is General-only
@@ -526,7 +558,8 @@ so the exact crossing point can differ from General (like
 `memory_used()`), and General charges `args()` before agent init
 while PE parses lazily; an audit path longer than 4095 bytes means
 no audit file on PE; QPC failure disables the time budget;
-General-only packs (https/poll/gfx/sqlite/tcp_bytes) are rejected
+General-only packs (https/poll/gfx/tcp_bytes; sqlite/arr run on
+both backends since Fronte C) are rejected
 by name on PE including in agent mode; non-budget PE runtime errors
 remain a silent exit 2 where General prints a message and trace.
 Details: docs/agent.md, bench/superare/REPORT.md.

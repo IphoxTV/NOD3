@@ -1,0 +1,120 @@
+# bench/migliora/differential.n3 - semantic differential for the
+# Fronte D std changes. Output must be byte-identical before/after,
+# except the pad_empty and glob_hostile lines at the end, which
+# were a runtime crash / a hang before the fix (they live in
+# hostile_probes.py for the before state; here they run last, so
+# the before output is a strict prefix of the after output).
+import "std/idiom.n3";
+import "std/fs.n3";
+
+fn show_list(label: str, xs: list) -> nil {
+    var line: str = label + "=[";
+    var i: int = 0;
+    while (i < len(xs)) {
+        if (i > 0) { line = line + ","; }
+        line = line + str(xs[i]);
+        i += 1;
+    }
+    print(line + "]");
+    return nil;
+}
+
+fn show_rows(label: str, rows: list) -> nil {
+    var line: str = label + "=[";
+    var i: int = 0;
+    while (i < len(rows)) {
+        if (i > 0) { line = line + ","; }
+        line = line + str(rows[i][0]) + ":" + str(rows[i][1]);
+        i += 1;
+    }
+    print(line + "]");
+    return nil;
+}
+
+fn show_glob(p: str, n: str) -> nil {
+    print(p + " ~ " + n + " = " + str(glob_match(p, n)));
+    return nil;
+}
+
+fn main() -> int {
+    show_list("words_empty", words(""));
+    show_list("words_mix", words("  a  b\tc\nd\re  "));
+    show_list("words_one", words("one"));
+    show_list("words_space", words("   "));
+    show_list("words_utf8", words("caffè latte  tè"));
+    show_list("ints", ints_in("a12 b-3 c--4 d5-6 e- 7 f007"));
+    show_list("ints_empty", ints_in(""));
+    show_list("ints_dash", ints_in("-"));
+    show_list("lines_crlf", lines("a\r\nb\nc"));
+    show_list("lines_trail", lines("a\n"));
+    show_list("lines_empty", lines(""));
+    print("[" + pad_left("x", 5, "0") + "]");
+    print("[" + pad_right("x", 5, "ab") + "]");
+    print("[" + pad_left("xyz", 2, "0") + "]");
+    print("[" + pad_right("", 3, "ab") + "]");
+    print("[" + pad_left("", 0, "0") + "]");
+    let rows: list = list(list(2, "a"), list(5, "b"), list(2, "c"),
+                          list(5, "d"), list(1, "e"));
+    show_rows("sort_desc", sort_desc_by(rows, fn(r) { return r[0]; }));
+    show_list("sort_desc_str", sort_desc_by(
+        list("pear", "fig", "apple"), fn(s) { return s; }));
+    show_list("sort_desc_empty", sort_desc_by(list(), fn(s) { return s; }));
+    show_rows("sort_by", sort_by(rows, fn(r) { return r[0]; }));
+    let sales: list = list(list("b", 1), list("a", 2), list("b", 3),
+                           list("c", 4), list("a", 5));
+    let g: map = group_by(sales, fn(r) { return r[0]; });
+    for k in keys(g) { show_rows("group_" + k, g[k]); }
+    let freq: map = count_by(
+        list("x", "y", "x", "z", "y", "x", 1, "1", true));
+    for k in keys(freq) { print("freq " + k + ":" + str(freq[k])); }
+    let gs: map = group_sum(sales, 0, 1);
+    for k in keys(gs) { print("gs " + k + "=" + str(gs[k])); }
+    let gc: map = group_count(sales, 0);
+    for k in keys(gc) { print("gc " + k + "=" + str(gc[k])); }
+    print("sum_by=" + str(sum_by(sales, 1)));
+    print(report_table(list("name", "v"),
+                       list(list("a", 1), list("longer", 22), list("b"))));
+    print("table_empty=[" + report_table(list(), list()) + "]");
+    print(stats_line(list(3, 1, 4, 1, 5)));
+    print(stats_line(list()));
+    print(stats_line(list(2.5)));
+    print(stats_line(list(0 - 3, 0 - 1)));
+    show_glob("*.n3", "a.n3");
+    show_glob("*.n3", "a.txt");
+    show_glob("a?c", "abc");
+    show_glob("a?c", "ac");
+    show_glob("[a-c]x", "bx");
+    show_glob("[!a-c]x", "bx");
+    show_glob("[!a-c]x", "zx");
+    show_glob("[]a]x", "]x");
+    show_glob("[]a]x", "ax");
+    show_glob("[a-]x", "-x");
+    show_glob("[-a]x", "-x");
+    show_glob("[a", "[a");
+    show_glob("[a", "a");
+    show_glob("*", "");
+    show_glob("", "");
+    show_glob("", "a");
+    show_glob("a**b", "axxb");
+    show_glob("*a*a*b", "aaab");
+    show_glob("*a*a*b", "aaa");
+    show_glob("[!]a]x", "bx");
+    show_glob("[!]a]x", "]x");
+    show_glob("src/*.n3", "src/a/b.n3");
+    show_glob("[a-c][0-9]", "b7");
+    show_glob("[a-c][0-9]", "d7");
+    show_glob("*[0-9]", "abc9");
+    show_glob("*[0-9]", "abc");
+    # --- after-only lines (crash/hang before the fix) ---
+    print("pad_empty_left=[" + pad_left("x", 5, "") + "]");
+    print("pad_empty_right=[" + pad_right("x", 5, "") + "]");
+    var s: str = "";
+    var i: int = 0;
+    while (i < 48) { s = s + "a"; i += 1; }
+    print("glob_hostile=" + str(glob_match("*a*a*a*a*a*a*a*b", s)));
+    print("glob_hostile2=" + str(glob_match("*a*a*a*a*a*a*a*", s)));
+    # words over >1M bytes: crashed in chars() before the fix
+    let big: str = repeat_str("alpha beta gamma delta\n", 60000);
+    print("words_big=" + str(len(words(big))));
+    return 0;
+}

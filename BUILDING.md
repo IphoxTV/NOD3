@@ -16,7 +16,27 @@ NOD3 has two backends with different portability:
 ## Requirements
 
 - A C11 compiler: GCC or Clang (Linux/macOS), MSVC (Windows).
-- Optional: CMake ≥ 3.16, Python 3 (only for the regression test).
+- Python 3 for the one-command runner below and the test suites.
+  Building/using `nod3c` directly needs no Python.
+- Optional: CMake ≥ 3.16.
+
+## One command (recommended first run)
+
+From the repository root, with Python 3 and a C11 compiler in PATH:
+
+```sh
+python3 tools/nod3.py run examples/general/mod_main.n3
+# red 3 distinct 3
+```
+
+`tools/nod3.py` builds the compiler into `build_general/` on first
+use, caches unchanged programs under `build_general/.cache/`, sets
+`NOD3_HOME` so `std/...` imports resolve from any directory, and
+adds `-ldl`/`-lws2_32` where a program needs them. There is no
+separate install step and no binary release yet: you run from the
+checkout. Verified 2026-12-13 from a clean copy with no
+`build_general/` (Linux, GCC 13.3, Python 3.12). The sections
+below are the manual equivalents.
 
 ## Linux / macOS
 
@@ -24,7 +44,7 @@ With Make:
 
 ```sh
 make                # or: make CC=clang
-make test           # build + tests/general_regression.py (90 checks)
+make test           # build + tests/general_regression.py (100 checks, verified 2026-12-13)
 ```
 
 With CMake:
@@ -113,7 +133,9 @@ declared WASI surface limits (no sockets/processes/file lock, defined
 8 MiB stack (wasi-libc's 64 KiB default traps deep recursion).
 Verified locally at M13 blocco 3 with wasi-sdk 25.0 downloaded
 outside the repo: `WASI_SDK_PATH=<sdk> python3 tests/wasm_parity.py
---require` → 60 PASS / 0 FAIL / 8 declared SKIPPED under Node WASI.
+--require` → 60 PASS / 0 FAIL / 9 declared SKIPPED of 69 under Node WASI
+(count aligned 2026-12-13 with `COVERAGE.md`/`RELEASE_GATE.md`;
+this file previously said 8).
 Without a toolchain installed it is SKIPPED with evidence, not
 PASS; WASM is not a CI job yet.
 
@@ -141,20 +163,21 @@ Offline, hash-verified packages: see `PACKAGES.md`.
   1.0 evidence checklist in `RELEASE_GATE.md`.
 - General limits include: source ≤ 8 MiB/module, ≤ 1024 functions,
   recursion depth ≤ 256, file reads ≤ 4 MiB, TCP client+server and
-  HTTP client + one-request server (no TLS), no async/generics,
+  HTTP client + web server (no TLS server; HTTPS is client-only),
+  no async/await syntax or generics (cooperative tasks instead),
   offline packages
   only (no registry, `PACKAGES.md`), and a standard library in
   `std/`. General
   programs using sockets need Winsock on Windows (MSVC: runtime
   pragma; MinGW/Clang: `-lws2_32`, wired in tools/harness).
-- Verified so far: CI matrix green at M7 (Linux GCC/Clang, macOS,
-  Windows MSVC; parity General 32/32, IR79 31 PASS + 1 declared
-  divergence; M8-M12 green in CI run #20). The M13 batch (native
-  ceilings, binary I/O, TCP server, numeric builtins, merge sort,
-  test framework) is verified locally (regression 90/90, parity
-  General 68/68 at M13 (69/69 at M14 Blocco C, local Linux),
-  native compile ASan/UBSan 68/68, new native cases
-  in the Unicorn PE emulator with dirty 0xAA stack, WASM corpus
-  60 PASS / 0 FAIL / 8 SKIPPED with a downloaded wasi-sdk) and owes
-  one milestone CI run, including Windows native runtime parity
-  for the new cases. ARM is covered by CI configuration only.
+- Verified so far: CI run #33 green at head `d97985d`
+  (2026-12-13; Linux GCC/Clang and Windows MSVC blocking, macOS
+  non-blocking, Windows General-vs-PE64 parity job included).
+  The parity corpus has since grown to 74 cases
+  (`tests/parity/manifest.json`); historical local evidence
+  (regression now 100 checks — `make test` PASS 2026-12-13 from a clean copy; ASan/UBSan native compile, Unicorn PE
+  emulator cases, WASM 60 PASS / 0 FAIL / 9 SKIPPED with a
+  downloaded wasi-sdk) is recorded in `COVERAGE.md` and
+  `RELEASE_GATE.md`. WASM has no CI job yet, ARM is covered by
+  CI configuration only, and clean-Windows acceptance is still
+  owed (`RELEASE_GATE.md`).

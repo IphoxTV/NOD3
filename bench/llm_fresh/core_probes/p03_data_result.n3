@@ -1,0 +1,8 @@
+import json;
+import csv;
+import hash;
+fn load(p){let t=try_read_text(p)?;return parse_json(t);}
+let r=load("missing.json");
+let rows=parse_csv("a,b\n1,2")["value"];
+let h=fnv1a32("abc")["value"];
+print(r["ok"],r["error"],rows[1][0],h>0);

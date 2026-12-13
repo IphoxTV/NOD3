@@ -1,0 +1,7 @@
+type Player{name:str;hp:num;}
+fn heal(p,n){p.hp+=n;return p.hp;}
+let ps=[Player("Astra",90),Player("Borin",70)];
+var keys=0;
+for p in ps { if p.hp>=80 { keys+=heal(p,10); } else { keys+=1; } }
+let f=fn(x){return x+keys;};
+print(ps[0].name,f(0));

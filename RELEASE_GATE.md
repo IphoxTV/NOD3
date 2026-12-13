@@ -8,6 +8,24 @@ Dario takes the decisions in the last section. Historical gate detail
 is in `NOD3_1_0_RELEASE_GATES.md`; declared semantics, ceilings and
 divergences are in `TARGETS.md`; zone coverage is in `COVERAGE.md`.
 
+Update 2026-12-13 (evidence only, decisions below unchanged and
+still open): CI run #33 is green at head `d97985d`, so checklist
+items 3–4 (Windows parity + CI matrix) have a green run at that
+head; the parity corpus is now 74 cases and the general regression 100 checks (`make test` PASS 2026-12-13 from a clean copy; dated 90/90 lines below are historical). Item 16 (clean-Windows
+acceptance), the license/contract/visibility decisions, and a
+truly external LLM run remain owed. Residual-limit lines below
+that say mobile/embedded are "not covered" or that there is no
+REPL/formatter/LSP are superseded by `COVERAGE.md` (partial rows
+with dated evidence). Fronte C (2026-12-13) likewise supersedes
+residual item 1 and the SQLite/ML parts of section E below: IR79
+Unicode `try_*` file paths and the `try_sqlite_*`/`try_arr_*`
+packs are implemented on both backends (74-case manifest, all
+`identical`; PE64 emulator-verified only, real Windows and the
+real `winsqlite3.dll` still unverified, so item 16 and the
+clean-Windows evidence remain owed). No decision below is taken:
+license/visibility/IR80-promotion remain Dario's, and IR80
+promotion is no longer needed for filenames.
+
 ## Evidence checklist
 
 State at M12 (local, uncommitted batch M8–M12; CI runs only at
