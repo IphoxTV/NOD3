@@ -50,9 +50,21 @@ returns results in input order.
 Capability: `capabilities thread;` in the root file is required —
 legacy full access does not cover spawning threads, and
 `intent agent` refuses the `thread` capability (a worker would
-escape the ops/time budgets). General C11 only: PE64 IR79 rejects
-`try_thread_*` by name at compile time (declared divergence,
-TARGETS.md), and WASI / the embedded-arena profile return
+escape the ops/time budgets). Both backends: General C11
+(pthread/CreateThread) and PE64 IR79 (Blocco C, 2026-12-13:
+freestanding thread blob `src/nod3_ir90_thread_blob.c`,
+CreateThread/SRW/condition-variable/TLS imports emitted only
+when a thread builtin is used, same copy/channel/cancel
+semantics; declared differences are the generic
+`worker_error: runtime error` message and cancellation checked
+at function entries and IR labels instead of every statement —
+TARGETS.md divergence 9). PE64 evidence is the Unicorn emulator
+with a cooperative guest-thread scheduler
+(`tests/parity/pe64_emu_parity.py` cases `thread_pack`,
+`thread_channel`, `thread_copy_cancel`, `thread_worker_error`,
+all `identical`): that proves the blob logic and WinAPI surface,
+not true parallel execution, preemption, or real Windows, which
+remains unverified. WASI / the embedded-arena profile return
 `thread_unavailable`. POSIX generated C carries a
 `NOD3-LINK: pthread` marker; `tools/nod3.py` adds `-pthread`, and
 manual compiles need it too. Windows needs nothing extra.

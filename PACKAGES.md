@@ -1,13 +1,16 @@
 # NOD3 packages (M11)
 
-Offline packages with semantic versions and SHA-256 verification.
-There is **no network registry and the tool never fetches
-anything**: packages come from local directories, `.nod3pkg`
-archives, or a **signed offline registry** - a local directory (or a
-single-file mirror bundle) whose index is signed and hash-pinned,
-below. That registry is the distribution mechanism: copy it, put it
-on a shared drive or a USB stick, mirror it as one file; installs
-verify it before trusting a single byte.
+Packages with semantic versions and SHA-256 verification. Packages
+come from local directories, `.nod3pkg` archives, a **signed
+registry** - a local directory (or a single-file mirror bundle)
+whose index is signed and hash-pinned, below - or **the same
+registry served read-only over HTTP** on a LAN / self-hosted box
+(`registry serve`, last section). There is no public/central
+registry and no account system: the registry is yours, its signing
+key is the trust root, and installs verify it before trusting a
+single byte, whatever the transport. Ready-made libraries shipped
+in the repo live in `libs/` (textkit/statkit/datekit/tablekit,
+`libs/README.md`).
 
 ## Using a package
 
@@ -254,6 +257,8 @@ python tools/nod3pkg.py registry deprecate NAME VERSION|--all --registry ./reg -
 python tools/nod3pkg.py registry export --registry ./reg --key FILE -o mirror.nod3reg
 python tools/nod3pkg.py registry import mirror.nod3reg --registry ./reg2 --key FILE [--force] [--from-key OLD]
 python tools/nod3pkg.py registry verify --registry ./reg --key FILE
+python tools/nod3pkg.py registry use http://<host>:8765 --key FILE.pub [--project DIR]
+python tools/nod3pkg.py registry fingerprint --key FILE.pub
 ```
 
 - `init` creates an empty signed registry; the key is created if
@@ -322,3 +327,100 @@ bench). Measured: `bench/superare/ecosystem_bench.py` (generated
 packages end to end + hostile tampering) and
 `bench/sistema_pkg/bench.py` (registry commands, mirror, cache,
 backtracking).
+
+## Self-hosted HTTP registry (LAN) + bundled libraries
+
+The signed registry directory can be served read-only over HTTP,
+so machines on a LAN install from one box instead of copying
+directories around:
+
+```sh
+# on the server (key stays there; .pub is what clients need)
+python3 libs/make_registry.py --registry /srv/nod3-reg --key /srv/nod3-reg.key
+python3 tools/nod3pkg.py registry serve --registry /srv/nod3-reg \
+    --key /srv/nod3-reg.key.pub --host 0.0.0.0 --token SECRET
+
+# on a client (copy nod3-reg.key.pub over out of band first, and
+# compare `registry fingerprint --key nod3-reg.key.pub` with the
+# fingerprint the serve banner prints)
+export NOD3PKG_TOKEN=SECRET
+python3 tools/nod3pkg.py registry use http://<host>:8765 \
+    --key nod3-reg.key.pub --project ./myapp
+cd myapp
+python3 ../tools/nod3pkg.py registry search
+python3 ../tools/nod3pkg.py registry install tablekit datekit
+```
+
+`registry use` records `{registry, key}` in
+`<project>/.nod3/registry.json` once; afterwards
+search/list/info/install/verify in that tree (config is found
+walking up from the project/cwd) need no `--registry`/`--key`
+flags. Precedence: explicit flags > `$NOD3PKG_REGISTRY` /
+`$NOD3PKG_KEY` > project config. The credential is never stored
+in the config (a config containing one is refused): it stays in
+`$NOD3PKG_TOKEN`. Relative registry/key paths in the config
+resolve against the project directory, so a committed config plus
+a committed `.pub` key works for a whole team. `registry use`
+refuses to silently retarget a project to a different registry
+(`--force` replaces it), and every config-driven command prints
+which registry/config it used. Write/serve commands never read
+the client config: publishing always names its local directory
+explicitly.
+
+`search`/`list`/`info`/`install`/`verify` (and plain
+`install --registry URL`) accept an `http://` or `https://` URL,
+optionally with a path prefix behind a reverse proxy. The server
+is **transport, never a trust root**:
+
+- The client downloads `index.json`, verifies its signature and
+  hash graph **before** fetching any archive, resolves the request
+  against that signed index metadata, then downloads **exactly the
+  chosen closure** (blocco D selective install; same locally: only
+  the chosen archives are hashed) and verifies each chosen archive
+  (archive hash, manifest identity, per-file hashes) before
+  installing. A hostile server can withhold or corrupt bytes; it
+  cannot make a client install anything the signed index does not
+  pin. A tampered archive inside the closure is a defined refusal
+  that installs nothing; a tampered archive outside the closure
+  neither blocks nor is blessed by the install - it is never
+  downloaded, and `registry verify` (below) still refuses it
+  (tested, `tests/registry_http_integration.py`).
+- Responses are size-capped while streaming (index 16 MiB, archive
+  40 MiB, 1 GiB total), redirects are refused (the URL must serve
+  directly, so a bearer token never bounces to another origin),
+  credentials in the URL are refused, and every fetch times out
+  (30 s). A digest-matching `--cache` entry skips its download.
+- The server is GET/HEAD only and serves only `/` (status JSON),
+  `/healthz`, `index.json` and the archives the index names -
+  never the key or any other file, traversal probes are 404,
+  writes are 405. With `--key` it fully verifies the registry
+  before serving and refuses a tampered one. The index is re-read
+  per request, so publishing locally (`registry add` on the server,
+  e.g. over ssh) is visible without a restart. Publishing over
+  HTTP does not exist by design.
+- Auth is one optional bearer token (`--token` / `$NOD3PKG_TOKEN`,
+  constant-time compared). Binding a non-loopback address without
+  a token is refused unless `--allow-anonymous` is explicit.
+  Plain HTTP is for trusted LANs (the token and package bytes are
+  readable on the wire; integrity still comes from the signature);
+  put it behind a TLS reverse proxy and use the `https://` URL for
+  anything else. There are no accounts, no per-user permissions,
+  and no rate limiting - that is the declared boundary of a
+  self-hosted LAN registry, not a public one.
+- `search`/`list`/`info` answer from the signature+graph-verified
+  index alone (no archive download, with or without `--key`;
+  without a key the index is labelled unverified, as locally).
+  `registry verify` is the full audit: it downloads and hashes
+  every archive and refuses unindexed ones, exactly as locally.
+  Publish/export/serve `--key` also verify the whole registry.
+  Measured on a synthetic 60-package registry
+  (`bench/blocco_d_eco_perf/registry_bench.py`, report alongside):
+  selective install of one package ~0.25 s vs ~2.5 s full-audit
+  verify over HTTP; the remaining install floor is mostly Python
+  CLI startup, not the registry.
+
+Bundled libraries (`libs/`): `textkit`, `statkit`, `datekit` and
+`tablekit` (depends on textkit+statkit), each a normal versioned
+package with tests. `libs/make_registry.py` builds a signed
+registry from them in dependency order; nothing binary and no key
+is committed - the operator's key signs the operator's registry.

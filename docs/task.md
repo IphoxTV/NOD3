@@ -6,7 +6,7 @@ as the Blocco A event loop (`docs/event.md`), which stays the I/O
 readiness surface. Pure NOD3: both backends run it, no capability
 needed, no new builtins. For real parallel execution on multiple
 cores (CPU-bound speedup, copy-based memory model) see the thread
-pack, `docs/thread.md` / `std/thread.n3` (General only,
+pack, `docs/thread.md` / `std/thread.n3` (both backends,
 `capabilities thread;`).
 
 ```nod3

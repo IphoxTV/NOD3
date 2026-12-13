@@ -73,7 +73,7 @@ try_gfx_open(w,h,title,mode) try_gfx_draw(h,list) try_gfx_present(h) try_gfx_sav
 try_gfx_close(h) // mode headless|window|auto batch validated whole
 try_arr_create(r,c,fill) try_arr_op(op,h,arg,num) try_arr_stats(op,h) try_arr_shape(h)
 try_arr_get(h) try_arr_close(h) // dense f64 no capability
-try_thread_spawn(f,arg) try_thread_join(id,t) try_thread_cancel(id) // real OS threads,cap thread,General-only
+try_thread_spawn(f,arg) try_thread_join(id,t) try_thread_cancel(id) // real OS threads,cap thread,both backends
 try_thread_channel(cap) try_thread_send(ch,v,t) try_thread_recv(ch,t) try_thread_close(ch)
  // t=-1 wait forever;env/arg/result/channel values deep-copied(no shared heap,fn/record/cycle=error)
  // worker error=join worker_error:..;cancel cooperative;GC paused while workers alive;docs/thread.md
@@ -177,6 +177,6 @@ Source<=8MiB/mod imports<=32MiB/256mod/depth12 tokens<=262144 fns<=1024
 types<=256 fields<=24 params/args<=24 locals<=2048 nesting<=80 literal<1024B
 recursion<=256 alloc<=64MiB list/map<=1e6 index<=1e7 genC<=32MiB.PE64 IR79
 fns<=1024 tree-shaken params<=24 locals<=64 literal slots<=2048(<=1023B)
-graph<=12 read<=4MiB;poll/https/gfx/native/thread General-only;sqlite/arr both!
+graph<=12 read<=4MiB;poll/https/gfx/native General-only;sqlite/arr/thread both!
 (native compile error).WASI tcp=network_unsupported run=process_unsupported
 lock=lock_unsupported getpid=1.

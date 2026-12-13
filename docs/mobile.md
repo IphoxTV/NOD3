@@ -1,8 +1,14 @@
 # Mobile (M14 Blocco C): honest boundary, measured
 
-Status: **Android ARM64 executable + signed debug APK proven**
-(SUPERARE2 blocco 5, bottom of this file); on-device/emulator run
-still unverified (no /dev/kvm here), iOS not covered. The blocco 8
+Status: **complete Android app packaging proven, store-
+preparable** — debug APK/AAB (debug-signed) + release APK/AAB
+(unsigned), multi-ABI, native input/lifecycle/storage/network
+base (Blocco D) plus audio/sensors/platform API and store
+preparation (Blocco E, bottom of this file; SUPERARE2 blocco 5
+evidence below). On-device/emulator run still unverified (no
+/dev/kvm here), iOS not covered, no store upload or
+publication signing (excluded by the owner;
+docs/android-store.md). The blocco 8
 ARM64/qemu evidence follows. This document is
 the evidence for exactly where the boundary is, what already
 works, and what would unlock the rest. Nothing here was
@@ -179,9 +185,182 @@ Bench: `bench/superare/blocco5_bench.py --write`
 `tests/superare2_mobile_embedded_integration.py` 24 PASS with the
 toolchain declared, SKIP (with unlock) without it.
 
-Still missing, unchanged: iOS (no Xcode on Linux), store
-submission/release signing, sensors/notifications/permissions,
-text rendering in the glue (bars only), lifecycle pause/resume
-beyond window destroy. Next step: the device/emulator run above,
-then a text label renderer or platform API behind the same
-UI-data line.
+Still missing after blocco 5 (closed by Blocco D below except
+iOS/store/device): iOS (no Xcode on Linux), store submission/
+release signing, sensors/notifications, text rendering in the
+glue (bars only), lifecycle pause/resume beyond window destroy.
+
+## Blocco D update (2026-12-13): complete app, APK/AAB debug+release
+
+Toolchain reused outside the repo (NDK r27c, SDK build-tools
+34.0.0/platform 34, Temurin JDK 17, all from blocco 5) plus one
+declared download outside the repo: bundletool 1.17.2 jar
+(32,519,278 B, sha256 2d4ad908...ae) in
+`~/workspace/nod3/toolchain/bundletool/` — the AAB builder/
+validator; no system install, nothing added to the repo.
+
+`python3 tools/nod3_mobile.py build-all` (with
+ANDROID_NDK_HOME/ANDROID_SDK_ROOT/JAVA_HOME set) builds
+`examples/mobile/sensor_app.n3` v1.1.0 (versionCode 2) into four
+artifacts in `build_general/android/`, each carrying
+`libmain.so` for arm64-v8a + armeabi-v7a + x86_64 (emulator),
+compiled resources (vector launcher icon, app name), no dex,
+minSdk 24 / targetSdk 34, ELF LOAD segments 16 KB aligned
+(`-Wl,-z,max-page-size=16384`, readelf-checked per .so):
+
+- `nod3sensor-debug.apk` 352,885 B — debuggable, debug-signed,
+  apksigner verify v2+v3 true, 1 signer; aapt2 badging:
+  package tv.iphox.nod3sensor, INTERNET +
+  ACCESS_NETWORK_STATE, launchable NativeActivity,
+  native-code arm64-v8a/armeabi-v7a/x86_64. Debug .so keep
+  symbols (-O0 -g): 268,752 / 297,748 / 275,640 B.
+- `nod3sensor-debug.aab` 349,124 B (signing timestamp moves it by a few bytes) — debuggable, JAR-signed
+  with the debug key (jarsigner), bundletool validate PASS.
+- `nod3sensor-release-unsigned.apk` 147,726 B — not debuggable,
+  stripped -O2 .so (106,632 / 112,388 / 122,480 B), UNSIGNED:
+  apksigner verify refuses it (checked by the tool, not just
+  claimed).
+- `nod3sensor-release-unsigned.aab` 147,701 B — not debuggable,
+  unsigned (no META-INF signature entries, checked),
+  bundletool validate PASS; the gate also converts it with
+  bundletool build-apks --mode=universal (temp debug signing
+  for that proof only) into an installable universal APK.
+  Release signing with a real keystore and any store upload
+  remain the owner's step, excluded here by instruction.
+
+Native API base (`examples/mobile/native_glue.c`, still no
+Java/Kotlin): touch down/move x -> threshold 50..99 with re-run,
+double tap or Enter/DPAD-center -> one network probe, DPAD
+left/right -> threshold -/+1, Back unhandled (system finishes);
+full lifecycle callbacks (start/resume/pause/stop/destroy,
+save-instance-state restore, window focus/resize, configuration
+change, low memory) counted, logged to logcat and persisted,
+pause stops re-runs/drawing; storage in the app-internal
+sandbox only — the glue chdirs into internalDataPath, the NOD3
+program reads/increments/atomically rewrites its run counter
+(`nod3_state.txt`, declared capabilities file_read/file_write
+".", network), the glue persists lifecycle/input counters
+(tmp+rename); network only on the explicit gesture above: one
+TCP connect + HTTP HEAD probe from the NOD3 program
+(example.com:80 on device; INTERNET permission in the
+manifest), never on startup. Drawing adds text labels (built-in
+5x7 bitmap font): title, threshold/mean/peak, alarms, runs/
+touch/net status, hint, paused banner, over the blocco 5 bars.
+
+Evidence (`tests/android_blocco_d_integration.py`, gate of this
+block): glue host test (parse incl. storage/net lines, draw
+pixel counts, state round-trip), hosted app storage round-trip
+(runs 1 -> 2, prev_threshold, state file content) and loopback
+TCP probe (real HEAD request received by the test server,
+refused port = defined `net error`), deterministic sensor line
+unchanged (checksum 1672473056); with the toolchain declared,
+build-all + artifact layout/badging/signature/ELF checks above
+and the static Android ARM64 exe under qemu-aarch64 with
+storage + loopback probe byte-identical to hosted
+(static exe now 705,144 B stripped with the storage/network
+surface). Without the
+toolchain the Android cases SKIP with the unlock, never PASS.
+
+Boundary, unchanged and declared: **no on-device or emulator
+run** — this VM has no /dev/kvm and no emulator/system image in
+the SDK, and downloading one (~GB) for pure TCG emulation of
+ARM64 Android was not done; the x86_64 .so is packaged for
+emulators but not executed. Unlock, exact: on a KVM machine or
+real device, `adb install
+build_general/android/nod3sensor-debug.apk`, launch "NOD3
+Sensor", drag (threshold), double-tap (net probe), background/
+foreground (pause/resume + persisted counters), kill and
+relaunch (runs counter + restored threshold). iOS still not
+covered (no Xcode on Linux). Sensors/notifications/camera and
+runtime-permission flows beyond INTERNET are not implemented;
+the network probe is plain TCP/HTTP HEAD, not HTTPS.
+
+## Blocco E update (2026-12-13): audio/sensors/platform API, store-preparable
+
+Same app, v1.2.0 (versionCode 3), same toolchain outside the
+repo, no new downloads. `build-all` artifacts (measured):
+debug APK 398,008 B + AAB 392,260 B (debug-signed, debuggable),
+release unsigned APK 162,085 B + AAB 162,232 B (not debuggable,
+apksigner refuses the APK, bundletool validate PASS), each
+arm64-v8a/armeabi-v7a/x86_64, bundled
+`assets/nod3sensor.txt` (248 B), minSdk 24 / **targetSdk 35**
+(compileSdk stays 34, the platform present here), only
+INTERNET + ACCESS_NETWORK_STATE, optional
+touchscreen/accelerometer/low-latency-audio features. Release
+`.so` stripped: 116,152 / 122,204 / 133,360 B; debug `.so` with
+symbols: 301,784 / 331,592 / 308,808 B. Every `.so` NEEDs
+libandroid/liblog/libOpenSLES/libdl/libm/libc and references
+the OpenSL/sensor/asset/configuration symbols; **no AAudio
+symbol is linked** (readelf-checked), so the library still
+loads at minSdk 24.
+
+Native API additions (`native_glue.c`, still no Java/Kotlin):
+
+- **Audio**: long press, key A or MEDIA_PLAY_PAUSE plays one
+  synthesized 0.6 s mono tone (44.1 kHz, envelope, no click)
+  whose pitch maps the alarm share 440..880 Hz, through
+  OpenSL ES (engine/output-mix/buffer-queue player, created
+  lazily, stopped on pause, torn down on destroy). Volume keys
+  adjust gain. AAudio presence is probed with
+  `dlopen("libaaudio.so")` + `dlsym` (API 26+) and only
+  reported on screen/logcat. The PCM synthesis, pitch map and
+  gesture classifier are pure and host-tested (peak 16,380 at
+  gain 0.5, first/last samples ~0).
+- **Sensors**: `ASensorManager` accelerometer (no permission),
+  event queue on the app looper (ident 2), 5 Hz, enabled on
+  resume / disabled on pause, key S toggles; smoothed values
+  drawn, absent sensor declared as `ACC -`. Sensor/audio/
+  export updates redraw without re-running the NOD3 program,
+  so they never increment its run counter.
+- **Platform**: `AConfiguration` snapshot (density,
+  orientation, locale, SDK) at create and on configuration
+  change; `AAssetManager` reads the bundled asset (length +
+  FNV-1a checksum drawn/logged); key E exports a text report
+  to app-specific external storage (`externalDataPath`, no
+  permission, tmp+rename). Input adds long-press, DPAD up/down
+  (+/-5 threshold) and keys A/E/S/volume. Glue state v2 adds
+  audio_plays/exports/sensor_events counters; Blocco D state
+  files still parse (new fields default 0, host-tested).
+- **Store preparation** (`docs/android-store.md`):
+  `tools/nod3_mobile.py store-check` audits artifacts + drafts
+  read-only (14 checks PASS measured) and lists the owner-only
+  steps it never performs; listing drafts IT/EN within Play
+  length limits, privacy-policy draft (unhosted, declared),
+  and a 1080x1920 screenshot PNG (18,928 B) rendered by the
+  same draw code from the deterministic sample frame
+  (`tools/nod3_mobile.py screenshot`) — a render, not a device
+  capture, declared as such. No upload, no publication
+  signing, no upload key in the repo.
+
+Evidence: `tests/android_blocco_e_integration.py` (host logic,
+listing limits, screenshot/manifest/asset checks always; with
+the toolchain declared also build-all layout/badging/DT_NEEDED/
+symbol checks, store-check, qemu static exe deterministic +
+storage) and the Blocco D gate re-run at versionCode 3 /
+targetSdk 35.
+
+Boundary, unchanged and declared: **still no on-device or
+emulator run** — no `/dev/kvm`, no emulator/system image in
+the SDK here, and none was downloaded for pure TCG emulation;
+the x86_64 `.so` is packaged for emulators but not executed,
+and targetSdk 35 behaviour, OpenSL ES playback, the real
+accelerometer and the external-storage export are
+compile/packaging/host-logic verified only. Unlock, exact, on
+a KVM machine or real device:
+
+```sh
+adb install build_general/android/nod3sensor-debug.apk
+# launch "NOD3 Sensor", then verify in order:
+#  drag (threshold + bars), double-tap (net probe line),
+#  long-press (tone, pitch follows alarm share; AUDIO PLAY),
+#  tilt the device (ACC values move), key E via keyboard or
+#  adb shell input keyevent 33 (export; check
+#  Android/data/tv.iphox.nod3sensor/files/nod3sensor_export.txt),
+#  background/foreground (pause stops tone+sensor, counters
+#  persist), kill and relaunch (runs + threshold restored),
+#  logcat tag "nod3sensor" for lifecycle/platform/audio lines.
+```
+
+iOS still not covered (no Xcode on Linux). Notifications,
+camera, runtime-permission flows and HTTPS remain not
+implemented; the network probe is plain TCP/HTTP HEAD.

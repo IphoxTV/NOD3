@@ -27,8 +27,12 @@ fn main() -> int {
 - `gfx_open(w, h, title, mode) -> map`: w 16..1920, h 16..1080,
   at most 1920x1080 pixels, at most 4 open handles. Mode is
   `"headless"`, `"window"` or `"auto"`. Value
-  `{handle, width, height, window, backend}` where backend is
-  `"win32"`, `"x11"` or `"headless"`. Errors: `invalid_size`, `invalid_title`,
+  `{handle, width, height, window, backend, native_handle,
+  native_aux}` where backend is `"win32"`, `"cocoa"`, `"x11"`
+  or `"headless"`. `native_handle`/`native_aux` are trusted
+  interop handles for typed native declarations against the
+  real window (HWND; NSWindow + content NSView; X11 Window +
+  Display*; 0 headless) -- the pack still owns the lifetime. Errors: `invalid_size`, `invalid_title`,
   `invalid_mode`, `too_many_windows`, `window_unavailable`,
   `out_of_memory`.
 - `gfx_draw(handle, commands) -> map`: one batch of at most 10000
@@ -82,25 +86,24 @@ a `try_gfx_*` builtin; other programs compile the pre-pack runtime.
 General C11 only: PE64 IR79 rejects the five builtins at compile
 time (declared divergence, `TARGETS.md`).
 
-Window backends: on POSIX the system `libX11` is loaded at runtime
+Window backends: on Linux the system `libX11` is loaded at runtime
 by base name through the native pack loader (never linked, no
 headers needed, no SDL); on Windows a native Win32 backend
 (`CreateWindowExW`, `StretchDIBits` blit of the same framebuffer,
 `WM_*` events queued into the same event maps) is compiled in only
 under `_WIN32`, linking user32/gdi32 by MSVC pragma (MinGW: add
-`-luser32 -lgdi32`). `"window"` without a backend/display is the
-defined error `window_unavailable`; `"auto"` falls back to
-headless and says so in `backend`. macOS: headless works; there is
-no Cocoa backend — driving AppKit through the objc runtime via
-dlopen (creating an NSApplication delegate class at runtime,
-owning the run loop from a frame loop that does not own the main
-thread) was evaluated and rejected as too fragile to ship
-untested, so macOS `"window"` is `window_unavailable` unless
-XQuartz libX11 is present (X11 path, untested). Declared, not a
-pretend window.
+`-luser32 -lgdi32`); on macOS a Cocoa backend (blocco A, below).
+`"window"` without a backend/display is the defined error
+`window_unavailable`; `"auto"` falls back to headless and says so
+in `backend`; `NOD3_GFX_HEADLESS=1` forces the fallback on every
+platform. On macOS "without a display" includes a session with
+no GUI / not on the console and opening from a non-main thread
+(Cocoa section below).
 
-Limits, honestly: no GPU, no image loading, no vsync, fixed 3x5
-font, RGB24 only, fixed-size native window.
+Limits, honestly: no GPU in the pack itself (OpenGL is reached
+through typed native declarations, blocco A below), no image
+loading, no vsync, fixed 3x5 font, RGB24 only, fixed-size native
+window.
 
 ## Evidence and measured advantage
 
@@ -180,9 +183,13 @@ headless — none of which the Python script gives you.
   (`played 11025 frames on null drain 0 close 0`), an absent
   device is a defined error with the ALSA code, exit 2, and the
   declarations verify against `/usr/include/alsa/pcm.h` with
-  `tools/nod3ffi.py --check`. Linux/ALSA only in the example;
-  WinMM/CoreAudio would be declared the same way, not faked.
-  Synthesis + WAV remain the portable path.
+  `tools/nod3ffi.py --check`. Windows/macOS playback is declared
+  the same way in `examples/general/native_audio_winmm.n3`
+  (WinMM `PlaySoundA`, `SND_NODEFAULT` so no device is a defined
+  false) and `native_audio_cocoa.n3` (AppKit `NSSound` through
+  the objc runtime; CoreAudio's AudioQueue needs a C callback
+  the FFI cannot declare). Synthesis + WAV remain the portable
+  path.
 - `examples/general/dashboard.n3`: the serious combined
   example — 200k string-labelled rows dictionary-encoded and
   aggregated, UI-as-data bars with wrap layout and scripted
@@ -258,12 +265,12 @@ cull)` returning existing 2D commands: one `rect` span per
 horizontal run of equal color, from a per-pixel z-buffer and
 color buffer held in flat lists, flat shading from the
 model-space normal. `gfx_draw_chunked` (std/graphics.n3) draws
-command lists over the 10000-batch limit. Declared boundaries:
-no near-plane polygon clipping (a triangle touching the camera
-plane is skipped whole), no texture/per-vertex shading,
-viewport at most 640x480, at most 4000 faces — beyond that the
-honest step is a pack triangle command, which needs a frontend
-builtin. Measured (`bench/sistema_gui/results.json`, median of
+command lists over the 10000-batch limit. Since blocco A the
+rasterizer clips in homogeneous clip space against all six
+frustum planes and renders textures (next section). Declared
+boundaries: no per-vertex shading, no mipmaps, viewport at most
+640x480, at most 4000 faces — beyond that the honest step is a
+pack triangle command, which needs a frontend builtin. Measured (`bench/sistema_gui/results.json`, median of
 3, shared VM so absolute fps varies; identical algorithm/mesh
 in both arms, command hashes equal): cube 320x240 NOD3
 **64 fps** vs pure Python 51 fps (1.28x); teapot (632 faces)
@@ -286,3 +293,186 @@ float/compressed — never a silent misread), `audio_resample`
 runs of 20). Playback on a real device is the FFI-front example
 above (examples/general/native_audio.n3); no draw-command hack
 was used to fake it.
+
+## Blocco A: Cocoa window, clipping + textures, OpenGL, system audio
+
+### Cocoa window (macOS)
+
+The pack's `__APPLE__` branch is a real NSWindow driven from
+C11: AppKit/CoreGraphics/libobjc are dlopened by absolute
+framework path through the native pack loader (never linked, no
+Objective-C compilation, no SDK headers) and every message goes
+through `objc_msgSend` cast to its exact typed signature, so
+`NSRect`/`NSPoint` follow the platform ABI on arm64 and x86_64.
+Each present converts the framebuffer to RGBA, wraps it in a
+`CGImage` (the data provider owns the copy) and sets it as the
+content view layer's contents; events are polled non-blockingly
+from `NSApplication` (`nextEventMatchingMask:` with
+`distantPast`), translated into the same event maps as
+X11/Win32 (named keys by keyCode, printable ASCII, mouse
+buttons 1/2/3, motion button 0), mouse events are re-sent to
+AppKit so the titlebar works, key events are consumed, and the
+close button is the `isVisible` edge (`releasedWhenClosed` is
+NO). No `[NSApp run]`: the frame loop owns pacing. A session
+without a GUI is refused up front
+(`CGSessionCopyCurrentDictionary` NULL, or
+`kCGSessionOnConsoleKey` explicitly false -- plain SSH, or SSH
+while another user holds the GUI) so `"auto"` falls back
+instead of aborting inside AppKit; if the session probe itself
+is missing the backend refuses rather than guessing. The app
+is activated with `-[NSApplication activate]` where it exists
+(macOS 14+), `activateIgnoringOtherApps:` before that. Mouse
+coordinates are framebuffer pixels with (0,0) at the top-left,
+like X11/Win32.
+Boundaries: fixed-size window in points (Retina scales the
+layer), ASCII printable keys, modifier-only presses and
+scroll-wheel events are not reported, one NSApplication per
+process. AppKit is main-thread only, and the pack enforces
+it: opening from another thread is the defined
+`window_unavailable` (so `"auto"` falls back to headless and
+says so in `backend`), that refusal is not cached -- a later
+open on the main thread can still succeed -- presenting from
+another thread skips the blit and the event pump and only
+drains already-queued events (the frame hash is unaffected),
+and closing from another thread leaks the NSWindow rather
+than touching AppKit off-thread; close on the thread that
+opened the window.
+Evidence: all four backend branches compile `-Werror` against
+stub SDKs locally, the Cocoa branch runs against a stub
+objc/AppKit/CoreGraphics runtime (loader/session/on-console/
+off-main refusals with NSApplication never touched, event
+translation incl. the top-left mouse origin, present RGBA
+blit shape, close edge firing once), and it cross-compiles
+to arm64 and x86_64 Mach-O objects with the builtins
+referenced so the whole branch is code-generated for the
+Darwin ABI (`tests/blocco_a_integration.py`, 27 checks
+locally on Linux). The real window is asserted by that test
+on the macOS CI job (which is non-blocking for runner
+scarcity, so the result is visible evidence either way). It
+has not run on a physical Mac here -- declared, not claimed.
+
+### 3D clipping and textures (`std/gfx3d.n3`)
+
+Triangles are clipped Sutherland-Hodgman style in homogeneous
+clip space against all six planes (`-w <= x/y/z <= w`), with
+uv interpolated in clip space; a triangle crossing the near
+plane is cut, not dropped, and `clipped` in the result counts
+faces the clipper touched. Fully-inside triangles take the
+exact previous path: flat cube/teapot command hashes are
+anchored in the test and unchanged. Textures are data:
+`g3_texture(w,h,pixels)` / `g3_texture_ex(...,filter,wrap)`
+(packed `0xRRGGBB`, at most 256x256, nearest/bilinear,
+repeat/clamp, v=1 is the top row), vertices may carry uv
+(`list(x,y,z,u,v)`, `g3_mesh_uv`, `g3_set_uvs`; lathe/tube/
+sphere/cone carry uvs with a duplicated seam vertex,
+`g3_cube_textured` maps each face 0..1), and
+`g3_render_ex(...,texture)` interpolates uv
+perspective-correctly (u/w, v/w, 1/w), tinting the texel by
+face color and flat shade. `g3_sample_texture` is the pure
+sampler. Boundaries: no mipmaps/anisotropy (minification
+aliases), no alpha, no per-vertex shading. Measured numbers:
+`bench/blocco_a/REPORT.md`.
+
+### OpenGL through the FFI (no GPU pack)
+
+`examples/general/native_gl_glx.n3` (Linux, proven here under
+Xvfb: Mesa llvmpipe renderer string printed as-is, exact
+`glReadPixels`+`memcmp` pixel proof), `native_gl_wgl.n3`
+(Windows: WGL against the pack window's `native_handle`), and
+`native_gl_cocoa.n3` (macOS: `NSOpenGLContext` on the pack
+view's `native_aux`, OpenGL framework resolved by name through
+the loader; Apple-deprecated, legacy profile). Immediate-mode
+GL 1.1 calls are what every platform still accepts through
+declared `handle`/`bytes`/`i32`/`f32` signatures; shader
+programs are not reachable honestly today (`glShaderSource`
+wants `char**`, and there is no out-bytes type), and a hardware
+GPU is never claimed -- the renderer string is the evidence.
+
+### System audio paths
+
+ALSA (Linux, `native_audio.n3`), WinMM `PlaySoundA` (Windows,
+`native_audio_winmm.n3`: device count printed, no device is a
+defined false/exit 2), NSSound (macOS,
+`native_audio_cocoa.n3`: duration read back, play/isPlaying
+checked). All three synthesize with `std/audio.n3` and play
+through declared native signatures; `tests/blocco_a_integration.py`
+runs the platform's path in CI.
+
+## Blocco B: clipping/texture hardening, declared-pack stub proof
+
+Blocco A landed the surfaces above; blocco B hardened them and
+proved the declared Windows/macOS paths as far as a Linux host
+honestly can.
+
+### 3D fixes (`std/gfx3d.n3`, `tests/blocco_b_unit.n3`, 19 assertions)
+
+- Cull/degenerate now use the signed area of the **whole**
+  clipped polygon. The first three vertices are not enough:
+  clipping a triangle with a vertex exactly on a frustum
+  corner emits duplicate leading vertices, whose first-three
+  area is zero for a plainly visible polygon — it was dropped
+  (regression scene in the unit test; the reversed winding is
+  still culled).
+- Only `cw <= 0` is degenerate. The old absolute `1e-7`
+  epsilon silently dropped scenes whose near plane is tinier
+  than that; a `near=1e-8` scene now renders.
+- Textures are shape-validated at render in O(1)
+  (`g3_texture_shape_valid`: keys, types, dims, filter/wrap,
+  pixel count); the constructor still validates every pixel
+  (`g3_texture_valid`). A forged map with a bogus filter/wrap
+  or wrong-typed fields is `invalid_texture` — before, a
+  wrong-typed `w` crashed the render with a runtime type
+  error instead of the defined error. Forged pixel values
+  are clamped by the rasterizer/sampler, never a channel
+  above 255. Rescanning all pixels per frame was measured
+  first and rejected: ~10 ms/frame of pure validation at
+  256x256 (`bench/blocco_b/REPORT.md`).
+- Validated values are copied at construction (mesh faces,
+  texture pixels): mutating the caller's lists afterwards
+  cannot smuggle an unvalidated index/color/pixel into the
+  rasterizer.
+- Coverage added: every frustum plane cuts rather than drops
+  (right/top/bottom/far/near; left was blocco A), beyond-far
+  is a defined empty, the near-plane cut of a textured
+  triangle carries interpolated uv (both texels present, cut
+  vertices inside, uv exact at the cut), bilinear repeat
+  blends across the seam, camera-inside textured cube fills
+  the viewport with all 12 faces clipped.
+
+Boundaries unchanged: no mipmaps/anisotropy, no alpha, no
+per-vertex shading, viewport ≤640x480, ≤4000 faces, texture
+≤256x256, and per-render texture shape validation is O(1)
+(measured in `bench/blocco_b/REPORT.md`).
+
+### Windows/macOS declared paths: stub proof, not runtime proof
+
+`tests/blocco_b_stub_integration.py` executes the four
+declared examples (`native_audio_winmm`, `native_audio_cocoa`,
+`native_gl_wgl`, `native_gl_cocoa`) on Linux against stub
+shared libraries (`libwinmm`/`libobjc`/`libuser32`/`libgdi32`/
+`libopengl32`/`libOpenGL` on `LD_LIBRARY_PATH`) that record
+every call and argument. It asserts, among others: WinMM
+flags `131074` (SND_FILENAME|SND_NODEFAULT) with a real RIFF
+WAV on disk; the NSSound selector sequence with
+`byReference=0`, duration read back, play/isPlaying/stop; the
+WGL `PIXELFORMATDESCRIPTOR` bytes (nSize 40, dwFlags 37,
+cColorBits 32, cDepthBits 24) and GetDC→Choose→Set→
+wglCreateContext→wglMakeCurrent order; the NSOpenGL attribute
+array `5 8 32 12 24 0`, setView/makeCurrentContext/
+flushBuffer; exact-pixel `glReadPixels` memcmp in both GL
+paths; and the defined exit-2 failure modes (no audio device,
+NSSound init failure, no pixel format, no GL context) via
+stub failure switches. The stub renderer string is
+`stub-not-a-gpu`, printed as-is.
+
+What this proves is the NOD3 side: declaration signatures,
+argument marshaling, call sequence, and error handling. It
+does **not** prove WinMM/NSSound/WGL/NSOpenGL themselves —
+that remains the blocco A test on the Windows/macOS CI jobs
+(macOS non-blocking). No GPU pack was added: OpenGL stays
+FFI-declared immediate-mode, shader `char**` stays
+unreachable, and WASAPI/CoreAudio-callback stay outside the
+declared signatures. The objc stub's `objc_msgSend`
+trampoline is x86-64 assembly (one symbol returning pointer,
+BOOL and double); other architectures skip the stub layer
+and still run the unit layer.

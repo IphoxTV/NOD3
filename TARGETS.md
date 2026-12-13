@@ -62,7 +62,7 @@ be declared here, not discovered.
 | List / map size | up to ~1M entries | segments of 128 / 32 with checked growth |
 | Recursion | explicit cap 256, clean runtime error | no declared cap (Windows stack) |
 | Heap budget | 64 MiB | 64 MiB |
-| Builtins | 99 | same 99 names known to the IR (36 through M8, +14 system builtins in M9, +4 network builtins in M10, +4 binary-I/O/TCP-server and +14 numeric builtins in M13, +7 M14 Blocco A capability-pack (5 `try_sqlite_*` now on both backends, `try_poll`/`try_https_request` General only), +5 M14 Blocco B graphics (General only), +6 M14 Blocco C dense-array (both backends), +2 SUPERARE blocco 5 binary-TCP builtins (General only, rejected by name on PE64) and +7 thread-pack builtins (General only, rejected by name on PE64)) |
+| Builtins | 99 | same 99 names known to the IR (36 through M8, +14 system builtins in M9, +4 network builtins in M10, +4 binary-I/O/TCP-server and +14 numeric builtins in M13, +7 M14 Blocco A capability-pack (5 `try_sqlite_*` now on both backends, `try_poll`/`try_https_request` General only), +5 M14 Blocco B graphics (General only), +6 M14 Blocco C dense-array (both backends), +2 SUPERARE blocco 5 binary-TCP builtins (General only, rejected by name on PE64) and +7 thread-pack builtins (both backends since Blocco C; PE64 thread blob, emulator-verified, real Windows unverified)) |
 | Function values / closures | lambda arity <=23, captures <=256 | lambda arity <=23 (env + params <= 24, M13), captures <=256; each lambda/reference + one dispatch counts toward the 1024-function ceiling (dead-code lambdas stay reachable through dispatch: shaking is conservative there) |
 
 ## Capabilities and sandbox (M9)
@@ -265,7 +265,7 @@ headless only until a native window backend exists. Cooperative
 tasks (`docs/task.md`, `std/task.n3`, pure NOD3, both backends):
 step-function tasks, channels, virtual-time timers, defined
 deadlock/cancellation/budgets, no threads. Real threads
-(`docs/thread.md`, `std/thread.n3`, General only, `thread`
+(`docs/thread.md`, `std/thread.n3`, both backends, `thread`
 capability): OS threads (pthread/CreateThread) running a 1-arg fn
 on deep copies of captures/argument, result/channel values copied
 back, worker errors as join results, cooperative cancellation,
@@ -288,9 +288,9 @@ join `sqrt abs floor ceil` on both backends (72 builtins at M13;
 graphics builtins, 90 since the Blocco C array builtins, 92
 since the SUPERARE blocco 5 binary-TCP builtins and 99 since the
 thread-pack builtins; of these, `try_poll`/`try_https_request`,
-the graphics, binary-TCP and thread builtins are General only,
+the graphics and binary-TCP builtins are General only,
 while `try_sqlite_*`/`try_arr_*` run on both backends since
-Fronte C).
+Fronte C and `try_thread_*` since Blocco C).
 General uses the C library; IR79 uses x87 instructions
 (`src/nod3_ir60_native_math.h`, same no-CRT-import pattern as
 `sqrt`/`floor`: no msvcrt/ucrt surface is added). The native emit
@@ -426,6 +426,12 @@ training loses on call overhead (declared). Mobile
 emits real ELF objects locally, but generated hosted C11 needs a
 target sysroot (Android NDK/iOS SDK/cross sysroot) that is absent
 here and was not installed; no packaging/GUI/platform surface.
+(Superseded for Android by SUPERARE2 blocco 5 + Blocco D/E with
+an outside-repo NDK: debug/release-unsigned APK+AAB multi-ABI,
+native input/lifecycle/storage/network/audio/sensors/platform
+API, targetSdk 35 store-preparable — `docs/mobile.md`,
+`docs/android-store.md`. iOS remains not covered; on-device
+run unverified.)
 The WASM bridge was re-proven on the 69-case corpus (60 PASS /
 0 FAIL / 9 declared SKIPPED, ML pack PASS, sqlite pack skipped:
 no dlopen in WASI). Embedded/realtime (`docs/embedded.md`) stays
@@ -484,21 +490,31 @@ freestanding subset was faked.
 
 9. **Remaining General-only packs.** Typed `native fn`
    declarations, `try_poll`, `try_https_request`, the Blocco B
-   `try_gfx_*` graphics builtins, the binary-TCP
-   `try_tcp_send_bytes`/`try_tcp_recv_bytes` builtins, and the
-   thread-pack `try_thread_*` builtins (real OS threads,
-   `docs/thread.md`) are
+   `try_gfx_*` graphics builtins, and the binary-TCP
+   `try_tcp_send_bytes`/`try_tcp_recv_bytes` builtins are
    implemented on General C11 (system libraries loaded at runtime
    by declared base name where needed) and rejected at compile
-   time by name on PE64 IR79. The `try_sqlite_*` and `try_arr_*`
-   packs are **no longer in this class**: since Fronte C
-   (2026-12-13) PE64 IR79 emits them from a freestanding pack blob
-   (SQLite via the System32 `winsqlite3.dll` by absolute path,
-   absence = `sqlite_unavailable`; the array pack is pure
-   computation), and corpus cases `std_sqlite_pack`,
-   `sqlite_errors`, `std_ml_pack` and `ml_ops_errors` are
-   `identical` in the 74-case manifest — General arm 74/74, PE64
-   arm verified under the Unicorn emulator only, real Windows
+   time by name on PE64 IR79. The `try_sqlite_*`, `try_arr_*`
+   and `try_thread_*` packs are **no longer in this class**:
+   since Fronte C (2026-12-13) PE64 IR79 emits sqlite/array
+   from a freestanding pack blob (SQLite via the System32
+   `winsqlite3.dll` by absolute path, absence =
+   `sqlite_unavailable`; the array pack is pure computation),
+   and since Blocco C (2026-12-13) the thread pack from a
+   freestanding thread blob (`src/nod3_ir90_thread_blob.c`:
+   CreateThread/SRW/condition-variable/TLS imports only when
+   used, copy semantics, channels, cooperative cancellation;
+   declared PE64 differences: generic
+   `worker_error: runtime error` message text and cancellation
+   checked at function entries/IR labels instead of every
+   statement). Corpus cases `std_sqlite_pack`, `sqlite_errors`,
+   `std_ml_pack`, `ml_ops_errors`, `thread_pack`,
+   `thread_channel`, `thread_copy_cancel` and
+   `thread_worker_error` are `identical` in the 78-case
+   manifest — PE64 arm verified under the Unicorn emulator
+   only (cooperative guest-thread scheduler for the thread
+   cases: it proves blob logic and the WinAPI surface, not
+   true parallel execution or preemption), real Windows
    **not yet verified**. The remaining class is a scope
    divergence, not a semantic one: no program silently changes
    meaning between backends. `std/task.n3` is pure NOD3 and runs on

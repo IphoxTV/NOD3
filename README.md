@@ -175,8 +175,9 @@ as external-model performance yet.
   `lower` is ASCII-only).
 - **Standard library** in `std/` (written in NOD3): text, JSON, CSV,
   regex subset, datetime, hash/encoding, filesystem, CLI tables,
-  HTTP client + web server, tabular DB, offline packages
-  (`PACKAGES.md`), cooperative tasks, and capability packs for
+  HTTP client + web server, tabular DB, packages with a signed
+  registry you can self-host read-only over HTTP on a LAN plus
+  bundled libraries in `libs/` (`PACKAGES.md`), cooperative tasks, and capability packs for
   HTTPS/SQLite/graphics/ML arrays (SQLite and ML arrays also run
   on PE64 IR79 since Fronte C, emulator-verified, real Windows
   unverified; HTTPS/graphics stay General-only). Module map:
@@ -196,17 +197,22 @@ as external-model performance yet.
 
 ## Honest limits
 
-- No threads (cooperative tasks instead), no async/await syntax,
+- Threads are copy-semantics only (no shared mutable heap; GC
+  paused while workers alive), no async/await syntax,
   no classes/generics, no bigint/decimal/complex.
 - Recursion depth ≤ 256, heap budget 64 MiB, file reads ≤ 4 MiB,
   HTTP body ≤ 256 KiB, JSON depth ≤ 64. Full table: `TARGETS.md`.
 - No TLS web server (HTTPS pack is client-only; use a reverse
-  proxy), no UDP/IPv6 literals, packages are offline-only (no
-  registry).
-- Mobile is partial (Android proven to APK, on-device run
-  unverified; no iOS), embedded is partial (freestanding/arena
+  proxy), no UDP/IPv6 literals, no public package registry
+  (self-hosted signed registry over HTTP/LAN or offline mirror
+  only; publishing stays local).
+- Mobile is partial (Android app proven to debug/release-unsigned
+  APK+AAB multi-ABI with audio/sensors/platform API and store
+  preparation, on-device run unverified; no iOS), embedded is partial (freestanding/arena
   profiles, no specific board port), GUI is a software framebuffer
-  (no widgets/GPU). See the corresponding rows in `COVERAGE.md`.
+  with widgets as data and software 3D (no GPU pack; OpenGL only
+  through typed native declarations). See the corresponding rows
+  in `COVERAGE.md`.
 - Compile times for programs importing much of `std/` are seconds
   of C compilation (the import graph is real; the General backend
   does not tree-shake). Startup of the result is ~1–2 ms; the cost
@@ -223,9 +229,10 @@ python3 tests/check_consistency.py          # anti-drift: builtins, limits, cite
 `make test` and the logvault suite each take minutes of wall clock
 on a throttled VM (they compile many programs); on a normal machine
 they are much faster. The parity corpus (General vs PE64 IR79,
-74 cases in `tests/parity/manifest.json`, all `identical` —
-including the Fronte C unicode/SQLite/ML cases) runs on Windows
-CI; locally the General arm runs 74/74 and the native arm is
+78 cases in `tests/parity/manifest.json`, all `identical` —
+including the Fronte C unicode/SQLite/ML and Blocco C thread
+cases) runs on Windows CI; locally the General arm runs and
+the native arm is
 reported SKIPPED, never counted as PASS (PE64 evidence for the
 new cases is Unicorn-emulator only, real Windows unverified).
 

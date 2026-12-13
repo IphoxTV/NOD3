@@ -75,7 +75,14 @@ Rules, all enforced at compile time (`file:line:col`):
   two places.
 - Library is a **base name only** (`[A-Za-z0-9_.-]`, no path, no
   slash, no `..`); the runtime derives the platform file name
-  (`"m"` → `libm.so.6`/`libm.dylib`/msvcrt candidates). `"c"` is
+  (`"m"` → `libm.so.6`/`libm.dylib`/msvcrt candidates). On macOS
+  a base name that is a system framework (`"AppKit"`, `"OpenGL"`,
+  `"AudioToolbox"`) resolves to
+  `/System/Library/Frameworks/<name>.framework/<name>` first, so
+  Cocoa/OpenGL/CoreAudio are declarable the same way (blocco A:
+  `examples/general/native_gl_cocoa.n3`,
+  `native_audio_cocoa.n3`); `"objc"` reaches libobjc, and
+  `objc_msgSend` may be declared under several typed names. `"c"` is
   the process-global symbol table on POSIX (`RTLD_DEFAULT`: libc
   plus everything already loaded globally, e.g. libm) and
   `ucrtbase.dll`/`msvcrt.dll` on Windows. There is no user-facing
@@ -116,9 +123,10 @@ Rules, all enforced at compile time (`file:line:col`):
   different function) and keeps the declared mapping.
 - **Trust boundary, declared — `native fn` is trusted FFI, not a
   sandbox:** for unknown libraries/symbols a declaration is still
-  a promise about a C signature the compiler cannot verify, and a
-  **wrong declared signature there segfaults instead of producing
-  a defined error**, exactly as in C itself. With
+  a promise about a C signature the compiler cannot verify. A
+  wrong signature that faults is contained by the runtime guard
+  below (`native_call_fault`, exit 2); one that does not fault
+  returns garbage or corrupts memory exactly as in C itself. With
   `capabilities native` you can declare e.g. `system` from libc
   (correct signature) and execute it: that is arbitrary native
   code, by design; the known-signature table checks signature
@@ -202,9 +210,48 @@ approximated; macros and complex declarations are not parsed
 (declared boundary). `--check` verifies every declaration in a
 program against the header and reports a mismatch as `file:line`
 with the expected declaration as repair, exit 1 — a wrong signature
-is caught there instead of segfaulting in foreign code. Without a
-header there is nothing to verify against and the declaration stays
-trusted as written.
+is caught there instead of segfaulting in foreign code.
+
+### Without a header: audit, metadata, runtime guard
+
+No header does not mean no evidence; three mitigations narrow the
+trust, none of them verification:
+
+```sh
+python3 tools/nod3ffi.py --audit prog.n3 [--strict] [--json] [--no-probe]
+```
+
+- **Audit classification.** Every declaration is reported
+  `verified-known` (in the compiler's libc/libm table, parsed
+  from `src/nod3_capabilities.h` so it cannot drift) or
+  `UNVERIFIED`, with risk flags (str return dereference, handle
+  parameters, dangerous symbol names like `system`/`dlopen`).
+  Symbol existence is probed by loading the declared library
+  (initializers run, as at the program's first native call;
+  `--no-probe` skips loading). `--strict` is the CI gate: exit 1
+  on any unverified declaration, missing symbol, or
+  object-as-function below.
+- **ELF metadata.** The library file found here is parsed
+  directly (`.dynsym`, never loaded): a symbol that is a data
+  `OBJECT`/`TLS`/`COMMON` there is not a function however it is
+  declared, and audit flags it as a strict failure; `FUNC` type
+  and size are reported, absence from `.dynsym` is a risk flag.
+  PE/Mach-O metadata is not parsed (declared): on Windows/macOS
+  the metadata state is `not-probed`.
+- **Runtime fault guard.** An unverified declaration's call (and
+  its return validation, bounded str scan included) runs inside
+  a guard: SIGSEGV/SIGBUS on POSIX, access violation via VEH on
+  Windows (compile-shaped, not yet executed on real Windows)
+  becomes the defined runtime error `native_call_fault: <name>
+  faulted inside the foreign call ...`, exit 2, instead of a
+  bare crash. Known libc/libm declarations skip the guard (zero
+  overhead). This is containment, not verification: memory may
+  already be corrupted before the fault, and a wrong signature
+  that does not fault is not caught. `NOD3_NATIVE_NO_GUARD=1`
+  disables arming (core dumps while debugging foreign code).
+  Evidence: `tests/sistema_ffi_integration.py` no-header section
+  (fault contained, guard-off raw SIGSEGV, audit/metadata/strict
+  verdicts against a custom library).
 
 General C11 only: PE64 IR79 rejects native declarations and the pack
 builtins at compile time by name (declared divergence, `TARGETS.md`).
@@ -214,9 +261,15 @@ Serious working examples: `examples/general/native_packs.n3`,
 `examples/general/native_audio.n3` (real ALSA playback: synthesis
 from `std/audio.n3`, frames written through `out handle`/`bytes`;
 device absent is a defined error, the ALSA `null` plugin device
-needs no hardware).
-Evidence: `tests/m14_packs_integration.py`,
-`tests/sistema_ffi_integration.py`,
+needs no hardware), `native_audio_winmm.n3` /
+`native_audio_cocoa.n3` (WinMM/NSSound playback), and
+`native_gl_glx.n3` / `native_gl_wgl.n3` / `native_gl_cocoa.n3`
+(OpenGL context + exact-pixel readback proof on each platform;
+blocco A, `docs/graphics.md`).
+Evidence: `tests/blocco_a_integration.py` (CI, all platforms),
+`tests/m14_packs_integration.py`,
+`tests/sistema_ffi_integration.py` (32 checks incl. no-header
+guard/audit/metadata),
 `bench/debolezze/test_leva5_native.py`, `bench/sistema_ffi/`
 (boundary overhead: handle+i32 ≈60 ns/call vs ≈45 for the legacy
 int spelling, bytes 1 KiB copy+validate ≈3.7 µs vs ≈0.65 µs for

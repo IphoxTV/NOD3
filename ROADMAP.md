@@ -1034,3 +1034,138 @@ thread veri copy-semantics, registro offline firmato, install
 Windows/bundle prebuilt preparato, matmul FMA packed, closure 2.11x.
 Mobile store escluso. CI sul nuovo head dal parent dopo il carico.
 Dettagli `bench/sistema/REPORT.md`.
+
+## Blocco A GUI/3D/audio (2026-12-13, locale, no push)
+Finestra Cocoa vera nel pack (AppKit/CoreGraphics/libobjc via
+dlopen, objc_msgSend tipizzato, CGImage su layer, eventi polled,
+sessione senza GUI = window_unavailable dichiarato prima di
+toccare NSApplication); native_handle/native_aux esposti per
+interop FFI. 3D: clipping omogeneo 6 piani (near-plane taglia,
+non scarta; hash flat invariati, ancore nel test) + texture
+(nearest/bilinear, repeat/clamp, uv prospetticamente corretti,
+seam duplicata lathe/tube, cube_textured). OpenGL via FFI
+handle/bytes: GLX provato locale Xvfb/Mesa llvmpipe con pixel
+esatti memcmp, WGL e NSOpenGL come esempi CI; shader char**
+irraggiungibile dichiarato. Audio sistema: ALSA/WinMM/NSSound
+dichiarati, esiti definiti senza device. Loader native: nomi
+framework Apple risolti. Gate locale tests/blocco_a_integration.py
+27 check; CI collegata su Linux/macOS/Windows (mac non
+bloccante). Dettagli bench/blocco_a/REPORT.md, docs/graphics.md.
+
+## Blocco D Android (2026-12-13, locale, no push)
+App completa `examples/mobile/sensor_app.n3` v1.1.0: packaging
+`tools/nod3_mobile.py build-all` debug APK 352.885 B + AAB
+349.124 B (debug-signed, debuggable) e release unsigned APK
+147.726 B + AAB 147.701 B (non debuggable, apksigner rifiuta
+l'APK, bundletool validate PASS entrambi gli AAB), ABI
+arm64-v8a/armeabi-v7a/x86_64, risorse icona/stringhe, segmenti
+ELF 16 KB. API native base nella glue: input touch/tasti,
+lifecycle completo + save-instance-state, storage sandbox
+interno (contatore run NOD3 + contatori glue), probe rete
+TCP/HTTP solo su gesto esplicito, etichette testo. Toolchain
+fuori repo (NDK/SDK/JDK esistenti + bundletool 1.17.2 jar
+32,5 MB dichiarato). Gate `tests/android_blocco_d_integration.py`
+30 PASS 0 SKIP con toolchain dichiarata (hosted+qemu storage/
+rete loopback identici). Confini: niente run device/emulatore
+(no /dev/kvm ne' immagine emulatore), niente iOS, release
+unsigned per disegno, niente store/firma pubblicazione.
+Dettagli `docs/mobile.md` Blocco D.
+
+## Blocco E Android (2026-12-13, locale, no push)
+App `examples/mobile/sensor_app.n3` v1.2.0 (versionCode 3,
+minSdk 24/targetSdk 35, compileSdk 34): packaging invariato
+debug APK 398.008 B + AAB 392.260 B (debug-signed) e release
+unsigned APK 162.085 B + AAB 162.232 B, 3 ABI, asset bundled.
+API native complete preparabili senza device: audio OpenSL ES
+(tono sintetizzato 440-880 Hz su long-press/tasto A, AAudio
+solo probe dlopen mai linkato), accelerometro ASensorManager,
+AConfiguration/AAssetManager, export storage esterno app-
+specifico, input long-press/DPAD/keys, stato glue v2 retro-
+compatibile. Store preparabile senza pubblicazione/firma
+Dario: `tools/nod3_mobile.py store-check` (14 PASS) +
+`screenshot` 1080x1920 render dichiarato, bozze listing IT/EN
+nei limiti Play, privacy draft non hostata, checklist owner
+in `docs/android-store.md`. Gate
+`tests/android_blocco_e_integration.py` 25 PASS 0 SKIP +
+Blocco D 30 PASS 0 SKIP con toolchain dichiarata (qemu exe
+identico). Confini: niente run device/emulatore (no /dev/kvm
+ne' immagine emulatore, non scaricata), niente iOS, release
+unsigned per disegno, niente store/firma pubblicazione.
+Dettagli `docs/mobile.md` Blocco E.
+
+## Blocco C thread PE64 + FFI senza header (2026-12-13, locale, no push)
+Thread pack nativo su PE64 IR79: blob freestanding
+`src/nod3_ir90_thread_blob.c` (CreateThread/SRW/condvar/TLS solo
+se usato), copy semantics/canali/cancel come General; divergenza
+parity `thread_pack` chiusa, manifest 78 casi tutti `identical`
+(+`thread_channel`, `thread_copy_cancel`, `thread_worker_error`).
+Emulatore Unicorn esteso con scheduler cooperativo guest-thread
+(contesti registro, SRW/condvar/TLS/timeout virtuali; prova logica
+blob e superficie WinAPI, non parallelismo vero/preemption):
+`tests/parity/pe64_emu_parity.py` 10/10. Bug trovati dall'emulatore e corretti:
+validator builtin thread, tree-shake che eliminava
+`__fn_dispatch1`, store callback disp8 oltre 127, cmp RIP-relativo
+con imm8 trailing off-by-one, push fn/arg invertiti nel worker.
+Differenze PE64 dichiarate: messaggio `worker_error` generico,
+cancel a entry/label. Windows vero non verificato.
+FFI senza header: guard runtime sulle dichiarazioni non verificate
+(`native_call_fault` exit 2, `NOD3_NATIVE_NO_GUARD=1` per core
+dump), `nod3ffi.py --audit [--strict]` con classificazione
+verified-known/unverified, probe simbolo e metadata ELF `.dynsym`
+senza caricare la libreria (OBJECT/TLS come fn = strict fail;
+PE/Mach-O not-probed dichiarato). Gate: sistema_ffi 32/32,
+sistema_thread 14/14, check_consistency PASS. Dettagli
+`docs/thread.md`, `docs/native.md`, TARGETS divergenza 9.
+
+## Blocco B 3D hardening + stub dichiarati (2026-12-13)
+Hardening del rasterizer `std/gfx3d.n3` sopra le superfici del
+Blocco A: area di cull sull'intero poligono clippato (vertici
+duplicati su spigolo del frustum non scartano piu' facce
+visibili), niente epsilon assoluto su w (solo `cw <= 0`
+degenere, near=1e-8 rende), validazione shape texture O(1) al
+render (`invalid_texture` per campi forgiati, pixel clampati),
+copia di facce/pixel validati alla costruzione. Prova stub:
+gli esempi WinMM/NSSound/WGL/NSOpenGL eseguiti su Linux contro
+librerie stub registranti (`tests/blocco_b_stub_integration.py`
+13 check, CI Unix+Windows): prova marshaling/sequenza/failure
+definiti del lato NOD3, non il runtime OS (resta il Blocco A
+sulle CI Windows/macOS, mac non bloccante). Dettagli
+`bench/blocco_b/REPORT.md`, `docs/graphics.md`.
+
+## Blocco D ecosistema registro + prestazioni (2026-12-13)
+Registro self-hosted: install selettivo (indice firmato
+verificato, risoluzione su metadata, download/verifica della
+sola closure scelta; `registry verify` resta l'audit completo),
+search/list/info dall'indice verificato, config client
+`registry use` (credenziale mai salvata, retarget silenzioso
+rifiutato), fingerprint chiave. Gate: registry_http 42/42,
+package 84/84. Prestazioni: enter+roots fusi, check_*
+specializzati, get/set con indice intero provato, fix PCH;
+numeri e confini in `bench/blocco_d_eco_perf/REPORT.md` (fib
+~1 ns/call sopra C, closure boxed dichiarata). Confini
+invariati: niente registro pubblico/account, publish locale,
+HTTP solo LAN fidata.
+
+## Integrazione blocchi A-E (2026-12-13)
+Gate completi locali prima del carico: regressione 100/100
+GCC e Clang, parity General 78/78 (native SKIPPED locale,
+emulatore PE64 10/10), consistency PASS, fuzz parser +
+extended PASS (3000/600/200, 0 failure), package 84/84,
+registry_http 42/42, agent 12/12, proof 62 PASS, tooling
+35/35, install_layout 0 failure, Blocco A 27 + B 13 (GCC e
+Clang), sistema_thread 14/14, sistema_ffi 32/32,
+sistema_gui 18, Android E 25 PASS 0 SKIP + D 30 PASS 0 SKIP
+con toolchain dichiarata. Due correzioni di integrazione:
+(1) regressione Blocco D sul profilo freestanding
+(`n3g_enter_roots_at`/`n3g_check_*`/`n3g_get_i`/`n3g_b_set_i`
+emessi dal frontend senza controparte in
+`include/nod3_freestanding_runtime.h`): implementate con stessa
+semantica/errori, `superare2_mobile_embedded` torna verde;
+(2) segfault parser preesistente esposto dai nuovi seed fuzz
+(token EOF `s==NULL` confrontato diretto in escape-scan):
+guard `gp_d_is`, caso 924 ora errore definito. Screenshot
+store PNG: render deterministico rigenerabile, test e
+store-check lo rigenerano se assente (clone fresco senza
+binario). Carico GitHub in batch sequenziali sopra `8d9d23e`;
+CI sul nuovo head dal parent. Niente licenza/visibilita',
+niente firma/pubblicazione store.
