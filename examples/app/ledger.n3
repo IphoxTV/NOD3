@@ -1,5 +1,5 @@
-# NOD3 Ledger - a native demo led composed from the std packs.
-#   nod3 run examples/led/ledger.n3 [headless|window|auto] [db] [png]
+# NOD3 Ledger - a native demo app composed from the std packs.
+#   nod3 run examples/app/ledger.n3 [headless|window|auto] [db] [png]
 # Defaults: headless, ledger.db, ledger.png (cwd-relative; the
 # declared file roots are "." so db/png paths must live under the
 # working directory). The WAV confirmation tone is written next to
