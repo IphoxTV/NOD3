@@ -1,0 +1,56 @@
+import idiom;
+let rows = lines(read_stdin());
+let grid = list();
+var i = 0;
+while i < len(rows) {
+  push(grid, chars(trim(rows[i])));
+  i += 1;
+}
+let nrows = len(grid);
+var ncols = 0;
+if nrows > 0 {
+  ncols = len(grid[0]);
+}
+let dr = list(-1, 1, 0, 0);
+let dc = list(0, 0, -1, 1);
+let visited = map();
+var comps = 0;
+var largest = 0;
+var r = 0;
+while r < nrows {
+  var c = 0;
+  while c < ncols {
+    if grid[r][c] == "#" && not has(visited, str(r) + "," + str(c)) {
+      visited[str(r) + "," + str(c)] = 1;
+      let queue = list(r * ncols + c);
+      var head = 0;
+      var size = 0;
+      while head < len(queue) {
+        let pos = queue[head];
+        head += 1;
+        size += 1;
+        let cr = floor(pos / ncols);
+        let cc = pos % ncols;
+        var d = 0;
+        while d < 4 {
+          let nr = cr + dr[d];
+          let nc = cc + dc[d];
+          if nr >= 0 && nc >= 0 && nr < nrows && nc < ncols {
+            if grid[nr][nc] == "#" && not has(visited, str(nr) + "," + str(nc)) {
+              visited[str(nr) + "," + str(nc)] = 1;
+              push(queue, nr * ncols + nc);
+            }
+          }
+          d += 1;
+        }
+      }
+      comps += 1;
+      if size > largest {
+        largest = size;
+      }
+    }
+    c += 1;
+  }
+  r += 1;
+}
+print(comps, largest);

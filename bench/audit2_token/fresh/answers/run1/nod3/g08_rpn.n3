@@ -1,0 +1,97 @@
+import idiom;
+
+fn digit_val(c) {
+    if c == "0" { return 0; }
+    if c == "1" { return 1; }
+    if c == "2" { return 2; }
+    if c == "3" { return 3; }
+    if c == "4" { return 4; }
+    if c == "5" { return 5; }
+    if c == "6" { return 6; }
+    if c == "7" { return 7; }
+    if c == "8" { return 8; }
+    if c == "9" { return 9; }
+    return -1;
+}
+
+fn main() {
+    let input = read_stdin();
+    let ls = lines(input);
+    if len(ls) == 0 {
+        print("error");
+        return 0;
+    }
+    let tokens = words(ls[0]);
+    if len(tokens) == 0 {
+        print("error");
+        return 0;
+    }
+    let stack = {};
+    var sp = 0;
+    var err = false;
+    for tok in tokens {
+        if tok == "+" or tok == "-" or tok == "*" or tok == "/" {
+            if sp < 2 {
+                err = true;
+                break;
+            }
+            sp -= 1;
+            let b = stack[str(sp)];
+            sp -= 1;
+            let a = stack[str(sp)];
+            var r = 0;
+            if tok == "+" {
+                r = a + b;
+            } else if tok == "-" {
+                r = a - b;
+            } else if tok == "*" {
+                r = a * b;
+            } else {
+                if b == 0 {
+                    err = true;
+                    break;
+                }
+                r = floor(a / b);
+            }
+            stack[str(sp)] = r;
+            sp += 1;
+        } else {
+            let cs = chars(tok);
+            var idx = 0;
+            var neg = false;
+            var val = 0;
+            var bad = false;
+            if len(cs) > 0 and cs[0] == "-" {
+                neg = true;
+                idx = 1;
+            }
+            if idx >= len(cs) {
+                bad = true;
+            }
+            while idx < len(cs) {
+                let d = digit_val(cs[idx]);
+                if d < 0 {
+                    bad = true;
+                    break;
+                }
+                val = val * 10 + d;
+                idx += 1;
+            }
+            if bad {
+                err = true;
+                break;
+            }
+            if neg {
+                val = -val;
+            }
+            stack[str(sp)] = val;
+            sp += 1;
+        }
+    }
+    if err or sp != 1 {
+        print("error");
+        return 0;
+    }
+    print(stack["0"]);
+    return 0;
+}

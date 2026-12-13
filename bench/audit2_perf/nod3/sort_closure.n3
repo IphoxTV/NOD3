@@ -1,0 +1,25 @@
+import "std/idiom.n3";
+# N map-rows sorted by (grp asc, val desc) via sort_with comparator
+# closure; positional checksum so tie order is verified too.
+fn main() -> int {
+    var n: int = 50000;
+    let a: list = args();
+    if (len(a) > 0) { let r: map = try_parse_int(a[0]); if (r["ok"]) { n = r["value"]; } }
+    let rows: list = list();
+    var x: int = 12345;
+    var i: int = 0;
+    while (i < n) {
+        x = (x * 1664525 + 1013904223) % 2147483648;
+        push(rows, {"id": i, "grp": i % 50, "val": x % 1000});
+        i = i + 1;
+    }
+    let sorted: list = sort_with(rows, fn(p, q) {
+        if (p["grp"] != q["grp"]) { return p["grp"] - q["grp"]; }
+        return q["val"] - p["val"];
+    });
+    var check: int = 0;
+    i = 0;
+    while (i < n) { check = (check + sorted[i]["id"] * (i % 97)) % 1000000007; i = i + 1; }
+    print(sorted[0]["id"], sorted[n - 1]["id"], check);
+    return 0;
+}

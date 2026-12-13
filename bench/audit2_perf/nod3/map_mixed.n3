@@ -1,0 +1,16 @@
+import "std/idiom.n3";
+# N increments over N/5 distinct string keys, then a lookup sweep.
+fn main() -> int {
+    var n: int = 100000;
+    let a: list = args();
+    if (len(a) > 0) { let r: map = try_parse_int(a[0]); if (r["ok"]) { n = r["value"]; } }
+    let m: map = map();
+    let distinct: int = floor(n / 5);
+    var i: int = 0;
+    while (i < n) { inc_key(m, "user_" + str(i % distinct)); i = i + 1; }
+    var total: int = 0;
+    i = 0;
+    while (i < distinct) { total = total + m["user_" + str(i)]; i = i + 1; }
+    print(len(keys(m)), m["user_123"], total);
+    return 0;
+}

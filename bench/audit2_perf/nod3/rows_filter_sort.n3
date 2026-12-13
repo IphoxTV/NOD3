@@ -1,0 +1,23 @@
+import "std/idiom.n3";
+# N map-rows; filter val>=900 (closure), stable sort desc by val
+# (closure key), sum. Construction included.
+fn main() -> int {
+    var n: int = 30000;
+    let a: list = args();
+    if (len(a) > 0) { let r: map = try_parse_int(a[0]); if (r["ok"]) { n = r["value"]; } }
+    let rows: list = list();
+    var x: int = 12345;
+    var i: int = 0;
+    while (i < n) {
+        x = (x * 1664525 + 1013904223) % 2147483648;
+        push(rows, {"id": i, "grp": i % 50, "val": x % 1000,
+                    "name": "item" + str(i % 5000)});
+        i = i + 1;
+    }
+    let big: list = filter_list(rows, fn(r) { return r["val"] >= 900; });
+    let sorted: list = sort_desc_by(big, fn(r) { return r["val"]; });
+    print(len(sorted), sum_field(sorted, "val"),
+          sorted[0]["id"], sorted[0]["val"],
+          sorted[len(sorted) - 1]["id"], sorted[len(sorted) - 1]["val"]);
+    return 0;
+}

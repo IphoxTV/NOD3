@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read the file scores.txt in the working directory. Each non-empty line is 'name score' (name has no spaces, score is an integer, possibly negative). Print the top 3 entries as 'name score', ordered by score descending, ties by name ascending. Print fewer lines if there are fewer entries. If the file has no entries, print 'none'. Example: lines 'ana 7', 'bob 9', 'cy 9', 'di 1' print 'bob 9', 'cy 9', 'ana 7'.
+

@@ -1,0 +1,12 @@
+import "std/text.n3";
+# N = repetitions of a 53-byte pattern (~1.06 MB at N=20000).
+# Construction (repeat_str, doubling) + upper() included.
+fn main() -> int {
+    var n: int = 20000;
+    let a: list = args();
+    if (len(a) > 0) { let r: map = try_parse_int(a[0]); if (r["ok"]) { n = r["value"]; } }
+    let s: str = repeat_str("the quick brown fox jumps over the lazy dog 0123456789 ", n);
+    let u: str = upper(s);
+    print(len(u), slice(u, 0, 26), slice(u, len(u) - 26, len(u)));
+    return 0;
+}

@@ -33,10 +33,16 @@ python3 tools/nod3.py run examples/general/mod_main.n3
 use, caches unchanged programs under `build_general/.cache/`, sets
 `NOD3_HOME` so `std/...` imports resolve from any directory, and
 adds `-ldl`/`-lws2_32` where a program needs them. There is no
-separate install step and no binary release yet: you run from the
-checkout. Verified 2026-12-13 from a clean copy with no
-`build_general/` (Linux, GCC 13.3, Python 3.12). The sections
-below are the manual equivalents.
+binary release yet, but there is now a self-contained installed
+layout built from source (`cmake --install` / `make install
+PREFIX=` / `build.bat install <prefix>`): `bin/nod3c` +
+`bin/nod3` launcher + `std/` + `include/` + `tools/` in a
+relocatable prefix that works from any directory with no
+`NOD3_HOME`. Full story, layout and measured sizes: `INSTALL.md`.
+Verified 2026-12-13 from a clean copy with no
+`build_general/` (Linux, GCC 13.3, Python 3.12), and the
+installed layout by `tests/install_layout.py` the same day. The
+sections below are the manual equivalents.
 
 ## Linux / macOS
 
@@ -45,6 +51,8 @@ With Make:
 ```sh
 make                # or: make CC=clang
 make test           # build + tests/general_regression.py (100 checks, verified 2026-12-13)
+make install PREFIX=~/.local/nod3   # self-contained prefix, INSTALL.md
+make uninstall PREFIX=~/.local/nod3
 ```
 
 With CMake:
@@ -52,6 +60,7 @@ With CMake:
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
+cmake --install build --prefix ~/.local/nod3   # -DNOD3_INSTALL_EXTRAS=OFF = minimal
 ```
 
 Either way you get the compiler at `build_general/nod3c` (Make) or
@@ -84,6 +93,7 @@ From a Visual Studio x64 Developer Command Prompt:
 ```bat
 build.bat           :: builds build_general\nod3c.exe
 build.bat test      :: also runs the regression, if Python is in PATH
+build.bat install C:\nod3   :: self-contained prefix, INSTALL.md
 ```
 
 Or with CMake:
@@ -91,6 +101,7 @@ Or with CMake:
 ```bat
 cmake -S . -B build -A x64
 cmake --build build --config Release
+cmake --install build --config Release --prefix C:\nod3
 ```
 
 Compile and run a NOD3 program:
@@ -150,10 +161,14 @@ Offline, hash-verified packages: see `PACKAGES.md`.
 - `import "std/x.n3"` resolves relative to the importing file, then
   `$NOD3_HOME/std/`, then relative to the compiler executable
   (`<exe>/std/`, `<exe>/../std/`, `<exe>/../../std/`), then `std/` and
-  up to `../../../std/` from the working directory. Set `NOD3_HOME` to
-  the NOD3 root when compiling from an unrelated directory with a
-  compiler copied elsewhere; `tools/nod3.py` and the test harnesses
-  set it themselves.
+  up to `../../../std/` from the working directory. The installed
+  layout (`INSTALL.md`) relies on the exe-relative rule
+  (`<prefix>/bin/nod3c` + `<prefix>/std/`), so no `NOD3_HOME` is
+  needed there; set it only when compiling with a bare `nod3c`
+  copied away from both checkout and prefix. The generated C also
+  includes `"nod3_general_runtime.h"`: a manual `cc` line needs
+  `-I<prefix>/include` (or `-Iinclude` in a checkout);
+  `tools/nod3.py` adds it in both layouts.
 - `tests/general_regression.py` rebuilds the compiler itself, using `$CC`
   when set (else the first of cc/gcc/clang/cl in `PATH`). Set `CC` to the
   compiler you want validated — e.g. `CC=clang make test`, or `CC=cl` on

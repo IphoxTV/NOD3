@@ -5,8 +5,8 @@ executable** — no interpreter, no runtime to install next to your
 program. It is built for the scripting/data zone (text, JSON/CSV,
 files, CLI tools, HTTP, an embedded store) and for programs written
 or reviewed by an LLM: the whole language fits in a short spec
-(`LLM_SPEC_CORE.md`, 4,607 bytes; full spec `LLM_SPEC.md`,
-13,218 bytes), errors
+(`LLM_SPEC_CORE.md`, 4,345 bytes; full spec `LLM_SPEC.md`,
+13,375 bytes), errors
 are values, and a program can declare the permissions it needs in
 its own source.
 
@@ -77,6 +77,34 @@ Prefer no Python? Build the compiler directly (`make`, CMake, or
 `build.bat` on Windows) and use `nod3c --general` — see
 `BUILDING.md`. `bash RUN_GENERAL_LINUX.sh examples/general/mod_main.n3`
 does build+run in one step on Linux/GCC.
+
+### Or install a self-contained prefix
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+cmake --install build --prefix ~/.local/nod3   # or: make install PREFIX=~/.local/nod3
+~/.local/nod3/bin/nod3 run /path/to/hello.n3
+```
+
+The installed prefix is self-contained and relocatable: `bin/nod3c`
++ `bin/nod3` launcher, `std/`, `include/`, `tools/`, examples/demo/
+docs — 174 files, 1.99 MB of content (`du` 2.4 MB; minimal prefix
+with `-DNOD3_INSTALL_EXTRAS=OFF`: 95 files, 1.70 MB), measured
+2026-12-13 on Linux (GCC 13.3, shared VM under load;
+`bench/audit2_install/REPORT.md`). It works from any directory with
+no `NOD3_HOME` set and after renaming the prefix (verified by
+`tests/install_layout.py`, CMake and Make layouts identical). The
+honest boundary versus prebuilt-binary distributions
+(Python/Node/Go): there is **no binary release and no package
+manager yet** — you build from source, a C11 compiler is required
+once to build `nod3c` and again to compile each NOD3 program, and
+Python 3 is required for the `nod3` runner (not for `nod3c` itself
+or for the executables it produces, which need only the system C
+library). In exchange the prefix is ~2 MB and produced executables
+ship with no runtime. The Windows `build.bat install` path mirrors
+the layout but was not executed on Windows for this change; see
+`INSTALL.md`.
 
 ## A serious demo: logvault
 
@@ -205,7 +233,7 @@ new cases is Unicorn-emulator only, real Windows unverified).
 
 | File | What it is |
 |---|---|
-| `INSTALL.md` | Install = checkout + one command; requirements, manual build |
+| `INSTALL.md` | Self-contained installed prefix (~2 MB, relocatable) or checkout + one command; requirements (`cc` + Python runner), manual build |
 | `BUILDING.md` | Build detail: Make, CMake, Windows, WASM, packages |
 | `COVERAGE.md` | Zone-by-zone coverage declaration with evidence and limits |
 | `TARGETS.md` | Backend contract, ceilings, declared divergences |

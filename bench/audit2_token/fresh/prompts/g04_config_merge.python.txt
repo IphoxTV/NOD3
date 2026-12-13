@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read stdin lines of the form 'key=value'. Ignore empty lines and lines starting with '#'. The key is the text before the first '='; the value is everything after it (it may contain '='). If a key repeats, the last value wins. Print each final 'key=value' on its own line, sorted by key ascending, then a final line 'duplicates N' where N is how many lines overwrote an earlier key. Example: input lines 'b=2', 'a=1', 'b=3' print 'a=1', 'b=3', 'duplicates 1'.
+

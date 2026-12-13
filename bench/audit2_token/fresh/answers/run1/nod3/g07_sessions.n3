@@ -1,0 +1,38 @@
+import idiom;
+fn parse_time(t) {
+  let p = split(t, ":");
+  let h = try_parse_int(p[0]);
+  let m = try_parse_int(p[1]);
+  return h["value"] * 60 + m["value"];
+}
+fn main() {
+  let totals = map();
+  let ls = lines(read_stdin());
+  for line in ls {
+    if line == "" {
+      continue;
+    }
+    let w = words(line);
+    if len(w) < 3 {
+      continue;
+    }
+    let user = w[0];
+    let dur = parse_time(w[2]) - parse_time(w[1]);
+    if has(totals, user) {
+      totals[user] += dur;
+    } else {
+      set(totals, user, dur);
+    }
+  }
+  let users = keys(totals);
+  if len(users) == 0 {
+    print("none");
+    return 0;
+  }
+  let by_name = sort_str(users);
+  let ordered = sort_desc_by(by_name, fn(u) { return get(totals, u); });
+  for u in ordered {
+    print(u, get(totals, u));
+  }
+  return 0;
+}

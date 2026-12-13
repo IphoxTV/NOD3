@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read stdin lines of the form 'user HH:MM HH:MM' (start and end on the same day, end after start). For each user, sum the session lengths in minutes. Print one line 'user minutes' per user, ordered by minutes descending, ties by user ascending. If there are no lines, print 'none'. Example: lines 'ana 09:00 10:30' and 'ana 11:00 11:15' and 'bob 08:00 08:45' print 'ana 105' then 'bob 45'.
+

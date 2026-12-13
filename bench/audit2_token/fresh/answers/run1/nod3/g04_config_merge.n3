@@ -1,0 +1,24 @@
+import idiom;
+let input = read_stdin();
+let ls = lines(input);
+let m = map();
+var duplicates = 0;
+for line in ls {
+    if len(line) == 0 { continue; }
+    if slice(line, 0, 1) == "#" { continue; }
+    var idx = -1;
+    var i = 0;
+    while i < len(line) {
+        if slice(line, i, i + 1) == "=" { idx = i; break; }
+        i += 1;
+    }
+    if idx < 0 { continue; }
+    let key = slice(line, 0, idx);
+    let value = slice(line, idx + 1, len(line));
+    if has(m, key) { duplicates += 1; }
+    m[key] = value;
+}
+for k in sorted_keys(m) {
+    print(k + "=" + m[k]);
+}
+print("duplicates " + str(duplicates));

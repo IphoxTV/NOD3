@@ -1,0 +1,12 @@
+import "std/idiom.n3";
+# N = log lines (~60 bytes each). Construction + words() + count_by().
+fn main() -> int {
+    var n: int = 20000;
+    let a: list = args();
+    if (len(a) > 0) { let r: map = try_parse_int(a[0]); if (r["ok"]) { n = r["value"]; } }
+    let text: str = repeat_str("INFO worker-3 request ok path=/api/users status=200 ms=12\n", n);
+    let ws: list = words(text);
+    let c: map = count_by(ws);
+    print(len(ws), len(keys(c)), c["INFO"], c["status=200"]);
+    return 0;
+}

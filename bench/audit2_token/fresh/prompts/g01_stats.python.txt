@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read all of stdin: integers separated by whitespace (possibly none, possibly negative). Print one line 'count sum min max'. If there are no integers print '0 0 none none'. Example: input '3 -1 4' prints '3 6 -1 4'.
+

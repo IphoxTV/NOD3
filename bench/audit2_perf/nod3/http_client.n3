@@ -1,0 +1,17 @@
+import "std/http.n3";
+# argv[0] = base URL, argv[1] = requests. Sequential http_get,
+# new connection per request (std/http has no keep-alive pool).
+fn main() -> int {
+    let a: list = args();
+    var m: int = 200;
+    if (len(a) > 1) { let r: map = try_parse_int(a[1]); if (r["ok"]) { m = r["value"]; } }
+    var total: int = 0;
+    var i: int = 0;
+    while (i < m) {
+        let resp: map = http_get(a[0] + "/data", 5000)["value"];
+        total = total + resp["status"] + len(resp["body"]);
+        i = i + 1;
+    }
+    print(m, total);
+    return 0;
+}

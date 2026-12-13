@@ -1,0 +1,12 @@
+import idiom;
+fn main() {
+    let target = lower(args()[0]);
+    let tokens = words(read_stdin());
+    var count = 0;
+    for token in tokens {
+        if lower(token) == target {
+            count += 1;
+        }
+    }
+    print(count);
+}

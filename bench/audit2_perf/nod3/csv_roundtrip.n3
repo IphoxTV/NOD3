@@ -1,0 +1,18 @@
+import "std/csv.n3";
+import "std/idiom.n3";
+# argv[0] = input file (simple unquoted fields; see REPORT confine).
+# parse_csv + sum of column 3 + to_csv.
+fn main() -> int {
+    let a: list = args();
+    let text: str = read_text(a[0]);
+    let rows: list = parse_csv(text)["value"];
+    var total: int = 0;
+    var i: int = 1;
+    while (i < len(rows)) {
+        total = total + parse_int_or(rows[i][3], 0);
+        i = i + 1;
+    }
+    let out: str = to_csv(rows)["value"];
+    print(len(rows), total, len(out));
+    return 0;
+}

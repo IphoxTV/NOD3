@@ -901,3 +901,87 @@ General in emulatore (108 PASS), root ancorata rifiuto
 compile-time definito. Residui: JSON ~10x Python, REPL
 compilazione per chunk, plain root lexical fuori agent,
 Windows vero non verificato.
+
+## Audit2 (2026-12-13, locale, no push): install chiuso, residui ordinati
+
+Quattro fronti freschi + sintesi documentale (`docs/TESI.md` sezione
+finale, `bench/audit2_sintesi/README.md`); licenza/visibilità non
+toccate, decisioni 1.0 invariate.
+
+- **Installazione autosufficiente chiusa su Linux**
+  (`bench/audit2_install/REPORT.md`): prefix relocabile che
+  rispecchia la radice del checkout (`bin/nod3c` + launcher
+  `bin/nod3`, `std/`, `include/`, `tools/`, esempi/demo/docs),
+  stesso albero CMake/Make, `DESTDIR`, extras OFF per il minimale.
+  Prova `tests/install_layout.py` PASS (ambiente ripulito, niente
+  `NOD3_HOME`, cwd diversa, rinomina prefix; 114,1 s con due build
+  complete del compilatore). Misure 2026-12-13, VM condivisa sotto
+  carico: prefix completo 174 file / 1,99 MB contenuto (`du` 2,4 MB),
+  minimale 95 file / 1,70 MB, `bin/nod3c` 385.400 byte. Confine vs
+  binari prebuilt (Python/Node/Go): nessuna release binaria né
+  package manager; serve `cc` per costruire `nod3c` una volta e per
+  ogni programma, più Python 3 per il runner `nod3` (non per `nod3c`
+  né per gli exe). Dovuti: prova Windows (`build.bat install`/MSVC
+  non eseguiti su Windows), prefix read-only vero da utente non
+  privilegiato, verifica singola dei tool oltre nod3.py/fmt/pkg/lint
+  in modalità installata, collegamento `install_layout` alla CI
+  (CTest lo registra, la CI attuale non esegue ctest).
+- **Prestazioni fresche** (`bench/audit2_perf/REPORT.md`): 11
+  workload nuovi idiomatici (non stesso algoritmo, asimmetrie
+  dichiarate), mediane wall startup incluso, 7 reps interleaved,
+  VM condivisa load 0,8–4,9 tra sessioni; Go/Rust/Lua/Java assenti,
+  nessuna cifra. Cure std applicate (words/csv split in C, niente
+  `str(x)` ridondante, upper a chunk, cache chiavi `to_json`):
+  A/B stessa sessione words 0,37×, json_write 0,63×, csv 0,69×,
+  upper 0,84×, map 0,93×; run dopo: words/map/rows ~pari Python
+  totale, upper/json_write/csv/sort/tree residui dichiarati. Gate:
+  differenziale 47 righe, regressione 100, parità General 74/74,
+  IR79 SKIPPED (non PASS), consistency PASS.
+- **Sicurezza/ergonomia** (`bench/audit2_sec/REPORT.md`): bug veri
+  nel desugar senza guardie curati (segfault ~120 lambda annidate,
+  OOM/timeout su nesting ostile, peak programma valido 8000
+  statement ~353 → ~173 MB, 2,32 → 0,31–0,38 s); rifiuti definiti
+  ≤0,1 s; 19/20 errori tipici fermati da `--check`, 11 con repair
+  meccanico; gate GCC+Clang, fuzz 600 0 crash, ASAN+UBSAN puliti.
+- **Token** (`bench/audit2_token/README.md`, metodo `ceil(byte/4)`,
+  nessun usage provider): core 4.607 → 4.345 B (−5,7%, ~1.152 →
+  ~1.087 tok stimati), full 13.218 → 13.375 B; pavimento ~700 B dei
+  56 nomi idiom obbligatori in core (gate test_b4) dichiarato.
+  **Run fresco nuovo eseguito (run1, 2026-12-13): NOD3 8/8 primo
+  colpo, Python 8/8**, zero repair; token stimati byte/4 a freddo
+  12.233 vs 2.583 (4,7×), prefisso-una-volta 3.917 vs 2.107
+  (1,86×), output 7.668 vs 4.923 B. Stessa famiglia Muse Spark,
+  operator-attested, non modello esterno.
+
+Debolezze residue ordinate per impatto (prossimi passi tecnici, in
+questo ordine; diagnosi e forma proposta nei report, niente
+applicato dalla sintesi):
+
+1. **Closure call ~1,28 µs/chiamata** (+336 ms / 262.143 chiamate
+   tree; sort comparator costante +230 ms / ~780k confronti):
+   fn pointer+env nel valore, call site per arità senza lista
+   argomenti, dispatch inline, niente enter/roots per foglie;
+   specchio PE64 IR79. Leva più grande: tassa sort_with,
+   map/filter_list, group_by, tree, task/event.
+2. **Std interpretata vs nativo vicino**: primitive interne
+   `__json_write` (+150 ms/20k record), `__upper` (26 passate vs 1;
+   C totale 2,6–3,5 ms), `__parse_int_or` (+82 ms/30k ≈ 2,7 µs),
+   `to_csv` scan per cella; trattamento quattro superfici, non
+   solo-std.
+3. **Compile time header runtime**: hello 803 ms di cui gcc -O2
+   882 ms sugli 945 B generati che includono l'header da 193.826 B
+   (frontend 49 ms; rows idiom 3.411 ms, C generato 206.161 B senza
+   tree-shaking import). Runtime oggetto/archivio o PCH linkato +
+   header sole dichiarazioni; e/o -O1 default validato.
+4. **Peak compilatore ~173 MB / token ~1 KB**: `GPToken`
+   `char s[1024]`, ~3 copie vive per pass; token più piccolo o
+   internamento stringhe (tutti i backend).
+5. **FFI nativa fidata, firma sbagliata = segfault**: `strlen -> str`
+   dichiarato crasha invece di errore definito; non correggibile
+   nel frontend senza la vera firma; confine esplicito in
+   `docs/native.md`. Residui minori: symlink lexical-only su root
+   plain/import, ergonomica runtime generica su `for x in m`/`s[0]`
+   variabili, niente did-you-mean su import.
+
+Prossimo passo di misura LLM: stesso protocollo con modello di
+altra famiglia / utente vero; il run stessa-famiglia è chiuso.

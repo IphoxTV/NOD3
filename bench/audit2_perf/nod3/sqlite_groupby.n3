@@ -1,0 +1,30 @@
+import "std/sqlite.n3";
+# N inserts (one prepared statement shape, bound params, single
+# transaction) + GROUP BY query. In-memory DB.
+fn main() -> int {
+    var n: int = 20000;
+    let a: list = args();
+    if (len(a) > 0) { let r: map = try_parse_int(a[0]); if (r["ok"]) { n = r["value"]; } }
+    let db: int = sqlite_open(":memory:")["value"];
+    sqlite_exec(db, "CREATE TABLE t(id INTEGER, grp INTEGER, val INTEGER, name TEXT)", list());
+    sqlite_begin(db);
+    var x: int = 12345;
+    var i: int = 0;
+    while (i < n) {
+        x = (x * 1664525 + 1013904223) % 2147483648;
+        sqlite_exec(db, "INSERT INTO t VALUES (?,?,?,?)",
+                    list(i, i % 20, x % 1000, "item-" + str(i)));
+        i = i + 1;
+    }
+    sqlite_commit(db);
+    let rows: list = sqlite_query(db,
+        "SELECT grp, COUNT(*) AS c, SUM(val) AS s FROM t GROUP BY grp ORDER BY grp",
+        list())["value"];
+    i = 0;
+    while (i < len(rows)) {
+        print(str(rows[i]["grp"]) + "|" + str(rows[i]["c"]) + "|" + str(rows[i]["s"]));
+        i = i + 1;
+    }
+    sqlite_close(db);
+    return 0;
+}

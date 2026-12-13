@@ -146,7 +146,7 @@ graphics: gfx_open gfx_draw gfx_present gfx_close gfx_run
 ui: ui_node ui_color ui_label ui_layout_row ui_layout_col ui_layout_grid ui_render ui_render_focus
  ui_hit ui_input_new ui_input_event // UI-as-data+input
 audio: audio_tone audio_mix audio_wav audio_save_wav // PCM16/WAV synth
-data: data_query(db,spec) data_col_* data_dict_encode/decode data_groupby_agg data_agg_rows
+data: data_query(db,spec) data_col_ok data_col_seq data_col_frame data_col_join_groupby data_col_get data_col_close data_col_from_list data_dict_encode/decode data_groupby_agg data_agg_rows
  data_join_lookup // order_by/group_by LISTS order_desc bool unknown/wrong=invalid_spec 
 task: run_tasks task_new task_run_slice task_yield task_sleep task_wait task_done task_cancel
  channel_send channel_recv_now run_watch(cycles,interval_ms,fn(cycle)->bool) // realtime
@@ -159,7 +159,7 @@ web: web_app web_route web_static web_secret web_max_body web_text/html/json/err
 idee: kit/exact/ui/zone
 schema: schema_validate schema_to_json schema_from_json // rule type|{type,required,default,min,max,values}
  // ->{ok,value,error,errors:["f:problem"],repairs:[{field,problem,repair}]}
-ml: ml_from ml_matmul ml_add ml_sub ml_mul ml_dot ml_transpose ml_zscore ml_mean ml_std ml_get
+ml: ml_from ml_zeros ml_ones ml_rand ml_softmax_rows ml_normalize_rows ml_matmul ml_add ml_sub ml_mul ml_dot ml_transpose ml_zscore ml_mean ml_std ml_get
  ml_linreg ml_kmeans ml_mlp_train ml_mlp_predict ml_close // dense f64
 ```
 Pack docs:docs/{web,data,task,sqlite,https,graphics,ml,idee,native,agent}.md

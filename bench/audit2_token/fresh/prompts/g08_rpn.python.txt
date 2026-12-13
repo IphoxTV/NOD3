@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read one line from stdin: whitespace-separated tokens forming a Reverse Polish Notation expression. Tokens are integers (possibly negative) or one of the operators + - * /. Division is floor division (rounding toward negative infinity, so -7 / 2 = -4). Print the single integer result. Print 'error' instead if the input is empty, a token is neither an integer nor an operator, an operator has fewer than two operands, division by zero occurs, or the final stack does not contain exactly one value. Always exit with code 0. Example: input '3 4 + 5 *' prints '35'; input '3 +' prints 'error'.
+

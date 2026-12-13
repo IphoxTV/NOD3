@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read the file orders.json in the working directory. It contains a JSON list of objects {"item": string, "qty": integer, "price": integer}. Aggregate per item: total quantity and total revenue (sum of qty*price). Print one line 'item qty revenue' per item, ordered by revenue descending, ties by item ascending. If the list is empty, print 'none'. Example: [{"item":"pen","qty":2,"price":3},{"item":"pen","qty":1,"price":3},{"item":"mug","qty":1,"price":10}] prints 'mug 1 10' then 'pen 3 9'.
+

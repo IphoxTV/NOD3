@@ -177,3 +177,106 @@ protocollo riproducibile bench/leve/gc_pause_bench.py, picchi
 care), std/canon N3C1,
 tools/nod3proof prova sottoinsieme, std/uncertain. Spec
 13.356 B, builtin 92. Dettagli docs/leve-*.md.
+
+## Audit2 (2026-12-13): install closed, residual weaknesses ordered
+
+Documentary synthesis of the four audit2 fronts; every number below
+is from its front report, with attribution and boundary. Full
+synthesis: `docs/TESI.md` (final section) and
+`bench/audit2_sintesi/README.md`. No push, license/visibility
+untouched.
+
+**Installation — closed on Linux** (`bench/audit2_install/REPORT.md`).
+`cmake --install` / `make install PREFIX=<dir>` now produce a
+self-contained, relocatable prefix mirroring the checkout root
+(`bin/nod3c` + `bin/nod3` launcher, `std/`, `include/`, `tools/`,
+examples/demo/docs; `DESTDIR` supported, CMake and Make trees
+identical, launcher byte-identical). Verified 2026-12-13 by
+`tests/install_layout.py` (clean copy, scrubbed environment, no
+`NOD3_HOME`, different cwd, prefix renamed and re-run): all checks
+PASS, 114.1 s total including two full compiler builds; standalone
+exe links only `libc` + `libm`. Measured that day on a shared VM
+under load (wall includes that load): full prefix 174 files,
+1.99 MB content (`du` 2.4 MB); minimal prefix
+(`NOD3_INSTALL_EXTRAS=OFF`) 95 files, 1.70 MB; `bin/nod3c` 385,400
+bytes (GCC 13.3 `-O2`/Release). Boundary versus prebuilt-binary
+distributions (Python/Node/Go): no binary release and no package
+manager yet; a C11 compiler is required once to build `nod3c` and
+again to compile each program, plus Python 3 for the `nod3` runner
+(not for `nod3c` or produced executables). Still owed: Windows
+`build.bat install` / CMake-on-MSVC not executed on Windows;
+true read-only prefix not proven as root (per-user cache path proven
+via `NOD3_CACHE_HOME`); tools other than nod3.py/fmt/pkg/lint not
+verified one by one in installed mode; CTest registers
+`install_layout` but current CI does not run ctest.
+
+**Residual weaknesses, ordered by impact** (diagnosis/proposed shape
+in the front reports; none applied by this synthesis):
+
+1. **Closure call cost ≈ 1.28 µs/call** (`bench/audit2_perf/REPORT.md`):
+   tree walk with a closure visit +336 ms over the plain recursive
+   walk for 262,143 calls; sort with a constant comparator +230 ms
+   over construction for ~780k comparisons. Generated C allocates an
+   argument list per fn-value call, then dispatch does enter + roots
+   registration + typed checks + switch. Taxes sort_with,
+   map/filter_list, group_by, tree walks, task/event APIs. Proposed:
+   fn pointer+env in the value, arity-specialised call sites,
+   inlined dispatch, skip enter/roots for leaf closures; mirror on
+   PE64 IR79. Context, same front: 11 fresh idiomatic workloads
+   (not same-algorithm; asymmetries declared), median wall with
+   startup included, 7 interleaved reps, shared VM load 0.8–4.9
+   across sessions; Go/Rust/Lua/Java not installed, no numbers for
+   them. After std fixes, words_count/map_mixed/rows_filter_sort are
+   ~0.92×/1.02×/0.97× Python total (interleaved ratios, load
+   2.07 → 4.92 session); upper 2.8×, json_write 3.0×, csv 1.7×,
+   sort_closure 4.3×, tree 0.62× Python / 1.6× Node remain.
+2. **Interpreted std where neighbours have native code**: `to_json`
+   (+150 ms over construction for 20k records, per-byte escape
+   validation), `upper` (26 C passes vs one native pass; C total
+   2.6–3.5 ms), `parse_int_or` in a CSV sum loop (+82 ms / 30k calls
+   ≈ 2.7 µs each), `to_csv` (4 `contains` scans per cell). Proposed
+   internal primitives in impact order: `__json_write`, `__upper`,
+   `__parse_int_or` (precedent `__json_parse`/`__hash`); each needs
+   the four-surface treatment, none is std-only.
+3. **Compile time is gcc re-optimising the runtime header**: baseline
+   session medians of 3, `--no-cache`, hello 803 ms, hello_std
+   897 ms, rows (idiom) 3,411 ms; frontend 49 ms, gcc -O2 on the
+   945 B generated hello.c 882 ms because it includes the 193,826 B
+   runtime header; rows generated C 206,161 B (whole idiom graph, no
+   import tree-shaking). Proposed: runtime built once as
+   object/archive (or PCH) and linked, declarations-only header for
+   generated code; and/or default -O1 with -O2 opt-in after wider
+   validation. (py_compile 60 ms / node --check 90 ms in that session
+   produce no native exe — declared non-equivalent.)
+4. **Compiler peak memory ≈ 173 MB, token ≈ 1 KB**
+   (`bench/audit2_sec/REPORT.md`): a valid 8000-statement program
+   peaks at ~173 MB after the desugar guards (was ~353 MB / 2.32 s,
+   now 0.31–0.38 s). Root: `GPToken` ~1 KB (`char s[1024]`) and ~3
+   live copies per pass. Real fixes (smaller token or string
+   interning) touch every backend. Same front: hostile nesting that
+   segfaulted (~120 nested lambdas) or OOMed (800 parentheses ~775 MB
+   peak, else-if/call-chain/not chains ×2000) is now a defined
+   refusal in ≤0.1 s; 19/20 typical errors stopped by `--check` with
+   `file:line:col`, 11 with mechanical `repair:{...}`.
+5. **Native FFI is trusted: wrong declared signature segfaults**
+   (`bench/audit2_sec/REPORT.md`, medium severity; boundary stated
+   in `docs/native.md`): with `capabilities native`, declaring
+   `system` from libc executes arbitrary native code by design, and
+   a wrong signature such as `strlen -> str` segfaults instead of a
+   defined error. Not fixable in the frontend without knowing the
+   true signature. Lower residuals from the same front: plain
+   capability roots and file imports follow symlinks out of the tree
+   (lexical only, declared in code; anchored roots and agent mode
+   deny); `for x in m` on a map variable and `s[0]` on a str variable
+   remain defined runtime errors with a generic message; import typo
+   gets no did-you-mean.
+
+**Token / fresh run** (`bench/audit2_token/README.md`, method
+`ceil(byte/4)` + word count, no provider usage): core
+`LLM_SPEC_CORE.md` 4,607 → 4,345 B (−262, −5.7%, ~1,152 → ~1,087
+estimated tokens), full spec 13,218 → 13,375 B (added names only);
+the 56 idiom names required in core by the test_b4 gate are the
+~700 B floor against deeper cuts. The new fresh-context run
+(8 sealed tasks) is prepared and **pending, not yet scored**: no
+first-shot or token outcome may be quoted from it; the only scored
+answers are the author's non-independent reference dry-run.

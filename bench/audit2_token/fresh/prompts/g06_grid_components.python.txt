@@ -1,0 +1,8 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly.
+
+=== TASK ===
+Read stdin as a rectangular grid of characters '#' and '.' (one row per line, all rows the same length; possibly no rows). Count the connected components of '#' cells using 4-connectivity (up/down/left/right, not diagonals) and find the size of the largest component. Print one line 'components largest'. If there is no '#', print '0 0'. Example: rows '#.#', '###', '..#' print '1 6'.
+

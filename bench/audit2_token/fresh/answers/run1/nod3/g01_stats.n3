@@ -1,0 +1,26 @@
+import idiom;
+let ws = words(read_stdin());
+var count = 0;
+var sum = 0;
+var mn = 0;
+var mx = 0;
+for w in ws {
+    let r = try_parse_int(w);
+    if r["ok"] {
+        let x = r["value"];
+        if count == 0 {
+            mn = x;
+            mx = x;
+        } else {
+            if x < mn { mn = x; }
+            if x > mx { mx = x; }
+        }
+        count += 1;
+        sum += x;
+    }
+}
+if count == 0 {
+    print("0 0 none none");
+} else {
+    print(count, sum, mn, mx);
+}

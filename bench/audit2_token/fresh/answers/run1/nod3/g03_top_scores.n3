@@ -1,0 +1,35 @@
+import idiom;
+let text = read_text("scores.txt");
+var names = list();
+var scores = list();
+for line in lines(text) {
+    let w = words(line);
+    if len(w) >= 2 {
+        push(names, w[0]);
+        push(scores, parse_int_or(w[1], 0));
+    }
+}
+let n = len(names);
+for i in range(0, n) {
+    for j in range(0, n - 1) {
+        if scores[j] < scores[j + 1] or (scores[j] == scores[j + 1] and names[j] > names[j + 1]) {
+            let tn = names[j];
+            names[j] = names[j + 1];
+            names[j + 1] = tn;
+            let ts = scores[j];
+            scores[j] = scores[j + 1];
+            scores[j + 1] = ts;
+        }
+    }
+}
+if n == 0 {
+    print("none");
+} else {
+    var limit = n;
+    if limit > 3 {
+        limit = 3;
+    }
+    for i in range(0, limit) {
+        print(names[i], scores[i]);
+    }
+}
