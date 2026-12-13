@@ -51,7 +51,8 @@ try_mkdir try_remove_dir try_remove_file try_rename try_stat
 try_set_env try_run(argv,t_ms) try_read_bytes try_write_bytes.
 `let x=e?;` unwraps value or returns error unaltered(fn returns
 result/any;non-result=runtime error;? whole-RHS only).Or
-r["ok"]/r["value"],ok_or/ok_then.Agent/native/graph/packs:
+r["ok"]/r["value"],ok_or/ok_then.Native types:+handle/bytes/out handle/i32/f32
+(docs/native.md;verify header:tools/nod3ffi.py).Agent/native/graph/packs:
 append L1,never guess.
 Std `import x;`=std/x.n3,fallible=result,unmutated except
 push/inc_key/add_key:
@@ -72,6 +73,6 @@ list:sum_num average_num min_num max_num reverse_list
 math:clamp sign pow_int gcd lcm
 json:parse_json to_json read_json_file write_json_atomic
 csv:parse_csv to_csv;hash:sha256 fnv1a32(result)
-L1:agent cli-fs data net-web db gfx ml task.Limits:recursion
+L1:agent cli-fs data net-web db gfx ml task thread(docs/thread.md).Limits:recursion
 <=256,alloc<=64MiB,params/args<=24,fns<=1024,literal<1024B,
 list/map<=1e6.

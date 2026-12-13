@@ -33,6 +33,7 @@ static int gp_cap_bit(const char* name){
     if(!strcmp(name,"stdin"))return GP_CAP_STDIN;
     if(!strcmp(name,"native"))return GP_CAP_NATIVE;
     if(!strcmp(name,"graphics"))return GP_CAP_GRAPHICS;
+    if(!strcmp(name,"thread"))return GP_CAP_THREAD;
     return 0;
 }
 static const char* gp_cap_name(int bit){
@@ -45,6 +46,7 @@ static const char* gp_cap_name(int bit){
     case GP_CAP_STDIN:return "stdin";
     case GP_CAP_NATIVE:return "native";
     case GP_CAP_GRAPHICS:return "graphics";
+    case GP_CAP_THREAD:return "thread";
     default:return "?";
     }
 }
@@ -82,6 +84,8 @@ static int gp_cap_required(const char* name){
             return GP_CAP_GRAPHICS|GP_CAP_FILE_WRITE;
         return GP_CAP_GRAPHICS;
     }
+    /* Thread pack: spawning OS threads needs `thread`. */
+    if(!strncmp(name,"try_thread_",11))return GP_CAP_THREAD;
     return 0;
 }
 /* Root kind for path-argument wrapping: 0 read, 1 write, -1 none.
@@ -365,12 +369,15 @@ static void gp_agent_validate(GPParser* p){
         gp_fail(p,"intent agent requires a capabilities declaration (default deny) "
                   "repair:{\"action\":\"add_declaration\",\"text\":\"capabilities;\"}");
     }
-    if(p->cap_mask&(GP_CAP_NATIVE|GP_CAP_GRAPHICS|GP_CAP_PROCESS)){
+    if(p->cap_mask&(GP_CAP_NATIVE|GP_CAP_GRAPHICS|GP_CAP_PROCESS|
+                    GP_CAP_THREAD)){
         /* process (try_run) would escape every root, budget and the
-         * audit surface through a child process: refused like native. */
+         * audit surface through a child process: refused like native.
+         * thread would escape the ops/time budgets the same way (a
+         * worker does not tick the agent counters). */
         p->pos=0;
-        gp_fail(p,"intent agent refuses native/graphics/process capabilities "
-                  "repair:{\"action\":\"remove_capability\",\"capability\":\"native|graphics|process\"}");
+        gp_fail(p,"intent agent refuses native/graphics/process/thread capabilities "
+                  "repair:{\"action\":\"remove_capability\",\"capability\":\"native|graphics|process|thread\"}");
     }
     if(p->cap_rootless_mask&(GP_CAP_FILE_READ|GP_CAP_FILE_WRITE)){
         /* Rootless file access in agent mode meant any path on the
@@ -479,7 +486,7 @@ static void gp_capabilities_process_inner(GPParser* p){
                     }
                     p->pos=j;
                     int bit=gp_cap_bit(p->ts[j].s);
-                    if(!bit)gp_fail(p,"unknown capability (file_read, file_write, env, process, network, stdin, native, graphics)");
+                    if(!bit)gp_fail(p,"unknown capability (file_read, file_write, env, process, network, stdin, native, graphics, thread)");
                     j++;
                     if(j<p->size&&p->ts[j].kind==GP_STRING){
                         if(bit!=GP_CAP_FILE_READ&&bit!=GP_CAP_FILE_WRITE){
@@ -536,7 +543,7 @@ static void gp_capabilities_process_inner(GPParser* p){
     }
     /* Graphics is like native: legacy full access does NOT cover it.
      * Opening a window is an outward act and must be declared. */
-    if(!(p->cap_mask&GP_CAP_GRAPHICS)){
+    if(!p->cap_declared&&!(p->cap_mask&GP_CAP_GRAPHICS)){
         for(int i=0;i+1<p->size;++i){
             GPToken* t=&p->ts[i];
             if(t->kind==GP_IDENT&&!t->local_call&&
@@ -545,6 +552,20 @@ static void gp_capabilities_process_inner(GPParser* p){
                !(i>0&&!strcmp(p->ts[i-1].s,"."))){
                 p->pos=i;
                 gp_fail(p,"capability not declared: graphics required by try_gfx_* (legacy full access does not cover graphics)");
+            }
+        }
+    }
+    /* Thread is like graphics/native: legacy full access does NOT
+     * cover spawning OS threads; it must be declared. */
+    if(!p->cap_declared&&!(p->cap_mask&GP_CAP_THREAD)){
+        for(int i=0;i+1<p->size;++i){
+            GPToken* t=&p->ts[i];
+            if(t->kind==GP_IDENT&&!t->local_call&&
+               !strncmp(t->s,"try_thread_",11)&&
+               !strcmp(p->ts[i+1].s,"(")&&
+               !(i>0&&!strcmp(p->ts[i-1].s,"."))){
+                p->pos=i;
+                gp_fail(p,"capability not declared: thread required by try_thread_* (legacy full access does not cover thread)");
             }
         }
     }

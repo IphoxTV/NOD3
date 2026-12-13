@@ -82,35 +82,78 @@ same order as the language heap budget. Array buffers live
 outside the GC heap (like the graphics framebuffer) but inside
 this declared budget; `memory_used()` does not count them.
 
-## Measured advantage (local Linux, `bench/m14_blocco_c_bench.py`)
+## Matmul semantics and kernel (Fronte F, 2026-12-13)
 
-In-process medians; compile time (~3 s for the bench program,
-mostly the C compiler on the runtime header) reported separately
-by the bench script, not hidden in the numbers. numpy 1.26.4 was
-present in this environment and is compared, not installed.
+Declared accumulation, on every path and machine:
+`acc = fma(a[i][k], b[k][j], acc)` with k ascending from +0 --
+one rounding per step instead of two. The scalar fallback calls
+`fma()` (correctly rounded even in software libm), the AVX2 /
+AVX-512 clones use hardware FMA (runtime-detected; AVX2 without
+FMA, or `NOD3_SIMD=off`, runs the scalar loop -- bit-identical,
+slower), and large shapes run a packed register-blocked
+microkernel (A/B packed once into MCxKC / KCxNC panels,
+zero-padded edges; 8x16 accumulator tile in zmm registers on
+AVX-512, 6x8 in ymm on AVX2, held across the whole k range;
+disjoint output tiles across threads). Bits therefore do not
+depend on thread count, SIMD level, blocking, packing, or
+`NOD3_MATMUL=simple|packed` (path-forcing knob for A/B evidence;
+auto picks packed when the shape amortizes packing: dims >= 32,
+>= 4M multiply-accumulates, enough reuse; transient scratch
+capped at 64 MiB, allocation failure falls back to the simple
+kernel -- never an error). Versus a naive mul-then-add loop the
+results differ only in the last ulps: measured max relative
+difference <= 4.4e-16 on the test shapes, declared bound
+`4*k*eps`. This is a semantics change from the pre-Fronte-F
+mul+add accumulation (hashes of matmul results changed; every
+other operation is bit-identical, verified against the backup).
+All other kernels keep separate mul/add and their old bits.
 
-| Workload | NOD3 | Python pure | numpy |
-|---|---|---|---|
-| matmul 256×256 | ~10–12 ms | ~810 ms (~70×) | ~13 ms |
-| matmul 512×512 | ~78–93 ms | (not run, ~30 s) | ~89–92 ms |
-| dot 1,000,000 | ~1.1 ms | ~60 ms (~54×) | ~1.1 ms |
-| MLP train 240 pts, h=8, 800 ep | ~318 ms | ~1062 ms (~3.3×) | — |
-| MLP train XOR 4 pts, h=8, 2000 ep | ~176–199 ms | ~51 ms (**3.5× slower**) | — |
+## Measured advantage (local Linux, `bench/sistema_ml/bench_matmul.py`)
 
-Honest reading: dense ops are numpy-class on this machine (this
-numpy build's matmul is not a tuned multithreaded BLAS — on a
-machine with one, numpy matmul will win, and that is declared,
-not hidden). The real advantage is vs pure Python, which is the
-dependency-free comparison. Tiny-model training loses to pure
-Python: ~30 pack operations per epoch on 4×8 matrices is all
-overhead. The advantage appears when the matrices are big enough
-to amortize a call, which is exactly the demo-size row.
+Interleaved A/B in one session (baseline = pre-Fronte-F headers
+from backup, same harness), min over reps, best of 3 rounds;
+shared 4-vCPU EPYC VM (AVX-512+FMA), so medians run far above
+mins under contention -- mins are the comparable numbers.
+Allocation of the fresh result handle included (pack semantics);
+packing included. numpy 1.26.4 here links the system *reference*
+BLAS (netlib, single-threaded): it is not a tuned BLAS and the
+comparison must not be read as "beats BLAS".
+
+| matmul | baseline t=4 | now t=1 | now t=4 | numpy (ref BLAS) |
+|---|---|---|---|---|
+| 256x256x256 | 2.92 ms (11.5 GFLOPS) | 1.25 ms (26.8) | 0.72 ms (46.8) | 11.9 ms (2.8) |
+| 512x512x512 | 30.6 ms (8.8) | 7.77 ms (34.6) | 3.54 ms (75.9) | 114.9 ms (2.3) |
+| 1024x1024x1024 | 506.8 ms (4.2) | 58.3 ms (36.8) | 23.5 ms (91.4) | 725.8 ms (3.0) |
+| 1024x64x512 | 5.79 ms (11.6) | 1.80 ms (37.2) | 1.19 ms (56.6) | 21.6 ms (3.1) |
+| 64x1024x64 | 0.64 ms (13.2) | 0.28 ms (29.8) | 0.22 ms (39.0) | 2.31 ms (3.6) |
+
+Attribution (profile before): the old kernel was load/store-
+bound -- C tile in memory reloaded/restored every k step, B
+re-streamed per 4-row tile, no FMA; SIMD level barely mattered
+(512 single-thread: scalar 3.5, AVX2 3.2 GFLOPS). Register
+blocking + packing + FMA is the whole gain (512: 8.6x at t=4,
+1024: 21x, 256: 4.1x vs baseline same session).
+
+Honest boundary vs a tuned BLAS (OpenBLAS/MKL, not present in
+this environment, so not measured here): single-thread we reach
+~35-37 GFLOPS on this VM; a tuned BLAS on the same core would
+typically reach a higher fraction of the FMA peak (better
+prefetch/scheduling, huge-shape blocking, f32 paths we do not
+have). We are now in BLAS's performance class instead of 10x
+below it; claiming parity would need the measurement, on a
+machine that has one. The dependency-free comparison remains
+pure Python (~70x at 256, earlier bench). Tiny-model training
+still loses to pure Python: ~30 pack operations per epoch on
+4x8 matrices is all overhead.
 
 ## Limits / what this is not
 
 - f64 only. No f32/int8, no sparse, no tensors beyond 2-D, no
   broadcasting beyond `add_row`, no autograd (the MLP's gradients
-  are hand-derived in `std/ml.n3`), no GPU, no threads.
+  are hand-derived in `std/ml.n3`), no GPU. Threads/SIMD: Leva1
+  deterministic parallelism (docs/leve-parallel.md) plus the
+  Fronte F matmul kernel above; `NOD3_THREADS`, `NOD3_SIMD`,
+  `NOD3_MATMUL` knobs cannot change results.
 - No plotting, no dataframe, no CSV-to-array shortcut (parse with
   `std/csv.n3`, convert with `ml_from`).
 - Both backends since Fronte C (2026-12-13): PE64 IR79 emits the

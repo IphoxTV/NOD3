@@ -1,9 +1,13 @@
 # NOD3 packages (M11)
 
 Offline packages with semantic versions and SHA-256 verification.
-There is **no network registry**: packages come from local directories
-or `.nod3pkg` archives you already have (copied, downloaded by other
-means, produced by `pack`). The tool never fetches anything.
+There is **no network registry and the tool never fetches
+anything**: packages come from local directories, `.nod3pkg`
+archives, or a **signed offline registry** - a local directory (or a
+single-file mirror bundle) whose index is signed and hash-pinned,
+below. That registry is the distribution mechanism: copy it, put it
+on a shared drive or a USB stick, mirror it as one file; installs
+verify it before trusting a single byte.
 
 ## Using a package
 
@@ -100,10 +104,16 @@ python tools/nod3pkg.py verify --project .
   directories to satisfy transitive dependencies. With no sources,
   the dependencies declared by `<project>/nod3-package.json` are
   installed (the project itself is not).
-- Resolution picks, per package, the highest available version
-  satisfying **all** constraints from every requirer. A conflict, a
-  missing dependency, or a dependency cycle is a defined error
-  naming the constraints and who required them; nothing is installed.
+- Resolution is a backtracking search (highest versions first,
+  most-constrained package first): if the highest version of a
+  dependency drags in an unsatisfiable constraint, lower versions
+  are tried before giving up, so a solvable graph is not refused
+  because of one greedy choice. A conflict, a missing dependency,
+  or a dependency cycle is a defined error naming the constraints,
+  who required them and the available versions, with
+  machine-readable repairs (below); nothing is installed. Search is
+  node-budgeted, so a hostile graph cannot make resolution
+  exponential.
 - Every file's SHA-256 is verified against the packed manifest
   before anything is accepted. Archives with unlisted extra files,
   missing files, duplicate entries, symlink entries, absolute or
@@ -114,27 +124,52 @@ python tools/nod3pkg.py verify --project .
   without hashes are refused (blocco C). Installation
   stages into a temporary directory inside the destination and only
   then swaps package directories in, so a refused package installs
-  nothing and writes nothing outside the destination.
+  nothing and writes nothing outside the destination. The swap is
+  atomic with rollback: replaced trees are moved aside, the
+  lockfile is written last by tmp+rename, and any failure mid-swap
+  restores the old trees and the old lockfile bytes. **Install
+  scripts are never executed**: package files (including a stray
+  install scripts) are copied as data; the only code that ever runs
+  is NOD3 modules the program imports.
 - Destination: `<project>/.nod3/packages/<name>/` by default, or
   `<project>/vendor/<name>/` with `--vendor` (`--project DIR`
   selects the project, default `.`). Reinstalling replaces the
   installed tree of that name (upgrade/downgrade by installing
   another version).
 - `<project>/nod3.lock.json` records, per package: version, entry,
-  dependencies, install location, and the per-file SHA-256 map.
+  dependencies, install location, and the per-file SHA-256 map
+  (plus the registry graph hash for registry installs). It is
+  reproducible: sorted keys, no timestamps, no absolute paths -
+  the same resolution produces byte-identical lockfiles anywhere.
   `list` reads it; `verify --project` re-hashes the installed trees
-  against it (tamper detection after install).
+  against it (tamper detection after install);
+  `install --locked` reinstalls exactly the locked versions and
+  refuses any content drift under the same version number.
 
 Exit codes: `0` ok, `1` defined refusal (bad/tampered package,
 conflict, cycle, missing dependency), `2` usage error. The same
-commands are reachable as `python tools/nod3.py pkg ...`.
+commands are reachable as `python tools/nod3.py pkg ...`. Every
+command accepts `--json`: results as one JSON object on stdout,
+refusals as `{"ok": false, "error": {"code", "message", "repair",
+"detail"}}` where `repair` is a list of concrete next actions
+(dicts an agent can act on, e.g.
+`{"action": "provide_package", "package": "x", ...}`) and `detail`
+carries the structured facts (constraints + requirers, available
+versions, ...). Without `--json` the same repairs print as
+`nod3pkg: repair: ...` lines under the error.
 
 ## Declared limits
 
 - No network registry and no public PKI: the offline registry
-  below is HMAC-signed with a local key (custody = trust root, no
-  revocation). A `.nod3pkg` from an untrusted source is untrusted
-  code, exactly like a source file.
+  below is signed with a local key (HMAC, or Ed25519 with a public
+  key file distributed out of band; custody = trust root, no
+  revocation list). A `.nod3pkg` from an untrusted source is
+  untrusted code, exactly like a source file.
+- Package names colliding with the language/tool or Windows
+  devices (`std`, `nod3`, `pkg`, `core`, `vendor`, `registry`,
+  `index`, `con`, `aux`, `com1`, ...) are reserved and refused.
+  Two sources offering the same name+version with different
+  content are a collision refusal, never a silent pick.
 - One installed version per package name per project (no side-by-side
   versions); conflicting constraints are an error, not a nest.
 - Package code runs with the importing program's capabilities: the
@@ -165,17 +200,109 @@ by running the tests; a generated package that fails is a defined
 refusal and is never published or installed.
 
 The registry is a local directory: `<name>-<version>.nod3pkg`
-archives plus `index.json`, HMAC-SHA256 signed with the key file.
-Each index entry records the archive SHA-256, per-file hashes, the
-exact resolved dependency versions, and a **graph hash** over
-(name, version, file hashes, dependency graph hashes) - so the
-whole dependency graph is pinned, not just each archive.
-`publish` requires dependencies to already be in the registry (the
-graph hash names exact versions, never a floating constraint).
-`registry-verify` and `install --registry DIR --key FILE` verify
-the signature, every archive hash, manifest/file hashes and the
-hash graph before installing anything; the lockfile then records
-each package's `graph_hash`.
+archives plus `index.json`, signed (below). Each index entry records
+the archive SHA-256, per-file hashes, the description, the exact
+resolved dependency versions, yank/deprecate flags, and a **graph
+hash** over (name, version, file hashes, dependency graph hashes) -
+so the whole dependency graph is pinned, not just each archive.
+`publish`/`registry add` requires dependencies to already be in the
+registry (the graph hash names exact versions, never a floating
+constraint) and published versions are **immutable**: re-publishing
+the same name+version with different content is refused (bump the
+version; identical re-publish is idempotent and keeps flags).
+`registry-verify` and every registry install verify the signature,
+every archive hash, manifest/file hashes and the hash graph before
+installing anything; an archive sitting in the registry but absent
+from the signed index is refused, never installed by proximity.
+The lockfile then records each package's `graph_hash`.
+
+### Trust model (declared)
+
+No home-grown cryptography: SHA-256/HMAC from `hashlib`, Ed25519
+from the system OpenSSL. The signature covers the canonical index
+JSON - every entry, including yank/deprecate flags. Two modes:
+
+- **HMAC-SHA256** (default, zero dependencies): symmetric. Whoever
+  can verify can also forge, so the key file is the trust root and
+  must stay private on every machine that installs. Right for a
+  personal/team registry on trusted machines.
+- **Ed25519** (`--signing ed25519`): asymmetric, via the `openssl`
+  CLI at runtime (no new mandatory dependency; a missing `openssl`
+  is a defined refusal with a repair, never a silent downgrade).
+  The publisher keeps the private key; verifiers need only the
+  `<key>.pub` file, obtained out of band, and cannot forge. This is
+  the mode for a registry that travels - mirror bundle, shared
+  drive, USB stick, CI cache.
+
+There is no revocation list in either mode: key custody is the
+root, and `yank` (below) is signed index state, not key revocation.
+Migrating HMAC -> Ed25519 is explicit: `registry import
+--from-key OLD --key NEW` verifies the bundle under the old key and
+re-signs under the new one, with both keys present.
+
+### Registry commands
+
+```sh
+python tools/nod3pkg.py registry init ./reg --key ./reg.key [--signing ed25519] [--name NAME]
+python tools/nod3pkg.py registry add <pkgdir|.nod3pkg> --registry ./reg --key ./reg.key
+python tools/nod3pkg.py registry search [QUERY] --registry ./reg [--key ./reg.key.pub]
+python tools/nod3pkg.py registry list|info NAME --registry ./reg [--key FILE]
+python tools/nod3pkg.py registry install NAME[@CONSTRAINT] [...] --registry ./reg --key FILE [--project DIR] [--vendor] [--cache DIR]
+python tools/nod3pkg.py registry install --locked --registry ./reg --key FILE
+python tools/nod3pkg.py registry yank NAME VERSION --registry ./reg --key ./reg.key [--reason TEXT] [--undo]
+python tools/nod3pkg.py registry deprecate NAME VERSION|--all --registry ./reg --key ./reg.key [--message TEXT] [--undo]
+python tools/nod3pkg.py registry export --registry ./reg --key FILE -o mirror.nod3reg
+python tools/nod3pkg.py registry import mirror.nod3reg --registry ./reg2 --key FILE [--force] [--from-key OLD]
+python tools/nod3pkg.py registry verify --registry ./reg --key FILE
+```
+
+- `init` creates an empty signed registry; the key is created if
+  absent and never lives inside the registry directory (default
+  `<registry>.key` next to it), so the directory can be shared
+  without leaking it. `publish`/`registry-verify` remain as aliases
+  of `registry add`/`registry verify`.
+- `search` matches name/description; `list`/`info` show versions,
+  dependencies, yank/deprecate flags and the import line. With
+  `--key` the index is fully verified first; without, output is
+  labelled NOT verified (read-only convenience - install always
+  verifies).
+- `install` takes specs (`demo-app`, `demo-app@^1.0.0`,
+  `demo-lib@=1.1.0`), the project manifest's dependencies, or
+  `--locked`. Plain `install NAME@CONSTRAINT --registry ...` works
+  too; a pinned local source mixed into a registry install must
+  itself be in the signed index at that exact version.
+- `yank`: no new resolution selects that version, but exact pins
+  and existing lockfiles (`--locked`) still install it - the
+  bad-release escape hatch that does not break reproducibility.
+  `deprecate`: still installs, with a warning carrying the message.
+  Both re-sign the index; `--undo` reverses them.
+- `export` writes the whole verified registry as one deterministic
+  mirror bundle (`.nod3reg`: bundle manifest hashes + `index.json` +
+  archives). `import` verifies the bundle completely in staging -
+  entry shapes (flat index/archives only; traversal, symlink and
+  encrypted entries refused), declared-size zip-bomb caps before
+  extraction and streaming caps during it, bundle hashes, signed
+  index, archive hashes, hash graph - then swaps it in atomically
+  (refusing a non-empty target without `--force`, with rollback).
+  Nothing in a bundle is ever executed.
+- `--cache DIR` (or `$NOD3PKG_CACHE`) is a content-addressed store
+  of verified archives (`<sha256>.nod3pkg`). Only bytes hashing to
+  exactly the signed index digest are stored or trusted; a corrupt
+  entry is evicted with a warning and re-verified from the
+  registry. On the install path a digest-matching cache entry may
+  stand in for the registry archive bytes (the digest pinned by
+  the signed index is the proof), so a tampered/missing registry
+  archive cannot affect the install; `registry verify` never
+  trusts the cache and verifies the registry as it stands.
+
+Worked example: `examples/packages/` (`demo-lib`, `demo-app`, a
+consumer). Measured end to end (publish -> install -> run, cold vs
+warm cache, mirror, HMAC vs Ed25519, backtracking resolution):
+`bench/sistema_pkg/bench.py`. Hostile coverage - tampered
+index/archive, unindexed archive, wrong key, public-key publish
+attempt, traversal/symlink/zip-bomb bundles, corrupt cache,
+mid-swap rollback - lives in `tests/package_integration.py`
+alongside the original package checks.
 
 Compile-time integrity: `import "pkg:..."` re-verifies the module's
 SHA-256 in the compiler (shared frontend, so General and PE64
@@ -186,9 +313,12 @@ not help. A source vendor tree with unhashed file lists and no
 lockfile stays importable (legacy untrusted local code, like a
 plain path import).
 
-Declared limits: the HMAC key authenticates the registry to
-whoever holds the key; it is not a public PKI and there is no
-revocation list. Treat key custody as the trust root. Measured:
-`bench/superare/ecosystem_bench.py` (2 generated packages, one
-with a dependency, consumer included, plus hostile tampering of
-module/manifest/index/archive/key).
+Declared limits: see "Trust model" above - no public PKI, no
+revocation list, key custody is the trust root. Publish verifies
+the whole existing registry before signing over it, so publish cost
+grows with registry size (the honest price of never blessing a
+tampered index; fine at offline-registry scale, measured in the
+bench). Measured: `bench/superare/ecosystem_bench.py` (generated
+packages end to end + hostile tampering) and
+`bench/sistema_pkg/bench.py` (registry commands, mirror, cache,
+backtracking).

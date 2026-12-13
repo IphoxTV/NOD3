@@ -73,24 +73,31 @@ try_gfx_open(w,h,title,mode) try_gfx_draw(h,list) try_gfx_present(h) try_gfx_sav
 try_gfx_close(h) // mode headless|window|auto batch validated whole
 try_arr_create(r,c,fill) try_arr_op(op,h,arg,num) try_arr_stats(op,h) try_arr_shape(h)
 try_arr_get(h) try_arr_close(h) // dense f64 no capability
+try_thread_spawn(f,arg) try_thread_join(id,t) try_thread_cancel(id) // real OS threads,cap thread,General-only
+try_thread_channel(cap) try_thread_send(ch,v,t) try_thread_recv(ch,t) try_thread_close(ch)
+ // t=-1 wait forever;env/arg/result/channel values deep-copied(no shared heap,fn/record/cycle=error)
+ // worker error=join worker_error:..;cancel cooperative;GC paused while workers alive;docs/thread.md
 ```
 ## Capabilities(sandbox)
 Root after imports optional `capabilities file_read "data",file_write "out",env,process,stdin;`
-Cats file_read/write env process stdin network native graphics.
+Cats file_read/write env process stdin network native graphics thread.
 Undeclared reachable=compile error(dead imports don't force):read/list/stat/
 cwd/exists=file_read write/mkdir/remove/rename/lock/write_bytes=file_write
 env/set_env=env run/getpid=process read_stdin=stdin tcp/poll/https=network
-native fn=native gfx=graphics(+file_write save) sqlite_open=both;
-args/time/sleep/exit/arr none;`capabilities;`=none.
-**None=legacy full EXCEPT native/graphics.**Roots<=8/cat relative
+native fn=native gfx=graphics(+file_write save) sqlite_open=both
+thread_*=thread;args/time/sleep/exit/arr none;`capabilities;`=none.
+**None=legacy full EXCEPT native/graphics/thread.**Roots<=8/cat relative
 `[A-Za-z0-9_./-]` no trailing slash/dot parts("." OK);path relative no `..`
 under root else try_*=capability_denied,exists=false,fatal=error.
 `"./data"` anchors root source dir(compile time),`"data"` cwd;PE64 anchored=
 compile error never cwd.Lexical;anchored+agent resolve symlinks(POSIX).
 Native `native fn f(x:num)->num from "m" symbol "hypot";`typed base-name lib.
+Types num/int/bool/str/nil-ret + handle(void*,0=NULL)/bytes(list->const uchar*,
+input-only,len separate)/out handle(void**,not passed,returns in result)/i32/f32;
+bytes-ret=compile error;known libc/libm sig checked;verify custom:tools/nod3ffi.py.
 Agent `intent agent,time_ms N,ops N,
 memory_kb N,output_bytes N,seed N,host "h";`+capabilities REQUIRED(default
-deny;native/graphics/process/rootless refused;network needs host;path/
+deny;native/graphics/process/thread/rootless refused;network needs host;path/
 host/symlink-escape enforced;budgets hard;seed=virtual clock).
 ## Standard library(import x;;do not reinvent)
 Resolve file>$NOD3_HOME/std>exe>cwd.Fallible=result;unmutated except push/inc/add_key.
@@ -148,6 +155,8 @@ ui: ui_node ui_color ui_label ui_layout_row ui_layout_col ui_layout_grid ui_rend
 audio: audio_tone audio_mix audio_wav audio_save_wav // PCM16/WAV synth
 data: data_query(db,spec) data_col_ok data_col_seq data_col_frame data_col_join_groupby data_col_get data_col_close data_col_from_list data_dict_encode/decode data_groupby_agg data_agg_rows
  data_join_lookup // order_by/group_by LISTS order_desc bool unknown/wrong=invalid_spec 
+thread: thread_spawn thread_join thread_join_wait thread_cancel thread_channel thread_send
+ thread_recv thread_close thread_map(f,xs,workers) // real threads,cap thread,docs/thread.md
 task: run_tasks task_new task_run_slice task_yield task_sleep task_wait task_done task_cancel
  channel_send channel_recv_now run_watch(cycles,interval_ms,fn(cycle)->bool) // realtime
  // work+heartbeat false stops value{tick,cycles}
@@ -162,12 +171,12 @@ schema: schema_validate schema_to_json schema_from_json // rule type|{type,requi
 ml: ml_from ml_zeros ml_ones ml_rand ml_softmax_rows ml_normalize_rows ml_matmul ml_add ml_sub ml_mul ml_dot ml_transpose ml_zscore ml_mean ml_std ml_get
  ml_linreg ml_kmeans ml_mlp_train ml_mlp_predict ml_close // dense f64
 ```
-Pack docs:docs/{web,data,task,sqlite,https,graphics,ml,idee,native,agent}.md
+Pack docs:docs/{web,data,task,thread,sqlite,https,graphics,ml,idee,native,agent}.md
 ## Limits
 Source<=8MiB/mod imports<=32MiB/256mod/depth12 tokens<=262144 fns<=1024
 types<=256 fields<=24 params/args<=24 locals<=2048 nesting<=80 literal<1024B
 recursion<=256 alloc<=64MiB list/map<=1e6 index<=1e7 genC<=32MiB.PE64 IR79
 fns<=1024 tree-shaken params<=24 locals<=64 literal slots<=2048(<=1023B)
-graph<=12 read<=4MiB;poll/https/gfx/native General-only;sqlite/arr both!
+graph<=12 read<=4MiB;poll/https/gfx/native/thread General-only;sqlite/arr both!
 (native compile error).WASI tcp=network_unsupported run=process_unsupported
 lock=lock_unsupported getpid=1.

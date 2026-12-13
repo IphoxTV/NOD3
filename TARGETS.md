@@ -62,7 +62,7 @@ be declared here, not discovered.
 | List / map size | up to ~1M entries | segments of 128 / 32 with checked growth |
 | Recursion | explicit cap 256, clean runtime error | no declared cap (Windows stack) |
 | Heap budget | 64 MiB | 64 MiB |
-| Builtins | 92 | same 92 names known to the IR (36 through M8, +14 system builtins in M9, +4 network builtins in M10, +4 binary-I/O/TCP-server and +14 numeric builtins in M13, +7 M14 Blocco A capability-pack (5 `try_sqlite_*` now on both backends, `try_poll`/`try_https_request` General only), +5 M14 Blocco B graphics (General only), +6 M14 Blocco C dense-array (both backends) and +2 SUPERARE blocco 5 binary-TCP builtins (General only, rejected by name on PE64)) |
+| Builtins | 99 | same 99 names known to the IR (36 through M8, +14 system builtins in M9, +4 network builtins in M10, +4 binary-I/O/TCP-server and +14 numeric builtins in M13, +7 M14 Blocco A capability-pack (5 `try_sqlite_*` now on both backends, `try_poll`/`try_https_request` General only), +5 M14 Blocco B graphics (General only), +6 M14 Blocco C dense-array (both backends), +2 SUPERARE blocco 5 binary-TCP builtins (General only, rejected by name on PE64) and +7 thread-pack builtins (General only, rejected by name on PE64)) |
 | Function values / closures | lambda arity <=23, captures <=256 | lambda arity <=23 (env + params <= 24, M13), captures <=256; each lambda/reference + one dispatch counts toward the 1024-function ceiling (dead-code lambdas stay reachable through dispatch: shaking is conservative there) |
 
 ## Capabilities and sandbox (M9)
@@ -75,7 +75,9 @@ plus M14 `try_poll`/`try_https_request`), `native` (M14 typed
 `native fn` declarations; legacy full access does not cover it), and
 `graphics` (M14 Blocco B `try_gfx_*`; legacy full access does not
 cover it either, and `try_gfx_save` also needs `file_write` with its
-path under the write roots). `try_sqlite_open` requires both
+path under the write roots), and `thread` (thread pack
+`try_thread_*`; legacy full access does not cover it either, and
+agent mode refuses it). `try_sqlite_open` requires both
 `file_read` and `file_write`. Enforcement is in the shared front-end, so both backends
 reject identically at compile time (`file:line:col`) when a builtin
 needs an undeclared category. Since maturita2 D enforcement is by
@@ -262,7 +264,15 @@ fallback otherwise, no SDL, nothing linked). Windows/macOS get
 headless only until a native window backend exists. Cooperative
 tasks (`docs/task.md`, `std/task.n3`, pure NOD3, both backends):
 step-function tasks, channels, virtual-time timers, defined
-deadlock/cancellation/budgets, no threads. Web backend
+deadlock/cancellation/budgets, no threads. Real threads
+(`docs/thread.md`, `std/thread.n3`, General only, `thread`
+capability): OS threads (pthread/CreateThread) running a 1-arg fn
+on deep copies of captures/argument, result/channel values copied
+back, worker errors as join results, cooperative cancellation,
+bounded channels with timeouts, collector paused while a worker is
+alive (64 MiB budget still bounds total allocation); the other
+capability packs cannot be combined with threads (frontend refuses
+by name). Web backend
 (`docs/web.md`, `std/web.n3`): routing, form/JSON bodies with
 limits, signed session cookies, escaping templates, static files
 under capability roots, cooperative multi-client serving with
@@ -275,11 +285,12 @@ Evidence is local Linux only
 `sin cos tan asin acos atan atan2 sinh cosh tanh log log10 exp pow`
 join `sqrt abs floor ceil` on both backends (72 builtins at M13;
 79 since the M14 Blocco A pack builtins, 84 since the Blocco B
-graphics builtins, 90 since the Blocco C array builtins and 92
-since the SUPERARE blocco 5 binary-TCP builtins; of these,
-`try_poll`/`try_https_request`, the graphics and binary-TCP
-builtins are General only, while `try_sqlite_*`/`try_arr_*` run on
-both backends since Fronte C).
+graphics builtins, 90 since the Blocco C array builtins, 92
+since the SUPERARE blocco 5 binary-TCP builtins and 99 since the
+thread-pack builtins; of these, `try_poll`/`try_https_request`,
+the graphics, binary-TCP and thread builtins are General only,
+while `try_sqlite_*`/`try_arr_*` run on both backends since
+Fronte C).
 General uses the C library; IR79 uses x87 instructions
 (`src/nod3_ir60_native_math.h`, same no-CRT-import pattern as
 `sqrt`/`floor`: no msvcrt/ucrt surface is added). The native emit
@@ -473,8 +484,10 @@ freestanding subset was faked.
 
 9. **Remaining General-only packs.** Typed `native fn`
    declarations, `try_poll`, `try_https_request`, the Blocco B
-   `try_gfx_*` graphics builtins, and the binary-TCP
-   `try_tcp_send_bytes`/`try_tcp_recv_bytes` builtins are
+   `try_gfx_*` graphics builtins, the binary-TCP
+   `try_tcp_send_bytes`/`try_tcp_recv_bytes` builtins, and the
+   thread-pack `try_thread_*` builtins (real OS threads,
+   `docs/thread.md`) are
    implemented on General C11 (system libraries loaded at runtime
    by declared base name where needed) and rejected at compile
    time by name on PE64 IR79. The `try_sqlite_*` and `try_arr_*`
@@ -517,12 +530,13 @@ and the fuzzers to runtime-input and HTTP-response surfaces
 
 ## Known doc debt
 
-- Builtin count: 92 names in General, IR37, LLM_SPEC, arity table
+- Builtin count: 99 names in General, IR37, LLM_SPEC, arity table
   and GBNF grammar alike (`tests/check_consistency.py`), recounted
   M6 at 36, extended by the 14 M9 system, 4 M10 network,
-  18 M13, 7 M14 Blocco A pack, 5 M14 Blocco B graphics and
-  6 M14 Blocco C array builtins. Historical reports keep their
-  dated counts; history is not renumbered.
+  18 M13, 7 M14 Blocco A pack, 5 M14 Blocco B graphics,
+  6 M14 Blocco C array, 2 binary-TCP and 7 thread-pack builtins.
+  Historical reports keep their dated counts; history is not
+  renumbered.
 - README still describes IR79 as "opt-in experimental" (its historical
   sections predate M4); this document is normative for target status.
   Rewriting README's current-facing head is doc debt, not a semantic

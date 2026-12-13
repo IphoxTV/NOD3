@@ -32,11 +32,23 @@
  * large operations run on several OS threads (Linux/pthread; other
  * platforms run the identical block decomposition sequentially) and
  * the hot loops have AVX2 / AVX-512F clones selected at runtime on
- * x86-64 GCC/Clang (no FMA anywhere: mul and add stay separate, so a
- * clone computes bit-identical results to the baseline loop).
+ * x86-64 GCC/Clang (no FMA in those clones: mul and add stay
+ * separate, so a clone computes bit-identical results to the
+ * baseline loop). Matmul is the one declared exception (Fronte F):
+ * its accumulation is acc = fma(a[i][k], b[k][j], acc) with k
+ * ascending -- one rounding per step instead of two -- on EVERY
+ * path: the scalar fallback calls fma() (correctly rounded even
+ * where libm implements it in software), the AVX2/AVX-512 clones
+ * use hardware FMA (runtime-detected; AVX2 without FMA falls back
+ * to the scalar loop), and the packed register-blocked
+ * microkernel accumulates in the same k order. So matmul bits do
+ * not depend on thread count, scheduling, SIMD level, blocking or
+ * packing either; they differ from a naive mul-then-add loop only
+ * in the last ulps (single vs double rounding, declared in
+ * docs/ml.md with the measured tolerance).
  * Determinism contract: the output bits do NOT depend on the thread
  * count, on scheduling, or on the SIMD level.
- *   - Elementwise / row / matmul-row work is partitioned into
+ *   - Elementwise / row / matmul work is partitioned into
  *     disjoint output ranges; every output element is computed by
  *     exactly the same expression in exactly the same order as
  *     sequentially (matmul keeps k ascending per output element).
@@ -58,8 +70,12 @@
  * data. Below the declared thresholds everything is sequential, so
  * small operations pay no spawn overhead. Tuning knobs (they cannot
  * change results, by the contract above): NOD3_THREADS=n caps the
- * worker count (default: CPU affinity count, at most 8), and
- * NOD3_SIMD=off|avx2|avx512 caps the SIMD clone level.
+ * worker count (default: CPU affinity count, at most 8),
+ * NOD3_SIMD=off|avx2|avx512 caps the SIMD clone level, and
+ * NOD3_MATMUL=simple|packed forces the matmul path (default:
+ * packed when the shape amortizes packing, simple otherwise;
+ * both paths are bit-identical, the knob exists for A/B evidence
+ * and as an escape hatch).
  */
 #ifndef NOD3_PACK_ARRAY_H
 #define NOD3_PACK_ARRAY_H
@@ -110,6 +126,14 @@
 #else
 #define N3G_ARR_TGT_AVX2 "avx2,no-fma"
 #define N3G_ARR_TGT_AVX512 "avx512f,no-fma"
+#endif
+/* Matmul-only FMA targets (Fronte F, see header comment): the
+ * accumulation is declared fma() semantics, so these clones may --
+ * must -- contract; every other kernel keeps the no-fma targets. */
+#define N3G_ARR_TGT_AVX2_FMA "avx2,fma"
+#define N3G_ARR_TGT_AVX512_FMA "avx512f,fma"
+#if N3G_ARR_SIMD_CLONES
+#include <immintrin.h>
 #endif
 typedef uint64_t n3g_arr_u64_alias __attribute__((may_alias));
 #elif defined(_MSC_VER)
@@ -178,6 +202,32 @@ static int n3g_arr_simd_level(void){
     }
 #endif
     cached=level;
+    return cached;
+}
+/* Hardware FMA present? Matmul clones/microkernel require it; the
+ * scalar fma() fallback is bit-identical with or without it. */
+static int n3g_arr_fma_ok(void){
+    static int cached=-1;
+    if(cached>=0)return cached;
+    int ok=0;
+#if N3G_ARR_SIMD_CLONES
+    __builtin_cpu_init();
+    ok=__builtin_cpu_supports("fma")?1:0;
+#endif
+    cached=ok;
+    return cached;
+}
+/* Matmul path knob: 0 auto, 1 simple, 2 packed (see header). */
+static int n3g_arr_matmul_mode(void){
+    static int cached=-1;
+    if(cached>=0)return cached;
+    int mode=0;
+    const char* env=getenv("NOD3_MATMUL");
+    if(env&&*env){
+        if(!strcmp(env,"simple"))mode=1;
+        else if(!strcmp(env,"packed"))mode=2;
+    }
+    cached=mode;
     return cached;
 }
 
@@ -321,10 +371,15 @@ N3G_ARR_INLINE double n3g_arr_k_var_impl(const double* restrict a,
 }
 N3G_ARR_WRAP(double,n3g_arr_k_var,
     (const double* restrict a,size_t n,double mean),(a,n,mean))
-/* Matmul rows [i0,i1): i,k,j order with a 4-row tile sharing each
- * b row. Per output element the k accumulation order is unchanged
- * (ascending, starting from +0), so tiling/threads/SIMD cannot
- * change a single bit versus the naive triple loop. */
+/* Matmul rows [i0,i1), simple path: i,k,j order with a 4-row tile
+ * sharing each b row. Declared accumulation (Fronte F): per output
+ * element acc starts at +0 and steps acc=fma(a[i][k],b[k][j],acc)
+ * for k ascending -- exactly what the packed microkernel and the
+ * scalar fallback compute, so path/tiling/threads/SIMD cannot
+ * change a single bit. The FMA clones vectorize fma() into
+ * vfmadd; the baseline clone calls libm fma() (correctly rounded,
+ * slower) and is used only without hardware FMA or with
+ * NOD3_SIMD=off. */
 N3G_ARR_INLINE void n3g_arr_k_matmul_impl(double* restrict o,int ocols,
     const double* restrict a,int acols,const double* restrict b,
     int i0,int i1){
@@ -347,8 +402,8 @@ N3G_ARR_INLINE void n3g_arr_k_matmul_impl(double* restrict o,int ocols,
             const double* restrict brow=b+(size_t)k*ocols;
             for(int j=0;j<ocols;++j){
                 double bv=brow[j];
-                o0[j]+=s0*bv;o1[j]+=s1*bv;
-                o2[j]+=s2*bv;o3[j]+=s3*bv;
+                o0[j]=fma(s0,bv,o0[j]);o1[j]=fma(s1,bv,o1[j]);
+                o2[j]=fma(s2,bv,o2[j]);o3[j]=fma(s3,bv,o3[j]);
             }
         }
     }
@@ -359,13 +414,36 @@ N3G_ARR_INLINE void n3g_arr_k_matmul_impl(double* restrict o,int ocols,
         for(int k=0;k<acols;++k){
             double s=arow[k];
             const double* restrict brow=b+(size_t)k*ocols;
-            for(int j=0;j<ocols;++j)orow[j]+=s*brow[j];
+            for(int j=0;j<ocols;++j)orow[j]=fma(s,brow[j],orow[j]);
         }
     }
 }
-N3G_ARR_WRAP(void,n3g_arr_k_matmul,
-    (double* restrict o,int ocols,const double* restrict a,int acols,
-     const double* restrict b,int i0,int i1),(o,ocols,a,acols,b,i0,i1))
+#if N3G_ARR_SIMD_CLONES
+static void n3g_arr_k_matmul_base(double* restrict o,int ocols,
+    const double* restrict a,int acols,const double* restrict b,
+    int i0,int i1){n3g_arr_k_matmul_impl(o,ocols,a,acols,b,i0,i1);}
+N3G_ARR_TARGET(N3G_ARR_TGT_AVX2_FMA)
+static void n3g_arr_k_matmul_avx2(double* restrict o,int ocols,
+    const double* restrict a,int acols,const double* restrict b,
+    int i0,int i1){n3g_arr_k_matmul_impl(o,ocols,a,acols,b,i0,i1);}
+N3G_ARR_TARGET(N3G_ARR_TGT_AVX512_FMA)
+static void n3g_arr_k_matmul_avx512(double* restrict o,int ocols,
+    const double* restrict a,int acols,const double* restrict b,
+    int i0,int i1){n3g_arr_k_matmul_impl(o,ocols,a,acols,b,i0,i1);}
+static void n3g_arr_k_matmul(double* restrict o,int ocols,
+    const double* restrict a,int acols,const double* restrict b,
+    int i0,int i1){
+    int lvl=n3g_arr_simd_level();
+    if(lvl>=1&&n3g_arr_fma_ok()){
+        if(lvl>=2)n3g_arr_k_matmul_avx512(o,ocols,a,acols,b,i0,i1);
+        else n3g_arr_k_matmul_avx2(o,ocols,a,acols,b,i0,i1);
+    }else n3g_arr_k_matmul_base(o,ocols,a,acols,b,i0,i1);
+}
+#else
+static void n3g_arr_k_matmul(double* restrict o,int ocols,
+    const double* restrict a,int acols,const double* restrict b,
+    int i0,int i1){n3g_arr_k_matmul_impl(o,ocols,a,acols,b,i0,i1);}
+#endif
 /* One colsum block: partial[c] accumulates rows [r0,r1) in row
  * order; blocks are combined in fixed block order by the caller. */
 N3G_ARR_INLINE void n3g_arr_k_colsum_impl(double* restrict partial,
@@ -449,6 +527,346 @@ static int n3g_arr_rows_per_block(int rows,int cols){
     if(per>(size_t)rows)per=(size_t)rows;
     return (int)per;
 }
+
+
+/* ---- packed matmul (Fronte F): register-blocked microkernel ----
+ * The simple kernel above is load/store-bound: the C tile lives in
+ * memory and every k step reloads/restores it, and B is re-streamed
+ * from DRAM/L3 for every 4-row tile. This path is the classic
+ * answer, written our way and bounded:
+ *   - A and B are packed ONCE into panels (A: MC x KC blocks,
+ *     B: KC x NC blocks), interleaved by microkernel tile
+ *     (MR rows / NR cols) so the inner loop streams both operands
+ *     sequentially and prefetcher-friendly; edge tiles and the
+ *     last k panel are zero-padded (fma(0,0,acc)==acc exactly, so
+ *     padding cannot change a bit, and stores are masked/clipped
+ *     to the real shape).
+ *   - The microkernel keeps an MR x NR accumulator tile in
+ *     registers across the WHOLE k range (panels in sequence), so
+ *     C is written once; per k step it does MR broadcasts + 2 B
+ *     vector loads + MR*NR/veclen FMAs and nothing else.
+ *   - MC x KC A panel targets L2, KC x NC B panel streams from
+ *     L3; MC/NC shrink when needed so the tile grid feeds the
+ *     workers (partitioning cannot change bits: disjoint output
+ *     tiles, k ascending inside every element).
+ *   - Scratch is transient malloc, capped at
+ *     N3G_ARR_MM_SCRATCH_MAX_ELEMS; above the cap, on allocation
+ *     failure, on shapes that do not amortize packing, or without
+ *     hardware FMA, the caller falls back to the simple kernel --
+ *     bit-identical, just slower. No error is ever introduced.
+ * Phases (pack, then compute) are separate executor runs, i.e.
+ * joined between phases: pack blocks write disjoint panels,
+ * compute blocks read panels and write disjoint C tiles. */
+#define N3G_ARR_MM_SCRATCH_MAX_ELEMS 8388608u /* 64 MiB transient */
+#define N3G_ARR_MM_MIN_DIM 32
+#define N3G_ARR_MM_MIN_MAC 4000000LL
+/* Blocking defaults, measured on the local EPYC (bench/sistema_ml);
+ * compile-time overridable for tuning on other machines. */
+#ifndef N3G_ARR_MM_KC
+#define N3G_ARR_MM_KC 128
+#endif
+#ifndef N3G_ARR_MM_TM
+#define N3G_ARR_MM_TM 16   /* mc = mr*TM (~128 rows) */
+#endif
+#ifndef N3G_ARR_MM_TN512
+#define N3G_ARR_MM_TN512 16 /* nc = 16*16 = 256 cols */
+#endif
+#ifndef N3G_ARR_MM_TN256
+#define N3G_ARR_MM_TN256 32 /* nc = 8*32 = 256 cols */
+#endif
+#if N3G_ARR_SIMD_CLONES
+typedef struct {
+    const double* a; const double* b; double* o;
+    double* pa; double* pb;      /* packed panels */
+    int m,n,k;                   /* C is m x n, inner dim k */
+    int mc,nc,kc;                /* blocking */
+    int mr,nr;                   /* microkernel tile */
+    int nic,njc,npc;             /* panel counts */
+    unsigned char bad[N3G_ARR_MAX_BLOCKS];
+} N3GArrMmCtx;
+
+/* Pack one A panel (ic,pc): layout [row-tile][k][mr]. */
+static void n3g_arr_mm_pack_a(N3GArrMmCtx* c,int ic,int pc){
+    int i0=ic*c->mc, k0=pc*c->kc;
+    double* dst=c->pa+((size_t)ic*c->npc+pc)*(size_t)c->mc*c->kc;
+    for(int t=0;t<c->mc/c->mr;++t){
+        double* tile=dst+(size_t)t*c->kc*c->mr;
+        for(int kk=0;kk<c->kc;++kk){
+            int k=k0+kk;
+            double* row=tile+(size_t)kk*c->mr;
+            for(int r=0;r<c->mr;++r){
+                int i=i0+t*c->mr+r;
+                row[r]=(i<c->m&&k<c->k)?c->a[(size_t)i*c->k+k]:0;
+            }
+        }
+    }
+}
+/* Pack one B panel (jc,pc): layout [col-tile][k][nr]. */
+static void n3g_arr_mm_pack_b(N3GArrMmCtx* c,int jc,int pc){
+    int j0=jc*c->nc, k0=pc*c->kc;
+    double* dst=c->pb+((size_t)jc*c->npc+pc)*(size_t)c->kc*c->nc;
+    for(int t=0;t<c->nc/c->nr;++t){
+        double* tile=dst+(size_t)t*c->kc*c->nr;
+        for(int kk=0;kk<c->kc;++kk){
+            int k=k0+kk;
+            double* row=tile+(size_t)kk*c->nr;
+            if(k<c->k){
+                const double* src=c->b+(size_t)k*c->n+j0+t*c->nr;
+                int valid=c->n-(j0+t*c->nr);
+                if(valid>c->nr)valid=c->nr;
+                int j=0;
+                for(;j<valid;++j)row[j]=src[j];
+                for(;j<c->nr;++j)row[j]=0;
+            }else{
+                for(int j=0;j<c->nr;++j)row[j]=0;
+            }
+        }
+    }
+}
+static void n3g_arr_mm_pack_block(void* arg,size_t block){
+    N3GArrMmCtx* c=(N3GArrMmCtx*)arg;
+    size_t a_panels=(size_t)c->nic*c->npc;
+    if(block<a_panels){
+        n3g_arr_mm_pack_a(c,(int)(block/c->npc),(int)(block%c->npc));
+    }else{
+        size_t bb=block-a_panels;
+        n3g_arr_mm_pack_b(c,(int)(bb/c->npc),(int)(bb%c->npc));
+    }
+}
+
+/* AVX-512 microkernel: MR=8 rows x NR=16 cols, 16 zmm
+ * accumulators held in named variables (an acc[8][2] array is
+ * NOT promoted to registers by GCC -O2 here -- verified in asm:
+ * it spilled the tile to the stack and reloaded it every k). */
+N3G_ARR_TARGET(N3G_ARR_TGT_AVX512_FMA)
+static void n3g_arr_mm_kernel512(const double* ap,const double* bp,
+    int npc,int kc,size_t a_stride,size_t b_stride,
+    double* o,int ldc,int mr_valid,int nr_valid){
+    __m512d c00=_mm512_setzero_pd(),c01=_mm512_setzero_pd();
+    __m512d c10=_mm512_setzero_pd(),c11=_mm512_setzero_pd();
+    __m512d c20=_mm512_setzero_pd(),c21=_mm512_setzero_pd();
+    __m512d c30=_mm512_setzero_pd(),c31=_mm512_setzero_pd();
+    __m512d c40=_mm512_setzero_pd(),c41=_mm512_setzero_pd();
+    __m512d c50=_mm512_setzero_pd(),c51=_mm512_setzero_pd();
+    __m512d c60=_mm512_setzero_pd(),c61=_mm512_setzero_pd();
+    __m512d c70=_mm512_setzero_pd(),c71=_mm512_setzero_pd();
+    for(int p=0;p<npc;++p){
+        const double* a=ap+(size_t)p*a_stride;
+        const double* b=bp+(size_t)p*b_stride;
+        for(int kk=0;kk<kc;++kk){
+            __m512d b0=_mm512_loadu_pd(b);
+            __m512d b1=_mm512_loadu_pd(b+8);
+            __m512d av;
+            b+=16;
+            av=_mm512_set1_pd(a[0]);
+            c00=_mm512_fmadd_pd(av,b0,c00);
+            c01=_mm512_fmadd_pd(av,b1,c01);
+            av=_mm512_set1_pd(a[1]);
+            c10=_mm512_fmadd_pd(av,b0,c10);
+            c11=_mm512_fmadd_pd(av,b1,c11);
+            av=_mm512_set1_pd(a[2]);
+            c20=_mm512_fmadd_pd(av,b0,c20);
+            c21=_mm512_fmadd_pd(av,b1,c21);
+            av=_mm512_set1_pd(a[3]);
+            c30=_mm512_fmadd_pd(av,b0,c30);
+            c31=_mm512_fmadd_pd(av,b1,c31);
+            av=_mm512_set1_pd(a[4]);
+            c40=_mm512_fmadd_pd(av,b0,c40);
+            c41=_mm512_fmadd_pd(av,b1,c41);
+            av=_mm512_set1_pd(a[5]);
+            c50=_mm512_fmadd_pd(av,b0,c50);
+            c51=_mm512_fmadd_pd(av,b1,c51);
+            av=_mm512_set1_pd(a[6]);
+            c60=_mm512_fmadd_pd(av,b0,c60);
+            c61=_mm512_fmadd_pd(av,b1,c61);
+            av=_mm512_set1_pd(a[7]);
+            c70=_mm512_fmadd_pd(av,b0,c70);
+            c71=_mm512_fmadd_pd(av,b1,c71);
+            a+=8;
+        }
+    }
+    __m512d acc[8][2]={{c00,c01},{c10,c11},{c20,c21},{c30,c31},
+                       {c40,c41},{c50,c51},{c60,c61},{c70,c71}};
+    for(int r=0;r<mr_valid;++r){
+        double* orow=o+(size_t)r*ldc;
+        if(nr_valid>=16){
+            _mm512_storeu_pd(orow,acc[r][0]);
+            _mm512_storeu_pd(orow+8,acc[r][1]);
+        }else if(nr_valid>8){
+            _mm512_storeu_pd(orow,acc[r][0]);
+            _mm512_mask_storeu_pd(orow+8,
+                (__mmask8)((1u<<(nr_valid-8))-1u),acc[r][1]);
+        }else{
+            _mm512_mask_storeu_pd(orow,
+                (__mmask8)((1u<<nr_valid)-1u),acc[r][0]);
+        }
+    }
+}
+/* AVX2 microkernel: MR=6 rows x NR=8 cols, 12 ymm accumulators,
+ * named variables for the same reason as above. */
+N3G_ARR_TARGET(N3G_ARR_TGT_AVX2_FMA)
+static void n3g_arr_mm_kernel256(const double* ap,const double* bp,
+    int npc,int kc,size_t a_stride,size_t b_stride,
+    double* o,int ldc,int mr_valid,int nr_valid){
+    __m256d c00=_mm256_setzero_pd(),c01=_mm256_setzero_pd();
+    __m256d c10=_mm256_setzero_pd(),c11=_mm256_setzero_pd();
+    __m256d c20=_mm256_setzero_pd(),c21=_mm256_setzero_pd();
+    __m256d c30=_mm256_setzero_pd(),c31=_mm256_setzero_pd();
+    __m256d c40=_mm256_setzero_pd(),c41=_mm256_setzero_pd();
+    __m256d c50=_mm256_setzero_pd(),c51=_mm256_setzero_pd();
+    for(int p=0;p<npc;++p){
+        const double* a=ap+(size_t)p*a_stride;
+        const double* b=bp+(size_t)p*b_stride;
+        for(int kk=0;kk<kc;++kk){
+            __m256d b0=_mm256_loadu_pd(b);
+            __m256d b1=_mm256_loadu_pd(b+4);
+            __m256d av;
+            b+=8;
+            av=_mm256_set1_pd(a[0]);
+            c00=_mm256_fmadd_pd(av,b0,c00);
+            c01=_mm256_fmadd_pd(av,b1,c01);
+            av=_mm256_set1_pd(a[1]);
+            c10=_mm256_fmadd_pd(av,b0,c10);
+            c11=_mm256_fmadd_pd(av,b1,c11);
+            av=_mm256_set1_pd(a[2]);
+            c20=_mm256_fmadd_pd(av,b0,c20);
+            c21=_mm256_fmadd_pd(av,b1,c21);
+            av=_mm256_set1_pd(a[3]);
+            c30=_mm256_fmadd_pd(av,b0,c30);
+            c31=_mm256_fmadd_pd(av,b1,c31);
+            av=_mm256_set1_pd(a[4]);
+            c40=_mm256_fmadd_pd(av,b0,c40);
+            c41=_mm256_fmadd_pd(av,b1,c41);
+            av=_mm256_set1_pd(a[5]);
+            c50=_mm256_fmadd_pd(av,b0,c50);
+            c51=_mm256_fmadd_pd(av,b1,c51);
+            a+=6;
+        }
+    }
+    __m256d acc[6][2]={{c00,c01},{c10,c11},{c20,c21},
+                       {c30,c31},{c40,c41},{c50,c51}};
+    for(int r=0;r<mr_valid;++r){
+        double* orow=o+(size_t)r*ldc;
+        if(nr_valid>=8){
+            _mm256_storeu_pd(orow,acc[r][0]);
+            _mm256_storeu_pd(orow+4,acc[r][1]);
+        }else{
+            double tmp[8];
+            _mm256_storeu_pd(tmp,acc[r][0]);
+            _mm256_storeu_pd(tmp+4,acc[r][1]);
+            for(int j=0;j<nr_valid;++j)orow[j]=tmp[j];
+        }
+    }
+}
+static void n3g_arr_mm_compute_block(void* arg,size_t block){
+    N3GArrMmCtx* c=(N3GArrMmCtx*)arg;
+    int ic=(int)(block/c->njc), jc=(int)(block%c->njc);
+    int i0=ic*c->mc, j0=jc*c->nc;
+    int i_valid=c->m-i0; if(i_valid>c->mc)i_valid=c->mc;
+    int j_valid=c->n-j0; if(j_valid>c->nc)j_valid=c->nc;
+    int lvl=n3g_arr_simd_level();
+    for(int t=0;t<c->mc/c->mr;++t){
+        int mr_valid=i_valid-t*c->mr;
+        if(mr_valid<=0)break;
+        if(mr_valid>c->mr)mr_valid=c->mr;
+        const double* ap=c->pa+(size_t)ic*c->npc*c->mc*c->kc
+                           +(size_t)t*c->kc*c->mr;
+        for(int u=0;u<c->nc/c->nr;++u){
+            int nr_valid=j_valid-u*c->nr;
+            if(nr_valid<=0)break;
+            if(nr_valid>c->nr)nr_valid=c->nr;
+            const double* bp=c->pb+(size_t)jc*c->npc*c->kc*c->nc
+                               +(size_t)u*c->kc*c->nr;
+            double* o=c->o+(size_t)(i0+t*c->mr)*c->n+j0+u*c->nr;
+            if(lvl>=2)
+                n3g_arr_mm_kernel512(ap,bp,c->npc,c->kc,
+                    (size_t)c->mc*c->kc,(size_t)c->kc*c->nc,
+                    o,c->n,mr_valid,nr_valid);
+            else
+                n3g_arr_mm_kernel256(ap,bp,c->npc,c->kc,
+                    (size_t)c->mc*c->kc,(size_t)c->kc*c->nc,
+                    o,c->n,mr_valid,nr_valid);
+        }
+    }
+    /* Fused finite scan over exactly this tile. */
+    for(int i=0;i<i_valid;++i)
+        if(n3g_arr_k_finite_bad(c->o+(size_t)(i0+i)*c->n+j0,
+                                (size_t)j_valid)){
+            c->bad[block]=1;break;
+        }
+}
+/* Try the packed path. Returns 1 if it ran (o filled, *bad set if
+ * any non-finite result), 0 to fall back to the simple kernel. */
+static int n3g_arr_matmul_packed(double* o,const double* a,
+                                 const double* b,int m,int n,int k,
+                                 int* bad){
+    int mode=n3g_arr_matmul_mode();
+    if(mode==1)return 0;
+    int lvl=n3g_arr_simd_level();
+    if(lvl<1||!n3g_arr_fma_ok())return 0;
+    long long mac=(long long)m*n*k;
+    if(mode==0){
+        if(m<N3G_ARR_MM_MIN_DIM||n<N3G_ARR_MM_MIN_DIM||
+           k<N3G_ARR_MM_MIN_DIM)return 0;
+        if(mac<N3G_ARR_MM_MIN_MAC)return 0;
+        /* Packing copies m*k + k*n elements; require enough reuse
+         * that the copy is amortized (skinny shapes stay simple). */
+        if(mac<12LL*((long long)m*k+(long long)k*n))return 0;
+    }
+    N3GArrMmCtx c;
+    memset(&c,0,sizeof(c));
+    c.a=a;c.b=b;c.o=o;c.m=m;c.n=n;c.k=k;
+    c.mr=lvl>=2?8:6;
+    c.nr=lvl>=2?16:8;
+    c.kc=k<N3G_ARR_MM_KC?k:N3G_ARR_MM_KC;
+    /* Blocking in whole microkernel tiles (mc=mr*tm, nc=nr*tn):
+     * shrink so the tile grid feeds the workers, grow back if the
+     * grid would exceed the block table. Results cannot depend on
+     * any of this (disjoint tiles, k ascending per element). */
+    int tm=N3G_ARR_MM_TM,tn=lvl>=2?N3G_ARR_MM_TN512:N3G_ARR_MM_TN256;
+    int threads=n3g_arr_threads();
+    for(;;){
+        c.mc=c.mr*tm;c.nc=c.nr*tn;
+        c.nic=(m+c.mc-1)/c.mc;
+        c.njc=(n+c.nc-1)/c.nc;
+        long long blocks=(long long)c.nic*c.njc;
+        if(blocks<N3G_ARR_MAX_BLOCKS&&
+           (blocks>=2LL*threads||(tm<=2&&tn<=2)))
+            break;
+        if(blocks>=(long long)N3G_ARR_MAX_BLOCKS){
+            if(tm<=tn)tm*=2;else tn*=2;
+        }else if(tm>2&&(tn<=2||tm>=tn)){
+            tm/=2;if(tm<2)tm=2;
+        }else{
+            tn/=2;if(tn<2)tn=2;
+        }
+    }
+    c.npc=(k+c.kc-1)/c.kc;
+    size_t a_elems=(size_t)c.nic*c.npc*c.mc*c.kc;
+    size_t b_elems=(size_t)c.njc*c.npc*c.kc*c.nc;
+    size_t pack_blocks=(size_t)(c.nic+c.njc)*c.npc;
+    if(a_elems+b_elems>N3G_ARR_MM_SCRATCH_MAX_ELEMS)return 0;
+    if(pack_blocks>N3G_ARR_MAX_BLOCKS)return 0;
+    c.pa=(double*)malloc(a_elems*sizeof(double));
+    c.pb=(double*)malloc(b_elems*sizeof(double));
+    if(!c.pa||!c.pb){free(c.pa);free(c.pb);return 0;}
+    int parallel=mac>=N3G_ARR_PAR_MATMUL_FLOPS;
+    n3g_arr_run(pack_blocks,parallel,n3g_arr_mm_pack_block,&c);
+    size_t blocks=(size_t)c.nic*c.njc;
+    n3g_arr_run(blocks,parallel,n3g_arr_mm_compute_block,&c);
+    *bad=0;
+    for(size_t i=0;i<blocks;++i)if(c.bad[i])*bad=1;
+    free(c.pa);free(c.pb);
+    return 1;
+}
+#else
+static int n3g_arr_matmul_packed(double* o,const double* a,
+                                 const double* b,int m,int n,int k,
+                                 int* bad){
+    (void)o;(void)a;(void)b;(void)m;(void)n;(void)k;(void)bad;
+    return 0;
+}
+#endif
 
 static int n3g_arr_int(N3GValue v,int lo,int hi,int* out){
     if(v.kind!=N3G_NUMBER)return 0;
@@ -1136,6 +1554,22 @@ N3G_COLD N3GValue n3g_try_arr_op(const char* op,N3GValue a_v,
             return n3g_io_result(0,n3g_nil(),"non_finite_result");
         }
         return n3g_arr_result_handle(handle);
+    }
+
+    if(!strcmp(op,"matmul")){
+        /* Packed register-blocked path when the shape amortizes
+         * it; bit-identical to the simple block job below, which
+         * remains the fallback (see n3g_arr_matmul_packed). */
+        int bad=0;
+        if(n3g_arr_matmul_packed(o->data,a->data,b->data,
+                                 a->rows,b->cols,a->cols,&bad)){
+            if(bad){
+                n3g_arr_release(o);
+                return n3g_io_result(0,n3g_nil(),
+                                     "non_finite_result");
+            }
+            return n3g_arr_result_handle(handle);
+        }
     }
 
     /* Remaining ops are one block job each. */

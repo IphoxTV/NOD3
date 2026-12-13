@@ -1081,8 +1081,79 @@ static void g_block(GDesugar* d, GTokBuf* out, int* pos) {
  * fails the __fn_id check before the branch chain, with the same
  * message as the legacy form). arity < 0: legacy
  * __fn_dispatch(__f, __args list) over every callable. */
+/* Emit `return target(__env, args...);` for one callable. */
+static void g_dispatch_call(GDesugar* d, const GPToken* t, int arity,
+                            const GCallable* c) {
+    GTokBuf* s = &d->synth;
+    g_emit_ident(d, s, t, "return");
+    g_emit_ident(d, s, t, c->name);
+    g_emit_punct(d, s, t, "(");
+    g_emit_ident(d, s, t, "__env");
+    for (int j = 0; j < c->arity; ++j) {
+        g_emit_punct(d, s, t, ",");
+        if (arity < 0) {
+            g_emit_ident(d, s, t, "get");
+            g_emit_punct(d, s, t, "(");
+            g_emit_ident(d, s, t, "__args");
+            g_emit_punct(d, s, t, ",");
+            g_emit_number(d, s, t, j);
+            g_emit_punct(d, s, t, ")");
+        } else {
+            char aname[32];
+            snprintf(aname, sizeof(aname), "__a%d", j);
+            g_emit_ident(d, s, t, aname);
+        }
+    }
+    g_emit_punct(d, s, t, ")");
+    g_emit_punct(d, s, t, ";");
+}
+/* Binary search over candidate callables (ids ascend in candidate
+ * order): dispatch was a linear if-chain, so a program with many
+ * same-arity lambdas paid O(n) compares per indirect call. The
+ * __fn_id check above already proved kind and arity; with a single
+ * candidate the id compare is redundant (any fn value of that arity
+ * in this program is that callable) and is skipped entirely. */
+static void g_dispatch_range(GDesugar* d, const GPToken* t, int arity,
+                             const GCallable** cand, int lo, int hi) {
+    GTokBuf* s = &d->synth;
+    if (hi - lo == 1) {
+        g_emit_ident(d, s, t, "if");
+        g_emit_punct(d, s, t, "(");
+        g_emit_ident(d, s, t, "__id");
+        g_emit_punct(d, s, t, "==");
+        g_emit_number(d, s, t, cand[lo]->id);
+        g_emit_punct(d, s, t, ")");
+        g_emit_punct(d, s, t, "{");
+        g_dispatch_call(d, t, arity, cand[lo]);
+        g_emit_punct(d, s, t, "}");
+        return;
+    }
+    int mid = lo + (hi - lo) / 2;
+    g_emit_ident(d, s, t, "if");
+    g_emit_punct(d, s, t, "(");
+    g_emit_ident(d, s, t, "__id");
+    g_emit_punct(d, s, t, "<");
+    g_emit_number(d, s, t, cand[mid]->id);
+    g_emit_punct(d, s, t, ")");
+    g_emit_punct(d, s, t, "{");
+    g_dispatch_range(d, t, arity, cand, lo, mid);
+    g_emit_punct(d, s, t, "}");
+    g_emit_ident(d, s, t, "else");
+    g_emit_punct(d, s, t, "{");
+    g_dispatch_range(d, t, arity, cand, mid, hi);
+    g_emit_punct(d, s, t, "}");
+}
 static void g_dispatch(GDesugar* d, const GPToken* t, int arity) {
     GTokBuf* s = &d->synth;
+    /* Candidates in id order (callables are appended in id order;
+     * filtering by arity preserves it). */
+    const GCallable** cand = (const GCallable**)gp_temp(
+        d->p, sizeof(*cand) * (size_t)(d->ncallables > 0
+                                       ? d->ncallables : 1));
+    int ncand = 0;
+    for (int i = 0; i < d->ncallables; ++i)
+        if (arity < 0 || d->callables[i].arity == arity)
+            cand[ncand++] = &d->callables[i];
     char disp_name[32];
     if (arity >= 0) snprintf(disp_name, sizeof(disp_name),
                              "__fn_dispatch%d", arity);
@@ -1111,11 +1182,13 @@ static void g_dispatch(GDesugar* d, const GPToken* t, int arity) {
     g_emit_punct(d, s, t, "->");
     g_emit_ident(d, s, t, "any");
     g_emit_punct(d, s, t, "{");
-    g_emit_ident(d, s, t, "let");
-    g_emit_ident(d, s, t, "__id");
-    g_emit_punct(d, s, t, ":");
-    g_emit_ident(d, s, t, "int");
-    g_emit_punct(d, s, t, "=");
+    if (ncand > 1) {
+        g_emit_ident(d, s, t, "let");
+        g_emit_ident(d, s, t, "__id");
+        g_emit_punct(d, s, t, ":");
+        g_emit_ident(d, s, t, "int");
+        g_emit_punct(d, s, t, "=");
+    }
     g_emit_ident(d, s, t, "__fn_id");
     g_emit_punct(d, s, t, "(");
     g_emit_ident(d, s, t, "__f");
@@ -1140,45 +1213,8 @@ static void g_dispatch(GDesugar* d, const GPToken* t, int arity) {
     g_emit_ident(d, s, t, "__f");
     g_emit_punct(d, s, t, ")");
     g_emit_punct(d, s, t, ";");
-    g_emit_ident(d, s, t, "len");
-    g_emit_punct(d, s, t, "(");
-    g_emit_ident(d, s, t, "__env");
-    g_emit_punct(d, s, t, ")");
-    g_emit_punct(d, s, t, "+");
-    g_emit_ident(d, s, t, "__id");
-    g_emit_punct(d, s, t, ";");
-    for (int i = 0; i < d->ncallables; ++i) {
-        if (arity >= 0 && d->callables[i].arity != arity) continue;
-        g_emit_ident(d, s, t, "if");
-        g_emit_punct(d, s, t, "(");
-        g_emit_ident(d, s, t, "__id");
-        g_emit_punct(d, s, t, "==");
-        g_emit_number(d, s, t, d->callables[i].id);
-        g_emit_punct(d, s, t, ")");
-        g_emit_punct(d, s, t, "{");
-        g_emit_ident(d, s, t, "return");
-        g_emit_ident(d, s, t, d->callables[i].name);
-        g_emit_punct(d, s, t, "(");
-        g_emit_ident(d, s, t, "__env");
-        for (int j = 0; j < d->callables[i].arity; ++j) {
-            g_emit_punct(d, s, t, ",");
-            if (arity < 0) {
-                g_emit_ident(d, s, t, "get");
-                g_emit_punct(d, s, t, "(");
-                g_emit_ident(d, s, t, "__args");
-                g_emit_punct(d, s, t, ",");
-                g_emit_number(d, s, t, j);
-                g_emit_punct(d, s, t, ")");
-            } else {
-                char aname[32];
-                snprintf(aname, sizeof(aname), "__a%d", j);
-                g_emit_ident(d, s, t, aname);
-            }
-        }
-        g_emit_punct(d, s, t, ")");
-        g_emit_punct(d, s, t, ";");
-        g_emit_punct(d, s, t, "}");
-    }
+    if (ncand == 1) g_dispatch_call(d, t, arity, cand[0]);
+    else if (ncand > 1) g_dispatch_range(d, t, arity, cand, 0, ncand);
     g_emit_ident(d, s, t, "return");
     g_emit_ident(d, s, t, "nil");
     g_emit_punct(d, s, t, ";");
@@ -1364,6 +1400,15 @@ static void gp_desugar_closures(GPParser* p) {
             gp_fail(p, "expected top-level fn, type or graph");
         }
     }
+    /* Thread pack: the worker entry calls __fn_dispatch1 through a
+     * registered pointer, even if no indirect 1-arg call exists in
+     * the source. Token scan is conservative like pack detection. */
+    for (int i = 0; i < d->size; ++i)
+        if (d->in[i].kind == GP_IDENT &&
+            !strncmp(d->in[i].s, "try_thread_", 11)) {
+            d->dispatch_mask |= (1 << 1);
+            break;
+        }
     if (d->dispatch_mask && d->size > 0) {
         for (int arity = 0; arity <= G_DISPATCH_MAX_ARITY; ++arity)
             if (d->dispatch_mask & (1 << arity))

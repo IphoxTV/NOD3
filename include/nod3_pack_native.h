@@ -240,4 +240,78 @@ N3G_COLD unsigned int n3g_native_u32(double v){
     return (unsigned int)v;
 }
 
+/* FFI front (handle / bytes / out handle, docs/native.md).
+ *
+ * handle: an opaque C pointer carried as a NOD3 integer. 0 is NULL,
+ * -1 is the common error sentinel (MAP_FAILED); any other negative,
+ * non-integer or >2^53-1 value is a defined error, never a cast.
+ * NOD3 code cannot dereference a handle; it can only store it,
+ * compare it and pass it back. The pointer is NOT generation-checked:
+ * native capability is already arbitrary native code (trusted FFI),
+ * so a forged integer is the declarer's own promise, exactly like a
+ * wrong declared signature in an unknown library. What validation
+ * buys is catching type confusion (str/list/float in a handle slot)
+ * before the call instead of inside foreign code.
+ *
+ * bytes: a NOD3 list of integers 0..255 copied into a temporary C
+ * buffer (const unsigned char*) for the duration of the call, then
+ * freed. Input-only: writes by the callee are lost, so the frontend
+ * rejects bytes for known output-buffer parameters (fread, memcpy
+ * destination, ...). Length is NOT implicit: declare a separate int
+ * parameter, as the C prototype does. Empty list yields a non-null
+ * 1-byte buffer so a zero-length write is well-defined. Cap 16 MiB.
+ *
+ * out handle: the wrapper passes &local (void**) and returns the
+ * stored pointer to NOD3 after the call (see the frontend emitter
+ * for the result shape). The local starts NULL, so a callee that
+ * fails without storing yields handle 0, never garbage. */
+N3G_COLD void* n3g_native_handle_arg(N3GValue v,const char* name){
+    if(v.kind!=N3G_NUMBER||floor(v.as.number)!=v.as.number||
+       v.as.number<-1.0||v.as.number>9007199254740991.0){
+        char buf[192];
+        snprintf(buf,sizeof(buf),
+                 "native handle argument invalid: %.100s "
+                 "(expected integer pointer, 0=NULL)",name);
+        n3g_error(buf);
+    }
+    return (void*)(intptr_t)(long long)v.as.number;
+}
+N3G_COLD N3GValue n3g_native_handle_return(void* p){
+    long long v=(long long)(intptr_t)p;
+    if(v>9007199254740991LL||v<-9007199254740991LL)
+        n3g_error("native handle return out of range");
+    return n3g_num((double)v);
+}
+#define N3G_NATIVE_BYTES_MAX (16u*1024u*1024u)
+N3G_COLD unsigned char* n3g_native_bytes_arg(N3GValue v,
+                                             const char* name){
+    if(v.kind!=N3G_LIST){
+        char buf[192];
+        snprintf(buf,sizeof(buf),
+                 "native bytes argument must be a list of bytes "
+                 "0-255: %.100s",name);
+        n3g_error(buf);
+    }
+    size_t n=v.as.list->len;
+    if(n>N3G_NATIVE_BYTES_MAX)
+        n3g_error("native bytes argument too large (max 16 MiB)");
+    unsigned char* buf=(unsigned char*)malloc(n?n:1);
+    if(!buf)n3g_error("native bytes argument: out of memory");
+    for(size_t i=0;i<n;++i){
+        N3GValue item=v.as.list->data[i];
+        if(item.kind!=N3G_NUMBER||floor(item.as.number)!=item.as.number||
+           item.as.number<0.0||item.as.number>255.0){
+            free(buf);
+            char msg[192];
+            snprintf(msg,sizeof(msg),
+                     "native bytes argument element %zu is not a "
+                     "byte 0-255: %.80s",i,name);
+            n3g_error(msg);
+        }
+        buf[i]=(unsigned char)item.as.number;
+    }
+    return buf;
+}
+N3G_COLD void n3g_native_bytes_free(unsigned char* buf){free(buf);}
+
 #endif /* NOD3_PACK_NATIVE_H */

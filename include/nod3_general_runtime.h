@@ -95,6 +95,87 @@
 #define N3G_COLD static
 #define N3G_COLD_NORETURN _Noreturn static
 #endif
+/* ---- Thread pack support (docs/thread.md) --------------------------
+ * Defined only when the frontend saw try_thread_* and emitted
+ * NOD3_PACK_THREAD: programs without threads compile the exact
+ * pre-thread runtime (no TLS, no locks, no extra link). With the
+ * pack, per-thread execution state (frames, call depth, statement
+ * tick, literal cache) is TLS, the allocator registry and the
+ * string-hash cache write are mutex-guarded, and the collector is
+ * paused while any worker is alive (see nod3_pack_thread.h for the
+ * declared semantics: values cross thread boundaries by deep copy,
+ * nothing is freed while a worker can hold it unrooted). */
+#if defined(NOD3_PACK_THREAD)
+#include <setjmp.h>
+#if defined(_WIN32)
+#define N3G_TLS __declspec(thread)
+#else
+#define N3G_TLS _Thread_local
+#endif
+#if defined(_WIN32)
+typedef SRWLOCK N3GMutex;
+#define N3G_MUTEX_INIT SRWLOCK_INIT
+static inline void n3g_mutex_lock(N3GMutex* m){AcquireSRWLockExclusive(m);}
+static inline void n3g_mutex_unlock(N3GMutex* m){ReleaseSRWLockExclusive(m);}
+static inline int n3g_atomic_load(const volatile int* p){
+    return (int)InterlockedCompareExchange((volatile LONG*)p,0,0);}
+static inline void n3g_atomic_store(volatile int* p,int v){
+    InterlockedExchange((volatile LONG*)p,(LONG)v);}
+static inline int n3g_atomic_add(volatile int* p,int v){
+    return (int)InterlockedExchangeAdd((volatile LONG*)p,(LONG)v);}
+#elif defined(__wasi__)
+/* No OS threads in WASI preview 1: pack builtins return
+ * thread_unavailable, locks are no-ops (single thread). */
+typedef int N3GMutex;
+#define N3G_MUTEX_INIT 0
+static inline void n3g_mutex_lock(N3GMutex* m){(void)m;}
+static inline void n3g_mutex_unlock(N3GMutex* m){(void)m;}
+static inline int n3g_atomic_load(const volatile int* p){
+    return __atomic_load_n(p,__ATOMIC_ACQUIRE);}
+static inline void n3g_atomic_store(volatile int* p,int v){
+    __atomic_store_n(p,v,__ATOMIC_RELEASE);}
+static inline int n3g_atomic_add(volatile int* p,int v){
+    return __atomic_fetch_add(p,v,__ATOMIC_ACQ_REL);}
+#else
+#include <pthread.h>
+typedef pthread_mutex_t N3GMutex;
+#define N3G_MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
+static inline void n3g_mutex_lock(N3GMutex* m){pthread_mutex_lock(m);}
+static inline void n3g_mutex_unlock(N3GMutex* m){pthread_mutex_unlock(m);}
+static inline int n3g_atomic_load(const volatile int* p){
+    return __atomic_load_n(p,__ATOMIC_ACQUIRE);}
+static inline void n3g_atomic_store(volatile int* p,int v){
+    __atomic_store_n(p,v,__ATOMIC_RELEASE);}
+static inline int n3g_atomic_add(volatile int* p,int v){
+    return __atomic_fetch_add(p,v,__ATOMIC_ACQ_REL);}
+#endif
+static N3GMutex n3g_alloc_mutex=N3G_MUTEX_INIT;
+static N3GMutex n3g_hash_mutex=N3G_MUTEX_INIT;
+static N3GMutex n3g_print_mutex=N3G_MUTEX_INIT;
+/* Lock depth per mutex, so n3g_error can release what this thread
+ * holds before longjmp-ing to the worker trampoline. */
+static N3G_TLS int n3g_alloc_lock_depth=0;
+static N3G_TLS int n3g_hash_lock_depth=0;
+static N3G_TLS int n3g_print_lock_depth=0;
+static inline void n3g_alloc_lock(void){
+    n3g_mutex_lock(&n3g_alloc_mutex);n3g_alloc_lock_depth++;}
+static inline void n3g_alloc_unlock(void){
+    n3g_alloc_lock_depth--;n3g_mutex_unlock(&n3g_alloc_mutex);}
+/* Worker error capture + cooperative cancellation (pack sets these
+ * in the worker thread; the main thread leaves them NULL/0). */
+static N3G_TLS jmp_buf* n3g_error_jump=NULL;
+static N3G_TLS char n3g_error_message[512];
+static N3G_TLS volatile int* n3g_cancel_flag=NULL;
+static N3G_TLS int n3g_in_worker=0;
+static void n3g_cancel_check(void); /* defined after n3g_error */
+/* Implemented in nod3_pack_thread.h (included at the pack point). */
+static int n3g_thread_gc_paused(void);
+static void n3g_thread_gc_roots(void* index,size_t mask,void* queue);
+static void n3g_thread_shutdown(void);
+#define N3G_STATE_TLS N3G_TLS
+#else
+#define N3G_STATE_TLS
+#endif
 /* File paths are UTF-8 byte strings on every platform. POSIX fopen takes
  * them as-is; Windows ANSI fopen would reinterpret them in the legacy
  * codepage, so convert to UTF-16 and use the wide CRT/WinAPI variants.
@@ -193,8 +274,8 @@ typedef struct N3GFrame { N3GValue *locals,*temps; int nl,nt; const char* name;
 /* Statement lines live apart from the frames: the tick_at store is
    one int store at base+depth*4, no 48-byte stride multiply in hot
    native loops. */
-static int n3g_frame_line[256];
-static N3GFrame n3g_frames[256];
+static N3G_STATE_TLS int n3g_frame_line[256];
+static N3G_STATE_TLS N3GFrame n3g_frames[256];
 static size_t n3g_total_allocation = 0;
 #ifdef N3G_EMBEDDED_ARENA_BYTES
 /* SUPERARE blocco 8 embedded profile (docs/embedded.md): managed
@@ -210,7 +291,7 @@ static size_t n3g_total_allocation = 0;
 static unsigned char n3g_arena[N3G_EMBEDDED_ARENA_BYTES];
 static size_t n3g_arena_used = 0;
 #endif
-static int n3g_call_depth = 0;
+static N3G_STATE_TLS int n3g_call_depth = 0;
 static N3GValue n3g_program_args;
 
 
@@ -226,11 +307,17 @@ static N3GValue n3g_program_args;
  * replays deterministically. Non-agent programs pay one branch in
  * n3g_tmps_reset and in n3g_malloc. */
 N3G_COLD_NORETURN void n3g_error(const char* message);
+#if defined(NOD3_PACK_THREAD)
+static void n3g_cancel_check(void){
+    if(n3g_cancel_flag&&n3g_atomic_load(n3g_cancel_flag))
+        n3g_error("cancelled");
+}
+#endif
 static int n3g_agent_on=0,n3g_agent_seed_set=0;
 /* SUPERARE blocco1: one-load statement tick. Set when agent budgets
  * are on or allocation crossed the auto-GC threshold; cleared only
  * by the slow tick after collection recomputes the threshold. */
-static int n3g_tick_slow=0;
+static N3G_STATE_TLS int n3g_tick_slow=0;
 #ifndef N3G_AUTOGC_THRESHOLD
 /* SUPERARE2 blocco 3: 512 KiB, was MAX/2 (32 MiB). A server
  * request allocates ~1-2 KiB of garbage; at 32 MiB the collector
@@ -334,6 +421,21 @@ static void n3g_agent_audit_json_string(FILE* f,const char* s){
     fputc('"',f);
 }
 N3G_COLD_NORETURN void n3g_error(const char* message) {
+#if defined(NOD3_PACK_THREAD)
+    if(n3g_error_jump){
+        /* Worker thread: the error becomes the join result, it does
+         * not kill the process. Release this thread's runtime locks
+         * first (the allocator may be the one reporting). */
+        snprintf(n3g_error_message,sizeof(n3g_error_message),
+                 "%s",message);
+        while(n3g_alloc_lock_depth>0)n3g_alloc_unlock();
+        while(n3g_hash_lock_depth>0){
+            n3g_hash_lock_depth--;n3g_mutex_unlock(&n3g_hash_mutex);}
+        while(n3g_print_lock_depth>0){
+            n3g_print_lock_depth--;n3g_mutex_unlock(&n3g_print_mutex);}
+        longjmp(*n3g_error_jump,1);
+    }
+#endif
     fprintf(stderr, "[NOD3 runtime] %s\n", message);
     /* Depth 0 with a stale frame 0 is main() having just returned
        (the generated main-type check): its last statement line is
@@ -352,6 +454,9 @@ N3G_COLD_NORETURN void n3g_error(const char* message) {
     exit(2);
 }
 N3G_COLD void* n3g_malloc(size_t count) {
+#if defined(NOD3_PACK_THREAD)
+    n3g_alloc_lock();
+#endif
     /* Charge allocator bookkeeping to the same managed-memory budget.
      * This is still not a precise process-RSS limit (libc overhead/GC scratch
      * are external), but tiny allocations cannot bypass the configured cap. */
@@ -395,6 +500,9 @@ N3G_COLD void* n3g_malloc(size_t count) {
     h->bytes=(uint32_t)charged; h->mark=0; h->reserved=NULL;
     n3g_total_allocation += charged;
     if(n3g_total_allocation>=n3g_next_autogc)n3g_tick_slow=1;
+#if defined(NOD3_PACK_THREAD)
+    n3g_alloc_unlock();
+#endif
     return p;
 }
 /* Maturita2 A: stored-length strings. Every N3G_STRING value points
@@ -417,12 +525,27 @@ static inline size_t n3g_str_len_c(const char* s){
 }
 static inline uint32_t n3g_str_hash_c(const char* s){
     N3GStrHead* h=n3g_str_head(s);
+#if defined(NOD3_PACK_THREAD)
+    /* The cached hash is a write into a possibly shared string
+     * header (literal cache): serialize compute+store so two
+     * workers hashing the same literal cannot race. Map-key path
+     * only; thread programs pay one lock there. */
+    n3g_mutex_lock(&n3g_hash_mutex);n3g_hash_lock_depth++;
+    if(h->hash!=N3G_STR_MAGIC){
+        uint32_t cached=h->hash&0x7fffffffu;
+        n3g_hash_lock_depth--;n3g_mutex_unlock(&n3g_hash_mutex);
+        return cached;
+    }
+#endif
     if(h->hash!=N3G_STR_MAGIC)return h->hash&0x7fffffffu;
     uint32_t x=2166136261u^(uint32_t)h->len;
     const unsigned char* q=(const unsigned char*)s;
     for(uint32_t i=0;i<h->len;++i){x^=q[i];x*=16777619u;}
     x^=x>>16;x*=0x7feb352du;x^=x>>15;
     h->hash=(x&0x7fffffffu)|0x80000000u;
+#if defined(NOD3_PACK_THREAD)
+    n3g_hash_lock_depth--;n3g_mutex_unlock(&n3g_hash_mutex);
+#endif
     return x&0x7fffffffu;
 }
 static inline char* n3g_str_alloc(size_t n){
@@ -497,10 +620,15 @@ static inline const char* n3g_copy_len_interned(const char* s,size_t n){
 #define N3G_STR_CACHE_SIZE 2048
 #define N3G_STR_CACHE_WAYS 4
 typedef struct { const char* src; const char* headed; } N3GStrCacheEntry;
-static N3GStrCacheEntry n3g_str_cache[N3G_STR_CACHE_SIZE];
-static uint16_t n3g_str_cache_used[N3G_STR_CACHE_SIZE];
-static size_t n3g_str_cache_nused=0;
+static N3G_STATE_TLS N3GStrCacheEntry n3g_str_cache[N3G_STR_CACHE_SIZE];
+static N3G_STATE_TLS uint16_t n3g_str_cache_used[N3G_STR_CACHE_SIZE];
+static N3G_STATE_TLS size_t n3g_str_cache_nused=0;
 N3G_COLD void n3g_cleanup(void) {
+#if defined(NOD3_PACK_THREAD)
+    /* Returning from main waits for spawned workers (declared);
+     * freeing the heap under a live worker would be a use-after-free. */
+    n3g_thread_shutdown();
+#endif
     memset(n3g_str_cache,0,sizeof(n3g_str_cache));
     n3g_str_cache_nused=0;
 #ifdef N3G_EMBEDDED_ARENA_BYTES
@@ -606,6 +734,9 @@ static inline size_t n3g_index(N3GValue a) {
     double n=n3g_number(a); if(n<0 || n>10000000 || floor(n)!=n) n3g_error("invalid index");return (size_t)n;
 }
 static inline void n3g_enter_at(const char* name,const char* file,int line){
+#if defined(NOD3_PACK_THREAD)
+    n3g_cancel_check();
+#endif
     if(n3g_call_depth>=256)n3g_error("recursion depth exceeded");
     n3g_frames[n3g_call_depth]=(N3GFrame){0,0,0,0,name,file};
     n3g_frame_line[n3g_call_depth]=line;
@@ -618,6 +749,16 @@ static inline void n3g_enter(const char* name){n3g_enter_at(name,NULL,0);}
 static size_t n3g_gc_collect(void);
 static inline void n3g_tmps_reset(N3GValue* values,size_t n){
     if(n3g_agent_on)n3g_agent_tick();
+#if defined(NOD3_PACK_THREAD)
+    /* Collector paused while any worker is alive: a worker may hold
+     * a value unrooted in a C local between operations, so freeing
+     * anything then could be a use-after-free. The 64 MiB budget
+     * still bounds total allocation (defined error past it);
+     * collection resumes at the next safepoint after the last join.
+     * Checked before reading the allocation counters, which workers
+     * update under the allocator lock (no unlocked read races). */
+    if(n3g_thread_gc_paused())return;
+#endif
     /* Fast path (2026-12-11): below the auto-GC threshold nothing is freed,
        so stale temporaries are harmless extra roots; clearing 88 slots at
        every statement boundary dominated numeric loops. The full clear
@@ -663,9 +804,15 @@ static inline void n3g_stmt_tick_at(int line){
      n3g_tmps_reset(fr?fr->temps:NULL,fr&&fr->temps?(size_t)fr->nt:0);}
 }
 static inline void n3g_tick_at(int line){
+#if defined(NOD3_PACK_THREAD)
+    n3g_cancel_check();
+#endif
     if(n3g_call_depth>0)n3g_frame_line[n3g_call_depth-1]=line;
 }
 static inline void n3g_tick_at_depth(int depth,int line){
+#if defined(NOD3_PACK_THREAD)
+    n3g_cancel_check();
+#endif
     n3g_frame_line[depth]=line;
 }
 static inline void n3g_stmt_tick_at_depth(int depth,int line){
@@ -692,6 +839,9 @@ static inline void n3g_stmt_tick_depth(int depth){
  * locals/temps. */
 static inline void n3g_enter_native_at(const char* name,
                                        const char* file,int line){
+#if defined(NOD3_PACK_THREAD)
+    n3g_cancel_check();
+#endif
     if(n3g_call_depth>=256)n3g_error("recursion depth exceeded");
     N3GFrame* fr=&n3g_frames[n3g_call_depth];
     fr->name=name;fr->file=file;n3g_frame_line[n3g_call_depth]=line;
@@ -713,6 +863,10 @@ N3G_COLD N3GValue n3g_typed(N3GValue v, const char* type) {
     int ok=(!strcmp(type,"num") && v.kind==N3G_NUMBER) || (!strcmp(type,"int") && v.kind==N3G_NUMBER && floor(v.as.number)==v.as.number && fabs(v.as.number)<=9007199254740991.0)
         || (!strcmp(type,"bool") && v.kind==N3G_BOOLEAN) || (!strcmp(type,"str") && v.kind==N3G_STRING)
         || (!strcmp(type,"list") && v.kind==N3G_LIST) || (!strcmp(type,"map") && v.kind==N3G_MAP)
+        || (!strcmp(type,"handle") && v.kind==N3G_NUMBER && floor(v.as.number)==v.as.number && v.as.number>=-1.0 && v.as.number<=9007199254740991.0)
+        || (!strcmp(type,"bytes") && v.kind==N3G_LIST)
+        || (!strcmp(type,"i32") && v.kind==N3G_NUMBER && floor(v.as.number)==v.as.number && v.as.number>=-2147483648.0 && v.as.number<=2147483647.0)
+        || (!strcmp(type,"f32") && v.kind==N3G_NUMBER)
         || (!strcmp(type,"nil") && v.kind==N3G_NIL) || (!strcmp(type,"fn") && v.kind==N3G_FUNCTION)
         || (v.kind==N3G_RECORD && !strcmp(type,v.as.record->nominal_type));
     if(!ok) {char buf[160];snprintf(buf,sizeof(buf),"type mismatch: expected %s",type);n3g_error(buf);}
@@ -738,6 +892,26 @@ static inline N3GValue n3g_check_num(N3GValue v){
 }
 static inline N3GValue n3g_check_bool(N3GValue v){
     if(v.kind!=N3G_BOOLEAN)n3g_error("type mismatch: expected bool");
+    return v;
+}
+static inline N3GValue n3g_check_str(N3GValue v){
+    if(v.kind!=N3G_STRING)n3g_error("type mismatch: expected str");
+    return v;
+}
+static inline N3GValue n3g_check_list(N3GValue v){
+    if(v.kind!=N3G_LIST)n3g_error("type mismatch: expected list");
+    return v;
+}
+static inline N3GValue n3g_check_map(N3GValue v){
+    if(v.kind!=N3G_MAP)n3g_error("type mismatch: expected map");
+    return v;
+}
+static inline N3GValue n3g_check_fn(N3GValue v){
+    if(v.kind!=N3G_FUNCTION)n3g_error("type mismatch: expected fn");
+    return v;
+}
+static inline N3GValue n3g_check_nil(N3GValue v){
+    if(v.kind!=N3G_NIL)n3g_error("type mismatch: expected nil");
     return v;
 }
 static inline N3GValue n3g_return_fast(N3GValue v){
@@ -917,7 +1091,10 @@ N3G_COLD long long n3g_iadd_checked_slow(N3GI64 a,N3GI64 b){
 static inline long long n3g_iadd_checked(N3GI64 a,N3GI64 b){
     if(a.exact&&b.exact){
         long long r=a.i+b.i;
-        if(r<=N3G_SAFE_INT&&r>=-N3G_SAFE_INT)return r;
+        /* One unsigned compare for the symmetric bound (r cannot
+         * overflow int64: |a.i|,|b.i| <= 2^53-1). */
+        if((unsigned long long)(r+N3G_SAFE_INT)<=
+           2ULL*(unsigned long long)N3G_SAFE_INT)return r;
     }
     return n3g_iadd_checked_slow(a,b);
 }
@@ -927,7 +1104,8 @@ N3G_COLD long long n3g_isub_checked_slow(N3GI64 a,N3GI64 b){
 static inline long long n3g_isub_checked(N3GI64 a,N3GI64 b){
     if(a.exact&&b.exact){
         long long r=a.i-b.i;
-        if(r<=N3G_SAFE_INT&&r>=-N3G_SAFE_INT)return r;
+        if((unsigned long long)(r+N3G_SAFE_INT)<=
+           2ULL*(unsigned long long)N3G_SAFE_INT)return r;
     }
     return n3g_isub_checked_slow(a,b);
 }
@@ -951,12 +1129,14 @@ static inline long long n3g_imul_checked(N3GI64 a,N3GI64 b){
  * long long in, plain long long out, no pair anywhere. */
 static inline long long n3g_iadd_checked_ll(long long a,long long b){
     long long r=a+b;
-    if(r<=N3G_SAFE_INT&&r>=-N3G_SAFE_INT)return r;
+    if((unsigned long long)(r+N3G_SAFE_INT)<=
+       2ULL*(unsigned long long)N3G_SAFE_INT)return r;
     return n3g_iadd_checked_slow(n3g_i64_exact(a),n3g_i64_exact(b));
 }
 static inline long long n3g_isub_checked_ll(long long a,long long b){
     long long r=a-b;
-    if(r<=N3G_SAFE_INT&&r>=-N3G_SAFE_INT)return r;
+    if((unsigned long long)(r+N3G_SAFE_INT)<=
+       2ULL*(unsigned long long)N3G_SAFE_INT)return r;
     return n3g_isub_checked_slow(n3g_i64_exact(a),n3g_i64_exact(b));
 }
 static inline long long n3g_imul_checked_ll(long long a,long long b){
@@ -1070,6 +1250,9 @@ static inline long long n3g_imul_checked_boxed_r(N3GValue a,N3GI64 b){
  * error traces see exactly the same state as before. */
 static inline void n3g_enter_depth_at(int depth,const char* name,
                                       const char* file,int line){
+#if defined(NOD3_PACK_THREAD)
+    n3g_cancel_check();
+#endif
     if(depth>=256)n3g_error("recursion depth exceeded");
     n3g_frames[depth].name=name;
     n3g_frames[depth].file=file;
@@ -1545,6 +1728,9 @@ static size_t n3g_gc_collect(void){
     }
     N3GQueue q={0};
     n3g_queue_push(&q,n3g_program_args);
+#if defined(NOD3_PACK_THREAD)
+    n3g_thread_gc_roots(index,mask,&q);
+#endif
     for(size_t ci=0;ci<n3g_str_cache_nused;++ci){
         const char* headed=n3g_str_cache[n3g_str_cache_used[ci]].headed;
         if(headed)
@@ -4029,6 +4215,17 @@ N3G_COLD N3GValue n3g_try_gfx_present(N3GValue a){(void)a;return n3g_io_result(0
 N3G_COLD N3GValue n3g_try_gfx_save(N3GValue a,const char* b,const char* c){(void)a;(void)b;(void)c;return n3g_io_result(0,n3g_nil(),"graphics_unavailable");}
 N3G_COLD N3GValue n3g_try_gfx_close(N3GValue a){(void)a;return n3g_io_result(0,n3g_nil(),"graphics_unavailable");}
 #endif
+#if defined(NOD3_PACK_THREAD)
+#include "nod3_pack_thread.h"
+#else
+N3G_COLD N3GValue n3g_try_thread_spawn(N3GValue a,N3GValue b){(void)a;(void)b;return n3g_io_result(0,n3g_nil(),"thread_unavailable");}
+N3G_COLD N3GValue n3g_try_thread_join(N3GValue a,N3GValue b){(void)a;(void)b;return n3g_io_result(0,n3g_nil(),"thread_unavailable");}
+N3G_COLD N3GValue n3g_try_thread_cancel(N3GValue a){(void)a;return n3g_io_result(0,n3g_nil(),"thread_unavailable");}
+N3G_COLD N3GValue n3g_try_thread_channel(N3GValue a){(void)a;return n3g_io_result(0,n3g_nil(),"thread_unavailable");}
+N3G_COLD N3GValue n3g_try_thread_send(N3GValue a,N3GValue b,N3GValue c){(void)a;(void)b;(void)c;return n3g_io_result(0,n3g_nil(),"thread_unavailable");}
+N3G_COLD N3GValue n3g_try_thread_recv(N3GValue a,N3GValue b){(void)a;(void)b;return n3g_io_result(0,n3g_nil(),"thread_unavailable");}
+N3G_COLD N3GValue n3g_try_thread_close(N3GValue a){(void)a;return n3g_io_result(0,n3g_nil(),"thread_unavailable");}
+#endif
 #if defined(NOD3_PACK_TLS)
 #include "nod3_pack_tls.h"
 #else
@@ -4197,6 +4394,9 @@ static inline int n3g_str_equal(N3GValue a,N3GValue b){
 }
 N3G_COLD N3GValue n3g_b_print(int argc,...){
     va_list va;
+#if defined(NOD3_PACK_THREAD)
+    n3g_mutex_lock(&n3g_print_mutex);n3g_print_lock_depth++;
+#endif
     if(n3g_agent_on){
         va_start(va,argc);long long bytes=1;
         for(int i=0;i<argc;++i){char* t=n3g_text(va_arg(va,N3GValue));
@@ -4205,7 +4405,12 @@ N3G_COLD N3GValue n3g_b_print(int argc,...){
     }
     va_start(va,argc);
     for(int i=0;i<argc;++i){if(i)putchar(' ');n3g_printvalue(va_arg(va,N3GValue));}
-    va_end(va);putchar('\n');return n3g_nil();
+    va_end(va);putchar('\n');
+#if defined(NOD3_PACK_THREAD)
+    fflush(stdout);
+    n3g_print_lock_depth--;n3g_mutex_unlock(&n3g_print_mutex);
+#endif
+    return n3g_nil();
 }
 N3G_COLD N3GValue n3g_b_list(int argc,...){
     N3GValue l=n3g_list();va_list va;va_start(va,argc);
@@ -4216,11 +4421,29 @@ N3G_COLD N3GValue n3g_builtin_inner(const char* name,int argc,...) {
     if(argc<0||argc>128)n3g_error("invalid builtin arity");
     N3GValue args[128];va_list va;va_start(va,argc);for(int i=0;i<argc;++i)args[i]=va_arg(va,N3GValue);va_end(va);
     if(!strcmp(name,"gc")) {if(argc!=0)n3g_error("gc arity");
+#if defined(NOD3_PACK_THREAD)
+    /* Paused while a worker is alive (docs/thread.md): defined no-op. */
+    if(n3g_thread_gc_paused())return n3g_num(0);
+#endif
     return n3g_num((double)n3g_gc_collect());}
     if(!strcmp(name,"memory_used")){if(argc!=0)n3g_error("memory_used arity");
-    return n3g_num((double)n3g_total_allocation);}
+#if defined(NOD3_PACK_THREAD)
+    n3g_alloc_lock();
+    {double used=(double)n3g_total_allocation;
+     n3g_alloc_unlock();return n3g_num(used);}
+#else
+    return n3g_num((double)n3g_total_allocation);
+#endif
+    }
     if(!strcmp(name,"args")) {if(argc!=0)n3g_error("args arity");
-    return n3g_program_args;}
+#if defined(NOD3_PACK_THREAD)
+    /* Copy per call in thread programs: the shared list would be
+     * mutable shared heap across threads (declared in docs/thread.md). */
+    return n3g_thread_args_copy(n3g_program_args);
+#else
+    return n3g_program_args;
+#endif
+    }
     /* M9 system builtins. A nil path here means __cap_check denied it
      * (outside declared capability roots). */
     if(!strcmp(name,"try_list_dir")) {if(argc!=1)n3g_error("try_list_dir arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_list_dir(n3g_string(args[0]));}
@@ -4230,6 +4453,9 @@ N3G_COLD N3GValue n3g_builtin_inner(const char* name,int argc,...) {
     if(!strcmp(name,"try_rename")) {if(argc!=2)n3g_error("try_rename arity");if(args[0].kind==N3G_NIL||args[1].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_rename(n3g_string(args[0]),n3g_string(args[1]));}
     if(!strcmp(name,"try_stat")) {if(argc!=1)n3g_error("try_stat arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_stat(n3g_string(args[0]));}
     if(!strcmp(name,"try_set_env")) {if(argc!=2)n3g_error("try_set_env arity");
+    #if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker||n3g_thread_gc_paused())return n3g_io_result(0,n3g_nil(),"thread_unsafe_builtin");
+#endif
     return n3g_try_set_env(n3g_string(args[0]),n3g_string(args[1]));}
     if(!strcmp(name,"try_cwd")) {if(argc!=0)n3g_error("try_cwd arity");
     return n3g_try_cwd();}
@@ -4248,28 +4474,58 @@ N3G_COLD N3GValue n3g_builtin_inner(const char* name,int argc,...) {
 #endif
     }
     if(!strcmp(name,"try_run")) {if(argc!=2)n3g_error("try_run arity");
+    #if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker||n3g_thread_gc_paused())return n3g_io_result(0,n3g_nil(),"thread_unsafe_builtin");
+#endif
     return n3g_try_run(args[0],n3g_number(args[1]));}
     if(!strcmp(name,"try_tcp_connect")) {if(argc!=3)n3g_error("try_tcp_connect arity");
+    #if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker)return n3g_io_result(0,n3g_nil(),"thread_unsafe_builtin");
+#endif
     return n3g_try_tcp_connect(n3g_string(args[0]),args[1],args[2]);}
     if(!strcmp(name,"try_tcp_send")) {if(argc!=3)n3g_error("try_tcp_send arity");
+    #if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker)return n3g_io_result(0,n3g_nil(),"thread_unsafe_builtin");
+#endif
     return n3g_try_tcp_send(args[0],n3g_string(args[1]),args[2]);}
     if(!strcmp(name,"try_tcp_recv")) {if(argc!=3)n3g_error("try_tcp_recv arity");
+    #if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker)return n3g_io_result(0,n3g_nil(),"thread_unsafe_builtin");
+#endif
     return n3g_try_tcp_recv(args[0],args[1],args[2]);}
     if(!strcmp(name,"try_tcp_send_bytes")) {if(argc!=3)n3g_error("try_tcp_send_bytes arity");
+    #if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker)return n3g_io_result(0,n3g_nil(),"thread_unsafe_builtin");
+#endif
     return n3g_try_tcp_send_bytes(args[0],args[1],args[2]);}
     if(!strcmp(name,"try_tcp_recv_bytes")) {if(argc!=3)n3g_error("try_tcp_recv_bytes arity");
+    #if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker)return n3g_io_result(0,n3g_nil(),"thread_unsafe_builtin");
+#endif
     return n3g_try_tcp_recv_bytes(args[0],args[1],args[2]);}
     if(!strcmp(name,"try_tcp_close")) {if(argc!=1)n3g_error("try_tcp_close arity");
+    #if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker)return n3g_io_result(0,n3g_nil(),"thread_unsafe_builtin");
+#endif
     return n3g_try_tcp_close(args[0]);}
     if(!strcmp(name,"try_read_bytes")) {if(argc!=1)n3g_error("try_read_bytes arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_read_bytes(n3g_string(args[0]));}
     if(!strcmp(name,"try_write_bytes")) {if(argc!=2)n3g_error("try_write_bytes arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_write_bytes(n3g_string(args[0]),args[1]);}
     if(!strcmp(name,"try_tcp_listen")) {if(argc!=2)n3g_error("try_tcp_listen arity");
+    #if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker)return n3g_io_result(0,n3g_nil(),"thread_unsafe_builtin");
+#endif
     return n3g_try_tcp_listen(n3g_string(args[0]),args[1]);}
     if(!strcmp(name,"try_tcp_accept")) {if(argc!=2)n3g_error("try_tcp_accept arity");
+    #if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker)return n3g_io_result(0,n3g_nil(),"thread_unsafe_builtin");
+#endif
     return n3g_try_tcp_accept(args[0],args[1]);}
     /* M14 capability packs + event readiness (General only; PE64
        rejects these names at compile time, declared divergence). */
     if(!strcmp(name,"try_poll")) {if(argc!=2)n3g_error("try_poll arity");
+    #if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker)return n3g_io_result(0,n3g_nil(),"thread_unsafe_builtin");
+#endif
     return n3g_try_poll(args[0],args[1]);}
     if(!strcmp(name,"try_https_request")) {if(argc!=7)n3g_error("try_https_request arity");
     if(!n3g_agent_host_ok(n3g_string(args[1])))
@@ -4308,8 +4564,31 @@ N3G_COLD N3GValue n3g_builtin_inner(const char* name,int argc,...) {
     return n3g_try_arr_get(args[0]);}
     if(!strcmp(name,"try_arr_close")) {if(argc!=1)n3g_error("try_arr_close arity");
     return n3g_try_arr_close(args[0]);}
-    if(!strcmp(name,"exit")) {if(argc!=1)n3g_error("exit arity");double code=n3g_number(args[0]);if(floor(code)!=code||code<0||code>255)n3g_error("exit expects an integer in 0..255");fflush(stdout);exit((int)code);}
-    if(!strcmp(name,"try_claim_file_lock")) {if(argc!=2)n3g_error("try_claim_file_lock arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");double ms=n3g_number(args[1]);if(floor(ms)!=ms||ms<0||ms>5000)return n3g_io_result(0,n3g_nil(),"invalid_timeout");return n3g_try_claim_file_lock(n3g_string(args[0]),(int)ms);}
+    if(!strcmp(name,"try_thread_spawn")){if(argc!=2)n3g_error("try_thread_spawn arity");
+    return n3g_try_thread_spawn(args[0],args[1]);}
+    if(!strcmp(name,"try_thread_join")){if(argc!=2)n3g_error("try_thread_join arity");
+    return n3g_try_thread_join(args[0],args[1]);}
+    if(!strcmp(name,"try_thread_cancel")){if(argc!=1)n3g_error("try_thread_cancel arity");
+    return n3g_try_thread_cancel(args[0]);}
+    if(!strcmp(name,"try_thread_channel")){if(argc!=1)n3g_error("try_thread_channel arity");
+    return n3g_try_thread_channel(args[0]);}
+    if(!strcmp(name,"try_thread_send")){if(argc!=3)n3g_error("try_thread_send arity");
+    return n3g_try_thread_send(args[0],args[1],args[2]);}
+    if(!strcmp(name,"try_thread_recv")){if(argc!=2)n3g_error("try_thread_recv arity");
+    return n3g_try_thread_recv(args[0],args[1]);}
+    if(!strcmp(name,"try_thread_close")){if(argc!=1)n3g_error("try_thread_close arity");
+    return n3g_try_thread_close(args[0]);}
+    if(!strcmp(name,"exit")) {if(argc!=1)n3g_error("exit arity");
+#if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker)n3g_error("exit is not available in a worker thread");
+#endif
+double code=n3g_number(args[0]);if(floor(code)!=code||code<0||code>255)n3g_error("exit expects an integer in 0..255");fflush(stdout);exit((int)code);}
+    if(!strcmp(name,"try_claim_file_lock")) {if(argc!=2)n3g_error("try_claim_file_lock arity");
+#if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker)return n3g_io_result(0,n3g_nil(),"thread_unsafe_builtin");
+#endif
+    if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");
+    double ms=n3g_number(args[1]);if(floor(ms)!=ms||ms<0||ms>5000)return n3g_io_result(0,n3g_nil(),"invalid_timeout");return n3g_try_claim_file_lock(n3g_string(args[0]),(int)ms);}
     if(!strcmp(name,"try_parse_int")) {if(argc!=1)n3g_error("try_parse_int arity");
     return n3g_try_parse_int(n3g_string(args[0]));}
     if(!strcmp(name,"try_write_text_atomic")) {if(argc!=2)n3g_error("try_write_text_atomic arity");if(args[0].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_write_text_atomic(n3g_string(args[0]),n3g_string(args[1]));}
@@ -4317,13 +4596,26 @@ N3G_COLD N3GValue n3g_builtin_inner(const char* name,int argc,...) {
     if(!strcmp(name,"env")) {if(argc!=1)n3g_error("env arity");const char* v=getenv(n3g_string(args[0]));return v?n3g_str(n3g_copy(v)):n3g_nil();}
     if(!strcmp(name,"append_text")) {if(argc!=2)n3g_error("append_text arity");if(args[0].kind==N3G_NIL)n3g_error("capability denied: path outside declared roots");FILE* f=n3g_fopen(n3g_string(args[0]),"ab");if(!f)n3g_error("append open failed");const char* s=n3g_string(args[1]);size_t n=strlen(s),done=fwrite(s,1,n,f);int closed=fclose(f);if(done!=n||closed)n3g_error("append write failed");
     return n3g_num((double)n);}
-    if(!strcmp(name,"read_stdin")) {if(argc!=0)n3g_error("read_stdin arity");size_t cap=1024*1024;char* s=n3g_str_alloc(cap);size_t i=0;int c;
+    if(!strcmp(name,"read_stdin")) {if(argc!=0)n3g_error("read_stdin arity");
+#if defined(NOD3_PACK_THREAD)
+    if(n3g_in_worker)n3g_error("read_stdin is not available in a worker thread");
+#endif
+size_t cap=1024*1024;char* s=n3g_str_alloc(cap);size_t i=0;int c;
         while((c=fgetc(stdin))!=EOF){if(i==cap)n3g_error("stdin exceeds 1 MiB");if(c==0)n3g_error("binary stdin not supported");s[i++]=(char)c;}s[i]=0;n3g_str_head(s)->len=(uint32_t)i;return n3g_str_wrap(s);}
-    if(!strcmp(name,"print")) {if(n3g_agent_on){long long bytes=1;
+    if(!strcmp(name,"print")) {
+#if defined(NOD3_PACK_THREAD)
+    n3g_mutex_lock(&n3g_print_mutex);n3g_print_lock_depth++;
+#endif
+    if(n3g_agent_on){long long bytes=1;
         for(int i=0;i<argc;++i){char* t=n3g_text(args[i]);
             bytes+=(long long)strlen(t)+(i?1:0);}
         n3g_agent_charge_output(bytes);}
-        for(int i=0;i<argc;++i){if(i)putchar(' ');n3g_printvalue(args[i]);}putchar('\n');return n3g_nil();}
+        for(int i=0;i<argc;++i){if(i)putchar(' ');n3g_printvalue(args[i]);}putchar('\n');
+#if defined(NOD3_PACK_THREAD)
+        fflush(stdout);
+        n3g_print_lock_depth--;n3g_mutex_unlock(&n3g_print_mutex);
+#endif
+        return n3g_nil();}
     if(!strcmp(name,"str")) {if(argc!=1)n3g_error("str arity");
     return n3g_b_str(args[0]);}
     if(!strcmp(name,"type")) {if(argc!=1)n3g_error("type arity");

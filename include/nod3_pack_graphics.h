@@ -12,13 +12,17 @@
  *
  * A real window is best-effort and isolated: on POSIX the system
  * libX11 is loaded at runtime by base name through the native pack
- * loader (never linked, never vendored, no SDL). mode "window" fails
- * with the defined error window_unavailable when DISPLAY/libX11 is
- * absent; mode "auto" falls back to headless and says so in the
- * result (backend field); mode "headless" never touches a display.
- * Windows/macOS: headless works (pure C11); a native window backend
- * is not implemented there and "window" is window_unavailable,
- * declared in docs/graphics.md -- no silent pretend-window.
+ * loader (never linked, never vendored, no SDL); on Windows a
+ * native Win32 backend (CreateWindowExW + StretchDIBits blit of
+ * the same framebuffer, user32/gdi32 via MSVC pragma) is compiled
+ * in only under _WIN32. mode "window" fails with the defined
+ * error window_unavailable when no backend/display is available;
+ * mode "auto" falls back to headless and says so in the result
+ * (backend field: "win32" / "x11" / "headless"); mode "headless"
+ * never touches a display. macOS has no Cocoa backend (evaluated
+ * via the objc runtime and rejected as too fragile without
+ * headers/run-loop ownership, docs/graphics.md): headless works,
+ * XQuartz libX11 would take the X11 path, untested.
  *
  * Capability: `graphics` must be declared explicitly (like `native`,
  * legacy full access does NOT cover it: opening a window is an
@@ -32,14 +36,24 @@
 #define N3G_GFX_MAX_PIXELS (1920*1080)
 #define N3G_GFX_MAX_COMMANDS 10000
 
+#define N3G_GFX_EVENT_QUEUE 256
 typedef struct {
     int used; unsigned gen;
     int w,h; unsigned char* rgb; /* w*h*3 */
     unsigned long frame;
-    int window;                 /* 1 = real X11 window */
+    int window;                 /* 1 = real native window */
     void* display; unsigned long win; void* gc; void* image;
     unsigned long wm_delete; int depth;
-    unsigned char* xbuf;        /* BGRA32 copy for XPutImage */
+    void* hwnd;                 /* Win32 HWND, else NULL */
+    unsigned char* xbuf;        /* BGRA32 copy for the blit */
+    /* Win32 event queue (WndProc -> present). kind 0 key,
+       1 mouse, 2 close. Overflow drops the newest event. */
+    int ev_kind[N3G_GFX_EVENT_QUEUE];
+    int ev_x[N3G_GFX_EVENT_QUEUE],ev_y[N3G_GFX_EVENT_QUEUE];
+    int ev_button[N3G_GFX_EVENT_QUEUE];
+    int ev_down[N3G_GFX_EVENT_QUEUE];
+    char ev_key[N3G_GFX_EVENT_QUEUE][16];
+    int ev_head,ev_count;
 } N3Gfx;
 static N3Gfx n3g_gfx_table[N3G_GFX_MAX];
 
@@ -95,7 +109,7 @@ static const char* n3g_gfx_glyph(int c){
     case 'G':return "011100101101011";case 'H':return "101101111101101";
     case 'I':return "111010010010111";case 'J':return "001001001101010";
     case 'K':return "101101110101101";case 'L':return "100100100100111";
-    case 'M':return "101111111101101";case 'N':return "101111111101101";
+    case 'M':return "101111101101101";case 'N':return "101111111101101";
     case 'O':return "010101101101010";case 'P':return "110101110100100";
     case 'Q':return "010101101110011";case 'R':return "110101110101101";
     case 'S':return "011100010001110";case 'T':return "111010010010010";
@@ -231,6 +245,12 @@ static uint64_t n3g_gfx_hash(N3Gfx* g){
     return h;
 }
 
+static N3GValue n3g_gfx_event(const char* kind){
+    N3GValue e=n3g_map();
+    n3g_set(e,n3g_str("kind"),n3g_str(kind));
+    return e;
+}
+
 /* ---- X11 window backend (POSIX, runtime-loaded, isolated) -------- */
 #if !defined(_WIN32)&&!defined(__wasi__)
 typedef void* (*N3GXOpen)(const char*);
@@ -317,9 +337,9 @@ static int n3g_gfx_x11_open(N3Gfx* g,const char* title){
         (unsigned)g->h,32,0);
     if(!image){free(g->xbuf);g->xbuf=NULL;n3g_x11.free_gc(d,gc);
         n3g_x11.destroy_win(d,win);n3g_x11.close(d);return 0;}
-    /* KeyPress|KeyRelease|ButtonPress|ButtonRelease|Exposure|
-       StructureNotify masks. */
-    n3g_x11.select_input(d,win,1L|2L|4L|8L|32768L|131072L);
+    /* KeyPress|KeyRelease|ButtonPress|ButtonRelease|
+       PointerMotion|Exposure|StructureNotify masks. */
+    n3g_x11.select_input(d,win,1L|2L|4L|8L|64L|32768L|131072L);
     n3g_x11.store_name(d,win,title);
     g->wm_delete=n3g_x11.intern(d,"WM_DELETE_WINDOW",0);
     if(g->wm_delete)n3g_x11.set_proto(d,win,&g->wm_delete,1);
@@ -342,11 +362,6 @@ static void n3g_gfx_x11_close(N3Gfx* g){
     if(g->win)n3g_x11.destroy_win(g->display,g->win);
     if(g->display)n3g_x11.close(g->display);
     g->display=NULL;g->win=0;g->gc=NULL;g->window=0;
-}
-static N3GValue n3g_gfx_event(const char* kind){
-    N3GValue e=n3g_map();
-    n3g_set(e,n3g_str("kind"),n3g_str(kind));
-    return e;
 }
 static void n3g_gfx_x11_present(N3Gfx* g,N3GValue events){
     size_t n=(size_t)g->w*g->h;
@@ -375,6 +390,13 @@ static void n3g_gfx_x11_present(N3Gfx* g,N3GValue events){
             else if(keysym==0xff52)key="Up";else if(keysym==0xff54)key="Down";
             else if(keysym==0xff1b)key="Escape";
             else if(keysym==0xff0d)key="Return";
+            else if(keysym==0xff09)key="Tab";
+            else if(keysym==0xff08)key="BackSpace";
+            else if(keysym==0xffff)key="Delete";
+            else if(keysym==0xff50)key="Home";
+            else if(keysym==0xff57)key="End";
+            else if(keysym==0xff55)key="PageUp";
+            else if(keysym==0xff56)key="PageDown";
             else if(keysym==0x0020)key="space";
             else if(!buf[0]){snprintf(named,sizeof(named),"key%lu",keysym);
                 key=named;}
@@ -392,18 +414,225 @@ static void n3g_gfx_x11_present(N3Gfx* g,N3GValue events){
             n3g_set(e,n3g_str("button"),n3g_num(button));
             n3g_set(e,n3g_str("down"),n3g_bool(type==4));
             n3g_push(events,e);
+        }else if(type==6){ /* MotionNotify */
+            int x,y;
+            memcpy(&x,ev+64,4);memcpy(&y,ev+68,4);
+            N3GValue e=n3g_gfx_event("mouse");
+            n3g_set(e,n3g_str("x"),n3g_num(x));
+            n3g_set(e,n3g_str("y"),n3g_num(y));
+            n3g_set(e,n3g_str("button"),n3g_num(0));
+            n3g_set(e,n3g_str("down"),n3g_bool(0));
+            n3g_push(events,e);
         }else if(type==33){ /* ClientMessage */
             unsigned long data0;memcpy(&data0,ev+56,sizeof(data0));
             if(data0==g->wm_delete)n3g_push(events,n3g_gfx_event("close"));
         }
     }
 }
+#define N3G_GFX_BACKEND_NAME "x11"
+static int n3g_gfx_backend_open(N3Gfx* g,const char* title){
+    return n3g_gfx_x11_open(g,title);
+}
+static void n3g_gfx_backend_close(N3Gfx* g){n3g_gfx_x11_close(g);}
+static void n3g_gfx_backend_present(N3Gfx* g,N3GValue events){
+    n3g_gfx_x11_present(g,events);
+}
+#elif defined(_WIN32)
+/* ---- Win32 window backend (sistema GUI) --------------------------
+ * Native window, our framebuffer: CreateWindowExW, StretchDIBits
+ * blit of the BGRA copy each present, WM_* events queued by the
+ * WndProc and drained by present into the same event maps the
+ * X11 backend produces. windows.h is already included by the
+ * runtime on _WIN32; user32/gdi32 are linked by MSVC pragma
+ * (MinGW: add -luser32 -lgdi32, declared in docs/graphics.md).
+ * Conservative C11 for MSVC: no GNU extensions in this branch.
+ * Printable keys arrive as WM_CHAR (down only, ASCII; space is
+ * reported as "space" to match X11), named keys as WM_KEYDOWN/UP
+ * pairs. The window is fixed-size (the framebuffer size). */
+#if defined(_MSC_VER)
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#endif
+#define N3G_GFX_BACKEND_NAME "win32"
+static void n3g_gfx_win_queue(N3Gfx* g,int kind,int x,int y,
+                              int button,int down,const char* key){
+    if(g->ev_count>=N3G_GFX_EVENT_QUEUE)return;
+    int at=(g->ev_head+g->ev_count)%N3G_GFX_EVENT_QUEUE;
+    g->ev_kind[at]=kind;g->ev_x[at]=x;g->ev_y[at]=y;
+    g->ev_button[at]=button;g->ev_down[at]=down;
+    if(key)snprintf(g->ev_key[at],sizeof(g->ev_key[at]),"%s",key);
+    else g->ev_key[at][0]=0;
+    g->ev_count++;
+}
+static const char* n3g_gfx_win_key_name(WPARAM vk){
+    switch(vk){
+    case VK_LEFT:return "Left";case VK_RIGHT:return "Right";
+    case VK_UP:return "Up";case VK_DOWN:return "Down";
+    case VK_ESCAPE:return "Escape";case VK_RETURN:return "Return";
+    case VK_TAB:return "Tab";case VK_BACK:return "BackSpace";
+    case VK_DELETE:return "Delete";case VK_HOME:return "Home";
+    case VK_END:return "End";case VK_PRIOR:return "PageUp";
+    case VK_NEXT:return "PageDown";
+    default:return NULL;
+    }
+}
+static LRESULT CALLBACK n3g_gfx_win_proc(HWND hwnd,UINT msg,
+                                         WPARAM wp,LPARAM lp){
+    N3Gfx* g=(N3Gfx*)GetWindowLongPtrW(hwnd,GWLP_USERDATA);
+    if(!g)return DefWindowProcW(hwnd,msg,wp,lp);
+    switch(msg){
+    case WM_CLOSE:
+        n3g_gfx_win_queue(g,2,0,0,0,0,NULL);return 0;
+    case WM_DESTROY:
+        n3g_gfx_win_queue(g,2,0,0,0,0,NULL);return 0;
+    case WM_PAINT:
+        ValidateRect(hwnd,NULL);return 0;
+    case WM_KEYDOWN:case WM_SYSKEYDOWN:{
+        const char* name=n3g_gfx_win_key_name(wp);
+        if(name)n3g_gfx_win_queue(g,0,0,0,0,1,name);
+        return 0;}
+    case WM_KEYUP:case WM_SYSKEYUP:{
+        const char* name=n3g_gfx_win_key_name(wp);
+        if(name)n3g_gfx_win_queue(g,0,0,0,0,0,name);
+        return 0;}
+    case WM_CHAR:
+        if(wp>=32&&wp<127){
+            char buf[2];buf[0]=(char)wp;buf[1]=0;
+            n3g_gfx_win_queue(g,0,0,0,0,1,wp==32?"space":buf);
+        }
+        return 0;
+    case WM_LBUTTONDOWN:
+        SetCapture(hwnd);
+        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+                          1,1,NULL);return 0;
+    case WM_MBUTTONDOWN:
+        SetCapture(hwnd);
+        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+                          2,1,NULL);return 0;
+    case WM_RBUTTONDOWN:
+        SetCapture(hwnd);
+        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+                          3,1,NULL);return 0;
+    case WM_LBUTTONUP:
+        ReleaseCapture();
+        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+                          1,0,NULL);return 0;
+    case WM_MBUTTONUP:
+        ReleaseCapture();
+        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+                          2,0,NULL);return 0;
+    case WM_RBUTTONUP:
+        ReleaseCapture();
+        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+                          3,0,NULL);return 0;
+    case WM_MOUSEMOVE:
+        n3g_gfx_win_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
+                          0,0,NULL);return 0;
+    default:
+        return DefWindowProcW(hwnd,msg,wp,lp);
+    }
+}
+static int n3g_gfx_backend_open(N3Gfx* g,const char* title){
+    static int registered=0;
+    HINSTANCE inst=GetModuleHandleW(NULL);
+    if(!registered){
+        WNDCLASSW wc;memset(&wc,0,sizeof(wc));
+        wc.style=CS_OWNDC;
+        wc.lpfnWndProc=n3g_gfx_win_proc;
+        wc.hInstance=inst;
+        wc.hCursor=LoadCursorW(NULL,IDC_ARROW);
+        wc.hbrBackground=(HBRUSH)GetStockObject(BLACK_BRUSH);
+        wc.lpszClassName=L"Nod3GfxWindow";
+        if(!RegisterClassW(&wc))return 0;
+        registered=1;
+    }
+    DWORD style=WS_OVERLAPPEDWINDOW&~(DWORD)WS_THICKFRAME&
+                ~(DWORD)WS_MAXIMIZEBOX;
+    RECT rect;rect.left=0;rect.top=0;rect.right=g->w;rect.bottom=g->h;
+    if(!AdjustWindowRect(&rect,style,FALSE))return 0;
+    wchar_t* wide_title=n3g_utf8_to_wide(title);
+    if(!wide_title)return 0;
+    HWND hwnd=CreateWindowExW(0,L"Nod3GfxWindow",wide_title,style,
+        CW_USEDEFAULT,CW_USEDEFAULT,rect.right-rect.left,
+        rect.bottom-rect.top,NULL,NULL,inst,NULL);
+    free(wide_title);
+    if(!hwnd)return 0;
+    g->xbuf=(unsigned char*)malloc((size_t)g->w*g->h*4);
+    if(!g->xbuf){DestroyWindow(hwnd);return 0;}
+    memset(g->xbuf,0,(size_t)g->w*g->h*4);
+    g->hwnd=(void*)hwnd;
+    SetWindowLongPtrW(hwnd,GWLP_USERDATA,(LONG_PTR)g);
+    ShowWindow(hwnd,SW_SHOW);
+    UpdateWindow(hwnd);
+    g->window=1;
+    return 1;
+}
+static void n3g_gfx_backend_close(N3Gfx* g){
+    if(!g->window)return;
+    HWND hwnd=(HWND)g->hwnd;
+    if(hwnd){
+        SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
+        DestroyWindow(hwnd);
+    }
+    free(g->xbuf);g->xbuf=NULL;
+    g->hwnd=NULL;g->window=0;
+}
+static void n3g_gfx_backend_present(N3Gfx* g,N3GValue events){
+    size_t n=(size_t)g->w*g->h;
+    for(size_t i=0;i<n;++i){
+        g->xbuf[i*4+0]=g->rgb[i*3+2];
+        g->xbuf[i*4+1]=g->rgb[i*3+1];
+        g->xbuf[i*4+2]=g->rgb[i*3+0];
+        g->xbuf[i*4+3]=0;
+    }
+    HWND hwnd=(HWND)g->hwnd;
+    HDC dc=GetDC(hwnd);
+    if(dc){
+        BITMAPINFO bmi;memset(&bmi,0,sizeof(bmi));
+        bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth=g->w;
+        bmi.bmiHeader.biHeight=-g->h; /* top-down */
+        bmi.bmiHeader.biPlanes=1;
+        bmi.bmiHeader.biBitCount=32;
+        bmi.bmiHeader.biCompression=BI_RGB;
+        StretchDIBits(dc,0,0,g->w,g->h,0,0,g->w,g->h,g->xbuf,
+                      &bmi,DIB_RGB_COLORS,SRCCOPY);
+        ReleaseDC(hwnd,dc);
+    }
+    MSG msg;int guard=0;
+    while(guard++<256&&PeekMessageW(&msg,hwnd,0,0,PM_REMOVE)){
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    while(g->ev_count>0){
+        int at=g->ev_head;
+        if(g->ev_kind[at]==0){
+            N3GValue e=n3g_gfx_event("key");
+            n3g_set(e,n3g_str("key"),
+                    n3g_str(n3g_copy(g->ev_key[at])));
+            n3g_set(e,n3g_str("down"),n3g_bool(g->ev_down[at]));
+            n3g_push(events,e);
+        }else if(g->ev_kind[at]==1){
+            N3GValue e=n3g_gfx_event("mouse");
+            n3g_set(e,n3g_str("x"),n3g_num(g->ev_x[at]));
+            n3g_set(e,n3g_str("y"),n3g_num(g->ev_y[at]));
+            n3g_set(e,n3g_str("button"),n3g_num(g->ev_button[at]));
+            n3g_set(e,n3g_str("down"),n3g_bool(g->ev_down[at]));
+            n3g_push(events,e);
+        }else{
+            n3g_push(events,n3g_gfx_event("close"));
+        }
+        g->ev_head=(g->ev_head+1)%N3G_GFX_EVENT_QUEUE;
+        g->ev_count--;
+    }
+}
 #else
-static int n3g_gfx_x11_open(N3Gfx* g,const char* title){
+#define N3G_GFX_BACKEND_NAME "headless"
+static int n3g_gfx_backend_open(N3Gfx* g,const char* title){
     (void)g;(void)title;return 0;
 }
-static void n3g_gfx_x11_close(N3Gfx* g){(void)g;}
-static void n3g_gfx_x11_present(N3Gfx* g,N3GValue events){
+static void n3g_gfx_backend_close(N3Gfx* g){(void)g;}
+static void n3g_gfx_backend_present(N3Gfx* g,N3GValue events){
     (void)g;(void)events;
 }
 #endif
@@ -511,7 +740,7 @@ N3G_COLD N3GValue n3g_try_gfx_open(N3GValue w_v,N3GValue h_v,
     g->rgb=(unsigned char*)malloc((size_t)w*h*3);
     if(!g->rgb)return n3g_io_result(0,n3g_nil(),"out_of_memory");
     memset(g->rgb,0,(size_t)w*h*3);
-    if(want_window&&!n3g_gfx_x11_open(g,title)){
+    if(want_window&&!n3g_gfx_backend_open(g,title)){
         if(want_window==1){
             free(g->rgb);g->rgb=NULL;
             return n3g_io_result(0,n3g_nil(),"window_unavailable");
@@ -526,7 +755,7 @@ N3G_COLD N3GValue n3g_try_gfx_open(N3GValue w_v,N3GValue h_v,
     n3g_set(value,n3g_str("height"),n3g_num(h));
     n3g_set(value,n3g_str("window"),n3g_bool(g->window));
     n3g_set(value,n3g_str("backend"),
-            n3g_str(g->window?"x11":"headless"));
+            n3g_str(g->window?N3G_GFX_BACKEND_NAME:"headless"));
     return n3g_io_result(1,value,NULL);
 }
 N3G_COLD N3GValue n3g_try_gfx_draw(N3GValue handle_v,N3GValue commands){
@@ -552,7 +781,7 @@ N3G_COLD N3GValue n3g_try_gfx_present(N3GValue handle_v){
     N3Gfx* g=n3g_gfx_slot(handle_v);
     if(!g)return n3g_io_result(0,n3g_nil(),"invalid_handle");
     N3GValue events=n3g_list();
-    if(g->window)n3g_gfx_x11_present(g,events);
+    if(g->window)n3g_gfx_backend_present(g,events);
     g->frame++;
     char hash[17];
     snprintf(hash,sizeof(hash),"%016llx",
@@ -593,7 +822,7 @@ N3G_COLD N3GValue n3g_try_gfx_save(N3GValue handle_v,const char* path,
 N3G_COLD N3GValue n3g_try_gfx_close(N3GValue handle_v){
     N3Gfx* g=n3g_gfx_slot(handle_v);
     if(!g)return n3g_io_result(0,n3g_nil(),"invalid_handle");
-    n3g_gfx_x11_close(g);
+    n3g_gfx_backend_close(g);
     free(g->rgb);g->rgb=NULL;g->used=0;g->gen++;
     return n3g_io_result(1,n3g_nil(),NULL);
 }

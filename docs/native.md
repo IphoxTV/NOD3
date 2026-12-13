@@ -60,9 +60,15 @@ Rules, all enforced at compile time (`file:line:col`):
 
 - Root file only, top level, at most 64 declarations, at most 8
   parameters. Parameter and return types are **required**:
-  `num`/`int`/`bool`/`str` parameters, plus `nil` (C `void`) return.
-  C mapping: `num`→`double`, `int`→`long long`, `bool`→`int`,
-  `str`→`const char*`.
+  `num`/`int`/`bool`/`str`/`handle`/`bytes`/`i32`/`f32` parameters
+  (plus `out handle`, below), and the same set minus `bytes` plus
+  `nil` (C `void`) as return. C mapping: `num`→`double`,
+  `int`→`long long`, `bool`→`int`, `str`→`const char*`,
+  `handle`→`void*`, `bytes`→`const unsigned char*`, `i32`→`int`,
+  `f32`→`float`. Declare `i32`/`f32` when the C prototype really
+  is `int`/`float`: reading a C `int` return as `int` (`long long`)
+  loses the sign of negative error codes, which is exactly what
+  ALSA-style status returns need.
 - The `native` capability must be declared explicitly. Legacy
   full access (no `capabilities` declaration) does **not** cover
   native declarations: a program loads only libraries it declares in
@@ -126,10 +132,92 @@ Rules, all enforced at compile time (`file:line:col`):
   signatures you have verified against the library's own
   headers/documentation.
 
+### Handle, bytes, out handle (FFI front)
+
+Pointer-shaped C APIs (ALSA, SDL, most C libraries) are declarable
+honestly, without a per-library pack:
+
+```nod3
+capabilities native;
+native fn pcm_open(pcm: out handle, name: str, stream: i32,
+                   mode: i32) -> i32 from "asound" symbol "snd_pcm_open";
+native fn pcm_writei(pcm: handle, buf: bytes, frames: int) -> int
+    from "asound" symbol "snd_pcm_writei";
+```
+
+- **`handle`** is an opaque C pointer carried as a NOD3 integer:
+  `0` is NULL, `-1` the common error sentinel (`MAP_FAILED`); any
+  other negative, non-integer or >2^53−1 value is a defined runtime
+  error (`native handle argument invalid`), never a cast. NOD3 code
+  cannot dereference a handle — store it, compare it (`h == 0`),
+  pass it back. It is deliberately **not** generation-checked: the
+  `native` capability is already arbitrary native code, so a forged
+  integer is the declarer's own promise (trust boundary above);
+  validation catches type confusion before the call, not malice.
+  The legacy spelling (pointer declared `int`) keeps working.
+- **`bytes`** is a list of integers 0–255 copied into a temporary
+  `const unsigned char*` buffer for the call, then freed (cap
+  16 MiB; a non-byte element is a defined error naming its index;
+  an empty list yields a non-null buffer). It is **input-only**:
+  callee writes are lost, so against a known libc/libm signature
+  the compiler rejects `bytes` for known output buffers (`fread`,
+  `memcpy` destination, `read`, …) with a repair pointing at
+  `handle`. Length is **not** implicit — declare a separate `int`
+  parameter, as the C prototype does. A `bytes` **return** is a
+  compile error: without a length there is nothing safe to copy;
+  return `handle` (or `str` for C strings) instead.
+- **`out handle`** is a `void**` parameter the caller does **not**
+  pass: the wrapper passes the address of a NULL-initialized local
+  and returns the stored pointer after the call. A lone `out
+  handle` with a `nil` return *is* the result (a `handle`);
+  otherwise the result is a list — declared return first when
+  non-`nil`, then each out handle in declaration order — so
+  `pcm_open` above returns `[rc, pcm]`, with `pcm == 0` when the
+  callee failed without storing. Only handles can be `out`:
+  `out int` and friends are compile errors with a repair.
+- Against a known libc/libm signature, `handle`/`bytes`/`out
+  handle` must land on a true pointer parameter/return and
+  `i32`/`f32` on a true `int`/`float`, or compilation fails naming
+  both signatures — the known table now checks pointer/width
+  categories, not just arity.
+
+### Verifying declarations against a header: `tools/nod3ffi.py`
+
+For a library outside the known table, the header is the ground
+truth and the tool checks against it before anything runs:
+
+```sh
+python3 tools/nod3ffi.py /usr/include/alsa/pcm.h --lib asound
+python3 tools/nod3ffi.py --check /usr/include/alsa/pcm.h prog.n3 --lib asound
+```
+
+The first generates declarations from the header's simple
+prototypes (`T*`→`handle`, `T**`→`out handle`, `const char*`→`str`,
+`const unsigned char*`/`const void*`→`bytes`, `int`/enum→`i32`,
+`float`→`f32`, `long`/`size_t`/`unsigned int`→`int`; `--json` for
+the verification table). Prototypes that cannot be declared
+honestly — variadic, function pointers, struct by value, unknown
+bare types — are listed as skipped with the reason, never silently
+approximated; macros and complex declarations are not parsed
+(declared boundary). `--check` verifies every declaration in a
+program against the header and reports a mismatch as `file:line`
+with the expected declaration as repair, exit 1 — a wrong signature
+is caught there instead of segfaulting in foreign code. Without a
+header there is nothing to verify against and the declaration stays
+trusted as written.
+
 General C11 only: PE64 IR79 rejects native declarations and the pack
 builtins at compile time by name (declared divergence, `TARGETS.md`).
 WASI has no dynamic loading: packs report their unavailable errors.
 
-Serious working example: `examples/general/native_packs.n3`.
+Serious working examples: `examples/general/native_packs.n3`,
+`examples/general/native_audio.n3` (real ALSA playback: synthesis
+from `std/audio.n3`, frames written through `out handle`/`bytes`;
+device absent is a defined error, the ALSA `null` plugin device
+needs no hardware).
 Evidence: `tests/m14_packs_integration.py`,
-`bench/debolezze/test_leva5_native.py`.
+`tests/sistema_ffi_integration.py`,
+`bench/debolezze/test_leva5_native.py`, `bench/sistema_ffi/`
+(boundary overhead: handle+i32 ≈60 ns/call vs ≈45 for the legacy
+int spelling, bytes 1 KiB copy+validate ≈3.7 µs vs ≈0.65 µs for
+`str`, out handle ≈ handle return).

@@ -28,7 +28,7 @@ fn main() -> int {
   at most 1920x1080 pixels, at most 4 open handles. Mode is
   `"headless"`, `"window"` or `"auto"`. Value
   `{handle, width, height, window, backend}` where backend is
-  `"x11"` or `"headless"`. Errors: `invalid_size`, `invalid_title`,
+  `"win32"`, `"x11"` or `"headless"`. Errors: `invalid_size`, `invalid_title`,
   `invalid_mode`, `too_many_windows`, `window_unavailable`,
   `out_of_memory`.
 - `gfx_draw(handle, commands) -> map`: one batch of at most 10000
@@ -49,8 +49,11 @@ fn main() -> int {
   which is what makes headless games testable. Window events are
   `{kind:"key",key,down}` (key is the typed character or `Left`,
   `Right`, `Up`, `Down`, `Escape`, `Return`, `space`),
-  `{kind:"mouse",x,y,button,down}` and `{kind:"close"}`. Headless
-  events are always empty: headless input is scripted by the app.
+  `{kind:"mouse",x,y,button,down}` (motion is button 0, down
+  false) and `{kind:"close"}`; named keys include `Tab`,
+  `BackSpace`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`.
+  Headless events are always empty: headless input is scripted
+  by the app.
 - `try_gfx_save(handle, path, "png"|"ppm") -> map`: builtin used
   directly (no std wrapper, so importing `std/graphics.n3` does not
   force `file_write` on window-only programs). PNG is our own
@@ -79,18 +82,25 @@ a `try_gfx_*` builtin; other programs compile the pre-pack runtime.
 General C11 only: PE64 IR79 rejects the five builtins at compile
 time (declared divergence, `TARGETS.md`).
 
-Window backend: on POSIX the system `libX11` is loaded at runtime by
-base name through the native pack loader (never linked, no headers
-needed, no SDL). `"window"` without `DISPLAY`/libX11 is the defined
-error `window_unavailable`; `"auto"` falls back to headless and says
-so in `backend`. Windows and macOS: headless works (pure C11
-framebuffer + PNG/PPM); a native window backend is **not**
-implemented there, so `"window"` is `window_unavailable` and
-`"auto"` is headless — declared, not a pretend window. macOS with
-XQuartz libX11 present would take the X11 path; untested.
+Window backends: on POSIX the system `libX11` is loaded at runtime
+by base name through the native pack loader (never linked, no
+headers needed, no SDL); on Windows a native Win32 backend
+(`CreateWindowExW`, `StretchDIBits` blit of the same framebuffer,
+`WM_*` events queued into the same event maps) is compiled in only
+under `_WIN32`, linking user32/gdi32 by MSVC pragma (MinGW: add
+`-luser32 -lgdi32`). `"window"` without a backend/display is the
+defined error `window_unavailable`; `"auto"` falls back to
+headless and says so in `backend`. macOS: headless works; there is
+no Cocoa backend — driving AppKit through the objc runtime via
+dlopen (creating an NSApplication delegate class at runtime,
+owning the run loop from a frame loop that does not own the main
+thread) was evaluated and rejected as too fragile to ship
+untested, so macOS `"window"` is `window_unavailable` unless
+XQuartz libX11 is present (X11 path, untested). Declared, not a
+pretend window.
 
-Limits, honestly: no widgets beyond UI-as-data (below), no GPU,
-no image loading, no vsync, fixed 3x5 font, RGB24 only.
+Limits, honestly: no GPU, no image loading, no vsync, fixed 3x5
+font, RGB24 only, fixed-size native window.
 
 ## Evidence and measured advantage
 
@@ -127,8 +137,8 @@ headless — none of which the Python script gives you.
   (sine/square/triangle/seeded-noise, exponential decay envelope)
   to PCM16 bytes, `audio_mix`, `audio_wav`/`audio_save_wav`
   (RIFF/WAVE). Deterministic bytes on every machine. Playback on
-  a real device is the host's job (declared boundary); synthesis
-  and the file format are ours.
+  a real device goes through typed native declarations (FFI front,
+  below); synthesis and the file format are ours.
 - `examples/general/breakout.n3`: complete playable game (paddle/
   ball/40 bricks/lives/levels/score, HUD via UI layout, beeps via
   audio synthesis, PNG+WAV out). Headless deterministic autopilot
@@ -159,20 +169,120 @@ headless — none of which the Python script gives you.
   (clamped), `audio_concat` over PCM16 byte lists make the
   synthesis verifiable without a device (the integration test
   decodes the WAV with Python `wave`, checks peak and the
-  440 Hz zero-crossing rate). Native playback boundary, now
-  measured: libasound is present on this machine and probed
-  through a typed native declaration
-  (`snd_asoundlib_version` -> "1.2.11"), but the ALSA PCM API
-  is pointer-based (`snd_pcm_open(&handle,...)`,
-  `snd_pcm_writei(handle,buf,frames)`) and typed declarations
-  cover scalar/`str` signatures only — declaring it would be a
-  false signature, which the native contract forbids. Next
-  step if playback is wanted: an opaque-handle + bytes
-  parameter kind in typed declarations (spec + frontend +
-  PE64-reject surface), or an audio capability pack like
-  SQLite's. Synthesis + WAV remain the portable path.
+  440 Hz zero-crossing rate). Playback (FFI front): the ALSA PCM
+  API is pointer-based (`snd_pcm_open(&handle,...)`,
+  `snd_pcm_writei(handle,buf,frames)`) and is now declared
+  honestly with the `handle`/`bytes`/`out handle`/`i32` native
+  types (docs/native.md) — no audio pack, no new builtin.
+  `examples/general/native_audio.n3` synthesizes a tone with
+  `std/audio.n3` and plays it: on this machine (no `/dev/snd`)
+  the ALSA `null` plugin device accepts real frames
+  (`played 11025 frames on null drain 0 close 0`), an absent
+  device is a defined error with the ALSA code, exit 2, and the
+  declarations verify against `/usr/include/alsa/pcm.h` with
+  `tools/nod3ffi.py --check`. Linux/ALSA only in the example;
+  WinMM/CoreAudio would be declared the same way, not faked.
+  Synthesis + WAV remain the portable path.
 - `examples/general/dashboard.n3`: the serious combined
   example — 200k string-labelled rows dictionary-encoded and
   aggregated, UI-as-data bars with wrap layout and scripted
   Tab/hover/click input, headless frame hash, synthesized
   tone measured and saved. Deterministic output.
+
+## Sistema GUI: real widgets, software 3D, audio tools
+
+`examples/general/gui_demo.n3` is the combined proof: widgets,
+a rotating teapot, synthesized/mixed/decoded audio, deterministic
+headless hash; `window`/`auto` opens the native window and the
+same widgets answer real input. Evidence:
+`tests/sistema_gui_integration.py` (61 in-program assertions +
+Python `wave` oracle + X11 under Xvfb + Win32-branch compile),
+bench `bench/sistema_gui/bench.py` -> `results.json`.
+
+### Widgets (`std/ui.n3`)
+
+Checkbox, grouped radio, slider (click + drag), textinput
+(keyboard edit: printable keys, BackSpace/Delete, cursor keys,
+Return submits), listbox (scroll offset follows selection),
+scrollbar (vertical/horizontal by shape, track paging + thumb
+drag), progress, menu dropdown, tabs — still node data, lowered
+by `ui_render`/`ui_render_state` to the existing draw commands,
+folded by `ui_input_event` with the same hit/focus/disabled
+rules as buttons (progress never takes focus; an open menu's
+dropdown is part of its hit area; disabled widgets are dimmed
+and transparent to input). Constructors
+(`ui_checkbox`, `ui_radio`, `ui_slider`, `ui_textinput`,
+`ui_listbox`, `ui_scrollbar`, `ui_progress`, `ui_menu`,
+`ui_tabs`) return result maps with defined errors
+(`invalid_widget_id`, `invalid_widget_geometry`,
+`invalid_slider_range`, `invalid_scrollbar_range`,
+`invalid_items`, `invalid_selection`, `invalid_textinput`);
+values clamp, selection indices do not. A node mutated into an
+invalid state fails the whole render with
+`invalid_widget:<id>:<reason>`. Input state gains `changed`,
+`submitted` and `dragging`. A focused widget consumes its own
+keys (arrows adjust a slider/listbox/tabs/radio, printable keys
+edit a textinput); Tab always traverses, so no widget traps the
+keyboard. Old node kinds keep their exact previous behavior.
+Setters `ui_set_value`/`ui_set_checked`/`ui_select`/`ui_set_text`
+and `ui_widget_value`/`ui_find` complete the surface.
+
+### Native window (Win32)
+
+The pack's `_WIN32` branch is conservative C11 for MSVC (no GNU
+extensions): window class + `CreateWindowExW` at framebuffer
+size, UTF-8 title converted with the runtime's wide helper,
+`StretchDIBits` top-down BGRA blit each present, `WM_CLOSE`
+queued as a `close` event (the app decides when to
+`gfx_close`), mouse buttons 1/2/3 = left/middle/right, motion as
+button 0. Printable keys arrive via `WM_CHAR` (down only, ASCII,
+space reported as `"space"` to match X11); named keys arrive as
+down/up pairs. Boundary, honestly: this branch is compile-proven
+here only against a faithful stub SDK (`clang -Wall -Wextra
+-Werror`, in the integration test) — mingw is not installed in
+this environment and no real Windows run has happened yet; the
+MSVC CI compile and a first real-Windows run are the remaining
+proof. X11 gained PointerMotion events and the named keys above
+(real window verified under Xvfb).
+
+### Software 3D (`std/gfx3d.n3`)
+
+Our own rasterizer in pure NOD3 — no GPU, no new pack builtin:
+vectors/matrices (row-major, `g3_perspective`, `g3_look_at`,
+rotations), meshes as data (`g3_cube`, `g3_pyramid`,
+`g3_sphere`, `g3_lathe`, `g3_cone`, `g3_tube`, `g3_merge`,
+`g3_teapot_simple`: lathe body + cone spout + tube handle, a
+declared simplification, not the Utah dataset), and
+`g3_render(mesh, model, view_proj, ox, oy, w, h, light, bg,
+cull)` returning existing 2D commands: one `rect` span per
+horizontal run of equal color, from a per-pixel z-buffer and
+color buffer held in flat lists, flat shading from the
+model-space normal. `gfx_draw_chunked` (std/graphics.n3) draws
+command lists over the 10000-batch limit. Declared boundaries:
+no near-plane polygon clipping (a triangle touching the camera
+plane is skipped whole), no texture/per-vertex shading,
+viewport at most 640x480, at most 4000 faces — beyond that the
+honest step is a pack triangle command, which needs a frontend
+builtin. Measured (`bench/sistema_gui/results.json`, median of
+3, shared VM so absolute fps varies; identical algorithm/mesh
+in both arms, command hashes equal): cube 320x240 NOD3
+**64 fps** vs pure Python 51 fps (1.28x); teapot (632 faces)
+NOD3 **41 fps** vs Python 22 fps (1.85x). Widget render+input:
+~7.2k iterations/s for 7 widgets (44 commands/frame).
+
+### Audio tools (`std/audio.n3`)
+
+Everything before the device is ours: `audio_decode_wav`
+(RIFF/WAVE PCM 8/16/24-bit, mono/stereo downmixed to mono
+PCM16, unknown chunks skipped, `unsupported_wav_format` for
+float/compressed — never a silent misread), `audio_resample`
+(linear, any 4000..192000), ADSR (`audio_tone_adsr`,
+`audio_envelope_adsr`), sawtooth/pulse oscillators and
+`audio_chirp`, multi-channel mixer with gain/pan
+(`audio_mix_channels`, `audio_mix_stereo` +
+`audio_wav_stereo`), `audio_fade`/`audio_trim`/
+`audio_reverse`/`audio_normalize`. Measured: decode 1 s stereo
++ resample 22050->44100 in ~60 ms per iteration (median of 3
+runs of 20). Playback on a real device is the FFI-front example
+above (examples/general/native_audio.n3); no draw-command hack
+was used to fake it.

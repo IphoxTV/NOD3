@@ -1,13 +1,16 @@
 # Installing NOD3
 
-There is **no binary release and no package-manager install yet**
-(no license file either — see `RELEASE_GATE.md`). What exists now
-is a self-contained **installed layout built from source**: you
-compile the compiler once with your C compiler and install it,
-with the standard library, runtime headers and tools, into a
-prefix you choose. After that, NOD3 works from any directory with
-no environment variable set, and the prefix can be moved or
-renamed. Running straight from a checkout also still works
+There is **no published binary release and no package-manager
+install yet** (no license file either — see `RELEASE_GATE.md`).
+What exists now is a self-contained **installed layout** you can
+build from source, plus the machinery to produce a **prebuilt
+bundle** of that layout for the current platform
+(`tools/nod3_release.py`, below): compile the compiler once with
+your C compiler and install it, with the standard library,
+runtime headers and tools, into a prefix you choose. After that,
+NOD3 works from any directory with no environment variable set,
+and the prefix can be moved or renamed, spaces in the path
+included. Running straight from a checkout also still works
 (last section).
 
 ## Requirements
@@ -38,56 +41,140 @@ With Make (Linux/macOS):
 make install PREFIX=~/.local/nod3
 ```
 
-On Windows, from a Visual Studio x64 Developer Command Prompt:
+On Windows, from a Visual Studio x64 Developer Command Prompt
+(quote the prefix if it contains spaces; unknown arguments,
+a missing prefix and installing into the checkout itself are
+usage errors, exit code 2, a failed copy step is exit code 1):
 
 ```bat
-build.bat install C:\nod3
+build.bat install "C:\Program Files\nod3"
 ```
 
 Then put `<prefix>/bin` on your PATH (or call the binaries by
 full path). Install into a **clean prefix** — or uninstall first
 (`make uninstall PREFIX=<dir>`; for CMake, delete the prefix):
-copying over an old install does not delete files a newer version
-dropped. Do not install into the checkout root itself.
-`DESTDIR=<stage>` staging works with both CMake and Make, for
-packaging. `-DNOD3_INSTALL_EXTRAS=OFF` (CMake) skips
+re-running install over the same prefix is idempotent, but
+copying over an old install does not delete files a newer
+version dropped. Do not install into the checkout root itself
+(`build.bat` refuses it). `DESTDIR=<stage>` staging works with
+both CMake and Make, for packaging.
+`-DNOD3_INSTALL_EXTRAS=OFF` (CMake) skips
 examples/demo/docs/grammar for a minimal prefix.
 
+## Prebuilt bundle (build it, verify it, nothing published)
+
+`tools/nod3_release.py` packs the same installed layout, with a
+compiler built for the **current** platform, into a zip with a
+manifest and checksums:
+
+```sh
+python3 tools/nod3_release.py all --out dist --json
+# dist/nod3-<version>-<system>-<machine>.zip (+ .sha256 sidecar)
+python3 tools/nod3_release.py verify dist/nod3-*.zip --json
+```
+
+The bundle adds `MANIFEST.json` (version read from the built
+`nod3c --version`, platform, C compiler, signing status) and
+`SHA256SUMS` (sha256 of every other file, `sha256sum -c`
+compatible inside the extracted top folder). Zip entries are
+sorted with normalised timestamps (`SOURCE_DATE_EPOCH` if set,
+else the 1980 zip epoch) and permissions, so two builds from the
+same sources with the same compiler are byte-identical unless
+the compiler binary itself embeds varying data. `verify`
+extracts the bundle into a temporary path **with spaces**,
+renames the prefix, checks every checksum, then smoke-tests the
+extracted tree alone with a scrubbed environment (no
+`NOD3_HOME`): `bin/nod3c --version`, a hello program importing
+`std/json` + `std/cli` through the `bin/nod3` launcher and
+through manual `cc -I<...>/lib/nod3/include`, and the
+`demo/logvault` scan + backup + verify walkthrough (`--quick`
+skips logvault). A C compiler and Python 3 must be in PATH for
+the smoke, as for any installed prefix.
+
+The bundle is **unsigned**: no signature is invented.
+`MANIFEST.json` records the checksum and the platform
+signing/notarisation commands (`signtool` on Windows,
+`codesign` + `notarytool` on macOS, optional detached GPG on
+Linux) for whoever holds the certificates. Signing,
+notarisation, a license file and publishing the bundle anywhere
+are decisions for the project owner and are **not** done by this
+script. CMake/CPack is also configured for convenience archives
+of the same tree (`cpack --config build/CPackConfig.cmake`:
+ZIP everywhere, plus TGZ/TXZ on Unix); CPack archives carry no
+manifest/checksums and publish nothing.
+
+CI can prove the Windows and macOS paths with exactly:
+
+```bat
+build.bat install "%TEMP%\nod3 prefix (spazi)"
+python tests\install_layout.py
+python tools\nod3_release.py all --out dist --json
+```
+
+(`tests/install_layout.py` on Windows also runs `build.bat
+install` itself, twice, into a spaced prefix and compares the
+tree and launchers against the CMake install.)
+
 Verified 2026-12-13 on Linux (GCC 13.3, CMake 3.28, Python 3.12,
-shared VM under load — wall times include that load):
-`tests/install_layout.py` copies the tree clean, installs both
-ways, and compiles+runs a `std/json` + `std/cli` program from a
-different directory with a scrubbed environment (no `NOD3_HOME`),
-including after renaming the prefix: all checks pass. Measured
-that day: full prefix 174 files, 1.99 MB of file content
-(`du` 2.4 MB); minimal prefix 95 files, 1.70 MB; `bin/nod3c`
-385,400 bytes; CMake configure 1.5 s + build 25.1 s wall
-(12.5 s user) + install 0.3 s; first `nod3 run` of the probe
-program 10.7 s wall (3.4 s user, mostly the C compiler at `-O2`),
-warm cached re-run 0.49 s wall. The Windows `build.bat install`
-path mirrors the same layout but was **not executed on Windows**
-for this change; the CMake path is the one to prefer there.
+shared VM under heavy parallel load — wall times include that
+load; see `bench/sistema_install/`): `tests/install_layout.py`
+copies the tree clean, installs via CMake and Make into prefixes
+**with spaces in the path** (twice each: idempotent), renames the
+prefix, builds and verifies the prebuilt bundle, checks the
+CPack ZIP, and compiles+runs a `std/json` + `std/cli` program
+from a different directory with a scrubbed environment (no
+`NOD3_HOME`): 81 checks pass, 0 failures. Measured that day
+(sources were also changing under parallel work, so byte counts
+drift): full prefix 176–178 files, ~2.3 MB of file content;
+minimal prefix (`NOD3_INSTALL_EXTRAS=OFF`) 106 files, 1.96 MB;
+`lib/nod3/bin/nod3c` 443,168 bytes; bundle zip 775–797 KB
+(180 files with manifest/checksums), CPack ZIP 840 KB, TGZ
+738 KB, TXZ 589 KB; two bundle builds from the same tree
+byte-identical (same sha256); bundle verify including the
+logvault smoke 55–105 s wall under load (logvault build is the
+bulk). The Windows `build.bat install` path produces the same
+layout and launchers byte-for-byte by construction but was
+**not executed on Windows** here (no MSVC/Wine on this machine):
+CI proves it via `tests/install_layout.py` (commands above),
+which on Windows runs `build.bat install` twice into a spaced
+prefix and compares tree and launchers with the CMake install.
+macOS is likewise CI-only proof (same CMake/Make paths, RPATH
+`@loader_path`-relative).
 
 ## Installed layout
 
 ```
 <prefix>/
-  bin/nod3c        the compiler (nod3c.exe on Windows)
-  bin/nod3         launcher for tools/nod3.py (nod3.bat on Windows)
-  std/             standard library sources (.n3) + README.md
-  include/         runtime headers the generated C includes
-  tools/           Python tools (nod3.py, nod3fmt.py, nod3pkg.py, ...)
-  examples/general/  demo/logvault/  docs/  grammar/
-  README.md INSTALL.md BUILDING.md LLM_SPEC.md LLM_SPEC_CORE.md
-  PACKAGES.md GENERAL_LANGUAGE.md
+  bin/nod3         launcher for lib/nod3/tools/nod3.py
+                   (nod3.bat on Windows; resolves symlinks)
+  bin/nod3c        forwarder to the real compiler
+                   (nod3c.bat on Windows; no Python needed)
+  lib/nod3/bin/nod3c     the compiler (nod3c.exe on Windows)
+  lib/nod3/std/          standard library sources (.n3) + README.md
+  lib/nod3/include/      runtime headers the generated C includes
+  lib/nod3/tools/        Python tools (nod3.py, nod3fmt.py,
+                         nod3pkg.py, nod3_release.py, ...)
+  lib/nod3/spec/         docs/spec/*.md + LLM_SPEC.md + LLM_SPEC_CORE.md
+  lib/nod3/examples/general/  lib/nod3/demo/logvault/
+  lib/nod3/docs/  lib/nod3/grammar/
+  README.md INSTALL.md BUILDING.md PACKAGES.md GENERAL_LANGUAGE.md
 ```
 
-The layout mirrors the checkout root on purpose: `std/` and
-`include/` are siblings of `bin/`, so every existing lookup works
-unchanged and no absolute path is baked in. That is what makes
-the prefix relocatable (the same arrangement as Go's `GOROOT`
-with `bin/` next to `src/`; Python and Node instead split
-`bin/`, `lib/` and `include/` — see the comparison below).
+Only `bin/` is meant for PATH. The `lib/nod3/` subtree mirrors
+the checkout root on purpose: the real compiler sits in
+`lib/nod3/bin/`, so `std/` and `include/` are its siblings and
+every existing lookup works unchanged — `import "std/x.n3"`
+resolves exe-relative (`<exe>/../std`), and `tools/nod3.py`
+finds `bin/nod3c`, `std/` and `include/` under its own root
+`lib/nod3/`. The `bin/` launchers resolve their own real path
+(symlinks on Unix, `%~dp0` on Windows) and forward, so no
+absolute path is baked in and no `NOD3_HOME` is needed: that is
+what makes the prefix relocatable, spaces included. On
+Linux/macOS the compiler also carries a prefix-relative RPATH
+(`$ORIGIN/../..` / `@loader_path/../..`, never a build path) so
+a future shipped shared library under `lib/` would resolve
+after a move; today it links only system libraries. Windows has
+no RPATH: DLL lookup is exe-directory based.
 
 Not shipped: `src/`, `tests/`, `bench/` (compiler sources and
 suites — the installed compiler is prebuilt and is never rebuilt
@@ -106,9 +193,9 @@ nod3 --version
 ```
 
 `nod3` is `tools/nod3.py` in installed mode: it uses the prebuilt
-`bin/nod3c`, adds `-I<prefix>/include` and the platform link flags
+`bin/nod3c`, adds `-I<prefix>/lib/nod3/include` and the platform link flags
 for you, and caches compiled programs. The cache lives in
-`<prefix>/build_general/.cache/` while the prefix is writable
+`<prefix>/lib/nod3/build_general/.cache/` while the prefix is writable
 (removed with the prefix); with a read-only prefix (e.g. a system
 install) it falls back to the per-user cache
 (`$NOD3_CACHE_HOME`, else `$XDG_CACHE_HOME/nod3` or
@@ -128,16 +215,18 @@ Or drive the compiler directly, no Python involved:
 
 ```sh
 <prefix>/bin/nod3c --general hello.n3 hello.c
-cc -O2 -std=c11 -I<prefix>/include hello.c -lm -o hello
+cc -O2 -std=c11 -I<prefix>/lib/nod3/include hello.c -lm -o hello
 ./hello
 ```
 
 Two facts make this work with no `NOD3_HOME`: `import "std/x.n3"`
-resolves relative to the compiler executable (`<exe>/../std/`
-among the candidates), and the generated C includes
-`"nod3_general_runtime.h"`, which is why the manual `cc` line
-needs `-I<prefix>/include` — without it the C compile fails on
-the missing header (verified; `nod3 build`/`run` add it for you).
+resolves relative to the real compiler executable
+(`lib/nod3/bin/../std/` among the candidates; the `bin/nod3c`
+forwarder exists so PATH users get that behaviour too), and the
+generated C includes `"nod3_general_runtime.h"`, which is why
+the manual `cc` line needs `-I<prefix>/lib/nod3/include` —
+without it the C compile fails on the missing header (verified;
+`nod3 build`/`run` add it for you).
 A built program depends only on the system C library and libm
 (verified with `ldd` on the probe program; capability packs add
 the documented runtime-loaded libraries, and Windows sockets add
@@ -164,7 +253,7 @@ install is small and the output is a standalone native
 executable with no runtime to ship alongside it.
 
 Sizes measured 2026-12-13 on this machine, with their limits:
-NOD3 full prefix 1.99 MB of content (above); the distro Python
+NOD3 full prefix ~2.3 MB of content, bundle zip under 0.8 MB (above); the distro Python
 3.12 here is an 8.0 MB binary plus a 55 MB `/usr/lib/python3.12`
 (`du`, includes the test suite — not the python.org installer
 layout); the Node v24 binary here alone is 126.9 MB (distro
@@ -202,9 +291,11 @@ Manual equivalents (`make`, CMake, `build.bat`, WASM, packages):
 prefix alike:
 
 ```sh
-nod3 build demo/logvault/logvault.n3 -o /tmp/logvault   # or tools/nod3.py
-cp -r demo/logvault/sample /tmp/lv-sample
+nod3 build lib/nod3/demo/logvault/logvault.n3 -o /tmp/logvault
+cp -r lib/nod3/demo/logvault/sample /tmp/lv-sample
 cd /tmp/lv-sample && /tmp/logvault scan && /tmp/logvault backup
 ```
 
-Full walkthrough with expected output: `demo/logvault/README.md`.
+Full walkthrough with expected output:
+`lib/nod3/demo/logvault/README.md` in a prefix,
+`demo/logvault/README.md` in a checkout.

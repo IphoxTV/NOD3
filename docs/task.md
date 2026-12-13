@@ -1,11 +1,13 @@
 # Cooperative tasks (M14 Blocco B): `std/task.n3`
 
-Concurrency without threads and without new syntax. The GC is not
-thread-safe and this design does not pretend otherwise: tasks are
+Concurrency without threads and without new syntax: tasks are
 step functions on one scheduler, in the same single-threaded model
 as the Blocco A event loop (`docs/event.md`), which stays the I/O
 readiness surface. Pure NOD3: both backends run it, no capability
-needed, no new builtins.
+needed, no new builtins. For real parallel execution on multiple
+cores (CPU-bound speedup, copy-based memory model) see the thread
+pack, `docs/thread.md` / `std/thread.n3` (General only,
+`capabilities thread;`).
 
 ```nod3
 import "std/task.n3";
