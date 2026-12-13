@@ -224,6 +224,19 @@ static int n3ir31_find(N3IR31Parser*x,const char*name){
   if(x->active[i]&&!strcmp(name,x->ir->local[i].name))return i;
  return -1;
 }
+/* CI32: builtin names are shadowable by locals/params/for (local-first,
+ * as General). The special-case branches below (len, print, the
+ * read/write/state family) must not claim a user token naming an active
+ * local: `var len=0; len+=v;` desugars to len=len+(v) and the RHS
+ * reference is the local, not the builtin. Synthetic sugar tokens
+ * (for-loop len/keys/get, list/map literals) keep the builtin meaning
+ * inside a shadowing scope, so they are exempt. Shadowed calls never
+ * reach here: closure desugar lowers them to __fn_dispatch. */
+static int n3ir37_shadowed(N3IR31Parser*x,const char*name){
+ GPParser*p=x->p;
+ return gp_is(p,name)&&!p->ts[p->pos].synthetic&&
+  n3ir31_find(x,name)>=0;
+}
 /* CFG merges must have the same virtual stack depth on every edge.
  * Nested expressions may retain deeper physical stack operands; only
  * the short-circuit's own bool slot is ever consumed at these joins.
@@ -497,7 +510,7 @@ static int n3ir40_atom_base(N3IR31Parser*x){
  GPParser*p=x->p;
 #ifdef N3IR35_FEATURE
  if(n3ir35_active){
-  if(!n3ir45_tagged_frontend&&gp_take(p,"read_stdin")){
+  if(!n3ir45_tagged_frontend&&!n3ir37_shadowed(x,"read_stdin")&&gp_take(p,"read_stdin")){
    gp_expect(p,"(");gp_expect(p,")");
    int index=n3ir35_new_buffer(x);
    n3ir31_emit(x,I35_STDIN,T_STR,index,0);
@@ -507,7 +520,7 @@ static int n3ir40_atom_base(N3IR31Parser*x){
    * Do not divert a literal read_text into the GP35 fixed-file opcode.
    * Preserve that legacy optimization for historical GP35/General-C11.
    */
-  if(!n3ir45_tagged_frontend&&gp_is(p,"read_text")&&
+  if(!n3ir45_tagged_frontend&&!n3ir37_shadowed(x,"read_text")&&gp_is(p,"read_text")&&
      !strcmp(p->ts[p->pos+1].s,"(")&&
      p->ts[p->pos+2].kind==GP_STRING){
    gp_expect(p,"read_text");
@@ -516,7 +529,7 @@ static int n3ir40_atom_base(N3IR31Parser*x){
    n3ir31_emit(x,I35_READ_TEXT,T_STR,file,buffer);
    n3ir31_push(x,T_STR);return T_STR;
   }
-  if(gp_take(p,"len")){
+  if(!n3ir37_shadowed(x,"len")&&gp_take(p,"len")){
    gp_expect(p,"(");int t=n3ir31_expr(x,1);gp_expect(p,")");
    if(n3ir31_pop(x)!=t)gp_fail(p,"len stack mismatch");
    if(t==T_STR)n3ir31_emit(x,I35_STRLEN,T_INT,0,0);
@@ -533,7 +546,7 @@ static int n3ir40_atom_base(N3IR31Parser*x){
  }
 #endif
 #ifdef N3IR34_FEATURE
- if(n3ir34_active&&gp_take(p,"state_load")){
+ if(n3ir34_active&&!n3ir37_shadowed(x,"state_load")&&gp_take(p,"state_load")){
   n3ir34_file(x);gp_expect(p,")");
   n3ir31_emit(x,I31_STATE_LOAD,T_INT,0,0);
   n3ir31_push(x,T_INT);return T_INT;
@@ -927,7 +940,8 @@ static void n3ir31_statement(N3IR31Parser*x){
   * available only in non-tagged legacy pipelines.
   */
  if(n3ir35_active&&!n3ir45_tagged_frontend&&
-    (gp_is(p,"write_text")||gp_is(p,"append_text"))&&
+    ((gp_is(p,"write_text")&&!n3ir37_shadowed(x,"write_text"))||
+     (gp_is(p,"append_text")&&!n3ir37_shadowed(x,"append_text")))&&
     !strcmp(p->ts[p->pos+1].s,"(")&&
     p->ts[p->pos+2].kind==GP_STRING){
   int append=gp_take(p,"append_text");
@@ -941,7 +955,7 @@ static void n3ir31_statement(N3IR31Parser*x){
  }
 #endif
 #ifdef N3IR34_FEATURE
- if(n3ir34_active&&gp_take(p,"state_save")){
+ if(n3ir34_active&&!n3ir37_shadowed(x,"state_save")&&gp_take(p,"state_save")){
   n3ir34_file(x);gp_expect(p,",");
   int t=n3ir31_expr(x,1);gp_expect(p,")");gp_expect(p,";");
   if(t!=T_INT||n3ir31_pop(x)!=T_INT)
@@ -1015,7 +1029,7 @@ static void n3ir31_statement(N3IR31Parser*x){
   }
   n3ir31_mark(x,end);return;
  }
- if(gp_take(p,"print")){
+ if(!n3ir37_shadowed(x,"print")&&gp_take(p,"print")){
   gp_expect(p,"(");
   if(gp_take(p,")")){
    gp_expect(p,";");
