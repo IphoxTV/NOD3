@@ -36,6 +36,7 @@
 #include "nod3_ir85_agent.h"
 #include "nod3_ir86_native_json.h"
 #include "nod3_ir87_native_hash.h"
+#include "nod3_ir88_native_pack.h"
 
 static int n43_supported_value_type(int t){
  return t==T_INT||t==T_BOOL||t==T_STR||t==N3T_NUM||
@@ -51,10 +52,11 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
    "this profile refused (no silent downgrade)");
   return 0;
  }
- if(n64_unicode_path_mode()){
-  /* IR80 unicode paths do not include the M9 ANSI system builtins
-   * or the M10 network builtins yet (declared limit); capability
-   * root checks stay available. */
+ if(n3ir80_unicode_active){
+  /* Experimental IR80 still rejects the M9 ANSI system builtins
+   * and the M10 network builtins (declared limit); IR79 (Fronte C)
+   * combines WinAPI-W file paths with both, keeping the system
+   * surface ASCII-validated. Capability root checks stay. */
   for(int fn=0;fn<m->count;fn++)
    for(int i=0;i<m->functions[fn].count;i++){
     const N3IR31Op o=m->functions[fn].ops[i];
@@ -201,6 +203,14 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
           ((o.arg==N3B_TRY_WRITE_BYTES||o.arg==N3B_TRY_TCP_LISTEN||
             o.arg==N3B_TRY_TCP_ACCEPT)&&o.value==2)||
           (o.arg==N3B_CAP_CHECK&&(o.value==0||o.value==1))||
+          (o.arg==N3B_TRY_SQLITE_AVAILABLE&&o.value==0)||
+          ((o.arg==N3B_TRY_SQLITE_OPEN||o.arg==N3B_TRY_SQLITE_CLOSE||
+            o.arg==N3B_TRY_ARR_SHAPE||o.arg==N3B_TRY_ARR_GET||
+            o.arg==N3B_TRY_ARR_CLOSE)&&o.value==1)||
+          (o.arg==N3B_TRY_ARR_STATS&&o.value==2)||
+          ((o.arg==N3B_TRY_SQLITE_EXEC||o.arg==N3B_TRY_SQLITE_QUERY||
+            o.arg==N3B_TRY_ARR_CREATE)&&o.value==3)||
+          (o.arg==N3B_TRY_ARR_OP&&o.value==4)||
           (o.arg==N3B_CHECK&&n43_supported_value_type((int)o.value)))){
       snprintf(error,capacity,
        "native-tagged v1 builtin %s/%lld unsupported",
@@ -282,6 +292,7 @@ static void n43_init_static_literals(Compiler*c,const N3IR31Module*m){
   c->native_lock_enabled=1;
   c->file_try_enabled=1;
  }
+ if(n88_uses_pack(m))c->pack_enabled=1;
  if(n71_uses_atomic(m)){
   c->native_atomic_enabled=1;
   c->file_try_enabled=1;
@@ -315,7 +326,9 @@ static void n43_emit_call_with_patch(Compiler*c,size_t*at){
 }
 static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  size_t*formatter_calls,int*formatter_count,
- size_t*args_calls,int*args_count){
+ size_t*args_calls,int*args_count,
+ size_t*pack_calls,int*pack_count,
+ size_t*alloc_calls,int*alloc_count){
  switch(o.arg){
  case N3B_FN_NEW:{
   /* Stack: id, arity, env(list). Fn object = list segment layout
@@ -477,14 +490,17 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
   n46_dispatch_len(c);
   emit8(c,0x50);break;
  }
- case N3B_TRY_POLL:case N3B_TRY_HTTPS_REQUEST:
  case N3B_TRY_SQLITE_AVAILABLE:case N3B_TRY_SQLITE_OPEN:
  case N3B_TRY_SQLITE_EXEC:case N3B_TRY_SQLITE_QUERY:
- case N3B_TRY_SQLITE_CLOSE:case N3B_TRY_GFX_OPEN:
- case N3B_TRY_GFX_DRAW:case N3B_TRY_GFX_PRESENT:
- case N3B_TRY_GFX_SAVE:case N3B_TRY_GFX_CLOSE:
+ case N3B_TRY_SQLITE_CLOSE:
  case N3B_TRY_ARR_CREATE:case N3B_TRY_ARR_OP:case N3B_TRY_ARR_STATS:
  case N3B_TRY_ARR_SHAPE:case N3B_TRY_ARR_GET:case N3B_TRY_ARR_CLOSE:
+  n88_emit_pack(c,o.arg,(int)o.value,pack_calls,pack_count,
+                alloc_calls,alloc_count);break;
+ case N3B_TRY_POLL:case N3B_TRY_HTTPS_REQUEST:
+ case N3B_TRY_GFX_OPEN:
+ case N3B_TRY_GFX_DRAW:case N3B_TRY_GFX_PRESENT:
+ case N3B_TRY_GFX_SAVE:case N3B_TRY_GFX_CLOSE:
  case N3B_TRY_TCP_SEND_BYTES:case N3B_TRY_TCP_RECV_BYTES:
   bad(c,"builtin is a General-only capability pack (M14): not available on PE64 IR79");break;
  default:bad(c,"invalid tagged scalar builtin");break;
@@ -559,16 +575,20 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
  size_t*gc_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
  size_t*formatter_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
  size_t*args_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
+ size_t*pack_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
+ size_t*alloc_calls=(size_t*)calloc(N43_PATCH_CAP,sizeof(size_t));
  struct N43GraphPatch*graph_calls=(struct N43GraphPatch*)
   calloc(N43_PATCH_CAP,sizeof(*graph_calls));
  if(!patches||!calls||!positions||!gc_calls||!formatter_calls||
-    !args_calls||!graph_calls){
+    !args_calls||!graph_calls||!pack_calls||!alloc_calls){
   free(patches);free(calls);free(positions);free(gc_calls);
-  free(formatter_calls);free(args_calls);free(graph_calls);free(c);
+  free(formatter_calls);free(args_calls);free(graph_calls);
+  free(pack_calls);free(alloc_calls);free(c);
   fprintf(stderr,"[NOD3 native-tagged] patch table allocation failed\n");
   return 0;
  }
  int nb=0,nc=0,ngc=0,nformatter=0,nargs=0,ngraph=0,n59_safepoints=0;
+ int npack=0,nalloc=0;
  for(int fn=0;fn<m->count&&!c->err;fn++){
   const N3IR31*b=&m->functions[fn];
   c->in_main=fn==m->main_index;
@@ -761,7 +781,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
     }else{
      n85_agent_before_builtin(c,o);
      n43_emit_builtin(c,m,o,formatter_calls,&nformatter,
-       args_calls,&nargs);
+       args_calls,&nargs,pack_calls,&npack,alloc_calls,&nalloc);
      n85_agent_after_builtin(c,o);
     }
     break;
@@ -943,6 +963,35 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
   for(int i=0;i<nargs&&!c->err;i++)
    rel(c,args_calls[i],args_blob+n69_args_parser_offset);
  }
+ /* Fronte C pack blob + managed-alloc subroutine, once, only
+  * when a sqlite/arr pack builtin is used. */
+ if(!c->err&&npack){
+  const size_t alloc_entry=c->n;
+  int alloc_slot=-1,blob_slot=-1;
+  if(n3ir75_unwind_active){
+   if(c->n75_count+2>N75_MAX_FRAMES||
+      c->n75_count+2+(c->n77_formatter_active?N77_PDATA_COUNT:0u)>
+       N75_MAX_ENTRIES){
+    bad(c,"IR78 unwind record tracking capacity exceeded: pack");
+   }else{
+    alloc_slot=c->n75_count++;
+    c->n75_begin[alloc_slot]=alloc_entry;
+    c->n75_frame[alloc_slot]=48u;
+   }
+  }
+  if(!c->err)n88_emit_alloc_sub(c);
+  if(alloc_slot>=0)c->n75_end[alloc_slot]=c->n;
+  const size_t blob_entry=c->n;
+  if(!c->err&&n3ir75_unwind_active){
+   blob_slot=c->n75_count++;
+   c->n75_begin[blob_slot]=blob_entry;
+   c->n75_frame[blob_slot]=N88_BLOB_FRAME;
+  }
+  if(!c->err)seq(c,n88_pack_code,sizeof(n88_pack_code));
+  if(blob_slot>=0)c->n75_end[blob_slot]=c->n;
+  for(int i=0;i<npack&&!c->err;i++)rel(c,pack_calls[i],blob_entry);
+  for(int i=0;i<nalloc&&!c->err;i++)rel(c,alloc_calls[i],alloc_entry);
+ }
  /* IR77 carries the original formatter's complete COFF unwind
   * metadata, including chained records and leaf subroutines.
   */
@@ -963,6 +1012,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
  if(c->err)fprintf(stderr,"[NOD3 native-tagged] %s\n",c->msg);
  free(patches);free(calls);free(positions);free(gc_calls);
  free(formatter_calls);free(args_calls);free(graph_calls);
+ free(pack_calls);free(alloc_calls);
  free(c);return ok;
 }
 #endif

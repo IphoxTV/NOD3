@@ -181,6 +181,16 @@ class Emu:
                 return bytes(out)
             out += chunk
 
+    def _wstr(self, uc, addr):
+        out = bytearray()
+        while True:
+            chunk = bytes(uc.mem_read(addr+len(out), 64))
+            for i in range(0, len(chunk)-1, 2):
+                if chunk[i:i+2] == b"\0\0":
+                    out += chunk[:i]
+                    return bytes(out).decode("utf-16-le")
+            out += chunk
+
     def _hook(self, uc, address, size, user):
         nm = self.stub_names.get(address)
         if nm is None:
@@ -191,6 +201,34 @@ class Emu:
         def stack_arg(i):
             return struct.unpack(
                 "<Q", uc.mem_read(rsp+0x28+(i-4)*8, 8))[0]
+        # Fronte C: IR79 file paths are WinAPI-W; decode wide paths
+        # and reuse the A handlers below.
+        wpath = wpath2 = None
+        if nm in ("CreateFileW", "DeleteFileW", "MoveFileExW"):
+            wpath = norm(self._wstr(uc, rcx))
+            if nm == "MoveFileExW":
+                wpath2 = norm(self._wstr(uc, rdx))
+            nm = nm[:-1] + "A"
+        if nm == "MultiByteToWideChar":
+            cch = r9 & 0xffffffff
+            raw = (self._cstr(uc, r8) if cch == 0xffffffff
+                   else bytes(uc.mem_read(r8, cch)))
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                self.last_error = 1113
+                return self._ret(uc, 0)
+            units = text.encode("utf-16-le")
+            need = len(units)//2 + (1 if cch == 0xffffffff else 0)
+            dst, cap = stack_arg(4), stack_arg(5) & 0xffffffff
+            if dst == 0:
+                return self._ret(uc, need)
+            if cap < need:
+                self.last_error = 122
+                return self._ret(uc, 0)
+            uc.mem_write(dst, units +
+                         (b"\0\0" if cch == 0xffffffff else b""))
+            return self._ret(uc, need)
         if nm == "__sentinel" or nm == "ExitProcess":
             self.exit_code = (rcx & 0xffffffff
                               if nm == "ExitProcess" else 0)
@@ -238,7 +276,8 @@ class Emu:
                 uc.mem_write(r9, struct.pack("<I", len(data)))
             return self._ret(uc, 1)
         if nm == "CreateFileA":
-            path = norm(self._cstr(uc, rcx).decode("latin1"))
+            path = wpath if wpath is not None else \
+                norm(self._cstr(uc, rcx).decode("latin1"))
             access = rdx & 0xffffffff
             disposition = stack_arg(4) & 0xffffffff
             parent = path.rsplit("/", 1)[0] if "/" in path else ""
@@ -274,15 +313,18 @@ class Emu:
                 uc.mem_write(rdx, struct.pack("<I", size >> 32))
             return self._ret(uc, size & 0xffffffff)
         if nm == "DeleteFileA":
-            path = norm(self._cstr(uc, rcx).decode("latin1"))
+            path = wpath if wpath is not None else \
+                norm(self._cstr(uc, rcx).decode("latin1"))
             if path in self.files:
                 del self.files[path]
                 return self._ret(uc, 1)
             self.last_error = 2
             return self._ret(uc, 0)
         if nm == "MoveFileExA":
-            src = norm(self._cstr(uc, rcx).decode("latin1"))
-            dst = norm(self._cstr(uc, rdx).decode("latin1"))
+            src = wpath if wpath is not None else \
+                norm(self._cstr(uc, rcx).decode("latin1"))
+            dst = wpath2 if wpath2 is not None else \
+                norm(self._cstr(uc, rdx).decode("latin1"))
             if src not in self.files:
                 self.last_error = 2
                 return self._ret(uc, 0)

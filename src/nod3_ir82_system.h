@@ -208,7 +208,7 @@ static void n82_path_arg(Compiler*c,const N3IR31Module*m,
  size_t denied=jcc(c,0x84);
  n43_untag_string(c);
  N82_BYTES(c,0x41,0x55);                    /* push r13 */
- size_t bad[4];n65_try_path(c,bad);
+ size_t bad[4];n65_try_path_mode(c,bad,1); /* system: ANSI API */
  size_t ok=0;n82_jump(c,&ok);
  rel(c,denied,c->n);
  n82_error_nosave(c,m,N65_CAPABILITY_DENIED,jumps,nj);
@@ -639,10 +639,10 @@ static void n82_emit_try_rename(Compiler*c,const N3IR31Module*m){
  /* validate from then to (raw pointers from stack slots) */
  N82_BYTES(c,0x48,0x8B,0x44,0x24,0x10);     /* mov rax,[rsp+16] from */
  n43_untag_string(c);
- size_t bad[4];n65_try_path(c,bad);
+ size_t bad[4];n65_try_path_mode(c,bad,1); /* system: ANSI API */
  N82_BYTES(c,0x48,0x8B,0x44,0x24,0x08);     /* mov rax,[rsp+8] to */
  n43_untag_string(c);
- size_t bad2[4];n65_try_path(c,bad2);
+ size_t bad2[4];n65_try_path_mode(c,bad2,1);
  size_t ok=0;n82_jump(c,&ok);
  rel(c,denied,c->n);
  /* to was nil: from still on stack, drop it */
@@ -710,7 +710,7 @@ static void n82_emit_try_set_env(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0x41,0x55);                    /* push r13 */
  n43_untag_string(c);                       /* rax=name raw */
  /* name: 1..259 bytes, no '=', ASCII in strict mode (try_path) */
- size_t bad[4];n65_try_path(c,bad);
+ size_t bad[4];n65_try_path_mode(c,bad,1); /* system: ANSI API */
  N82_BYTES(c,0x48,0x8B,0x08,                /* rcx=name length */
              0x48,0x8D,0x50,0x08);          /* rdx=name bytes */
  const size_t scan=c->n;
@@ -728,7 +728,7 @@ static void n82_emit_try_set_env(Compiler*c,const N3IR31Module*m){
  N82_BYTES(c,0x48,0x8B,0x08,                /* rcx=value length */
              0x48,0x81,0xF9);u32(c,259);
  size_t too_long=jcc(c,0x87);
- if(n64_strict_path_mode()){
+ if(n64_checked_path_mode()){ /* value goes to SetEnvironmentVariableA */
   N82_BYTES(c,0x48,0x8D,0x50,0x08,0x48,0x85,0xC9);
   size_t empty=jcc(c,0x84);
   const size_t vscan=c->n;

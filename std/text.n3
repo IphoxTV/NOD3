@@ -60,26 +60,24 @@ fn repeat_str(s: str, n: int) -> str {
 }
 
 # Left-pad with ch (use a 1-byte string) until len >= width.
+# An empty ch cannot pad: s is returned unchanged (defined value,
+# not the old unbounded push loop that died as "list too large").
+# The pad run is one repeat_str (doubling) instead of a list of
+# width-len(s) one-char strings joined at the end; a multi-byte
+# ch overshoots width exactly as the old loop did.
 fn pad_left(s: str, width: int, ch: str) -> str {
-    var parts: list = list();
-    var total: int = len(s);
-    while (total < width) {
-        push(parts, ch);
-        total = total + len(ch);
-    }
-    push(parts, s);
-    return join(parts, "");
+    let need: int = width - len(s);
+    if (need <= 0 or len(ch) == 0) { return s; }
+    let count: int = floor((need + len(ch) - 1) / len(ch));
+    return repeat_str(ch, count) + s;
 }
 
 # Right-pad with ch (use a 1-byte string) until len >= width.
 fn pad_right(s: str, width: int, ch: str) -> str {
-    var parts: list = list(s);
-    var total: int = len(s);
-    while (total < width) {
-        push(parts, ch);
-        total = total + len(ch);
-    }
-    return join(parts, "");
+    let need: int = width - len(s);
+    if (need <= 0 or len(ch) == 0) { return s; }
+    let count: int = floor((need + len(ch) - 1) / len(ch));
+    return s + repeat_str(ch, count);
 }
 
 # ASCII upper-case (mirror of the lower() builtin, which had no

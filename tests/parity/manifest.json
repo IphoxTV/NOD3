@@ -104,11 +104,20 @@
    "file": "tests/parity/cases/unicode_filename.n3",
    "expected_stdout": "ok ciao\n",
    "expected_exit": 0,
-   "parity": "declared_divergence",
+   "parity": "identical",
    "fixtures": {
     "citt\u00e0.txt": "ciao"
-   },
-   "divergence_reason": "IR79 rejects non-ASCII paths (invalid_path). General opens UTF-8 paths on every platform (wide _wfopen on Windows); IR80 is the native fix."
+   }
+  },
+  {
+   "id": "unicode_file_ops",
+   "file": "tests/parity/cases/unicode_file_ops.n3",
+   "expected_stdout": "true 4\nciao\ntrue 3\n3 0 255 65\nnot_found\ncapability_denied\n10\nciao mondo\n",
+   "expected_exit": 0,
+   "parity": "identical",
+   "expected_files": {
+    "citt\u00e0.txt": "ciao mondo"
+   }
   },
   {
    "id": "assert_failure",
@@ -412,14 +421,28 @@
    "file": "std/parity_sqlite_case.n3",
    "expected_stdout": "true\n1 o'reilly\ntrue invalid_handle\n",
    "expected_exit": 0,
-   "parity": "declared_divergence"
+   "parity": "identical"
+  },
+  {
+   "id": "sqlite_errors",
+   "file": "tests/parity/cases/sqlite_errors.n3",
+   "expected_stdout": "true str\ninvalid_path\ninvalid_path\ntrue\ntrue 1 1\nuno 3 255 1 2.5\nfalse\ninvalid_params\nsqlite_multiple_statements\nsqlite_not_authorized\ninvalid_handle\ntrue invalid_handle\n",
+   "expected_exit": 0,
+   "parity": "identical"
   },
   {
    "id": "std_ml_pack",
    "file": "std/parity_ml_case.n3",
    "expected_stdout": "19 22 43 50\n2.5 10\ndimension_mismatch\ntrue invalid_handle\n2 1 1\n",
    "expected_exit": 0,
-   "parity": "declared_divergence"
+   "parity": "identical"
+  },
+  {
+   "id": "ml_ops_errors",
+   "file": "tests/parity/cases/ml_ops_errors.n3",
+   "expected_stdout": "2 0 1\n3\n4 -1\n2 2 4\n-2 4 2.29128784747792\n3 11 1\n5\n0 0.0309278350515464\n0.5 0 0.5\n-1\ndimension_mismatch\ninvalid_handle\ninvalid_shape\narray_too_large\ntrue invalid_handle\n",
+   "expected_exit": 0,
+   "parity": "identical"
   },
   {
    "id": "package_import",

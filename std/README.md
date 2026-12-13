@@ -525,7 +525,7 @@ process at a time; IR79 database files are bounded by the 32 KiB
 `try_read_text` cap. Needs `file_read` (`db_open`) and `file_write`
 (`db_save`/`db_commit`) capabilities when declared.
 
-### `sqlite.n3` — real SQLite pack (M14, General only)
+### `sqlite.n3` — real SQLite pack (M14, both backends)
 
 System libsqlite3 loaded at runtime; absent library =
 `sqlite_unavailable`, `sqlite_available() -> bool` tells which.
@@ -539,8 +539,11 @@ NULL bind. Exec with parameters runs one statement; exec without
 parameters may run a whole script (DDL, BEGIN/COMMIT). Needs
 `file_read` +
 `file_write` when capabilities are declared. Mini-spec:
-`docs/sqlite.md`. PE64 rejects the builtins at compile time
-(declared divergence); `db.n3` stays the both-backends engine.
+`docs/sqlite.md`. PE64 IR79 runs the same builtins since Fronte C
+(freestanding pack blob loading only the System32
+`winsqlite3.dll` by absolute path; absence = `sqlite_unavailable`),
+verified under the Unicorn emulator — real Windows not yet
+verified. `db.n3` stays the pure-NOD3 tabular engine.
 
 ### `https.n3` — HTTPS pack (M14, General only)
 
@@ -616,7 +619,9 @@ ml_rowsum`, `ml_sum/ml_mean/ml_std/ml_min/ml_max/ml_norm`,
 `ml_mlp_train`/`ml_mlp_predict`. Immutable arrays, defined
 dimension/handle errors, 64 live arrays / 4M elements each / 8M
 live total. No capability needed (pure computation), no
-dependency, General only. Mini-spec: `docs/ml.md`. Example:
+dependency, both backends (PE64 via the Fronte C freestanding
+pack blob, emulator-verified, real Windows unverified).
+Mini-spec: `docs/ml.md`. Example:
 `examples/general/ml_demo.n3`.
 
 ## Tests
@@ -647,8 +652,9 @@ dependency, General only. Mini-spec: `docs/ml.md`. Example:
 - M10 parity cases: `tests/parity/cases/network_errors.n3` and
   `tests/parity/cases/network_tcp.n3`, `std/parity_http_case.n3`, `parity_db_case.n3`,
   `parity_sqlite_case.n3` (ids `network_errors`, `network_tcp`,
-  `std_http`, `std_db`, `std_sqlite_pack`, the last a declared
-  divergence: General runs real SQLite, PE64 rejects the pack). The network cases use the
+  `std_http`, `std_db`, `std_sqlite_pack` — all `identical` since
+  Fronte C: PE64 runs real SQLite via `winsqlite3.dll`,
+  emulator-verified). The network cases use the
   harness fixture server (`tests/parity/fixture_server.py`, ephemeral
   localhost port passed via `NOD3_TEST_PORT`/`NOD3_CLOSED_PORT`).
   `tests/network_integration.py` adds hostile-response, corruption

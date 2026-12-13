@@ -76,7 +76,13 @@ enum {F43_FREE=770,F43_HEAD=771,F43_STACK_TOP=772,
  F83_GETSOCKOPT,F83_IOCTLSOCKET,F83_SELECT,F83_WSA_LAST_ERROR,
  /* M13 TCP server imports. */
  F83_BIND,F83_LISTEN,F83_ACCEPT,F83_GETSOCKNAME,
- F83_SCRATCH,F83_LAST,F85_STATE=850};
+ F83_SCRATCH,F83_LAST,F85_STATE=850,
+ /* Fronte C: WinAPI-W file paths in IR79 + pack state/imports. */
+ F88_STATE=860,F88_CREATEW,F88_MOVEW,F88_DELETEW,
+ F88_LOADLIB,F88_GETPROC,F88_GETSYSDIR,F88_LAST};
+#define N88_STATE_BYTES 8192u
+static int n88_unicode_mode(void);
+
 enum {N82_IMPORT_MKDIR=1,N82_IMPORT_RMDIR=2,N82_IMPORT_FIND=4,
  N82_IMPORT_ATTRS=8,N82_IMPORT_SET_ENV=16,N82_IMPORT_CWD=32,
  N82_IMPORT_TIME=64,N82_IMPORT_QPC=128,N82_IMPORT_PROCESS=256};
@@ -155,6 +161,8 @@ typedef char N35RelocRangesDoNotOverlap[
 #define N75_MAX_FRAMES 1088 /* maturita2 B: 1024 functions + 24 graph thunks + GC + args + 4 agent thunks = 1054 worst case; not a PE .pdata section-size cap (metadata stays under the 64 KiB budget: 20 B xdata + 12 B pdata per frame) */
 #define N75_MAX_ENTRIES (N75_MAX_FRAMES + 19u) /* formatter COFF record budget */
 #define N75_GC_FRAME 0xFFFFFFFFu /* IR75+ conservative collector unwind marker */
+#define N88_BLOB_FRAME 0xFFFFFFFEu /* Fronte C pack blob: same 8-push
+ * RBP frame shape as the GC, distinct marker so both can coexist */
 #ifdef N3IR43_FEATURE
 #include "nod3_ir77_decimal15_unwind.h" /* exact audited COFF unwind metadata */
 #endif
@@ -199,6 +207,7 @@ typedef struct {
  int process_env_enabled,process_args_enabled; /* optional KERNEL32 functions */
  int native_lock_enabled,native_atomic_enabled; /* extra WinAPI, opt-in */
  int m9_imports; /* N82_IMPORT_* bitmask, opt-in per system builtin */
+ int pack_enabled; /* Fronte C: pack blob used */
  int m10_imports; /* N83_IMPORT_* bitmask, opt-in per network builtin */
  size_t n75_begin[N75_MAX_FRAMES],n75_end[N75_MAX_FRAMES];
  uint32_t n75_frame[N75_MAX_FRAMES];int n75_count; /* per-function x64 unwind */
@@ -954,6 +963,15 @@ static size_t data_name(unsigned char*data,size_t*used,const char*text,int hint)
  if(*used&1u)data[(*used)++]=0;
  return at;
 }
+#ifdef N3IR43_FEATURE
+/* Fronte C: IR79 (auto-GC + combined ASLR/unwind) now includes the
+ * IR80 strict UTF-8 -> UTF-16 WinAPI-W file paths; IR80 remains the
+ * experimental profile that still rejects system/network/agent. */
+static int n88_unicode_mode(void){
+ return n3ir80_unicode_active||
+        (n3ir59_auto_gc_active&&n3ir76_combined_active);
+}
+#endif
 static int image_pe(Compiler*c,const char*destination){
 #ifdef N3IR43_FEATURE
  /* The expanded emitter capacity is exclusively for --ir43-native-tagged.
@@ -986,7 +1004,8 @@ static int image_pe(Compiler*c,const char*destination){
   imports=12+
    (c->file_try_enabled!=0)+(c->process_env_enabled!=0)+
    (c->process_args_enabled!=0)+(c->native_lock_enabled!=0)+
-   2*(c->native_atomic_enabled!=0)+(n3ir80_unicode_active!=0);
+   2*(c->native_atomic_enabled!=0)+4*(n88_unicode_mode()!=0)+
+   3*(c->pack_enabled!=0);
   /* M9: Find* is 3 functions, QPC 2, process spawn 6. */
   if(c->m9_imports&N82_IMPORT_MKDIR)imports++;
   if(c->m9_imports&N82_IMPORT_RMDIR)imports++;
@@ -1014,6 +1033,8 @@ static int image_pe(Compiler*c,const char*destination){
   "GetFileSize","GetProcessHeap","HeapAlloc","HeapFree"};
  int last_error_index=-1,envvar_index=-1,cmdline_index=-1;
  int sleep_index=-1,flush_index=-1,pid_index=-1,utf8_index=-1;
+ int createw_index=-1,movew_index=-1,deletew_index=-1;
+ int loadlib_index=-1,getproc_index=-1,getsysdir_index=-1;
  int m9_index[F82_LAST-F82_MKDIR];
  for(int i=0;i<F82_LAST-F82_MKDIR;i++)m9_index[i]=-1;
 #ifdef N3IR43_FEATURE
@@ -1027,9 +1048,20 @@ static int image_pe(Compiler*c,const char*destination){
    flush_index=idx;names[idx++]="FlushFileBuffers";
    pid_index=idx;names[idx++]="GetCurrentProcessId";
   }
-  if(n3ir80_unicode_active){
-   names[3]="CreateFileW";names[6]="MoveFileExW";names[7]="DeleteFileW";
+  if(n88_unicode_mode()){
+   /* Fronte C: W variants are ADDITIONAL imports. The A imports
+    * stay for the M9 system surface (declared ANSI divergence)
+    * and the agent audit file; renaming them would feed ANSI
+    * buffers to W APIs there. */
+   createw_index=idx;names[idx++]="CreateFileW";
+   movew_index=idx;names[idx++]="MoveFileExW";
+   deletew_index=idx;names[idx++]="DeleteFileW";
    utf8_index=idx;names[idx++]="MultiByteToWideChar";
+  }
+  if(c->pack_enabled){
+   loadlib_index=idx;names[idx++]="LoadLibraryExA";
+   getproc_index=idx;names[idx++]="GetProcAddress";
+   getsysdir_index=idx;names[idx++]="GetSystemDirectoryA";
   }
   if(c->m9_imports&N82_IMPORT_MKDIR){
    m9_index[F82_MKDIR-F82_MKDIR]=idx;names[idx++]="CreateDirectoryA";}
@@ -1101,7 +1133,7 @@ static int image_pe(Compiler*c,const char*destination){
 #endif
 #ifdef N3IR43_FEATURE
  size_t n43_head_at=0,n43_stack_top_at=0,n59_auto_threshold_at=0;
- size_t n85_state_at=0;
+ size_t n85_state_at=0,n88_state_at=0;
  size_t n70_lock_handle_at=0,n82_scratch_at=0,n83_scratch_at=0;
 #endif
  if(c->text_enabled){
@@ -1156,6 +1188,12 @@ static int image_pe(Compiler*c,const char*destination){
     /* M10 handle table + WSAStartup flag + WSADATA scratch. */
     used=align_to((uint32_t)used,8);
     n83_scratch_at=used;used+=1024;
+   }
+   if(c->pack_enabled){
+    used=align_to((uint32_t)used,8);
+    if(used+N88_STATE_BYTES>N_DATA){
+     bad(c,"pack state exceeds image data");return 0;}
+    n88_state_at=used;used+=N88_STATE_BYTES;
    }
    if(n3ir59_auto_gc_active){
     /* N3TIR59 opt-in only: next safe-label collection trigger. */
@@ -1249,11 +1287,12 @@ static int image_pe(Compiler*c,const char*destination){
    if(frame==N75_GC_FRAME){
     if(n75_gc_slot>=0){bad(c,"duplicate GC unwind frame");return 0;}
     n75_gc_slot=f;
-   }else if((frame!=0u&&frame!=2304u&&
+   }else if(frame!=N88_BLOB_FRAME&&
+            ((frame!=0u&&frame!=2304u&&
              /* maturita2 B: 560 = align(64 locals*8+48,16), the
               * split-allocation prologue ceiling. */
              (frame<48||frame>560))||
-            (frame&15u)!=0u){
+            (frame&15u)!=0u)){
     bad(c,"IR75 invalid canonical frame metadata");return 0;
    }
    if(c->n75_end[f]<=c->n75_begin[f]){
@@ -1350,8 +1389,22 @@ static int image_pe(Compiler*c,const char*destination){
    off=iat+(size_t)pid_index*8u;
   else if(n3ir43_active&&c->native_lock_enabled&&f.kind==F70_LOCKHANDLE)
    off=n70_lock_handle_at;
-  else if(n3ir80_unicode_active&&f.kind==F80_UTF8)
+  else if(n88_unicode_mode()&&f.kind==F80_UTF8)
    off=iat+(size_t)utf8_index*8u;
+  else if(n88_unicode_mode()&&f.kind==F88_CREATEW)
+   off=iat+(size_t)createw_index*8u;
+  else if(n88_unicode_mode()&&f.kind==F88_MOVEW)
+   off=iat+(size_t)movew_index*8u;
+  else if(n88_unicode_mode()&&f.kind==F88_DELETEW)
+   off=iat+(size_t)deletew_index*8u;
+  else if(c->pack_enabled&&f.kind==F88_LOADLIB)
+   off=iat+(size_t)loadlib_index*8u;
+  else if(c->pack_enabled&&f.kind==F88_GETPROC)
+   off=iat+(size_t)getproc_index*8u;
+  else if(c->pack_enabled&&f.kind==F88_GETSYSDIR)
+   off=iat+(size_t)getsysdir_index*8u;
+  else if(c->pack_enabled&&f.kind==F88_STATE)
+   off=n88_state_at;
   else if(n3ir43_active&&f.kind==F82_SCRATCH&&
           (c->m9_imports&N82_IMPORT_FIND))
    off=n82_scratch_at;
@@ -1483,7 +1536,7 @@ static int image_pe(Compiler*c,const char*destination){
    /* Windows x64 UNWIND_INFO v1, canonical 22-byte prologue:
     * 5 PUSH_NONVOL, ALLOC_LARGE, SET_FPREG RBP with frame/16.
     */
-   if(frame==N75_GC_FRAME){
+   if(frame==N75_GC_FRAME||frame==N88_BLOB_FRAME){
     /* GC: push RBX,RDI,RSI,R12,R13,R14,R15,RBP (12 bytes);
      * mov rbp,rsp (3 bytes); the existing 16-byte scratch allocation
      * and transient stack realignment occur after the prologue.

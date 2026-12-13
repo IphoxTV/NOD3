@@ -1,0 +1,37 @@
+# Fronte C: array pack ops and error surface, identical on
+# General and PE64 IR79 (pure computation, no capability).
+import "std/ml.n3";
+
+fn cell(a: int) -> num {
+    return ml_get(a)["value"][0][0];
+}
+
+fn main() -> int {
+    let a: int = ml_from(list(list(1, -2), list(3, 4)))["value"];
+    let b: int = ml_ones(2, 2)["value"];
+    print(cell(ml_add(a, b)["value"]), cell(ml_sub(a, b)["value"]),
+          cell(ml_mul(a, b)["value"]));
+    print(ml_get(ml_transpose(a)["value"])["value"][0][1]);
+    print(ml_get(ml_colsum(a)["value"])["value"][0][0],
+          ml_get(ml_rowsum(a)["value"])["value"][0][0]);
+    let shape: map = ml_shape(a)["value"];
+    print(shape["rows"], shape["cols"], shape["elems"]);
+    print(ml_min(a)["value"], ml_max(a)["value"], ml_std(a)["value"]);
+    print(cell(ml_scale(a, 3)["value"]), cell(ml_shift(a, 10)["value"]),
+          cell(ml_relu(a)["value"]));
+    let v: int = ml_from(list(list(1), list(2)))["value"];
+    print(ml_dot(v, v)["value"]);
+    print(cell(ml_pattern(2, 2)["value"]),
+          ml_get(ml_pattern(2, 2)["value"])["value"][1][1]);
+    let z: int = ml_from(list(list(0, 0)))["value"];
+    print(cell(ml_sigmoid(z)["value"]), cell(ml_tanh(z)["value"]),
+          cell(ml_softmax_rows(z)["value"]));
+    let zs: int = ml_from(list(list(1), list(3)))["value"];
+    print(cell(ml_zscore(zs)["value"]));
+    print(ml_add(a, ml_ones(3, 1)["value"])["error"]);
+    print(ml_sum(999)["error"]);
+    print(try_arr_create(0, 2, 1)["error"]);
+    print(try_arr_create(5000, 5000, 1)["error"]);
+    print(ml_close(a)["ok"], ml_close(a)["error"]);
+    return 0;
+}

@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""Fronte C: PE64 IR79 parity under the dirty-stack Unicorn emulator.
+
+Runs selected manifest cases on BOTH backends and compares stdout
+(CRLF-normalized), exit code and declared files:
+  * General C11 via tests/parity/run_parity.py (the oracle), and
+  * the IR79 PE64 executable under the emulator from
+    tests/superare2_pe64_agent_integration.py (dirty 0xAA stack and
+    heap, virtual filesystem/env/clock), extended here with the
+    WinAPI-W file surface (CreateFileW/MoveFileExW/DeleteFileW/
+    MultiByteToWideChar, strict UTF-8) and a winsqlite3.dll test
+    double: LoadLibraryExA only accepts the System32 winsqlite3.dll
+    path with LOAD_LIBRARY_SEARCH_SYSTEM32, and the sqlite3_*
+    entry points forward to the host libsqlite3 via ctypes (the
+    same library the General pack loads on Linux). The guest
+    authorizer callback cannot be re-entered from a host callback
+    inside a Unicorn hook, so the double installs a host authorizer
+    implementing the identical deny rules (ATTACH with a file,
+    DETACH, load_extension); the guest callback itself is simple
+    freestanding C in src/nod3_ir88_pack_blob.c.
+
+This is emulator evidence only: it does not prove execution on real
+Windows / real winsqlite3.dll.
+
+Run: PYTHONNOUSERSITE=0 python3 tests/parity/pe64_emu_parity.py [case_id ...]
+Default: the three Fronte C cases plus their error/audit companions.
+Set NOD3_EMU_NO_SQLITE=1 to make winsqlite3.dll absent (defined
+sqlite_unavailable path; General side is then not compared).
+"""
+import ctypes
+import importlib.util
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path.home() / ".local/lib/python3.12/site-packages"))
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+agent = load_module("pe64_agent_emu",
+                    ROOT / "tests/superare2_pe64_agent_integration.py")
+parity = load_module("run_parity", ROOT / "tests/parity/run_parity.py")
+from unicorn.x86_const import (UC_X86_REG_RCX, UC_X86_REG_RDX,
+                               UC_X86_REG_R8, UC_X86_REG_R9,
+                               UC_X86_REG_RSP)
+
+SQLITE_SYMBOLS = [
+    "sqlite3_libversion", "sqlite3_open_v2", "sqlite3_close",
+    "sqlite3_prepare_v2", "sqlite3_step", "sqlite3_reset",
+    "sqlite3_clear_bindings", "sqlite3_finalize", "sqlite3_exec",
+    "sqlite3_free", "sqlite3_errmsg", "sqlite3_busy_timeout",
+    "sqlite3_set_authorizer", "sqlite3_changes",
+    "sqlite3_last_insert_rowid", "sqlite3_bind_parameter_count",
+    "sqlite3_bind_null", "sqlite3_bind_int64", "sqlite3_bind_double",
+    "sqlite3_bind_text", "sqlite3_bind_blob", "sqlite3_column_count",
+    "sqlite3_column_name", "sqlite3_column_type",
+    "sqlite3_column_int64", "sqlite3_column_double",
+    "sqlite3_column_text", "sqlite3_column_blob",
+    "sqlite3_column_bytes",
+]
+
+
+class SqliteDouble:
+    """Host libsqlite3 behind guest-memory marshaling."""
+
+    def __init__(self, emu):
+        self.emu = emu
+        self.lib = ctypes.CDLL("libsqlite3.so.0")
+        self.scratch = {}  # guest addr -> bytes kept alive
+        self.authorizer_cb = None
+        L = self.lib
+        L.sqlite3_libversion.restype = ctypes.c_char_p
+        L.sqlite3_open_v2.restype = ctypes.c_int
+        L.sqlite3_errmsg.restype = ctypes.c_char_p
+        L.sqlite3_column_name.restype = ctypes.c_char_p
+        L.sqlite3_column_text.restype = ctypes.c_void_p
+        L.sqlite3_column_blob.restype = ctypes.c_void_p
+        L.sqlite3_last_insert_rowid.restype = ctypes.c_longlong
+        L.sqlite3_column_int64.restype = ctypes.c_longlong
+        L.sqlite3_column_double.restype = ctypes.c_double
+
+    def guest_str(self, uc, raw):
+        if raw is None:
+            return 0
+        if isinstance(raw, str):
+            raw = raw.encode()
+        addr = self.emu.heap_ptr
+        size = (len(raw) + 16) & ~15
+        self.emu.heap_ptr += size
+        uc.mem_write(addr, raw + b"\0")
+        self.scratch[addr] = raw
+        return addr
+
+    def authorizer(self, _ud, action, arg1, arg2, _db, _trig):
+        if action == 24 and arg1:
+            return 1
+        if action == 25:
+            return 1
+        if action == 31 and arg2 == b"load_extension":
+            return 1
+        return 0
+
+    def call(self, uc, name, rcx, rdx, r8, r9, stack_arg):
+        emu, L = self.emu, self.lib
+        if name == "sqlite3_libversion":
+            return emu._ret(uc, self.guest_str(uc, L.sqlite3_libversion()))
+        if name == "sqlite3_open_v2":
+            path = emu._cstr(uc, rcx)
+            db = ctypes.c_void_p()
+            rc = L.sqlite3_open_v2(path, ctypes.byref(db),
+                                   r8 & 0xffffffff, None)
+            uc.mem_write(rdx, struct.pack("<Q", db.value or 0))
+            return emu._ret(uc, rc)
+        if name == "sqlite3_prepare_v2":
+            sql = emu._cstr(uc, rcx if False else rdx)
+            nbyte = r8 & 0xffffffff
+            if nbyte != 0xffffffff:
+                sql = sql[:nbyte]
+            stmt = ctypes.c_void_p()
+            tail = ctypes.c_char_p()
+            rc = L.sqlite3_prepare_v2(
+                ctypes.c_void_p(rcx), sql, -1, ctypes.byref(stmt),
+                ctypes.byref(tail))
+            uc.mem_write(r9, struct.pack("<Q", stmt.value or 0))
+            tail_addr = stack_arg(4)
+            if tail_addr:
+                # tail offset within the SQL text
+                off = len(sql)
+                if tail.value:
+                    # ctypes gives the tail bytes; find its offset by
+                    # suffix match (prepare tail is a suffix of sql)
+                    tb = tail.value
+                    if sql.endswith(tb):
+                        off = len(sql) - len(tb)
+                uc.mem_write(tail_addr,
+                             struct.pack("<Q", rdx + off))
+            return emu._ret(uc, rc)
+        if name == "sqlite3_exec":
+            sql = emu._cstr(uc, rdx)
+            err = ctypes.c_char_p()
+            rc = L.sqlite3_exec(ctypes.c_void_p(rcx), sql, None, None,
+                                ctypes.byref(err))
+            out = stack_arg(4)
+            if out:
+                uc.mem_write(out, struct.pack(
+                    "<Q", self.guest_str(uc, err.value) if err.value else 0))
+            if err.value:
+                L.sqlite3_free(err)
+            return emu._ret(uc, rc)
+        if name == "sqlite3_free":
+            return emu._ret(uc, 0)  # guest scratch / already freed
+        if name == "sqlite3_errmsg":
+            return emu._ret(uc, self.guest_str(
+                uc, L.sqlite3_errmsg(ctypes.c_void_p(rcx))))
+        if name == "sqlite3_set_authorizer":
+            cb_type = ctypes.CFUNCTYPE(
+                ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                ctypes.c_char_p)
+            self.authorizer_cb = cb_type(self.authorizer)
+            rc = L.sqlite3_set_authorizer(
+                ctypes.c_void_p(rcx), self.authorizer_cb, None)
+            return emu._ret(uc, rc)
+        if name in ("sqlite3_bind_text", "sqlite3_bind_blob"):
+            n = r9 & 0xffffffff
+            raw = bytes(uc.mem_read(r8, n)) if n else b""
+            fn = getattr(L, name)
+            rc = fn(ctypes.c_void_p(rcx), rdx & 0xffffffff, raw, n,
+                    ctypes.c_void_p(-1))
+            return emu._ret(uc, rc)
+        if name == "sqlite3_bind_double":
+            # Win64: third argument is a double in xmm2, not r8.
+            from unicorn.x86_const import UC_X86_REG_XMM2
+            xmm2 = uc.reg_read(UC_X86_REG_XMM2)
+            bits = struct.unpack("<d", struct.pack("<Q", xmm2))[0]
+            rc = L.sqlite3_bind_double(ctypes.c_void_p(rcx),
+                                       rdx & 0xffffffff,
+                                       ctypes.c_double(bits))
+            return emu._ret(uc, rc)
+        if name == "sqlite3_bind_int64":
+            rc = L.sqlite3_bind_int64(ctypes.c_void_p(rcx),
+                                      rdx & 0xffffffff,
+                                      ctypes.c_longlong(
+                                          struct.unpack(
+                                              "<q",
+                                              struct.pack("<Q", r8))[0]))
+            return emu._ret(uc, rc)
+        if name == "sqlite3_column_name":
+            return emu._ret(uc, self.guest_str(uc, L.sqlite3_column_name(
+                ctypes.c_void_p(rcx), rdx & 0xffffffff)))
+        if name in ("sqlite3_column_text", "sqlite3_column_blob"):
+            ptr = getattr(L, name)(ctypes.c_void_p(rcx),
+                                   rdx & 0xffffffff)
+            if not ptr:
+                return emu._ret(uc, 0)
+            n = L.sqlite3_column_bytes(ctypes.c_void_p(rcx),
+                                       rdx & 0xffffffff)
+            raw = ctypes.string_at(ptr, max(n, 0))
+            return emu._ret(uc, self.guest_str(uc, raw))
+        if name == "sqlite3_column_double":
+            val = L.sqlite3_column_double(ctypes.c_void_p(rcx),
+                                          rdx & 0xffffffff)
+            # Win64: double return in xmm0; the blob reads xmm0.
+            from unicorn.x86_const import UC_X86_REG_XMM0
+            uc.reg_write(UC_X86_REG_XMM0,
+                         struct.unpack("<Q", struct.pack("<d", val))[0])
+            return emu._ret(uc, struct.unpack(
+                "<Q", struct.pack("<d", val))[0])
+        # Plain integer/pointer forwarding: close, step, reset,
+        # clear_bindings, finalize, busy_timeout, changes,
+        # last_insert_rowid, bind_parameter_count, bind_null,
+        # column_count, column_type, column_int64, column_bytes.
+        fn = getattr(L, name)
+        if name in ("sqlite3_busy_timeout", "sqlite3_bind_null",
+                    "sqlite3_column_type", "sqlite3_column_int64",
+                    "sqlite3_column_bytes"):
+            rc = fn(ctypes.c_void_p(rcx), rdx & 0xffffffff)
+        else:
+            rc = fn(ctypes.c_void_p(rcx))
+        return emu._ret(uc, rc & 0xffffffffffffffff)
+
+
+class Emu(agent.Emu):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.sqlite = None
+        self.sqlite_stub_base = self.stub_base + 0x8000
+
+    def _wstr(self, uc, addr):
+        out = bytearray()
+        while True:
+            chunk = bytes(uc.mem_read(addr + len(out), 64))
+            for i in range(0, len(chunk) - 1, 2):
+                if chunk[i:i + 2] == b"\0\0":
+                    out += chunk[:i]
+                    return bytes(out).decode("utf-16-le")
+            out += chunk
+
+    def _hook(self, uc, address, size, user):
+        nm = self.stub_names.get(address)
+        if nm is None:
+            return
+        rcx = uc.reg_read(UC_X86_REG_RCX)
+        rdx = uc.reg_read(UC_X86_REG_RDX)
+        r8 = uc.reg_read(UC_X86_REG_R8)
+        r9 = uc.reg_read(UC_X86_REG_R9)
+        rsp = uc.reg_read(UC_X86_REG_RSP)
+
+        def stack_arg(i):
+            return struct.unpack(
+                "<Q", uc.mem_read(rsp + 0x28 + (i - 4) * 8, 8))[0]
+
+        if nm == "MultiByteToWideChar":
+            cch = r9 & 0xffffffff
+            raw = (self._cstr(uc, r8) if cch == 0xffffffff
+                   else bytes(uc.mem_read(r8, cch)))
+            try:
+                text = raw.decode("utf-8")  # strict: overlong/surrogate
+            except UnicodeDecodeError:
+                self.last_error = 1113
+                return self._ret(uc, 0)
+            units = text.encode("utf-16-le")
+            need = len(units) // 2 + (1 if cch == 0xffffffff else 0)
+            dst, cap = stack_arg(4), stack_arg(5) & 0xffffffff
+            if dst == 0:
+                return self._ret(uc, need)
+            if cap < need:
+                self.last_error = 122
+                return self._ret(uc, 0)
+            uc.mem_write(dst, units + (b"\0\0" if cch == 0xffffffff
+                                       else b""))
+            return self._ret(uc, need)
+        if nm in ("CreateFileW", "DeleteFileW", "MoveFileExW"):
+            if nm == "CreateFileW":
+                path = agent.norm(self._wstr(uc, rcx))
+                access = rdx & 0xffffffff
+                disposition = stack_arg(4) & 0xffffffff
+                parent = path.rsplit("/", 1)[0] if "/" in path else ""
+                exists = path in self.files
+                if disposition == 3 and not exists:
+                    self.last_error = 2
+                    return self._ret(uc, 0xffffffffffffffff)
+                if disposition == 1 and exists:
+                    self.last_error = 80
+                    return self._ret(uc, 0xffffffffffffffff)
+                if parent not in self.dirs and parent != "":
+                    self.last_error = 3
+                    return self._ret(uc, 0xffffffffffffffff)
+                if disposition == 2:
+                    self.files[path] = bytearray()
+                elif path not in self.files:
+                    self.files[path] = bytearray()
+                append = bool(access & 0x0004) and not (access & 0x40000000)
+                h = self.new_handle("file", path=path, pos=0,
+                                    append=append)
+                return self._ret(uc, h)
+            if nm == "DeleteFileW":
+                path = agent.norm(self._wstr(uc, rcx))
+                if path in self.files:
+                    del self.files[path]
+                    return self._ret(uc, 1)
+                self.last_error = 2
+                return self._ret(uc, 0)
+            src = agent.norm(self._wstr(uc, rcx))
+            dst = agent.norm(self._wstr(uc, rdx))
+            if src not in self.files:
+                self.last_error = 2
+                return self._ret(uc, 0)
+            if dst in self.files and not (r8 & 0x1):
+                self.last_error = 183
+                return self._ret(uc, 0)
+            self.files[dst] = self.files.pop(src)
+            return self._ret(uc, 1)
+        if nm == "GetFileAttributesExA":
+            # Base stub zeroes mtime; a real file has mtime > 0.
+            rc = super()._hook(uc, address, size, user)
+            # _ret already moved RIP; patch the FILETIME fields
+            # (creation/access/write at +4/+12/+20) in the buffer.
+            for off in (4, 12, 20):
+                uc.mem_write(r8 + off,
+                             struct.pack("<Q", 133500000000000000))
+            return rc
+        if nm == "GetSystemDirectoryA":
+            raw = b"C:\\Windows\\System32"
+            if (rdx & 0xffffffff) <= len(raw):
+                return self._ret(uc, len(raw) + 1)
+            uc.mem_write(rcx, raw + b"\0")
+            return self._ret(uc, len(raw))
+        if nm == "LoadLibraryExA":
+            path = self._cstr(uc, rcx).decode("latin1")
+            flags = r8 & 0xffffffff
+            if (os.environ.get("NOD3_EMU_NO_SQLITE")
+                    or not path.lower().endswith("\\winsqlite3.dll")
+                    or not (flags & 0x800)):
+                self.last_error = 126
+                return self._ret(uc, 0)
+            if self.sqlite is None:
+                self.sqlite = SqliteDouble(self)
+            return self._ret(uc, 0x5100)
+        if nm == "GetProcAddress":
+            name = self._cstr(uc, rdx).decode("latin1")
+            if rcx != 0x5100 or name not in SQLITE_SYMBOLS:
+                return self._ret(uc, 0)
+            addr = (self.sqlite_stub_base
+                    + SQLITE_SYMBOLS.index(name) * 16)
+            self.stub_names[addr] = name
+            return self._ret(uc, addr)
+        if nm in SQLITE_SYMBOLS:
+            return self.sqlite.call(uc, nm, rcx, rdx, r8, r9, stack_arg)
+        return super()._hook(uc, address, size, user)
+
+
+DEFAULT_CASES = [
+    "unicode_filename", "std_sqlite_pack", "std_ml_pack",
+    "unicode_file_ops", "sqlite_errors", "ml_ops_errors",
+]
+
+
+def main(argv):
+    manifest = json.loads(
+        (ROOT / "tests/parity/manifest.json").read_text())
+    cases = {c["id"]: c for c in manifest["cases"]}
+    ids = argv or DEFAULT_CASES
+    parity.TIMEOUT = 600  # slow shared CPU: nod3c rebuild
+    parity.ensure_nod3c()
+    failures = 0
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        unified = (Path(os.environ["NOD3_UNIFIED_EMU"])
+                   if os.environ.get("NOD3_UNIFIED_EMU")
+                   else agent.build_unified(tmp))
+        for cid in ids:
+            case = cases[cid]
+            source = ROOT / case["file"]
+            work = tmp / cid
+            work.mkdir()
+            # Native side under the emulator.
+            exe = work / "program.exe"
+            emit = subprocess.run(
+                [str(unified), "--ir79-native-auto-gc-aslr-unwind",
+                 str(source), str(exe)],
+                capture_output=True, text=True,
+                env={**os.environ, "NOD3_HOME": str(ROOT)})
+            if emit.returncode != 0 or not exe.exists():
+                print(f"FAIL {cid}: emit rc={emit.returncode} "
+                      f"{emit.stderr.strip()}")
+                failures += 1
+                continue
+            fixtures = {k: v.encode()
+                        for k, v in (case.get("fixtures") or {}).items()}
+            dirs = sorted({str(Path(k).parent) for k in fixtures
+                           if str(Path(k).parent) != "."})
+            emu = Emu(exe, fixtures, dirs, case.get("env") or {},
+                      case.get("args") or [],
+                      (case.get("stdin") or "").encode(), str(work))
+            try:
+                code = emu.run()
+            except Exception as exc:  # emulator fault = crash evidence
+                print(f"FAIL {cid}: emulator fault {exc} "
+                      f"stdout_so_far={bytes(emu.stdout)!r}")
+                failures += 1
+                continue
+            emu_out = parity.normalize(
+                bytes(emu.stdout).decode("utf-8", "replace"))
+            emu_files = {k: bytes(v).decode("utf-8", "replace")
+                         for k, v in emu.files.items()}
+            ok = (emu_out == case["expected_stdout"]
+                  and code == case.get("expected_exit", 0)
+                  and all(emu_files.get(k) == v for k, v in
+                          (case.get("expected_files") or {}).items()))
+            detail = ""
+            if not os.environ.get("NOD3_EMU_NO_SQLITE"):
+                (work / "gen" / "run").mkdir(parents=True)
+                gen = parity.run_general(case, source, work / "gen")
+                same = (gen["stdout"] == emu_out
+                        and gen["exit"] == code
+                        and all(gen["files"].get(k) == emu_files.get(k)
+                                for k in case.get("expected_files") or {}))
+                ok = ok and gen["status"] == "PASS" and same
+                detail = (f" general={gen['status']} "
+                          f"out={gen['stdout']!r} exit={gen['exit']}")
+            print(f"{'PASS' if ok else 'FAIL'} {cid}: "
+                  f"emu out={emu_out!r} exit={code} "
+                  f"files={ {k: emu_files.get(k) for k in case.get('expected_files') or {}} }"
+                  f"{detail}")
+            failures += 0 if ok else 1
+    print(f"pe64_emu_parity: {len(ids) - failures}/{len(ids)} PASS")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

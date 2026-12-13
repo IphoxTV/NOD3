@@ -1,0 +1,32 @@
+# Fronte C: sqlite pack error surface, identical on General and
+# PE64 IR79 (winsqlite3.dll loaded from System32 at runtime).
+import "std/sqlite.n3";
+
+fn main() -> int {
+    print(sqlite_available(), type(sqlite_version()));
+    print(sqlite_open("")["error"]);
+    print(sqlite_open("file:x.db")["error"]);
+    let db: int = sqlite_open(":memory:")["value"];
+    print(sqlite_exec(db,
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT UNIQUE," +
+        " data BLOB, flag INTEGER, ratio REAL)",
+        list())["ok"]);
+    let ins: map = sqlite_exec(db,
+        "INSERT INTO t(name, data, flag, ratio) VALUES (?, ?, ?, ?)",
+        list("uno", list(0, 255, 65), true, 2.5));
+    print(ins["ok"], ins["value"]["changes"],
+          ins["value"]["last_insert_rowid"]);
+    let rows: list = sqlite_query(db,
+        "SELECT name, data, flag, ratio FROM t", list())["value"];
+    print(rows[0]["name"], len(rows[0]["data"]), rows[0]["data"][1],
+          rows[0]["flag"], rows[0]["ratio"]);
+    print(sqlite_exec(db, "INSERT INTO t(name) VALUES (?)",
+                      list("uno"))["ok"]);
+    print(sqlite_exec(db, "INSERT INTO t(name) VALUES (?)",
+                      list())["error"]);
+    print(sqlite_exec(db, "SELECT 1; SELECT 2", list(1))["error"]);
+    print(sqlite_exec(db, "ATTACH 'x.db' AS x", list())["error"]);
+    print(sqlite_query(999, "SELECT 1", list())["error"]);
+    print(sqlite_close(db)["ok"], sqlite_close(db)["error"]);
+    return 0;
+}

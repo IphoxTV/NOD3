@@ -4,6 +4,15 @@
 # declares capabilities. Results use the try_* result-map shape:
 # {"ok": bool, "value": any, "error": str|nil}.
 import "path.n3";
+import "sort.n3";
+
+fn _fs_err(name: str) -> map {
+    var result: map = map();
+    set(result, "ok", false);
+    set(result, "value", nil);
+    set(result, "error", name);
+    return result;
+}
 
 # Names in dir matching a glob pattern (see glob_match in path.n3),
 # sorted ascending so the result is deterministic on every platform
@@ -23,23 +32,12 @@ fn fs_glob(dir: str, pattern: str) -> map {
         if (matched) { push(out, name); }
         i = i + 1;
     }
-    # Insertion sort, ascending byte order.
-    var a: int = 1;
-    while (a < len(out)) {
-        let key: str = out[a];
-        var b: int = a - 1;
-        while (b >= 0) {
-            let cur: str = out[b];
-            if (cur <= key) { break; }
-            set(out, b + 1, cur);
-            b = b - 1;
-        }
-        set(out, b + 1, key);
-        a = a + 1;
-    }
+    # Merge sort (std/sort.n3), ascending byte order: the old
+    # insertion sort was O(n^2) on a real directory (4000 files
+    # took ~0.65 s CPU; 8000 did not finish in a minute of wall).
     var result: map = map();
     set(result, klist[0], true);
-    set(result, klist[1], out);
+    set(result, klist[1], sort_str(out));
     set(result, klist[2], nil);
     return result;
 }
@@ -48,34 +46,36 @@ fn fs_glob(dir: str, pattern: str) -> map {
 # only, "/" separators, sorted ascending), result-map shape.
 # Symlinks are followed by try_stat; a directory that cannot be
 # listed fails the whole walk with that error (no silent skips).
+# Declared limits, so a hostile tree is a defined error instead
+# of a hang: at most 1,000,000 entries visited ("walk_too_large",
+# the same order as the runtime list cap the result would hit)
+# and 128 levels of nesting ("walk_too_deep"). Symlink cycles
+# are followed (try_stat cannot tell a symlink from a real
+# directory, so a visited-set is not expressible here): on POSIX
+# the kernel ELOOP limit ends a cycle walk as "open_failed"
+# after seconds of branching exploration, and junction-style
+# cycles elsewhere have no such backstop. The budget bounds
+# the work either way.
 fn fs_walk(dir: str) -> map {
     let out: list = list();
-    let err: map = _fs_walk_into(dir, "", out);
+    let state: list = list(1000000, 0);
+    let err: map = _fs_walk_into(dir, "", out, state);
     if (err["ok"] == false) { return err; }
-    # Insertion sort, ascending byte order (same as fs_glob).
-    var a: int = 1;
-    while (a < len(out)) {
-        let key: str = out[a];
-        var b: int = a - 1;
-        while (b >= 0 and out[b] > key) {
-            set(out, b + 1, out[b]);
-            b = b - 1;
-        }
-        set(out, b + 1, key);
-        a = a + 1;
-    }
     var result: map = map();
     set(result, "ok", true);
-    set(result, "value", out);
+    set(result, "value", sort_str(out));
     set(result, "error", nil);
     return result;
 }
-fn _fs_walk_into(dir: str, prefix: str, out: list) -> map {
+fn _fs_walk_into(dir: str, prefix: str, out: list,
+                 state: list) -> map {
     let listed: map = try_list_dir(dir);
     if (listed["ok"] == false) { return listed; }
     let names: list = listed["value"];
     var i: int = 0;
     while (i < len(names)) {
+        state[0] = state[0] - 1;
+        if (state[0] < 0) { return _fs_err("walk_too_large"); }
         let name: str = names[i];
         var rel: str = name;
         if (len(prefix) > 0) { rel = prefix + "/" + name; }
@@ -83,7 +83,12 @@ fn _fs_walk_into(dir: str, prefix: str, out: list) -> map {
         let st: map = try_stat(full);
         if (st["ok"]) {
             if (st["value"]["is_dir"]) {
-                let sub: map = _fs_walk_into(full, rel, out);
+                if (state[1] >= 128) {
+                    return _fs_err("walk_too_deep");
+                }
+                state[1] = state[1] + 1;
+                let sub: map = _fs_walk_into(full, rel, out, state);
+                state[1] = state[1] - 1;
                 if (sub["ok"] == false) { return sub; }
             } else {
                 push(out, rel);

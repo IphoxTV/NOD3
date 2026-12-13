@@ -16,9 +16,9 @@ static int n68_uses_env(const N3IR31Module*m){
 static void n68_emit_env(Compiler*c){
  emit8(c,0x58);n43_untag_string(c);
  emit8(c,0x41);emit8(c,0x55); /* preserve nonvolatile r13 */
- size_t bad[4];n65_try_path(c,bad); /* validates size and embedded NUL;
+ size_t bad[4];n65_try_path_mode(c,bad,1); /* env name: ANSI API */ /* validates size and embedded NUL;
   * bad[3] is the checked-path arm (non-ASCII/invalid UTF-8), always written */
- n35_io_frame_enter(c);n64_path_copy(c);
+ n35_io_frame_enter(c);n64_path_copy_narrow(c);
  const unsigned char first[]={
   0x31,0xD2,        /* xor edx,edx lpBuffer=NULL */
   0x45,0x31,0xC0   /* xor r8d,r8d nSize=0 */

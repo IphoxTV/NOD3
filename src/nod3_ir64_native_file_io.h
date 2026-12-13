@@ -22,7 +22,8 @@
  * a different filename for non-ASCII UTF-8 paths. Legacy profiles unchanged.
  */
 static int n64_unicode_path_mode(void){
- return n3ir80_unicode_active;
+ /* Fronte C: promoted into IR79; see n88_unicode_mode (gp29). */
+ return n88_unicode_mode();
 }
 static int n64_strict_path_mode(void){
  return n3ir59_auto_gc_active&&n3ir76_combined_active&&
@@ -97,8 +98,8 @@ static void n64_validate_path(Compiler*c){
   * NUL-terminated stack copy before calling CreateFileA.
   */
 }
-static void n64_path_copy(Compiler*c){
- if(n64_unicode_path_mode()){
+static void n64_path_copy_mode(Compiler*c,int wide){
+ if(wide&&n64_unicode_path_mode()){
   /* IR80 WinAPI-W: shadow [rsp..+63], wchar_t[260] at +64.
    * Managed string is length-prefixed UTF-8, not implicitly NUL.
    * The independent preflight has already validated UTF-8 and length.
@@ -152,6 +153,11 @@ static void n64_path_copy(Compiler*c){
   0x48,0x8D,0x4C,0x24,0x40      /* lea rcx,[rsp+64] */
  };seq(c,terminated,sizeof(terminated));
 }
+static void n64_path_copy(Compiler*c){n64_path_copy_mode(c,1);}
+/* ANSI copy for the env-name surface: GetEnvironmentVariableA must
+ * never receive the UTF-16 buffer (it would see a 1-char name).
+ * Fronte C audit find, previously latent in IR80. */
+static void n64_path_copy_narrow(Compiler*c){n64_path_copy_mode(c,0);}
 static void n64_open_path(Compiler*c,uint32_t access,uint32_t share,uint32_t disposition){
  /* RCX points to NUL-terminated path; must already be in aligned
   * n35_io_frame_enter() shadow frame.
@@ -165,7 +171,7 @@ static void n64_open_path(Compiler*c,uint32_t access,uint32_t share,uint32_t dis
  seq(c,attrs,sizeof(attrs));u32(c,0x80);
  const unsigned char template_handle[]={0x48,0xC7,0x44,0x24,0x30};
  seq(c,template_handle,sizeof(template_handle));u32(c,0);
- n3ir34_call(c,F34_CREATE);
+ n3ir34_call(c,n64_unicode_path_mode()?F88_CREATEW:F34_CREATE);
 }
 static void n64_check_open(Compiler*c){
  const unsigned char invalid[]={0x48,0x83,0xF8,0xFF};

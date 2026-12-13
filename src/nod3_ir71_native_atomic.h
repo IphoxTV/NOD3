@@ -134,7 +134,7 @@ static void n71_make_temp(Compiler*c){
 static void n71_delete_temp(Compiler*c){
  const unsigned char temp[]={0x48,0x8D,0x4C,0x24,0x40};
  seq(c,temp,sizeof(temp));
- n3ir34_call(c,F34_DELETE);
+ n3ir34_call(c,n64_unicode_path_mode()?F88_DELETEW:F34_DELETE);
 }
 static void n71_restore_frame(Compiler*c){
  n35_io_frame_leave(c);
@@ -215,7 +215,7 @@ static void n71_emit_atomic(Compiler*c,const N3IR31Module*m){
    0x41,0xB8,0x09,0,0,0
   };seq(c,rename,sizeof(rename));
  }
- n3ir34_call(c,F34_MOVE);
+ n3ir34_call(c,n64_unicode_path_mode()?F88_MOVEW:F34_MOVE);
  seq(c,test,sizeof(test));size_t replace_failed=jcc(c,0x84);
  const unsigned char value[]={
   0x49,0x8B,0x04,0x24, /* rax=[r12] byte count */

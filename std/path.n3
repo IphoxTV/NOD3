@@ -79,68 +79,90 @@ fn path_stem(p: str) -> str {
 # sequence, "?" any single byte, "[abc]" / "[a-z]" a byte class,
 # "[!abc]" a negated class. A "[" without a closing "]" matches
 # literally. Matching is bytewise and case-sensitive.
+#
+# Iterative star-backtracking matcher: remember the last "*" and
+# how much of the name it has consumed, retry from there on a
+# mismatch. The old recursive form retried every split of every
+# star, so a hostile pattern like "*a*a*a*a*a*a*a*b" against 48
+# "a" bytes never finished; this form is O(len(pattern) *
+# len(name)) worst case and linear on ordinary patterns. Element
+# semantics (classes, literal "[") are unchanged.
 fn glob_match(pattern: str, name: str) -> bool {
-    return _glob_from(pattern, 0, name, 0);
-}
-fn _glob_from(p: str, pi0: int, n: str, ni0: int) -> bool {
-    var pi: int = pi0;
-    var ni: int = ni0;
-    while (pi < len(p)) {
-        let pc: str = slice(p, pi, pi + 1);
-        if (pc == _pc(1)) {
-            # Collapse consecutive stars; trailing star matches the rest.
-            while (pi < len(p) and slice(p, pi, pi + 1) == _pc(1)) {
-                pi = pi + 1;
-            }
-            if (pi >= len(p)) { return true; }
-            var k: int = ni;
-            while (k <= len(n)) {
-                if (_glob_from(p, pi, n, k)) { return true; }
-                k = k + 1;
-            }
-            return false;
-        }
-        if (ni >= len(n)) { return false; }
-        let nc: str = slice(n, ni, ni + 1);
-        if (pc == _pc(2)) {
-            pi = pi + 1; ni = ni + 1;
-        } else if (pc == _pc(4)) {
-            let after: int = _glob_class(p, pi, nc);
-            if (after < 0) {
-                # No closing bracket: "[" is a literal byte.
-                if (nc != pc) { return false; }
-                pi = pi + 1; ni = ni + 1;
-            } else if (after == 0) {
-                return false;
+    let star: str = _pc(1);
+    let quest: str = _pc(2);
+    let lbrack: str = _pc(4);
+    let plen: int = len(pattern);
+    let nlen: int = len(name);
+    var pi: int = 0;
+    var ni: int = 0;
+    var star_pi: int = -1;
+    var star_ni: int = 0;
+    while (ni < nlen) {
+        var advanced: bool = false;
+        if (pi < plen) {
+            let pc: str = slice(pattern, pi, pi + 1);
+            if (pc == star) {
+                while (pi < plen and
+                       slice(pattern, pi, pi + 1) == star) {
+                    pi = pi + 1;
+                }
+                if (pi >= plen) { return true; }
+                star_pi = pi;
+                star_ni = ni;
+                advanced = true;
             } else {
-                pi = after; ni = ni + 1;
+                let nc: str = slice(name, ni, ni + 1);
+                if (pc == quest) {
+                    pi = pi + 1; ni = ni + 1; advanced = true;
+                } else if (pc == lbrack) {
+                    let after: int = _glob_class(pattern, pi, nc);
+                    if (after < 0) {
+                        if (nc == pc) {
+                            pi = pi + 1; ni = ni + 1;
+                            advanced = true;
+                        }
+                    } else if (after > 0) {
+                        pi = after; ni = ni + 1; advanced = true;
+                    }
+                } else if (nc == pc) {
+                    pi = pi + 1; ni = ni + 1; advanced = true;
+                }
             }
-        } else {
-            if (nc != pc) { return false; }
-            pi = pi + 1; ni = ni + 1;
+        }
+        if (not advanced) {
+            if (star_pi < 0) { return false; }
+            pi = star_pi;
+            star_ni = star_ni + 1;
+            ni = star_ni;
         }
     }
-    return ni >= len(n);
+    while (pi < plen and slice(pattern, pi, pi + 1) == star) {
+        pi = pi + 1;
+    }
+    return pi >= plen;
 }
 # p[pi] is "[": if a class follows, return the index just past "]" when
 # nc matches, 0 when it does not, and -1 when there is no closing "]".
 fn _glob_class(p: str, pi: int, nc: str) -> int {
+    let rbrack: str = _pc(5);
+    let bang: str = _pc(6);
+    let dash: str = _pc(7);
     var i: int = pi + 1;
     var negate: bool = false;
-    if (i < len(p) and slice(p, i, i + 1) == _pc(6)) {
+    if (i < len(p) and slice(p, i, i + 1) == bang) {
         negate = true; i = i + 1;
     }
     var matched: bool = false;
     var first: bool = true;
     while (i < len(p)) {
         let c: str = slice(p, i, i + 1);
-        if (c == _pc(5) and not first) {
+        if (c == rbrack and not first) {
             if (matched != negate) { return i + 1; }
             return 0;
         }
         first = false;
-        if (i + 2 < len(p) and slice(p, i + 1, i + 2) == _pc(7)
-                and slice(p, i + 2, i + 3) != _pc(5)) {
+        if (i + 2 < len(p) and slice(p, i + 1, i + 2) == dash
+                and slice(p, i + 2, i + 3) != rbrack) {
             if (nc >= c and nc <= slice(p, i + 2, i + 3)) {
                 matched = true;
             }

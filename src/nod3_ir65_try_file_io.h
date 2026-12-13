@@ -201,7 +201,11 @@ static void n65_emit_map_result(Compiler*c,const N3IR31Module*m,int ok){
  const unsigned char compact[]={0x58,0x48,0x83,0xC4,0x08,0x50};
  seq(c,compact,sizeof(compact));    /* drop payload, retain map */
 }
-static void n65_try_path(Compiler*c,size_t bad[4]){
+static void n65_try_path_mode(Compiler*c,size_t bad[4],int ascii_only){
+ /* ascii_only: M9 system/env surface stays WinAPI-A even though
+  * file paths are WinAPI-W in IR79 (Fronte C audit): a non-ASCII
+  * system path/env name is the defined invalid_path/invalid_env,
+  * never a mojibake alias created through an A API. */
  /* RAX is raw length-prefixed path, not necessarily NUL-terminated.
   * Explicitly check only valid [0..len) input bytes, keeping RAX
   * intact for n64_path_copy after entering the isolated Win64 frame.
@@ -218,8 +222,8 @@ static void n65_try_path(Compiler*c,size_t bad[4]){
  const unsigned char check[]={0x80,0x3A,0x00};
  seq(c,check,sizeof(check));
  bad[2]=jcc(c,0x84);
- if(n64_strict_path_mode()){
-  /* JAE (unsigned): reject bytes >=0x80 before CreateFileA.
+ if(n64_strict_path_mode()||(ascii_only&&n64_unicode_path_mode())){
+  /* JAE (unsigned): reject bytes >=0x80 before an ANSI API.
    * The fourth failure arm resolves to the fallible invalid_path map.
    */
   const unsigned char ascii[]={0x80,0x3A,0x80};
@@ -230,10 +234,13 @@ static void n65_try_path(Compiler*c,size_t bad[4]){
   0x48,0xFF,0xC2,0x48,0xFF,0xC9
  };seq(c,advance,sizeof(advance));
  const size_t again=jcc(c,0x85);rel(c,again,scan);
- if(n64_unicode_path_mode()){
+ if(n64_unicode_path_mode()&&!ascii_only){
   n64_unicode_preflight(c);
   bad[3]=jcc(c,0x87);
  }
+}
+static void n65_try_path(Compiler*c,size_t bad[4]){
+ n65_try_path_mode(c,bad,0);
 }
 static void n65_emit_close_unchecked(Compiler*c){
  const unsigned char h[]={0x48,0x89,0xD9};

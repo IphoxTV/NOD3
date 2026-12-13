@@ -1,0 +1,18 @@
+# Fronte C: non-ASCII (UTF-8) file names on the try_* file
+# surface, identical on General and PE64 IR79 (WinAPI-W paths).
+capabilities file_read ".", file_write ".";
+
+fn main() -> int {
+    let w: map = try_write_text("città.txt", "ciao");
+    print(w["ok"], w["value"]);
+    print(try_read_text("città.txt")["value"]);
+    let wb: map = try_write_bytes("über.dat", list(0, 255, 65));
+    print(wb["ok"], wb["value"]);
+    let rb: list = try_read_bytes("über.dat")["value"];
+    print(len(rb), rb[0], rb[1], rb[2]);
+    print(try_read_text("manca-ü.txt")["error"]);
+    print(try_read_text("../città.txt")["error"]);
+    print(try_write_text("città.txt", "ciao mondo")["value"]);
+    print(try_read_text("città.txt")["value"]);
+    return 0;
+}
