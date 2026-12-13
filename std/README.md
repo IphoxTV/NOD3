@@ -595,6 +595,22 @@ budget-1 slice per step, breakpoint on completion, deterministic
 virtual-time trace, replay from fresh specs compared byte-wise.
 Mini-spec: `docs/task.md`, `docs/tooling.md`.
 
+
+### `thread.n3` — real threads, copy semantics (sistema)
+
+`thread_spawn/join/join_wait/cancel/channel/send/recv/close`,
+`thread_map(f,xs,workers)`: pthread/Win32 workers running NOD3 code
+in parallel, values deep-copied in/out (no shared mutable heap),
+capability `thread` explicit, agent refuses, PE64 refuses by name.
+Mini-spec: `docs/thread.md`.
+
+### `gfx3d.n3` — software 3D as data (sistema)
+
+Vectors/matrices, perspective/look-at, meshes (cube/pyramid/sphere/
+lathe/cone/tube/teapot), per-pixel z-buffer rasterizer emitting
+span rect commands, flat shading, deterministic command hash.
+Mini-spec: `docs/graphics.md`.
+
 ### `web.n3` — web backend (M14 Blocco B)
 
 `web_app()`, `web_route`, `web_static`, `web_secret`,

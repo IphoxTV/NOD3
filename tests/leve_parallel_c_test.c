@@ -127,7 +127,7 @@ int main(void){
             for(int j=0;j<29;++j){
                 double s=0;
                 for(int k=0;k<53;++k)
-                    s+=aa->data[i*53+k]*bb->data[k*29+j];
+                    s=fma(aa->data[i*53+k],bb->data[k*29+j],s); /* sistema: declared FMA semantics */
                 if(!bits_equal(s,cc->data[i*29+j]))exact=0;
             }
         CHECK(exact,"matmul vs naive triple loop bit-exact");

@@ -1,0 +1,218 @@
+# GUI demo (sistema GUI): real widgets as data + software 3D +
+# synthesized audio in one program.
+#   nod3 run examples/general/gui_demo.n3 [headless|window|auto]
+# Headless (default) is deterministic: a scripted event sequence
+# drives the widgets (clicks, drag, typing, menu, tabs), the
+# teapot/cube scene renders through std/gfx3d.n3 z-buffer spans,
+# an ADSR tone is mixed, decoded back and resampled, and the
+# final frame hash is printed for tests to assert. Window mode
+# opens the native window (Win32 on Windows, X11 on POSIX) and
+# the same widgets answer real mouse/keyboard input; Escape or
+# the close button ends it. Writes gui_demo.png / gui_demo.wav
+# in the working directory.
+import "std/graphics.n3";
+import "std/ui.n3";
+import "std/gfx3d.n3";
+import "std/audio.n3";
+capabilities graphics, file_write ".";
+
+fn demo_nodes() -> list {
+    var nodes: list = list();
+    push(nodes, ui_label(ui_color(
+        ui_node("text", 16, 10, 300, 14), 235, 240, 245),
+        "NOD3 GUI", "title"));
+    push(nodes, ui_tabs("tabs", 16, 32, 300, 24,
+        list("GAME", "AUDIO", "VIDEO"), 0)["value"]);
+    push(nodes, ui_checkbox("sound", 16, 66, 150, 22,
+        "SOUND", true)["value"]);
+    push(nodes, ui_checkbox("music", 170, 66, 150, 22,
+        "MUSIC", false)["value"]);
+    push(nodes, ui_radio("easy", 16, 94, 100, 22,
+        "EASY", "diff", true)["value"]);
+    push(nodes, ui_radio("hard", 120, 94, 100, 22,
+        "HARD", "diff", false)["value"]);
+    push(nodes, ui_slider("volume", 16, 124, 200, 32,
+        "VOLUME", 40, 0, 100, 5)["value"]);
+    push(nodes, ui_textinput("name", 16, 164, 200, 26,
+        "IPHOX", "PLAYER NAME", 16)["value"]);
+    push(nodes, ui_listbox("levels", 232, 124, 120, 96,
+        list("LEVEL 1", "LEVEL 2", "LEVEL 3", "LEVEL 4",
+             "LEVEL 5", "LEVEL 6", "LEVEL 7", "LEVEL 8"),
+        0, 5)["value"]);
+    push(nodes, ui_menu("menu", 16, 198, 160, 24, "FILE",
+        list("NEW GAME", "OPEN", "SAVE", "QUIT"))["value"]);
+    push(nodes, ui_progress("load", 16, 232, 200, 18,
+        "LOADING", 0.65)["value"]);
+    push(nodes, ui_scrollbar("scroll", 362, 124, 18, 96,
+        10, 100, 25, 5)["value"]);
+    let disabled: map = ui_checkbox("locked", 232, 66, 140, 22,
+        "LOCKED", false)["value"];
+    ui_set_disabled(disabled, true);
+    push(nodes, disabled);
+    return nodes;
+}
+fn demo_scene(frame: int) -> map {
+    let proj: list = g3_perspective(52, 230 / 300, 0.1,
+                                    100)["value"];
+    let view: list = g3_look_at(list(0, 1.1, 4.6), list(0, 0.45, 0),
+                                list(0, 1, 0))["value"];
+    let vp: list = g3_mat_mul(proj, view);
+    let teapot: map = g3_teapot_simple()["value"];
+    let model: list = g3_mat_mul(
+        g3_translate(0, -0.55, 0),
+        g3_mat_mul(g3_rot_y(-0.6 + frame * 0.03),
+                   g3_scale(1.25, 1.25, 1.25)));
+    return g3_render(teapot, model, vp, 394, 32, 230, 300,
+                     list(0.5, 0.8, 0.6), list(14, 18, 26), true);
+}
+fn demo_frame(nodes: list, state: map, frame: int) -> list {
+    let rendered: map = ui_render_state(nodes, list(18, 22, 30),
+                                        state["focus"],
+                                        state["hover"]);
+    var commands: list = rendered["value"];
+    let scene: map = demo_scene(frame);
+    var i: int = 0;
+    while (i < len(scene["value"]["commands"])) {
+        push(commands, scene["value"]["commands"][i]);
+        i = i + 1;
+    }
+    push(commands, list("text", 394, 340, 1, 150, 158, 168,
+                        "GFX3D TEAPOT " +
+                        str(scene["value"]["drawn"]) + " TRIS"));
+    return commands;
+}
+fn demo_mouse(state: map, nodes: list, x: int, y: int,
+              button: int, down: bool) -> nil {
+    var event: map = map();
+    set(event, "kind", "mouse");
+    set(event, "x", x); set(event, "y", y);
+    set(event, "button", button); set(event, "down", down);
+    ui_input_event(state, nodes, event);
+    return nil;
+}
+fn demo_key(state: map, nodes: list, key: str) -> nil {
+    var event: map = map();
+    set(event, "kind", "key");
+    set(event, "key", key);
+    set(event, "down", true);
+    ui_input_event(state, nodes, event);
+    return nil;
+}
+# Scripted input: the same events a window would deliver.
+fn demo_script(state: map, nodes: list) -> str {
+    demo_mouse(state, nodes, 176, 76, 1, true);   # MUSIC on
+    demo_mouse(state, nodes, 126, 104, 1, true);  # HARD
+    demo_mouse(state, nodes, 170, 148, 1, true);  # volume drag
+    demo_mouse(state, nodes, 120, 148, 0, false);
+    demo_mouse(state, nodes, 120, 148, 1, false);
+    demo_mouse(state, nodes, 60, 176, 1, true);   # name field
+    demo_key(state, nodes, "End");
+    demo_key(state, nodes, "space");
+    demo_key(state, nodes, "T");
+    demo_key(state, nodes, "V");
+    demo_key(state, nodes, "Return");
+    let submitted: str = state["submitted"];
+    demo_mouse(state, nodes, 250, 170, 1, true);  # level row
+    demo_key(state, nodes, "Down");
+    demo_mouse(state, nodes, 40, 210, 1, true);   # menu open
+    demo_mouse(state, nodes, 40, 262, 1, true);   # SAVE item
+    demo_mouse(state, nodes, 270, 44, 1, true);   # VIDEO tab
+    demo_mouse(state, nodes, 371, 210, 1, true);  # scrollbar page
+    return submitted;
+}
+fn demo_audio() -> map {
+    let lead: list = audio_tone_adsr(523, 300, 22050, "triangle",
+        1, 15, 60, 0.6, 90)["value"];
+    let bass: list = audio_tone_adsr(131, 300, 22050, "sawtooth",
+        2, 10, 80, 0.5, 100)["value"];
+    let mixed: list = audio_mix_stereo(list(
+        audio_channel(0.8, -0.4, lead),
+        audio_channel(0.5, 0.4, bass)))["value"];
+    let wav: list = audio_wav_stereo(mixed, 22050)["value"];
+    let decoded: map = audio_decode_wav(wav)["value"];
+    let resampled: list = audio_resample(decoded["pcm"], 22050,
+                                         44100)["value"];
+    var value: map = map();
+    set(value, "wav_bytes", len(wav));
+    set(value, "decoded_frames", decoded["frames"]);
+    set(value, "decoded_channels", decoded["channels"]);
+    set(value, "resampled_frames", floor(len(resampled) / 2));
+    set(value, "peak", audio_stats(decoded["pcm"])["value"]["peak"]);
+    set(value, "wav", wav);
+    return value;
+}
+fn main() -> int {
+    var mode: str = "headless";
+    let argv = args();
+    if (len(argv) >= 1) { mode = argv[0]; }
+    if (mode != "headless" and mode != "window" and
+        mode != "auto") {
+        print("usage: gui_demo [headless|window|auto]");
+        return 2;
+    }
+    var nodes: list = demo_nodes();
+    var state: map = ui_input_new();
+    let opened: map = gfx_open(640, 380, "NOD3 GUI", mode);
+    if (not opened["ok"]) {
+        print("open failed", opened["error"]);
+        return 1;
+    }
+    let handle: int = opened["value"]["handle"];
+    print("backend", opened["value"]["backend"]);
+    var last_hash: str = "";
+    var submitted: str = "";
+    if (mode == "headless") {
+        submitted = demo_script(state, nodes);
+        var frame: int = 0;
+        while (frame < 12) {
+            ui_set_value(ui_find(nodes, "load"),
+                         0.65 + frame * 0.025);
+            gfx_draw_chunked(handle,
+                             demo_frame(nodes, state, frame));
+            last_hash = gfx_present(handle)["value"]["hash"];
+            frame = frame + 1;
+        }
+    } else {
+        var frame: int = 0;
+        while (frame < 36000 and not state["closed"]) {
+            gfx_draw_chunked(handle,
+                             demo_frame(nodes, state, frame));
+            let presented: map = gfx_present(handle);
+            last_hash = presented["value"]["hash"];
+            let events: list = presented["value"]["events"];
+            var e: int = 0;
+            while (e < len(events)) {
+                if (events[e]["kind"] == "key" and
+                    events[e]["key"] == "Escape") {
+                    set(state, "closed", true);
+                } else {
+                    ui_input_event(state, nodes, events[e]);
+                }
+                e = e + 1;
+            }
+            sleep_ms(16);
+            frame = frame + 1;
+        }
+        print("frames", frame);
+    }
+    print("music", ui_widget_value(ui_find(nodes, "music")),
+          "hard", ui_widget_value(ui_find(nodes, "hard")),
+          "volume", ui_widget_value(ui_find(nodes, "volume")));
+    print("name", ui_widget_value(ui_find(nodes, "name")),
+          "level", ui_widget_value(ui_find(nodes, "levels")),
+          "menu", ui_widget_value(ui_find(nodes, "menu")),
+          "tab", ui_widget_value(ui_find(nodes, "tabs")),
+          "scroll", ui_widget_value(ui_find(nodes, "scroll")));
+    print("submitted", submitted);
+    print("hash", last_hash);
+    try_gfx_save(handle, "gui_demo.png", "png");
+    gfx_close(handle);
+    let audio: map = demo_audio();
+    print("audio wav_bytes", audio["wav_bytes"],
+          "frames", audio["decoded_frames"],
+          "channels", audio["decoded_channels"],
+          "resampled", audio["resampled_frames"],
+          "peak", audio["peak"]);
+    try_write_bytes("gui_demo.wav", audio["wav"]);
+    return 0;
+}

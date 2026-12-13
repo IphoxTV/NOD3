@@ -1,0 +1,8 @@
+{
+  "name": "demo-lib",
+  "version": "1.1.0",
+  "entry": "main.n3",
+  "description": "Tiny greeting library (registry example)",
+  "dependencies": {},
+  "files": ["main.n3"]
+}

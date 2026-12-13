@@ -1,0 +1,2 @@
+import "pkg:demo-lib";
+fn welcome(name: str) -> str { return greet(name) + "!"; }

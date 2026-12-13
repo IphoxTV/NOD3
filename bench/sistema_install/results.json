@@ -1,0 +1,48 @@
+{
+  "bundle_build1": {
+    "bytes": 797432,
+    "files": 180,
+    "seconds": 17.28,
+    "sha256": "48f681ec6f627d5aca83945fb9ab8005f375bc3ce8324203077460a8ea8f8b46"
+  },
+  "bundle_build2": {
+    "bytes": 797432,
+    "files": 180,
+    "seconds": 26.89,
+    "sha256": "48f681ec6f627d5aca83945fb9ab8005f375bc3ce8324203077460a8ea8f8b46"
+  },
+  "bundle_deterministic": true,
+  "bundle_verify": {
+    "logvault_seconds": 38.23,
+    "ok": true,
+    "seconds": 55.47
+  },
+  "cmake_build_s": 53.48,
+  "cmake_configure_s": 1.92,
+  "cmake_install_s": 1.59,
+  "cpack_tgz": {
+    "bytes": 738472,
+    "name": "nod3-2.3.0-rc.7-dev-linux-x86_64.tar.gz",
+    "ok": true,
+    "seconds": 1.18
+  },
+  "cpack_txz": {
+    "bytes": 588712,
+    "name": "nod3-2.3.0-rc.7-dev-linux-x86_64.tar.xz",
+    "ok": true,
+    "seconds": 4.46
+  },
+  "cpack_zip": {
+    "bytes": 839896,
+    "name": "nod3-2.3.0-rc.7-dev-linux-x86_64.zip",
+    "ok": true,
+    "seconds": 1.32
+  },
+  "make_install_s": 24.21,
+  "make_ok": true,
+  "nod3c_bytes": 443168,
+  "prefix": {
+    "bytes": 2342121,
+    "files": 178
+  }
+}

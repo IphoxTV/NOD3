@@ -1026,3 +1026,11 @@ compile grandi grafi std, FFI sconosciuta fidata, symlink
 lexical-only, ergonomica runtime generica, niente did-you-mean.
 PE64 = emulatore Unicorn dove dichiarato, non Windows vero;
 parità native IR79 su Linux SKIPPED, non PASS.
+
+## Sistema tutto (2026-12-13)
+Chiusi/migliorati GUI widget+Win32, 3D software, audio playback
+ALSA via FFI handle/bytes/out, firme custom verificate da header,
+thread veri copy-semantics, registro offline firmato, install
+Windows/bundle prebuilt preparato, matmul FMA packed, closure 2.11x.
+Mobile store escluso. CI sul nuovo head dal parent dopo il carico.
+Dettagli `bench/sistema/REPORT.md`.

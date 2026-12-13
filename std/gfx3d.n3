@@ -1,0 +1,720 @@
+# std/gfx3d.n3 - our own software 3D (sistema GUI). No GPU, no
+# new pack builtin: geometry is data, rasterization is pure NOD3,
+# and the output is the graphics pack's existing 2D draw commands
+# (one "rect" span per horizontal run of equal color). The
+# z-buffer and the color buffer are flat lists owned by the
+# render call; triangles are flat-shaded from their model-space
+# normal and a directional light. Deterministic: same mesh,
+# matrices and viewport give the same commands (and therefore the
+# same frame hash) on every machine.
+#
+#   Vectors are list(x,y,z); matrices are row-major list of 16,
+#   applied as M * v with v = (x,y,z,1). Compose with
+#   g3_mat_mul(a, b) = a after b. Right-handed, camera looks
+#   down -Z, OpenGL-style clip space (NDC z in [-1,1]).
+#   g3_perspective(fov_deg, aspect, near, far) -> result matrix
+#   g3_look_at(eye, target, up) -> result matrix
+#   g3_rot_x/y/z(angle_rad), g3_translate(x,y,z),
+#   g3_scale(x,y,z), g3_mat_identity(), g3_mat_mul(a,b)
+#   g3_mesh(vertices, faces) -> result mesh; a face is
+#     list(i0, i1, i2, r, g, b) with counter-clockwise winding
+#     seen from outside. g3_cube(size), g3_pyramid(size, height),
+#     g3_sphere(radius, rings, sectors, color),
+#     g3_lathe(profile, segments, color) revolves list(r,y)
+#     profile points around Y, g3_cone(radius, height, segments,
+#     color), g3_tube(points, radius, sides, color) sweeps a
+#     ring along a polyline, g3_merge(a, b),
+#     g3_mesh_transform(mesh, matrix), and g3_teapot_simple()
+#     (lathe body + cone spout + tube handle: a declared
+#     simplification, not the Utah teapot data).
+#   g3_render(mesh, model, view_proj, ox, oy, w, h, light, bg,
+#             cull) -> result {commands, triangles, drawn, spans,
+#             pixels}; commands start with a clear of the
+#     viewport rect (ox,oy,w,h) to bg (list(r,g,b)), then rect
+#     spans. light is a direction TO the light (normalized
+#     inside). cull=true drops back faces by screen winding.
+#
+# Declared boundaries: no near-plane polygon clipping (a triangle
+# with any vertex at/behind the camera plane is skipped whole),
+# no texture, no per-vertex shading, viewport at most 640x480 and
+# at most 4000 faces per render (the z-buffer is a NOD3 list;
+# beyond that the honest answer is a pack triangle command, which
+# needs a frontend builtin this module cannot add). Errors:
+# invalid_projection, invalid_view, invalid_mesh, mesh_too_large,
+# invalid_viewport, invalid_light, too_many_spans.
+
+fn g3_ok(value: any) -> map {
+    var r: map = map();
+    set(r, "ok", true); set(r, "value", value); set(r, "error", nil);
+    return r;
+}
+fn g3_err(error: str) -> map {
+    var r: map = map();
+    set(r, "ok", false); set(r, "value", nil); set(r, "error", error);
+    return r;
+}
+
+# ---- vectors ----
+fn g3_vec(x: num, y: num, z: num) -> list { return list(x, y, z); }
+fn g3_add(a: list, b: list) -> list {
+    return list(a[0] + b[0], a[1] + b[1], a[2] + b[2]);
+}
+fn g3_sub(a: list, b: list) -> list {
+    return list(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+fn g3_scale_vec(a: list, s: num) -> list {
+    return list(a[0] * s, a[1] * s, a[2] * s);
+}
+fn g3_dot(a: list, b: list) -> num {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+fn g3_cross(a: list, b: list) -> list {
+    return list(a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0]);
+}
+fn g3_len(a: list) -> num { return sqrt(g3_dot(a, a)); }
+# Zero vector normalizes to itself (declared, no NaN).
+fn g3_normalize(a: list) -> list {
+    let len_v: num = g3_len(a);
+    if (len_v < 0.0000001) { return list(0, 0, 0); }
+    return g3_scale_vec(a, 1 / len_v);
+}
+
+# ---- matrices (row-major 16) ----
+fn g3_mat_identity() -> list {
+    return list(1, 0, 0, 0, 0, 1, 0, 0,
+                0, 0, 1, 0, 0, 0, 0, 1);
+}
+fn g3_mat_mul(a: list, b: list) -> list {
+    var out: list = list();
+    var row: int = 0;
+    while (row < 4) {
+        var col: int = 0;
+        while (col < 4) {
+            var sum: num = 0;
+            var k: int = 0;
+            while (k < 4) {
+                sum = sum + a[row * 4 + k] * b[k * 4 + col];
+                k = k + 1;
+            }
+            push(out, sum);
+            col = col + 1;
+        }
+        row = row + 1;
+    }
+    return out;
+}
+fn g3_translate(x: num, y: num, z: num) -> list {
+    return list(1, 0, 0, x, 0, 1, 0, y,
+                0, 0, 1, z, 0, 0, 0, 1);
+}
+fn g3_scale(x: num, y: num, z: num) -> list {
+    return list(x, 0, 0, 0, 0, y, 0, 0,
+                0, 0, z, 0, 0, 0, 0, 1);
+}
+fn g3_rot_x(angle: num) -> list {
+    let c: num = cos(angle);
+    let s: num = sin(angle);
+    return list(1, 0, 0, 0, 0, c, 0 - s, 0,
+                0, s, c, 0, 0, 0, 0, 1);
+}
+fn g3_rot_y(angle: num) -> list {
+    let c: num = cos(angle);
+    let s: num = sin(angle);
+    return list(c, 0, s, 0, 0, 1, 0, 0,
+                0 - s, 0, c, 0, 0, 0, 0, 1);
+}
+fn g3_rot_z(angle: num) -> list {
+    let c: num = cos(angle);
+    let s: num = sin(angle);
+    return list(c, 0 - s, 0, 0, s, c, 0, 0,
+                0, 0, 1, 0, 0, 0, 0, 1);
+}
+fn g3_perspective(fov_deg: num, aspect: num, near: num,
+                  far: num) -> map {
+    if (fov_deg <= 1 or fov_deg >= 179 or aspect <= 0 or
+        near <= 0 or far <= near) {
+        return g3_err("invalid_projection");
+    }
+    let f: num = 1 / tan(fov_deg * 3.141592653589793 / 360);
+    return g3_ok(list(
+        f / aspect, 0, 0, 0,
+        0, f, 0, 0,
+        0, 0, (far + near) / (near - far),
+        2 * far * near / (near - far),
+        0, 0, -1, 0));
+}
+fn g3_look_at(eye: list, target: list, up: list) -> map {
+    if (len(eye) != 3 or len(target) != 3 or len(up) != 3) {
+        return g3_err("invalid_view");
+    }
+    let forward: list = g3_normalize(g3_sub(target, eye));
+    let right: list = g3_normalize(g3_cross(forward, up));
+    if (g3_len(forward) < 0.5 or g3_len(right) < 0.5) {
+        return g3_err("invalid_view");
+    }
+    let true_up: list = g3_cross(right, forward);
+    return g3_ok(list(
+        right[0], right[1], right[2], 0 - g3_dot(right, eye),
+        true_up[0], true_up[1], true_up[2],
+        0 - g3_dot(true_up, eye),
+        0 - forward[0], 0 - forward[1], 0 - forward[2],
+        g3_dot(forward, eye),
+        0, 0, 0, 1));
+}
+# M * (x,y,z,1) -> list(x,y,z,w)
+fn g3_transform(m: list, v: list) -> list {
+    return list(
+        m[0] * v[0] + m[1] * v[1] + m[2] * v[2] + m[3],
+        m[4] * v[0] + m[5] * v[1] + m[6] * v[2] + m[7],
+        m[8] * v[0] + m[9] * v[1] + m[10] * v[2] + m[11],
+        m[12] * v[0] + m[13] * v[1] + m[14] * v[2] + m[15]);
+}
+# Project one point: {x, y, z, visible}; x/y are viewport pixels
+# (may be off-screen), z is NDC depth, visible means in front of
+# the camera and inside the near/far range.
+fn g3_project(mvp: list, v: list, w: int, h: int) -> map {
+    let clip: list = g3_transform(mvp, v);
+    var out: map = map();
+    if (clip[3] <= 0.0000001) {
+        set(out, "x", 0); set(out, "y", 0); set(out, "z", 0);
+        set(out, "visible", false);
+        return out;
+    }
+    let nx: num = clip[0] / clip[3];
+    let ny: num = clip[1] / clip[3];
+    let nz: num = clip[2] / clip[3];
+    set(out, "x", (nx + 1) * w / 2);
+    set(out, "y", (1 - ny) * h / 2);
+    set(out, "z", nz);
+    set(out, "visible", nz >= -1 and nz <= 1);
+    return out;
+}
+
+# ---- meshes ----
+fn g3_mesh(vertices: list, faces: list) -> map {
+    if (len(vertices) < 3 or len(faces) < 1) {
+        return g3_err("invalid_mesh");
+    }
+    if (len(faces) > 4000 or len(vertices) > 12000) {
+        return g3_err("mesh_too_large");
+    }
+    var i: int = 0;
+    while (i < len(vertices)) {
+        let v: any = vertices[i];
+        if (type(v) != "list" or len(v) != 3 or
+            type(v[0]) != "num" or type(v[1]) != "num" or
+            type(v[2]) != "num") {
+            return g3_err("invalid_mesh");
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < len(faces)) {
+        let f: any = faces[i];
+        if (type(f) != "list" or len(f) != 6) {
+            return g3_err("invalid_mesh");
+        }
+        var k: int = 0;
+        while (k < 3) {
+            if (type(f[k]) != "num" or floor(f[k]) != f[k] or
+                f[k] < 0 or f[k] >= len(vertices)) {
+                return g3_err("invalid_mesh");
+            }
+            k = k + 1;
+        }
+        if (f[0] == f[1] or f[1] == f[2] or f[0] == f[2]) {
+            return g3_err("invalid_mesh");
+        }
+        k = 3;
+        while (k < 6) {
+            if (type(f[k]) != "num" or floor(f[k]) != f[k] or
+                f[k] < 0 or f[k] > 255) {
+                return g3_err("invalid_mesh");
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    var mesh: map = map();
+    set(mesh, "vertices", vertices);
+    set(mesh, "faces", faces);
+    return g3_ok(mesh);
+}
+fn g3_face(a: int, b: int, c: int, color: list) -> list {
+    return list(a, b, c, color[0], color[1], color[2]);
+}
+fn g3_quad(faces: list, a: int, b: int, c: int, d: int,
+            color: list) -> nil {
+    push(faces, g3_face(a, b, c, color));
+    push(faces, g3_face(a, c, d, color));
+    return nil;
+}
+fn g3_cube(size: num) -> map {
+    let s: num = size / 2;
+    let vertices: list = list(
+        list(0 - s, 0 - s, 0 - s), list(s, 0 - s, 0 - s),
+        list(s, s, 0 - s), list(0 - s, s, 0 - s),
+        list(0 - s, 0 - s, s), list(s, 0 - s, s),
+        list(s, s, s), list(0 - s, s, s));
+    var faces: list = list();
+    g3_quad(faces, 4, 5, 6, 7, list(220, 80, 60));    # +Z
+    g3_quad(faces, 1, 0, 3, 2, list(60, 120, 220));   # -Z
+    g3_quad(faces, 5, 1, 2, 6, list(80, 200, 90));    # +X
+    g3_quad(faces, 0, 4, 7, 3, list(230, 190, 60));   # -X
+    g3_quad(faces, 7, 6, 2, 3, list(200, 200, 210));  # +Y
+    g3_quad(faces, 0, 1, 5, 4, list(120, 80, 180));   # -Y
+    return g3_mesh(vertices, faces);
+}
+fn g3_pyramid(size: num, height: num) -> map {
+    let s: num = size / 2;
+    let vertices: list = list(
+        list(0 - s, 0, 0 - s), list(s, 0, 0 - s),
+        list(s, 0, s), list(0 - s, 0, s), list(0, height, 0));
+    var faces: list = list();
+    push(faces, g3_face(3, 2, 4, list(220, 160, 70)));
+    push(faces, g3_face(2, 1, 4, list(200, 130, 60)));
+    push(faces, g3_face(1, 0, 4, list(180, 110, 55)));
+    push(faces, g3_face(0, 3, 4, list(235, 185, 90)));
+    g3_quad(faces, 0, 1, 2, 3, list(140, 100, 60));
+    return g3_mesh(vertices, faces);
+}
+# Lathe: profile is list(list(r, y), ...) bottom to top, r >= 0.
+fn g3_lathe(profile: list, segments: int, color: list) -> map {
+    if (len(profile) < 2 or segments < 3 or segments > 128) {
+        return g3_err("invalid_mesh");
+    }
+    var vertices: list = list();
+    var p: int = 0;
+    while (p < len(profile)) {
+        let point: list = profile[p];
+        if (len(point) != 2 or point[0] < 0) {
+            return g3_err("invalid_mesh");
+        }
+        var seg: int = 0;
+        while (seg < segments) {
+            let angle: num = 6.283185307179586 * seg / segments;
+            push(vertices, list(point[0] * cos(angle), point[1],
+                                point[0] * sin(angle)));
+            seg = seg + 1;
+        }
+        p = p + 1;
+    }
+    var faces: list = list();
+    p = 0;
+    while (p + 1 < len(profile)) {
+        var seg: int = 0;
+        while (seg < segments) {
+            let next: int = (seg + 1) % segments;
+            let a: int = p * segments + seg;
+            let b: int = p * segments + next;
+            let c: int = (p + 1) * segments + next;
+            let d: int = (p + 1) * segments + seg;
+            # Degenerate ring (r=0) collapses to triangles; the
+            # quad helper would emit a repeated-index face.
+            if (profile[p][0] == 0) {
+                push(faces, g3_face(a, c, d, color));
+            } else if (profile[p + 1][0] == 0) {
+                push(faces, g3_face(a, b, c, color));
+            } else {
+                g3_quad(faces, a, b, c, d, color);
+            }
+            seg = seg + 1;
+        }
+        p = p + 1;
+    }
+    return g3_mesh(vertices, faces);
+}
+fn g3_sphere(radius: num, rings: int, sectors: int,
+             color: list) -> map {
+    if (radius <= 0 or rings < 2 or rings > 64 or
+        sectors < 3 or sectors > 128) {
+        return g3_err("invalid_mesh");
+    }
+    var profile: list = list();
+    var ring: int = 0;
+    while (ring <= rings) {
+        let phi: num = 3.141592653589793 * ring / rings;
+        push(profile, list(radius * sin(phi),
+                           0 - radius * cos(phi)));
+        ring = ring + 1;
+    }
+    return g3_lathe(profile, sectors, color);
+}
+fn g3_cone(radius: num, height: num, segments: int,
+            color: list) -> map {
+    if (radius <= 0 or height <= 0) {
+        return g3_err("invalid_mesh");
+    }
+    return g3_lathe(list(list(0, 0), list(radius, 0),
+                         list(0, height)), segments, color);
+}
+# Tube along a polyline: rings in the plane spanned by two axes
+# perpendicular to each segment (parallel-transport lite: the
+# reference axis flips only when the segment is near-vertical).
+fn g3_tube(points: list, radius: num, sides: int,
+           color: list) -> map {
+    if (len(points) < 2 or radius <= 0 or sides < 3 or
+        sides > 32) {
+        return g3_err("invalid_mesh");
+    }
+    var vertices: list = list();
+    var i: int = 0;
+    while (i < len(points)) {
+        var dir: list = list(0, 1, 0);
+        if (i + 1 < len(points)) {
+            dir = g3_normalize(g3_sub(points[i + 1], points[i]));
+        } else {
+            dir = g3_normalize(g3_sub(points[i], points[i - 1]));
+        }
+        var ref: list = list(0, 0, 1);
+        if (abs(dir[2]) > 0.9) { ref = list(1, 0, 0); }
+        let axis_a: list = g3_normalize(g3_cross(dir, ref));
+        let axis_b: list = g3_cross(dir, axis_a);
+        var side: int = 0;
+        while (side < sides) {
+            let angle: num = 6.283185307179586 * side / sides;
+            let offset: list = g3_add(
+                g3_scale_vec(axis_a, radius * cos(angle)),
+                g3_scale_vec(axis_b, radius * sin(angle)));
+            push(vertices, g3_add(points[i], offset));
+            side = side + 1;
+        }
+        i = i + 1;
+    }
+    var faces: list = list();
+    i = 0;
+    while (i + 1 < len(points)) {
+        var side: int = 0;
+        while (side < sides) {
+            let next: int = (side + 1) % sides;
+            g3_quad(faces, i * sides + side, i * sides + next,
+                    (i + 1) * sides + next,
+                    (i + 1) * sides + side, color);
+            side = side + 1;
+        }
+        i = i + 1;
+    }
+    return g3_mesh(vertices, faces);
+}
+fn g3_merge(a: map, b: map) -> map {
+    var vertices: list = list();
+    var faces: list = list();
+    var i: int = 0;
+    while (i < len(a["vertices"])) {
+        push(vertices, a["vertices"][i]);
+        i = i + 1;
+    }
+    let base: int = len(vertices);
+    i = 0;
+    while (i < len(b["vertices"])) {
+        push(vertices, b["vertices"][i]);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < len(a["faces"])) {
+        push(faces, a["faces"][i]);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < len(b["faces"])) {
+        let f: list = b["faces"][i];
+        push(faces, list(f[0] + base, f[1] + base, f[2] + base,
+                         f[3], f[4], f[5]));
+        i = i + 1;
+    }
+    return g3_mesh(vertices, faces);
+}
+fn g3_mesh_transform(mesh: map, matrix: list) -> map {
+    var vertices: list = list();
+    var i: int = 0;
+    while (i < len(mesh["vertices"])) {
+        let t: list = g3_transform(matrix, mesh["vertices"][i]);
+        push(vertices, list(t[0], t[1], t[2]));
+        i = i + 1;
+    }
+    return g3_mesh(vertices, mesh["faces"]);
+}
+# A simplified teapot built from our own primitives: lathe body
+# with lid knob, cone spout tilted up, tube handle arc. It is a
+# silhouette study, not the Utah teapot dataset.
+fn g3_teapot_simple() -> map {
+    let body: map = g3_lathe(list(
+        list(0, 0), list(0.62, 0), list(0.86, 0.18),
+        list(0.95, 0.45), list(0.88, 0.72), list(0.62, 0.92),
+        list(0.40, 1.0), list(0.42, 1.06), list(0.18, 1.10),
+        list(0.10, 1.16), list(0.12, 1.24), list(0, 1.28)),
+        24, list(205, 120, 70));
+    if (not body["ok"]) { return body; }
+    let spout_raw: map = g3_cone(0.20, 0.85, 12,
+                                 list(190, 105, 60));
+    if (not spout_raw["ok"]) { return spout_raw; }
+    let spout_matrix: list = g3_mat_mul(
+        g3_translate(0.78, 0.42, 0),
+        g3_mat_mul(g3_rot_z(-0.9), g3_scale(1, 1, 1)));
+    let spout: map = g3_mesh_transform(spout_raw["value"],
+                                       spout_matrix);
+    if (not spout["ok"]) { return spout; }
+    var arc: list = list();
+    var i: int = 0;
+    while (i <= 8) {
+        let t: num = 3.141592653589793 * i / 8;
+        push(arc, list(0 - 0.78 - 0.42 * sin(t),
+                       0.78 - 0.42 * cos(t) - 0.10, 0));
+        i = i + 1;
+    }
+    let handle: map = g3_tube(arc, 0.07, 8, list(170, 95, 55));
+    if (not handle["ok"]) { return handle; }
+    let merged: map = g3_merge(body["value"], spout["value"]);
+    if (not merged["ok"]) { return merged; }
+    return g3_merge(merged["value"], handle["value"]);
+}
+
+# ---- rasterizer: z-buffer spans -> rect commands ----
+fn g3_shade_channel(channel: int, shade: num) -> int {
+    var v: int = floor(channel * shade + 0.5);
+    if (v < 0) { v = 0; }
+    if (v > 255) { v = 255; }
+    return v;
+}
+fn g3_render(mesh: map, model: list, view_proj: list,
+             ox: int, oy: int, w: int, h: int, light: list,
+             bg: list, cull: bool) -> map {
+    if (w < 16 or h < 16 or w > 640 or h > 480) {
+        return g3_err("invalid_viewport");
+    }
+    if (type(mesh) != "map" or not has(mesh, "vertices") or
+        not has(mesh, "faces")) {
+        return g3_err("invalid_mesh");
+    }
+    if (len(model) != 16 or len(view_proj) != 16) {
+        return g3_err("invalid_view");
+    }
+    if (len(light) != 3 or g3_len(light) < 0.0000001) {
+        return g3_err("invalid_light");
+    }
+    if (len(bg) != 3) { return g3_err("invalid_viewport"); }
+    let vertices: list = mesh["vertices"];
+    let faces: list = mesh["faces"];
+    if (len(faces) > 4000) { return g3_err("mesh_too_large"); }
+    let light_dir: list = g3_normalize(light);
+    let mvp: list = g3_mat_mul(view_proj, model);
+    # Project every vertex once; keep model-space positions for
+    # flat-shading normals.
+    var screen: list = list();
+    var world: list = list();
+    var i: int = 0;
+    while (i < len(vertices)) {
+        let wp: list = g3_transform(model, vertices[i]);
+        push(world, list(wp[0], wp[1], wp[2]));
+        let clip: list = g3_transform(mvp, vertices[i]);
+        if (clip[3] <= 0.0000001) {
+            push(screen, list(0, 0, 0, 0));
+        } else {
+            push(screen, list((clip[0] / clip[3] + 1) * w / 2,
+                              (1 - clip[1] / clip[3]) * h / 2,
+                              clip[2] / clip[3], 1));
+        }
+        i = i + 1;
+    }
+    var zbuf: list = list();
+    var cbuf: list = list();
+    i = 0;
+    while (i < w * h) {
+        push(zbuf, 2);
+        push(cbuf, -1);
+        i = i + 1;
+    }
+    # Per-row touched x-range so run-length encoding scans only
+    # rows/columns a triangle actually reached.
+    var ranges: list = list();
+    i = 0;
+    while (i < h) { push(ranges, w); push(ranges, -1); i = i + 1; }
+    var drawn: int = 0;
+    var pixels: int = 0;
+    var fi: int = 0;
+    while (fi < len(faces)) {
+        let face: list = faces[fi];
+        let a: list = screen[face[0]];
+        let b: list = screen[face[1]];
+        let c: list = screen[face[2]];
+        if (a[3] == 1 and b[3] == 1 and c[3] == 1) {
+            # Signed screen area: with CCW-outward winding and
+            # the y-flip, front faces have negative area.
+            let area2: num = (b[0] - a[0]) * (c[1] - a[1]) -
+                             (b[1] - a[1]) * (c[0] - a[0]);
+            if (abs(area2) > 0.001 and
+                (not cull or area2 < 0)) {
+                let normal: list = g3_normalize(g3_cross(
+                    g3_sub(world[face[1]], world[face[0]]),
+                    g3_sub(world[face[2]], world[face[0]])));
+                var diffuse: num = g3_dot(normal, light_dir);
+                if (diffuse < 0) { diffuse = 0; }
+                let shade: num = 0.28 + 0.72 * diffuse;
+                let packed: int =
+                    g3_shade_channel(face[3], shade) * 65536 +
+                    g3_shade_channel(face[4], shade) * 256 +
+                    g3_shade_channel(face[5], shade);
+                drawn = drawn + 1;
+                pixels = pixels + g3_raster_tri(
+                    zbuf, cbuf, ranges, w, h, a, b, c, packed);
+            }
+        }
+        fi = fi + 1;
+    }
+    # Run-length encode rows into rect spans.
+    var commands: list = list(
+        list("rect", ox, oy, w, h, bg[0], bg[1], bg[2]));
+    var spans: int = 0;
+    var y: int = 0;
+    while (y < h) {
+        var x: int = ranges[y * 2];
+        let x_end: int = ranges[y * 2 + 1];
+        while (x <= x_end) {
+            let packed: int = cbuf[y * w + x];
+            if (packed < 0) {
+                x = x + 1;
+            } else {
+                var run: int = 1;
+                while (x + run < w and
+                       cbuf[y * w + x + run] == packed) {
+                    run = run + 1;
+                }
+                push(commands, list(
+                    "rect", ox + x, oy + y, run, 1,
+                    floor(packed / 65536),
+                    floor(packed / 256) % 256, packed % 256));
+                spans = spans + 1;
+                if (spans > 9998) {
+                    return g3_err("too_many_spans");
+                }
+                x = x + run;
+            }
+        }
+        y = y + 1;
+    }
+    var value: map = map();
+    set(value, "commands", commands);
+    set(value, "triangles", len(faces));
+    set(value, "drawn", drawn);
+    set(value, "spans", spans);
+    set(value, "pixels", pixels);
+    return g3_ok(value);
+}
+# Scanline fill with per-pixel z test; z is interpolated
+# barycentrically via edge functions evaluated incrementally
+# along each row. Returns pixels written (z-test winners).
+fn g3_raster_tri(zbuf: list, cbuf: list, ranges: list,
+                 w: int, h: int,
+                 a: list, b: list, c: list,
+                 packed: int) -> int {
+    let area2: num = (b[0] - a[0]) * (c[1] - a[1]) -
+                     (b[1] - a[1]) * (c[0] - a[0]);
+    if (abs(area2) < 0.001) { return 0; }
+    var min_y: num = a[1];
+    if (b[1] < min_y) { min_y = b[1]; }
+    if (c[1] < min_y) { min_y = c[1]; }
+    var max_y: num = a[1];
+    if (b[1] > max_y) { max_y = b[1]; }
+    if (c[1] > max_y) { max_y = c[1]; }
+    var y0: int = ceil(min_y - 0.5);
+    var y1: int = floor(max_y - 0.5);
+    if (y0 < 0) { y0 = 0; }
+    if (y1 >= h) { y1 = h - 1; }
+    var written: int = 0;
+    var y: int = y0;
+    while (y <= y1) {
+        let py: num = y + 0.5;
+        # Edge intersections with this scanline (scalars: no
+        # per-scanline list allocation in the hot loop).
+        var hit_x0: num = 0;
+        var hit_z0: num = 0;
+        var hit_x1: num = 0;
+        var hit_z1: num = 0;
+        var hits: int = 0;
+        var e: int = 0;
+        while (e < 3) {
+            var p: list = a;
+            var q: list = b;
+            if (e == 1) { p = b; q = c; }
+            if (e == 2) { p = c; q = a; }
+            if ((p[1] <= py and q[1] > py) or
+                (q[1] <= py and p[1] > py)) {
+                let t: num = (py - p[1]) / (q[1] - p[1]);
+                if (hits == 0) {
+                    hit_x0 = p[0] + t * (q[0] - p[0]);
+                    hit_z0 = p[2] + t * (q[2] - p[2]);
+                } else {
+                    hit_x1 = p[0] + t * (q[0] - p[0]);
+                    hit_z1 = p[2] + t * (q[2] - p[2]);
+                }
+                hits = hits + 1;
+            }
+            e = e + 1;
+        }
+        if (hits == 2) {
+            var x_left: num = hit_x0;
+            var z_left: num = hit_z0;
+            var x_right: num = hit_x1;
+            var z_right: num = hit_z1;
+            if (x_left > x_right) {
+                x_left = hit_x1; z_left = hit_z1;
+                x_right = hit_x0; z_right = hit_z0;
+            }
+            var x0: int = ceil(x_left - 0.5);
+            var x1: int = floor(x_right - 0.5);
+            if (x0 < 0) { x0 = 0; }
+            if (x1 >= w) { x1 = w - 1; }
+            if (x1 >= x0) {
+                if (x0 < ranges[y * 2]) { ranges[y * 2] = x0; }
+                if (x1 > ranges[y * 2 + 1]) {
+                    ranges[y * 2 + 1] = x1;
+                }
+                var dz: num = 0;
+                if (x_right > x_left) {
+                    dz = (z_right - z_left) / (x_right - x_left);
+                }
+                var z: num = z_left + dz * (x0 + 0.5 - x_left);
+                var index: int = y * w + x0;
+                var x: int = x0;
+                while (x <= x1) {
+                    if (z < zbuf[index] and z >= -1 and z <= 1) {
+                        zbuf[index] = z;
+                        cbuf[index] = packed;
+                        written = written + 1;
+                    }
+                    z = z + dz;
+                    index = index + 1;
+                    x = x + 1;
+                }
+            }
+        }
+        y = y + 1;
+    }
+    return written;
+}
+# Deterministic hash of a command list (span data), for tests
+# that do not open a framebuffer. Polynomial hash over the
+# numeric fields, exact in double arithmetic everywhere.
+fn g3_commands_hash(commands: list) -> int {
+    # Multiplier/modulus keep every product below 2^53, so the
+    # arithmetic is exact in doubles on every machine (a 32-bit
+    # FNV multiply would silently lose low bits).
+    var hash: int = 2166136261 % 2147483647;
+    var i: int = 0;
+    while (i < len(commands)) {
+        let cmd: list = commands[i];
+        var k: int = 1;
+        while (k < len(cmd)) {
+            if (type(cmd[k]) == "num") {
+                var v: int = floor(cmd[k]) % 2147483647;
+                if (v < 0) { v = v + 2147483647; }
+                hash = (hash * 131 + v) % 2147483647;
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return hash;
+}

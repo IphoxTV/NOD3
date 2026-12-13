@@ -173,3 +173,8 @@ ulps where the declared reduction order applies.
   BLAS-class matmul is wanted.
 - Vector exp/tanh (libmvec) is deliberately not used: it would
   make sigmoid/tanh/softmax bits CPU-dependent.
+
+
+> Sistema update (2026-12-13): matmul now uses declared FMA
+> semantics with packed register-blocked microkernels; see
+> `docs/ml.md`. The no-FMA statements above are historical.

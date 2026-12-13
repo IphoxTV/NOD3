@@ -1,0 +1,5 @@
+import "pkg:demo-app";
+fn main() -> int {
+    print(welcome("registro"));
+    return 0;
+}

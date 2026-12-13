@@ -1,0 +1,114 @@
+# std/thread.n3 - real OS threads (thread pack). Import:
+# import "std/thread.n3"; Mini-spec: docs/thread.md.
+# Requires `capabilities thread;` in the root file (legacy full
+# access does not cover it; agent mode refuses it). General C11
+# only: PE64 rejects try_thread_* by name.
+#
+# A worker runs a 1-argument fn on a DEEP COPY of its captures and
+# of the argument (nil/num/bool/str/list/map nested; fn/record and
+# cycles are defined errors). Nothing mutable is shared: worker
+# mutations are invisible to the spawner. The result is deep-copied
+# back; a runtime error in the worker is the join result
+# ("worker_error: ..."), never a process exit. Channels move deep
+# copies between threads. All functions return result maps
+# {ok, value, error}; timeout_ms is -1 (wait forever) or >= 0.
+#
+#   thread_spawn(f, arg)          -> value: thread id
+#   thread_join(id, timeout_ms)   -> value: worker result
+#   thread_join_wait(id)          -> join with no timeout
+#   thread_cancel(id)             -> cooperative cancellation
+#   thread_channel(capacity)      -> value: channel id (1..1024)
+#   thread_send(ch, v, timeout)   -> blocks while full
+#   thread_recv(ch, timeout)      -> blocks while empty
+#   thread_close(ch)              -> queued values still drain
+#   thread_map(f, xs, workers)    -> value: [f(x) for x in xs],
+#     computed by up to `workers` real threads at a time, results
+#     in input order; first worker error is the result error.
+#
+# For cooperative single-thread tasks see std/task.n3 instead.
+
+fn thread_spawn(f: fn, arg: any) -> map {
+    return try_thread_spawn(f, arg);
+}
+
+fn thread_join(id: int, timeout_ms: int) -> map {
+    return try_thread_join(id, timeout_ms);
+}
+
+fn thread_join_wait(id: int) -> map {
+    return try_thread_join(id, -1);
+}
+
+fn thread_cancel(id: int) -> map {
+    return try_thread_cancel(id);
+}
+
+fn thread_channel(capacity: int) -> map {
+    return try_thread_channel(capacity);
+}
+
+fn thread_send(ch: int, value: any, timeout_ms: int) -> map {
+    return try_thread_send(ch, value, timeout_ms);
+}
+
+fn thread_recv(ch: int, timeout_ms: int) -> map {
+    return try_thread_recv(ch, timeout_ms);
+}
+
+fn thread_close(ch: int) -> map {
+    return try_thread_close(ch);
+}
+
+fn thread_map(f: fn, xs: list, workers: int) -> map {
+    if (workers < 1 || workers > 64) {
+        var bad: map = map();
+        set(bad, "ok", false);
+        set(bad, "value", nil);
+        set(bad, "error", "invalid_workers");
+        return bad;
+    }
+    var out: list = [];
+    var i: int = 0;
+    while (i < len(xs)) {
+        push(out, nil);
+        i = i + 1;
+    }
+    var base: int = 0;
+    while (base < len(xs)) {
+        var ids: list = [];
+        var k: int = 0;
+        while (k < workers && base + k < len(xs)) {
+            let r: map = try_thread_spawn(f, xs[base + k]);
+            if (!r["ok"]) {
+                var m: int = 0;
+                while (m < len(ids)) {
+                    try_thread_join(ids[m], -1);
+                    m = m + 1;
+                }
+                return r;
+            }
+            push(ids, r["value"]);
+            k = k + 1;
+        }
+        var j: int = 0;
+        var first_err: map = map();
+        var failed: bool = false;
+        while (j < len(ids)) {
+            let r: map = try_thread_join(ids[j], -1);
+            if (r["ok"]) {
+                out[base + j] = r["value"];
+            } else if (!failed) {
+                failed = true;
+                first_err = r;
+            }
+            j = j + 1;
+        }
+        if (failed) { return first_err; }
+        base = base + workers;
+    }
+    var ok: map = map();
+    set(ok, "ok", true);
+    set(ok, "value", out);
+    set(ok, "error", nil);
+    return ok;
+}

@@ -1,0 +1,51 @@
+{
+  "bench": "sistema_gui",
+  "date": "2026-12-13",
+  "machine": "Linux x86_64 python 3.12.3",
+  "attribution": "NOD3 std/gfx3d.n3 pure rasterizer vs pure-Python rasterizer in this file, identical algorithm/mesh/viewport (320x240, z-buffer, flat shading, backface culling, span RLE); teapot mesh exported by the NOD3 program. Median of 3 runs; NOD3 time measured inside the program (monotonic), excluding startup/compile. Shared VM under parallel load: absolute fps varies between runs, the NOD3/Python ratio inside one run is the stable figure.",
+  "boundary": "Software rasterization in NOD3 lists: no GPU, no pack triangle command (that needs a frontend builtin). Python arm has no numpy by design (no-dependency comparison, same as earlier graphics benches); pygame/SDL would be faster and is the dependency this design refuses.",
+  "cube_12_triangles": {
+    "frames": 90,
+    "nod3_seconds_median": 1.3944,
+    "nod3_fps": 64.5,
+    "python_seconds_median": 1.7818,
+    "python_fps": 50.5,
+    "speedup_nod3_vs_python": 1.28,
+    "nod3_hash": 649437045,
+    "python_hash": 649437045,
+    "hash_equal": true,
+    "spans": 259,
+    "pixels": 13173,
+    "drawn": 4
+  },
+  "teapot_simple": {
+    "frames": 45,
+    "nod3_seconds_median": 1.0981,
+    "nod3_fps": 41.0,
+    "python_seconds_median": 2.0334,
+    "python_fps": 22.1,
+    "speedup_nod3_vs_python": 1.85,
+    "vertices": 396,
+    "faces": 632,
+    "nod3_hash": 527406812,
+    "python_hash": 527406812,
+    "hash_equal": true,
+    "spans": 1148,
+    "pixels": 9281,
+    "drawn": 383
+  },
+  "widgets_render_input": {
+    "iterations": 2000,
+    "widgets": 7,
+    "commands_per_frame": 44,
+    "nod3_seconds_median": 0.2792,
+    "iterations_per_second": 7164
+  },
+  "audio_decode_resample": {
+    "iterations": 20,
+    "work": "decode 1s stereo WAV to mono + resample 22050->44100",
+    "output_frames": 44100,
+    "nod3_seconds_median": 1.2049,
+    "ms_per_iteration": 60.24
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "bench": "sistema_ffi",
+  "date": "2026-12-13",
+  "machine": "Linux x86_64 python 3.12.3",
+  "attribution": "Same C symbols declared with the new handle/bytes/out handle/i32 types vs the legacy int/str spellings, custom library built in tmp, declarations in this file. Median of 5 runs, time measured inside the NOD3 program (monotonic). Shared VM: ratios between arms in one run are the stable figure, absolute ns/call varies.",
+  "boundary": "bytes copies the list into a temporary buffer per call (that copy is the measured cost); str passes the existing string buffer. handle validation is a kind/integer/range check; out handle adds a NULL-initialized local and the result packaging.",
+  "arms": {
+    "handle_i32": {
+      "calls": 200000,
+      "median_seconds": 0.0119,
+      "ns_per_call": 59.5,
+      "checksum": 200000
+    },
+    "int_int": {
+      "calls": 200000,
+      "median_seconds": 0.009018,
+      "ns_per_call": 45.1,
+      "checksum": 400000
+    },
+    "bytes_1kib": {
+      "calls": 20000,
+      "median_seconds": 0.074809,
+      "ns_per_call": 3740.5,
+      "checksum": 1331200000
+    },
+    "str_1kib": {
+      "calls": 20000,
+      "median_seconds": 0.013005,
+      "ns_per_call": 650.2,
+      "checksum": 1331200000
+    },
+    "out_handle": {
+      "calls": 200000,
+      "median_seconds": 0.019476,
+      "ns_per_call": 97.4,
+      "checksum": 200000
+    },
+    "handle_return": {
+      "calls": 200000,
+      "median_seconds": 0.022152,
+      "ns_per_call": 110.8,
+      "checksum": 200000
+    }
+  }
+}

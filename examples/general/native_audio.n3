@@ -1,0 +1,77 @@
+# Real audio playback through typed native declarations (FFI front).
+# Run: python3 tools/nod3.py run examples/general/native_audio.n3 -- null
+#      python3 tools/nod3.py run examples/general/native_audio.n3 -- default
+#
+# Synthesis is ours (std/audio.n3: a 440 Hz sine as PCM16 bytes);
+# playback is ALSA's, declared honestly with the handle/bytes/out
+# handle types: snd_pcm_open(&pcm, ...) is an `out handle`, the PCM
+# buffer is `bytes` with its frame count declared separately, and
+# the ALSA status returns are C `int`, declared `i32` so negative
+# error codes keep their sign. Verify these declarations against
+# the system header with:
+#   python3 tools/nod3ffi.py --check /usr/include/alsa/pcm.h \
+#       examples/general/native_audio.n3 --lib asound
+# (the five snd_pcm_* declarations verify; snd_strerror is declared
+# in alsa/error.h and verifies against that header instead.)
+#
+# Device absent is a defined outcome, not a crash: open returns a
+# negative ALSA code and a null handle, printed below, exit 2.
+# The ALSA "null" plugin device needs no hardware and accepts real
+# frames; "default" is the machine's actual output. Linux/ALSA
+# only: on a machine without libasound the first call is the
+# defined native_library_unavailable error. Windows/macOS playback
+# would declare WinMM/CoreAudio the same way; not faked here.
+import "std/audio.n3";
+capabilities native;
+
+native fn pcm_open(pcm: out handle, name: str, stream: i32,
+                   mode: i32) -> i32
+    from "asound" symbol "snd_pcm_open";
+native fn pcm_set_params(pcm: handle, format: i32, access: i32,
+                         channels: int, rate: int, soft_resample: i32,
+                         latency: int) -> i32
+    from "asound" symbol "snd_pcm_set_params";
+native fn pcm_writei(pcm: handle, buf: bytes, frames: int) -> int
+    from "asound" symbol "snd_pcm_writei";
+native fn pcm_drain(pcm: handle) -> i32
+    from "asound" symbol "snd_pcm_drain";
+native fn pcm_close(pcm: handle) -> i32
+    from "asound" symbol "snd_pcm_close";
+native fn alsa_strerror(err: i32) -> str
+    from "asound" symbol "snd_strerror";
+
+fn main() -> int {
+    let argv = args();
+    var device: str = "default";
+    if (len(argv) > 0) { device = argv[0]; }
+    # SND_PCM_STREAM_PLAYBACK = 0, blocking mode = 0.
+    let opened: list = pcm_open(device, 0, 0);
+    var rc: int = opened[0];
+    let pcm: handle = opened[1];
+    if (rc < 0 or pcm == 0) {
+        print("audio device unavailable:", device,
+              "alsa error", rc, alsa_strerror(rc));
+        return 2;
+    }
+    let tone: map = audio_tone(440, 250, 44100, "sine", 1);
+    assert(tone["ok"], "tone synthesis failed");
+    let pcm_bytes: bytes = tone["value"];
+    let frames: int = floor(len(pcm_bytes) / 2);
+    # SND_PCM_FORMAT_S16_LE = 2, SND_PCM_ACCESS_RW_INTERLEAVED = 3,
+    # mono, 44100 Hz, soft resample, 500 ms latency.
+    rc = pcm_set_params(pcm, 2, 3, 1, 44100, 1, 500000);
+    if (rc < 0) {
+        print("audio set_params failed:", rc, alsa_strerror(rc));
+        pcm_close(pcm);
+        return 2;
+    }
+    let written: int = pcm_writei(pcm, pcm_bytes, frames);
+    let drained: int = pcm_drain(pcm);
+    let closed: int = pcm_close(pcm);
+    print("played", written, "frames on", device,
+          "drain", drained, "close", closed);
+    if (written != frames or drained != 0 or closed != 0) {
+        return 2;
+    }
+    return 0;
+}

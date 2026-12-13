@@ -1,0 +1,8 @@
+capabilities thread;
+fn main() -> int {
+    let f: fn = fn(x: int) -> int { return x * 2; };
+    let s: map = try_thread_spawn(f, 21);
+    let r: map = try_thread_join(s["value"], -1);
+    print(r["ok"], r["value"]);
+    return 0;
+}

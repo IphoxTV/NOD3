@@ -1,0 +1,8 @@
+{
+  "name": "demo-app",
+  "version": "1.0.0",
+  "entry": "main.n3",
+  "description": "App built on demo-lib (registry example)",
+  "dependencies": { "demo-lib": "^1.0.0" },
+  "files": ["main.n3"]
+}
