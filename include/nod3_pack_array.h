@@ -140,19 +140,26 @@
 #if defined(__GNUC__)
 #define N3G_ARR_INLINE static inline __attribute__((always_inline))
 #define N3G_ARR_TARGET(x) __attribute__((target(x)))
-/* No FMA in any clone, ever: contraction would make bits depend
- * on the CPU. GCC spells it no-fma in the target string; Clang
- * enables FMA under avx2/avx512f targets and contracts by default,
- * so for Clang the FP_CONTRACT pragma below (restored at the end
- * of this header) is what keeps mul and add separate. */
+/* No FMA contraction in the non-FMA clones, ever: contraction
+ * would make bits depend on the CPU. Clang enables FMA under
+ * avx2/avx512f targets and contracts by default, so for Clang
+ * the FP_CONTRACT pragma below (restored at the end of this
+ * header) keeps mul and add separate. GCC must NOT spell this
+ * "avx512f,no-fma" in the target string: when the translation
+ * unit baseline already enables FMA (-march=x86-64-v3/native,
+ * CI #62 Linux GCC), GCC then rejects the always_inline AVX-512
+ * intrinsics inside the clone with "target specific option
+ * mismatch". The optimize attribute disables contraction for
+ * exactly these clones without narrowing their target. */
 #if defined(__clang__)
-#define N3G_ARR_TGT_AVX2 "avx2"
-#define N3G_ARR_TGT_AVX512 "avx512f"
+#define N3G_ARR_TARGET_NOFMA(x) __attribute__((target(x)))
 #pragma STDC FP_CONTRACT OFF
 #else
-#define N3G_ARR_TGT_AVX2 "avx2,no-fma"
-#define N3G_ARR_TGT_AVX512 "avx512f,no-fma"
+#define N3G_ARR_TARGET_NOFMA(x) \
+    __attribute__((target(x),optimize("fp-contract=off")))
 #endif
+#define N3G_ARR_TGT_AVX2 "avx2"
+#define N3G_ARR_TGT_AVX512 "avx512f"
 /* Matmul-only FMA targets (Fronte F, see header comment): the
  * accumulation is declared fma() semantics, so these clones may --
  * must -- contract; every other kernel keeps the no-fma targets. */
@@ -165,9 +172,11 @@ typedef uint64_t n3g_arr_u64_alias __attribute__((may_alias));
 #elif defined(_MSC_VER)
 #define N3G_ARR_INLINE static __forceinline
 #define N3G_ARR_TARGET(x)
+#define N3G_ARR_TARGET_NOFMA(x)
 #else
 #define N3G_ARR_INLINE static inline
 #define N3G_ARR_TARGET(x)
+#define N3G_ARR_TARGET_NOFMA(x)
 #endif
 
 typedef struct {
@@ -231,8 +240,12 @@ static int n3g_arr_simd_level(void){
     cached=level;
     return cached;
 }
+#if N3G_ARR_SIMD_CLONES
 /* Hardware FMA present? Matmul clones/microkernel require it; the
- * scalar fma() fallback is bit-identical with or without it. */
+ * scalar fma() fallback is bit-identical with or without it.
+ * Guarded with matmul_mode below: both are referenced only from
+ * SIMD-clone sections, so on arm64 (macOS) unguarded definitions
+ * are -Werror unused-function failures (CI #62). */
 static int n3g_arr_fma_ok(void){
     static int cached=-1;
     if(cached>=0)return cached;
@@ -257,17 +270,19 @@ static int n3g_arr_matmul_mode(void){
     cached=mode;
     return cached;
 }
+#endif /* N3G_ARR_SIMD_CLONES */
 
 /* ---- hot kernels: one impl, baseline + AVX2 + AVX-512F clones ----
  * The impl is always_inline into each clone wrapper, so the clone's
  * target attribute governs its code generation. No clone enables
  * FMA: every multiply and add rounds exactly as the baseline loop,
  * which is what makes SIMD level invisible in the output bits. */
+#if N3G_ARR_SIMD_CLONES
 #define N3G_ARR_WRAP(ret,name,decl,call) \
     static ret name##_base decl { return name##_impl call; } \
-    N3G_ARR_TARGET(N3G_ARR_TGT_AVX2) static ret name##_avx2 decl \
+    N3G_ARR_TARGET_NOFMA(N3G_ARR_TGT_AVX2) static ret name##_avx2 decl \
         { return name##_impl call; } \
-    N3G_ARR_TARGET(N3G_ARR_TGT_AVX512) static ret name##_avx512 decl \
+    N3G_ARR_TARGET_NOFMA(N3G_ARR_TGT_AVX512) static ret name##_avx512 decl \
         { return name##_impl call; } \
     static ret name decl { \
         int lvl=n3g_arr_simd_level(); \
@@ -275,6 +290,13 @@ static int n3g_arr_matmul_mode(void){
         if(lvl==1)return name##_avx2 call; \
         return name##_base call; \
     }
+#else
+/* Off x86-64 there are no AVX clones to dispatch to: base only,
+ * never an avx2/avx512f target attribute on arm64 (CI #62). */
+#define N3G_ARR_WRAP(ret,name,decl,call) \
+    static ret name##_base decl { return name##_impl call; } \
+    static ret name decl { return name##_base call; }
+#endif
 
 /* Elementwise kernels with the finite check FUSED into the loop.
  * Inputs (and the scalar) are finite by the pack invariant, so
@@ -329,7 +351,7 @@ static int n3g_arr_matmul_mode(void){
 #define N3G_ARR_EXPR_MUL(x,y) ((x)*(y))
 #if N3G_ARR_SIMD_CLONES
 #define N3G_ARR_BIN_SIMD(name,op512,op256) \
-    N3G_ARR_TARGET(N3G_ARR_TGT_AVX512) \
+    N3G_ARR_TARGET_NOFMA(N3G_ARR_TGT_AVX512) \
     static int name##_avx512(double* restrict o, \
         const double* restrict a,const double* restrict b, \
         size_t n){ \
@@ -358,7 +380,7 @@ static int n3g_arr_matmul_mode(void){
             bad|=(unsigned)(fabs(r)>DBL_MAX);} \
         return bad!=0; \
     } \
-    N3G_ARR_TARGET(N3G_ARR_TGT_AVX2) \
+    N3G_ARR_TARGET_NOFMA(N3G_ARR_TGT_AVX2) \
     static int name##_avx2(double* restrict o, \
         const double* restrict a,const double* restrict b, \
         size_t n){ \
@@ -432,7 +454,7 @@ N3G_ARR_BIN(n3g_arr_k_mul,N3G_ARR_EXPR_MUL,
     }
 #if N3G_ARR_SIMD_CLONES
 #define N3G_ARR_SCAL_SIMD(name,op512,op256) \
-    N3G_ARR_TARGET(N3G_ARR_TGT_AVX512) \
+    N3G_ARR_TARGET_NOFMA(N3G_ARR_TGT_AVX512) \
     static int name##_avx512(double* restrict o, \
         const double* restrict a,double s,size_t n){ \
         __m512d sv=_mm512_set1_pd(s); unsigned bad=0; \
@@ -456,7 +478,7 @@ N3G_ARR_BIN(n3g_arr_k_mul,N3G_ARR_EXPR_MUL,
             bad|=(unsigned)(fabs(r)>DBL_MAX);} \
         return bad!=0; \
     } \
-    N3G_ARR_TARGET(N3G_ARR_TGT_AVX2) \
+    N3G_ARR_TARGET_NOFMA(N3G_ARR_TGT_AVX2) \
     static int name##_avx2(double* restrict o, \
         const double* restrict a,double s,size_t n){ \
         __m256d sv=_mm256_set1_pd(s); int bad=0; size_t i=0; \
@@ -956,7 +978,7 @@ static int n3g_arr_k_finite_bad_base(const double* o,size_t n){
     return (int)(b0|b1|b2|b3);
 }
 #if N3G_ARR_SIMD_CLONES
-N3G_ARR_TARGET(N3G_ARR_TGT_AVX512)
+N3G_ARR_TARGET_NOFMA(N3G_ARR_TGT_AVX512)
 static int n3g_arr_k_finite_bad_avx512(const double* o,size_t n){
     const __m512i mask=_mm512_set1_epi64(0x7ff0000000000000LL);
     unsigned bad=0; size_t i=0;
@@ -976,7 +998,7 @@ static int n3g_arr_k_finite_bad_avx512(const double* o,size_t n){
     if(i<n)bad|=(unsigned)n3g_arr_k_finite_bad_base(o+i,n-i);
     return bad!=0;
 }
-N3G_ARR_TARGET(N3G_ARR_TGT_AVX2)
+N3G_ARR_TARGET_NOFMA(N3G_ARR_TGT_AVX2)
 static int n3g_arr_k_finite_bad_avx2(const double* o,size_t n){
     const __m256i mask=_mm256_set1_epi64x(0x7ff0000000000000LL);
     int bad=0; size_t i=0;
