@@ -95,6 +95,21 @@
 #define N3G_COLD static
 #define N3G_COLD_NORETURN _Noreturn static
 #endif
+/* Perf4: the small helpers on every call/index/statement path
+ * (frame enter/leave, ticks, kind checks, list get, int pair ops)
+ * must inline even where the C compiler's heuristics would keep a
+ * call: measured on closure dispatch (10M indirect calls) the
+ * out-of-line enter_roots/return_fast pair was ~40% of the runtime,
+ * and matmul's inner loads paid the same for n3g_get_i. Semantics
+ * are unchanged; only the inlining decision is forced. Cold/large
+ * helpers keep N3G_COLD above so compile time stays bounded. */
+#if defined(_MSC_VER)
+#define N3G_HOT static __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define N3G_HOT static inline __attribute__((always_inline))
+#else
+#define N3G_HOT static inline
+#endif
 /* ---- Thread pack support (docs/thread.md) --------------------------
  * Defined only when the frontend saw try_thread_* and emitted
  * NOD3_PACK_THREAD: programs without threads compile the exact
@@ -763,14 +778,14 @@ static inline N3GValue n3g_map_cap(size_t cap) {
 }
 static inline N3GValue n3g_list(void) { return n3g_list_cap(4); }
 static inline N3GValue n3g_map(void) { return n3g_map_cap(4); }
-static inline double n3g_number(N3GValue a) { if(a.kind != N3G_NUMBER) n3g_error("expected a number");return a.as.number; }
+N3G_HOT double n3g_number(N3GValue a) { if(a.kind != N3G_NUMBER) n3g_error("expected a number");return a.as.number; }
 static inline const char* n3g_string(N3GValue a) { if(a.kind != N3G_STRING) n3g_error("expected a string");return a.as.str; }
 static inline int n3g_truth(N3GValue a) { if(a.kind!=N3G_BOOLEAN)n3g_error("condition must be bool");
     return a.as.boolean; }
 static inline size_t n3g_index(N3GValue a) {
     double n=n3g_number(a); if(n<0 || n>10000000 || floor(n)!=n) n3g_error("invalid index");return (size_t)n;
 }
-static inline void n3g_enter_at(const char* name,const char* file,int line){
+N3G_HOT void n3g_enter_at(const char* name,const char* file,int line){
 #if defined(NOD3_PACK_THREAD)
     n3g_cancel_check();
 #endif
@@ -785,7 +800,7 @@ static inline void n3g_enter(const char* name){n3g_enter_at(name,NULL,0);}
  * then n3g_roots_register (rewriting the same four fields): every
  * boxed call - closure dispatch and lambda alike - paid both.
  * Same frame state, each field written once. */
-static inline void n3g_enter_roots_at(const char* name,
+N3G_HOT void n3g_enter_roots_at(const char* name,
                                       const char* file,int line,
                                       N3GValue* locals,size_t nl,
                                       N3GValue* temps,size_t nt){
@@ -843,7 +858,7 @@ static inline void n3g_tmps_reset(N3GValue* values,size_t n){
  * frame's expression temporaries (roots) then collects, exactly
  * as n3g_tmps_reset did with the frame's own arrays. Agent mode
  * ticks the ops budget on every call, unchanged. */
-static inline void n3g_stmt_tick(void){
+N3G_HOT void n3g_stmt_tick(void){
     if(!n3g_tick_slow)return;
     N3GFrame* fr=n3g_call_depth>0?&n3g_frames[n3g_call_depth-1]:NULL;
     n3g_tmps_reset(fr?fr->temps:NULL,fr&&fr->temps?(size_t)fr->nt:0);
@@ -854,19 +869,19 @@ static inline void n3g_stmt_tick(void){
    statements, which used to emit nothing, emit only the line store
    (position where an error can occur, no GC/agent work). Native-
    signature functions address their frame by the hidden depth. */
-static inline void n3g_stmt_tick_at(int line){
+N3G_HOT void n3g_stmt_tick_at(int line){
     if(n3g_call_depth>0)n3g_frame_line[n3g_call_depth-1]=line;
     if(!n3g_tick_slow)return;
     {N3GFrame* fr=n3g_call_depth>0?&n3g_frames[n3g_call_depth-1]:NULL;
      n3g_tmps_reset(fr?fr->temps:NULL,fr&&fr->temps?(size_t)fr->nt:0);}
 }
-static inline void n3g_tick_at(int line){
+N3G_HOT void n3g_tick_at(int line){
 #if defined(NOD3_PACK_THREAD)
     n3g_cancel_check();
 #endif
     if(n3g_call_depth>0)n3g_frame_line[n3g_call_depth-1]=line;
 }
-static inline void n3g_tick_at_depth(int depth,int line){
+N3G_HOT void n3g_tick_at_depth(int depth,int line){
 #if defined(NOD3_PACK_THREAD)
     n3g_cancel_check();
 #endif
@@ -894,7 +909,7 @@ static inline void n3g_stmt_tick_depth(int depth){
  * their GC roots on every return path (name/file/line stay for
  * the error trace), and native-only functions never write
  * locals/temps. */
-static inline void n3g_enter_native_at(const char* name,
+N3G_HOT void n3g_enter_native_at(const char* name,
                                        const char* file,int line){
 #if defined(NOD3_PACK_THREAD)
     n3g_cancel_check();
@@ -938,7 +953,7 @@ N3G_COLD N3GValue n3g_return(N3GValue v,const char* type){
 }
 /* Fast typed checks: emitted when the frontend knows the expected type
  * statically, avoiding strcmp dispatch in n3g_typed on hot paths. */
-static inline N3GValue n3g_check_int(N3GValue v){
+N3G_HOT N3GValue n3g_check_int(N3GValue v){
     if(v.kind!=N3G_NUMBER||trunc(v.as.number)!=v.as.number||!(fabs(v.as.number)<=9007199254740991.0))
         n3g_error("type mismatch: expected int");
     return v;
@@ -955,7 +970,7 @@ static inline N3GValue n3g_check_str(N3GValue v){
     if(v.kind!=N3G_STRING)n3g_error("type mismatch: expected str");
     return v;
 }
-static inline N3GValue n3g_check_list(N3GValue v){
+N3G_HOT N3GValue n3g_check_list(N3GValue v){
     if(v.kind!=N3G_LIST)n3g_error("type mismatch: expected list");
     return v;
 }
@@ -963,7 +978,7 @@ static inline N3GValue n3g_check_map(N3GValue v){
     if(v.kind!=N3G_MAP)n3g_error("type mismatch: expected map");
     return v;
 }
-static inline N3GValue n3g_check_fn(N3GValue v){
+N3G_HOT N3GValue n3g_check_fn(N3GValue v){
     if(v.kind!=N3G_FUNCTION)n3g_error("type mismatch: expected fn");
     return v;
 }
@@ -971,7 +986,7 @@ static inline N3GValue n3g_check_nil(N3GValue v){
     if(v.kind!=N3G_NIL)n3g_error("type mismatch: expected nil");
     return v;
 }
-static inline N3GValue n3g_return_fast(N3GValue v){
+N3G_HOT N3GValue n3g_return_fast(N3GValue v){
     if(n3g_call_depth<=0)n3g_error("return outside function");
     {N3GFrame* fr=&n3g_frames[--n3g_call_depth];
      fr->locals=NULL;fr->temps=NULL;fr->nl=0;fr->nt=0;}
@@ -1006,7 +1021,7 @@ static inline double n3g_mod_fast(double x,double y){
 /* SUPERARE blocco1: scalar (unboxed) expression helpers. The frontend
  * emits these when it has proved operand kinds statically; error
  * messages and domain contracts are identical to the boxed paths. */
-static inline double n3g_finite_d(double x){
+N3G_HOT double n3g_finite_d(double x){
     if(!isfinite(x))n3g_error("non-finite numeric result");
     return x;
 }
@@ -1024,7 +1039,7 @@ static inline double n3g_int_bound_d(double x){
         n3g_error("type mismatch: expected int");
     return x;
 }
-static inline double n3g_check_int_d(double x){
+N3G_HOT double n3g_check_int_d(double x){
     if(trunc(x)!=x||!(fabs(x)<=9007199254740991.0))
         n3g_error("type mismatch: expected int");
     return x;
@@ -1084,7 +1099,7 @@ static inline long long n3g_check_int_i64(N3GValue v){
 N3G_COLD N3GI64 n3g_iadd_slow(N3GI64 a,N3GI64 b){
     return n3g_i64_wrap(n3g_i64_double(a)+n3g_i64_double(b));
 }
-static inline N3GI64 n3g_iadd(N3GI64 a,N3GI64 b){
+N3G_HOT N3GI64 n3g_iadd(N3GI64 a,N3GI64 b){
     if(a.exact&&b.exact){
         long long r=a.i+b.i; /* |r|<=2*(2^53-1): no overflow */
         if(r<=N3G_SAFE_INT&&r>=-N3G_SAFE_INT)return n3g_i64_exact(r);
@@ -1104,7 +1119,7 @@ static inline N3GI64 n3g_isub(N3GI64 a,N3GI64 b){
 N3G_COLD N3GI64 n3g_imul_slow(N3GI64 a,N3GI64 b){
     return n3g_i64_wrap(n3g_i64_double(a)*n3g_i64_double(b));
 }
-static inline N3GI64 n3g_imul(N3GI64 a,N3GI64 b){
+N3G_HOT N3GI64 n3g_imul(N3GI64 a,N3GI64 b){
     if(a.exact&&b.exact){
 #if defined(__SIZEOF_INT128__)
         __int128 r=(__int128)a.i*(__int128)b.i;
@@ -1209,7 +1224,7 @@ static inline long long n3g_imul_checked_ll(long long a,long long b){
 }
 /* One-sided variants: range analysis proved the other side cannot
  * leave the bound (e.g. n-1 for int n can only underflow). */
-static inline long long n3g_iadd_checked_ll_hi(long long a,long long b){
+N3G_HOT long long n3g_iadd_checked_ll_hi(long long a,long long b){
     long long r=a+b;
     if(r<=N3G_SAFE_INT)return r;
     return n3g_iadd_checked_slow(n3g_i64_exact(a),n3g_i64_exact(b));
@@ -1259,7 +1274,7 @@ static inline long long n3g_imul_checked_ll_lo(long long a,long long b){
  * with the same errors as the old double path ("expected a number"
  * for non-numbers; a non-integer or past-bound number flows through
  * the pair as a double and only fails an int-demand check). */
-static inline N3GI64 n3g_i64_from_number(N3GValue v){
+N3G_HOT N3GI64 n3g_i64_from_number(N3GValue v){
     if(v.kind!=N3G_NUMBER)n3g_error("expected a number");
     return n3g_i64_wrap(v.as.number);
 }
@@ -1281,7 +1296,7 @@ static inline N3GI64 n3g_iadd_boxed_r(N3GValue a,N3GI64 b){
 static inline N3GI64 n3g_imul_boxed_r(N3GValue a,N3GI64 b){
     return n3g_imul(n3g_i64_from_number(a),b);
 }
-static inline long long n3g_iadd_checked_boxed(N3GI64 a,N3GValue b){
+N3G_HOT long long n3g_iadd_checked_boxed(N3GI64 a,N3GValue b){
     return n3g_iadd_checked(a,n3g_i64_from_number(b));
 }
 static inline long long n3g_isub_checked_boxed(N3GI64 a,N3GValue b){
@@ -1305,7 +1320,7 @@ static inline long long n3g_imul_checked_boxed_r(N3GValue a,N3GI64 b){
  * chain through n3g_call_depth on recursive calls. The global is
  * still stored on enter/leave so boxed callees, GC frame scans and
  * error traces see exactly the same state as before. */
-static inline void n3g_enter_depth_at(int depth,const char* name,
+N3G_HOT void n3g_enter_depth_at(int depth,const char* name,
                                       const char* file,int line){
 #if defined(NOD3_PACK_THREAD)
     n3g_cancel_check();
@@ -1319,7 +1334,7 @@ static inline void n3g_enter_depth_at(int depth,const char* name,
 static inline void n3g_enter_depth(int depth,const char* name){
     n3g_enter_depth_at(depth,name,NULL,0);
 }
-static inline long long n3g_leave_i64_depth(int depth,long long v){
+N3G_HOT long long n3g_leave_i64_depth(int depth,long long v){
     n3g_call_depth=depth;return v;
 }
 static inline double n3g_leave_double_depth(int depth,double v){
@@ -1455,7 +1470,7 @@ N3G_COLD N3GValue n3g_fn_new(N3GValue id,N3GValue arity,N3GValue env){
     v.as.function->arity=(int)arity.as.number;
     v.as.function->env=env;return v;
 }
-static inline N3GValue n3g_fn_id(N3GValue f,N3GValue argc){
+N3G_HOT N3GValue n3g_fn_id(N3GValue f,N3GValue argc){
     if(f.kind!=N3G_FUNCTION)n3g_error("call requires a function value");
     if(argc.kind!=N3G_NUMBER||(int)argc.as.number!=f.as.function->arity){
         char buf[128];snprintf(buf,sizeof(buf),
@@ -1467,7 +1482,7 @@ static inline N3GValue n3g_fn_id(N3GValue f,N3GValue argc){
     return n3g_num(f.as.function->id<0?-f.as.function->id-1
                                       :f.as.function->id);
 }
-static inline N3GValue n3g_fn_env(N3GValue f){
+N3G_HOT N3GValue n3g_fn_env(N3GValue f){
     if(f.kind!=N3G_FUNCTION)n3g_error("call requires a function value");
     return f.as.function->env;
 }
@@ -1583,7 +1598,7 @@ N3G_COLD void n3g_map_reindex(N3GMap* m,size_t icap){
     }
     m->index=index;m->icap=(uint32_t)icap;
 }
-static inline N3GValue n3g_get(N3GValue collection,N3GValue key) {
+N3G_HOT N3GValue n3g_get(N3GValue collection,N3GValue key) {
     if(collection.kind==N3G_LIST) {size_t i=n3g_index(key);if(i>=collection.as.list->len)n3g_error("list index out of bounds");
     return collection.as.list->data[i];}
     if(collection.kind==N3G_MAP) {const char* k=n3g_string(key);
@@ -1655,14 +1670,14 @@ static inline long long n3g_len_i(N3GValue a){
 /* Index with a proved-integer scalar index: same errors as n3g_get
  * (invalid index past 1e7, out of bounds past the end), one unsigned
  * compare for the bounds check itself. */
-static inline N3GValue n3g_list_get_d(N3GValue collection,double index){
+N3G_HOT N3GValue n3g_list_get_d(N3GValue collection,double index){
     if(collection.kind!=N3G_LIST)n3g_error("indexing requires list or map");
     if(index<0||index>10000000)n3g_error("invalid index");
     if((size_t)index>=collection.as.list->len)
         n3g_error("list index out of bounds");
     return collection.as.list->data[(size_t)index];
 }
-static inline N3GValue n3g_list_get_i(N3GValue collection,N3GI64 index){
+N3G_HOT N3GValue n3g_list_get_i(N3GValue collection,N3GI64 index){
     if(!index.exact)return n3g_list_get_d(collection,index.d);
     if(collection.kind!=N3G_LIST)n3g_error("indexing requires list or map");
     if(index.i<0||index.i>10000000)n3g_error("invalid index");
@@ -1681,7 +1696,7 @@ static inline long long n3g_list_get_i_int(N3GValue collection,
                                            N3GI64 index){
     return n3g_check_int_i64(n3g_list_get_i(collection,index));
 }
-static inline N3GI64 n3g_list_get_i_pair(N3GValue collection,
+N3G_HOT N3GI64 n3g_list_get_i_pair(N3GValue collection,
                                          N3GI64 index){
     return n3g_i64_from_number(n3g_list_get_i(collection,index));
 }
@@ -1691,7 +1706,7 @@ static inline N3GI64 n3g_list_get_i_pair(N3GValue collection,
  * "list"). List fast path is the same bounds logic as n3g_get /
  * n3g_set; any other kind falls back to the generic helpers, so
  * map keys and every error message are unchanged. */
-static inline N3GValue n3g_get_i(N3GValue collection,N3GI64 index){
+N3G_HOT N3GValue n3g_get_i(N3GValue collection,N3GI64 index){
     if(collection.kind==N3G_LIST)
         return n3g_list_get_i(collection,index);
     return n3g_get(collection,
@@ -2573,6 +2588,117 @@ N3G_COLD N3GValue n3g_parse_int_or(N3GValue input,N3GValue fallback){
         return n3g_num(v);
     return fallback;
 }
+/* CSV streaming: native one-row parser behind std/csv csv_cursor/
+ * csv_next and parse_csv (internal primitive __csv_next, no new
+ * public builtin: the 92-name surface is unchanged). Semantics are
+ * exactly the former std/csv.n3 interpreted parser, which remains
+ * the specification: fields separated by ",", rows by LF, CRLF or
+ * CR; a field starting with '"' is quoted ("" is one quote, commas
+ * and newlines are data) and after the closing quote only ",",
+ * a row terminator or end of input may follow; a '"' inside an
+ * unquoted field is an error; spaces are data; empty fields are
+ * kept; a trailing row terminator adds no row; a blank line is a
+ * row with one empty field; rows may have different lengths.
+ * __csv_next(s, pos) parses ONE row starting at byte pos and
+ * returns [row, next_pos, 0], [nil, pos, 1] at end of input
+ * (pos == len, which also covers empty input and the position
+ * after a trailing terminator), or [nil, error_pos, 2] on
+ * invalid_csv. Only the current row is materialized, so a caller
+ * aggregating row by row holds O(row) parsed data instead of the
+ * whole table (the confronto bench: 80k rows retained ~66 MiB of
+ * row/field objects; streaming retains one row). parse_csv is the
+ * same cursor collected into a list, so both share one grammar.
+ * Limits are the existing defined ones: the row list entry cap
+ * 1,000,000 and the managed-memory/agent budgets charge every
+ * allocation (n3g_malloc), so hostile input ends in the same
+ * defined runtime/budget error as building the row by hand; work
+ * is linear in the row length and no recursion is used. The old
+ * slice() index cap (10,000,000) no longer bounds the input or a
+ * field position: a quoted field past it parses instead of
+ * trapping "invalid index" (declared widening; the quote-free
+ * split fast path already had no such cap). No GC runs inside
+ * (collection stays at statement boundaries), so the row under
+ * construction in C locals needs no roots. Under intent agent
+ * this is one native call per row for the ops budget (the former
+ * code charged per interpreted statement; same declared shift as
+ * __json_parse), while allocations charge the memory budget. */
+static N3GValue n3g_csv_step(N3GValue row,size_t pos,int status){
+    N3GValue step=n3g_list_cap(3);
+    n3g_push(step,row);
+    n3g_push(step,n3g_num((double)pos));
+    n3g_push(step,n3g_num((double)status));
+    return step;
+}
+N3G_COLD N3GValue n3g_csv_next(N3GValue input,N3GValue pos_value){
+    const char* s=n3g_string(input);
+    size_t n=n3g_str_len_c(s);
+    double raw=n3g_number(pos_value);
+    if(raw<0||raw>(double)n||floor(raw)!=raw)
+        n3g_error("invalid index");
+    size_t i=(size_t)raw;
+    if(i>=n)return n3g_csv_step(n3g_nil(),i,1);
+    N3GValue row=n3g_list_cap(8);
+    for(;;){
+        N3GValue field;
+        if(s[i]=='"'){
+            /* Quoted field: validate and count decoded bytes
+             * first, then allocate the exact string once. */
+            size_t j=i+1,outlen=0;
+            int escaped=0;
+            for(;;){
+                if(j>=n)return n3g_csv_step(n3g_nil(),j,2);
+                if(s[j]=='"'){
+                    if(j+1<n&&s[j+1]=='"'){
+                        escaped=1;outlen++;j+=2;continue;
+                    }
+                    break; /* closing quote at j */
+                }
+                outlen++;j++;
+            }
+            if(!escaped){
+                field=n3g_str_wrap(
+                    n3g_copy_len_interned(s+i+1,outlen));
+            }else if(outlen<=1){
+                field=n3g_str_wrap(outlen?n3g_singleton('"')
+                                         :n3g_empty_string());
+            }else{
+                char* buf=n3g_str_alloc(outlen);
+                size_t r=i+1,w=0;
+                while(r<j){
+                    if(s[r]=='"'){buf[w++]='"';r+=2;}
+                    else buf[w++]=s[r++];
+                }
+                field=n3g_str_wrap(buf);
+            }
+            i=j+1;
+        }else{
+            size_t j=i;
+            while(j<n&&s[j]!=','&&s[j]!='\n'&&s[j]!='\r'){
+                if(s[j]=='"')return n3g_csv_step(n3g_nil(),j,2);
+                j++;
+            }
+            field=n3g_str_wrap(n3g_copy_len_interned(s+i,j-i));
+            i=j;
+        }
+        n3g_push(row,field);
+        if(i>=n)return n3g_csv_step(row,i,0);
+        if(s[i]==','){
+            i++;
+            if(i>=n){
+                n3g_push(row,n3g_str_wrap(n3g_empty_string()));
+                return n3g_csv_step(row,i,0);
+            }
+            continue;
+        }
+        if(s[i]=='\n')return n3g_csv_step(row,i+1,0);
+        if(s[i]=='\r'){
+            i++;
+            if(i<n&&s[i]=='\n')i++;
+            return n3g_csv_step(row,i,0);
+        }
+        return n3g_csv_step(n3g_nil(),i,2); /* junk after quote */
+    }
+}
 #define N3G_HASH_STRLEN(s) n3g_str_len_c(s)
 #define N3G_HASH_HEX_STR(s) n3g_str(s)
 /* Hash-native: native FNV-1a/SHA-1/SHA-256 behind std/hash and
@@ -2752,6 +2878,446 @@ N3G_COLD N3GValue n3g_hash(N3GValue input,int kind){
     }
     n3g_hash_pad(sha256,h,buf,tail,(uint64_t)n);
     return n3g_hash_result(kind,h,words);
+}
+/* Raster pack: native shaded rasterizer (internal primitive
+ * __raster_shaded, no new public builtin: the 100-name surface
+ * is unchanged), the compiled path behind std/scene3d's
+ * world-space face colors. It is an exact C replica of the
+ * shaded branch of std/gfx3d.n3 g3_render_core +
+ * g3_raster_tri, which remains the specification:
+ *   __raster_shaded(verts_flat, faces_flat, colors_flat, mvp16,
+ *                   ox, oy, w, h, bg_packed, cull_int)
+ * verts_flat is xyz per world vertex, faces_flat three vertex
+ * indices per face, colors_flat the final r,g,b (0..255) per
+ * face, mvp16 the row-major model-view-projection matrix
+ * applied as in g3_transform (clip = mvp * (x,y,z,1); the
+ * caller composes model into it, scene3d passes view_proj over
+ * world vertices exactly as g3_render_shaded with an identity
+ * model did), bg_packed = r*65536+g*256+b, cull_int 0/1.
+ * Success: [commands, drawn, spans, pixels, clipped] where
+ * commands is byte-identical in structure and order to
+ * g3_render_core's (background "rect" first, then one rect per
+ * horizontal run of equal color, rows top to bottom) and the
+ * counters keep their semantics (drawn = faces passing clip/
+ * degenerate/cull, pixels = z-test winners including later
+ * overwrites, clipped = faces the clipper touched). Failure:
+ * [nil, error_name, 0, 0, 0] with error_name one of
+ * invalid_vertices, invalid_faces, invalid_colors,
+ * invalid_mvp, invalid_viewport, invalid_background,
+ * invalid_cull, invalid_geometry (finite inputs whose clip
+ * coordinates overflow the declared 1e150 magnitude bound or
+ * whose projection is non-finite: the pure-NOD3 path raises a
+ * non-finite runtime error there) or too_many_spans (spans
+ * would exceed 9998, as in g3_render_core). Validation runs
+ * in argument order and is total: types, lengths, index and
+ * color ranges, repeated face indices, finite vertex/matrix
+ * values, at most 12000 vertices / 4000 faces, viewport
+ * 16..640 x 16..480 with |ox|,|oy| <= 100000 (the scene3d
+ * origin bound), so hostile input ends in a defined error,
+ * never a crash. The arithmetic transliterates the NOD3
+ * expressions in the same grouping and order (homogeneous
+ * Sutherland-Hodgman clip, axis 0..2, positive side then
+ * negative; whole-polygon signed-area cull, abs(area2) >
+ * 0.001 and area2 < 0 when culling; any cw <= 0 degenerate;
+ * fan triangulation; scanline pixel-center coverage; z-buffer
+ * initialised to 2, z accepted in [-1,1] with strict z < zbuf;
+ * per-row ranges and run-length encoding), so the same scene
+ * hashes identically through either path. Pure computation:
+ * no capability, no I/O. One scratch block (clip positions,
+ * z/color buffers, row ranges) plus the result lists are
+ * charged to the managed-memory budget like any allocation;
+ * no GC runs inside, so C locals need no roots. Under intent
+ * agent this is one native call for the ops budget (the
+ * pure-NOD3 path charged per statement; same declared shift
+ * as __json_parse/__hash). PE64 IR79 has no native blob for
+ * this primitive and refuses it at compile time by name
+ * (TARGETS.md); the classic pure-NOD3 s3_render path is
+ * unaffected and remains PE64. In the freestanding runtime
+ * the scratch and result charge the static arena (never
+ * freed), so a large viewport can end in the defined
+ * "memory budget exceeded" error there. */
+static int n3g_raster_finite(double v){
+    return v==v&&v<=1.7976931348623157e308&&
+           v>=-1.7976931348623157e308;
+}
+static int n3g_raster_int(N3GValue v,double lo,double hi,
+                          int* out){
+    if(v.kind!=N3G_NUMBER||floor(v.as.number)!=v.as.number||
+       v.as.number<lo||v.as.number>hi)return 0;
+    *out=(int)v.as.number;
+    return 1;
+}
+static N3GValue n3g_raster_error(const char* name){
+    N3GValue out=n3g_list_cap(5);
+    n3g_push(out,n3g_nil());
+    n3g_push(out,n3g_str(name));
+    n3g_push(out,n3g_num(0));
+    n3g_push(out,n3g_num(0));
+    n3g_push(out,n3g_num(0));
+    return out;
+}
+static double n3g_raster_clip_distance(const double* v,
+                                       int axis,int sign){
+    if(sign>0)return v[3]-v[axis];
+    return v[3]+v[axis];
+}
+static int n3g_raster_clip_inside(const double* v){
+    for(int axis=0;axis<3;axis++){
+        if(n3g_raster_clip_distance(v,axis,1)<0||
+           n3g_raster_clip_distance(v,axis,-1)<0)return 0;
+    }
+    return 1;
+}
+/* Clip one triangle (xyz w per vertex) against the six
+ * frustum planes; returns the polygon vertex count (0..9,
+ * same winding) written to poly (room for 12), or -1 if the
+ * defensive capacity bound is hit. */
+static int n3g_raster_clip_triangle(const double* a,
+                                    const double* b,
+                                    const double* c,
+                                    double* poly){
+    double cur[12*4],next[12*4];
+    memcpy(cur,a,4*sizeof(double));
+    memcpy(cur+4,b,4*sizeof(double));
+    memcpy(cur+8,c,4*sizeof(double));
+    int count=3;
+    for(int axis=0;axis<3&&count>0;axis++){
+        for(int side=0;side<2&&count>0;side++){
+            const int sign=side==0?1:-1;
+            int ncount=0;
+            for(int i=0;i<count;i++){
+                const double* cur_v=cur+i*4;
+                const double* prev=
+                    cur+(i>0?i-1:count-1)*4;
+                const double d_cur=
+                    n3g_raster_clip_distance(cur_v,axis,sign);
+                const double d_prev=
+                    n3g_raster_clip_distance(prev,axis,sign);
+                if(d_cur>=0){
+                    if(d_prev<0){
+                        if(ncount>=12)return -1;
+                        const double t=
+                            d_prev/(d_prev-d_cur);
+                        double* out=next+ncount*4;
+                        for(int k=0;k<4;k++)
+                            out[k]=prev[k]+
+                                (cur_v[k]-prev[k])*t;
+                        ncount++;
+                    }
+                    if(ncount>=12)return -1;
+                    memcpy(next+ncount*4,cur_v,
+                           4*sizeof(double));
+                    ncount++;
+                }else if(d_prev>=0){
+                    if(ncount>=12)return -1;
+                    const double t=d_prev/(d_prev-d_cur);
+                    double* out=next+ncount*4;
+                    for(int k=0;k<4;k++)
+                        out[k]=prev[k]+(cur_v[k]-prev[k])*t;
+                    ncount++;
+                }
+            }
+            memcpy(cur,next,(size_t)ncount*4*sizeof(double));
+            count=ncount;
+        }
+    }
+    memcpy(poly,cur,(size_t)count*4*sizeof(double));
+    return count;
+}
+/* Scanline fill with per-pixel z test, transliterating
+ * g3_raster_tri: a/b/c are screen (x, y, z). Returns pixels
+ * written (z-test winners); *overflow is set when the z
+ * slope/intercept overflows (non-finite in the NOD3 path). */
+static long long n3g_raster_tri(double* zbuf,int32_t* cbuf,
+                                int* ranges,int w,int h,
+                                const double* a,
+                                const double* b,
+                                const double* c,
+                                int32_t packed,
+                                int* overflow){
+    const double area2=(b[0]-a[0])*(c[1]-a[1])-
+                       (b[1]-a[1])*(c[0]-a[0]);
+    if(fabs(area2)<0.001)return 0;
+    double min_y=a[1];
+    if(b[1]<min_y)min_y=b[1];
+    if(c[1]<min_y)min_y=c[1];
+    double max_y=a[1];
+    if(b[1]>max_y)max_y=b[1];
+    if(c[1]>max_y)max_y=c[1];
+    int y0=(int)ceil(min_y-0.5);
+    int y1=(int)floor(max_y-0.5);
+    if(y0<0)y0=0;
+    if(y1>=h)y1=h-1;
+    long long written=0;
+    for(int y=y0;y<=y1;y++){
+        const double py=y+0.5;
+        double hit_x0=0,hit_z0=0,hit_x1=0,hit_z1=0;
+        int hits=0;
+        for(int e=0;e<3;e++){
+            const double* p=a;
+            const double* q=b;
+            if(e==1){p=b;q=c;}
+            if(e==2){p=c;q=a;}
+            if((p[1]<=py&&q[1]>py)||(q[1]<=py&&p[1]>py)){
+                const double t=(py-p[1])/(q[1]-p[1]);
+                if(hits==0){
+                    hit_x0=p[0]+t*(q[0]-p[0]);
+                    hit_z0=p[2]+t*(q[2]-p[2]);
+                }else{
+                    hit_x1=p[0]+t*(q[0]-p[0]);
+                    hit_z1=p[2]+t*(q[2]-p[2]);
+                }
+                hits++;
+            }
+        }
+        if(hits==2){
+            double x_left=hit_x0,z_left=hit_z0;
+            double x_right=hit_x1,z_right=hit_z1;
+            if(x_left>x_right){
+                x_left=hit_x1;z_left=hit_z1;
+                x_right=hit_x0;z_right=hit_z0;
+            }
+            int x0=(int)ceil(x_left-0.5);
+            int x1=(int)floor(x_right-0.5);
+            if(x0<0)x0=0;
+            if(x1>=w)x1=w-1;
+            if(x1>=x0){
+                if(x0<ranges[y*2])ranges[y*2]=x0;
+                if(x1>ranges[y*2+1])ranges[y*2+1]=x1;
+                double dz=0;
+                if(x_right>x_left)
+                    dz=(z_right-z_left)/(x_right-x_left);
+                double z=z_left+dz*(x0+0.5-x_left);
+                if(!n3g_raster_finite(dz)||
+                   !n3g_raster_finite(z)){
+                    *overflow=1;
+                    return written;
+                }
+                size_t index=(size_t)y*(size_t)w+(size_t)x0;
+                for(int x=x0;x<=x1;x++){
+                    if(z<zbuf[index]&&z>=-1&&z<=1){
+                        zbuf[index]=z;
+                        cbuf[index]=packed;
+                        written++;
+                    }
+                    z=z+dz;
+                    index++;
+                }
+            }
+        }
+    }
+    return written;
+}
+static N3GValue n3g_raster_rect(int x,int y,int w,int h,
+                                int32_t packed){
+    N3GValue cmd=n3g_list_cap(8);
+    n3g_push(cmd,n3g_str("rect"));
+    n3g_push(cmd,n3g_num((double)x));
+    n3g_push(cmd,n3g_num((double)y));
+    n3g_push(cmd,n3g_num((double)w));
+    n3g_push(cmd,n3g_num((double)h));
+    n3g_push(cmd,n3g_num((double)(packed/65536)));
+    n3g_push(cmd,n3g_num((double)((packed/256)%256)));
+    n3g_push(cmd,n3g_num((double)(packed%256)));
+    return cmd;
+}
+N3G_COLD N3GValue n3g_raster_shaded(
+        N3GValue verts,N3GValue faces,N3GValue colors,
+        N3GValue mvp_value,N3GValue ox_value,
+        N3GValue oy_value,N3GValue w_value,N3GValue h_value,
+        N3GValue bg_value,N3GValue cull_value){
+    if(verts.kind!=N3G_LIST||verts.as.list->len%3!=0||
+       verts.as.list->len>36000)
+        return n3g_raster_error("invalid_vertices");
+    const size_t nverts=verts.as.list->len/3;
+    for(size_t i=0;i<verts.as.list->len;i++){
+        const N3GValue v=verts.as.list->data[i];
+        if(v.kind!=N3G_NUMBER||!n3g_raster_finite(v.as.number))
+            return n3g_raster_error("invalid_vertices");
+    }
+    if(faces.kind!=N3G_LIST||faces.as.list->len%3!=0||
+       faces.as.list->len>12000)
+        return n3g_raster_error("invalid_faces");
+    const size_t nfaces=faces.as.list->len/3;
+    for(size_t f=0;f<nfaces;f++){
+        int idx[3];
+        for(int k=0;k<3;k++){
+            if(!n3g_raster_int(
+                    faces.as.list->data[f*3+(size_t)k],
+                    0,(double)nverts-1,&idx[k]))
+                return n3g_raster_error("invalid_faces");
+        }
+        if(idx[0]==idx[1]||idx[1]==idx[2]||idx[0]==idx[2])
+            return n3g_raster_error("invalid_faces");
+    }
+    if(colors.kind!=N3G_LIST||
+       colors.as.list->len!=nfaces*3)
+        return n3g_raster_error("invalid_colors");
+    for(size_t i=0;i<colors.as.list->len;i++){
+        int channel;
+        if(!n3g_raster_int(colors.as.list->data[i],0,255,
+                           &channel))
+            return n3g_raster_error("invalid_colors");
+    }
+    if(mvp_value.kind!=N3G_LIST||
+       mvp_value.as.list->len!=16)
+        return n3g_raster_error("invalid_mvp");
+    double m[16];
+    for(int i=0;i<16;i++){
+        const N3GValue v=mvp_value.as.list->data[i];
+        if(v.kind!=N3G_NUMBER||!n3g_raster_finite(v.as.number))
+            return n3g_raster_error("invalid_mvp");
+        m[i]=v.as.number;
+    }
+    int ox,oy,w,h,bg,cull;
+    if(!n3g_raster_int(ox_value,-100000,100000,&ox)||
+       !n3g_raster_int(oy_value,-100000,100000,&oy)||
+       !n3g_raster_int(w_value,16,640,&w)||
+       !n3g_raster_int(h_value,16,480,&h))
+        return n3g_raster_error("invalid_viewport");
+    if(!n3g_raster_int(bg_value,0,16777215,&bg))
+        return n3g_raster_error("invalid_background");
+    if(!n3g_raster_int(cull_value,0,1,&cull))
+        return n3g_raster_error("invalid_cull");
+    const size_t npix=(size_t)w*(size_t)h;
+    double* clipv=(double*)n3g_malloc(
+        (nverts*4+npix)*sizeof(double)+
+        (npix+(size_t)h*2)*sizeof(int32_t));
+    double* zbuf=clipv+nverts*4;
+    int32_t* cbuf=(int32_t*)(zbuf+npix);
+    int* ranges=(int*)(cbuf+npix);
+    for(size_t i=0;i<nverts;i++){
+        const double x=verts.as.list->data[i*3].as.number;
+        const double y=verts.as.list->data[i*3+1].as.number;
+        const double z=verts.as.list->data[i*3+2].as.number;
+        double* clip=clipv+i*4;
+        clip[0]=m[0]*x+m[1]*y+m[2]*z+m[3];
+        clip[1]=m[4]*x+m[5]*y+m[6]*z+m[7];
+        clip[2]=m[8]*x+m[9]*y+m[10]*z+m[11];
+        clip[3]=m[12]*x+m[13]*y+m[14]*z+m[15];
+        for(int k=0;k<4;k++){
+            if(!n3g_raster_finite(clip[k])||
+               fabs(clip[k])>1e150)
+                return n3g_raster_error("invalid_geometry");
+        }
+    }
+    for(size_t i=0;i<npix;i++){zbuf[i]=2;cbuf[i]=-1;}
+    for(int y=0;y<h;y++){ranges[y*2]=w;ranges[y*2+1]=-1;}
+    long long drawn=0,clipped_faces=0,pixels=0;
+    for(size_t fi=0;fi<nfaces;fi++){
+        int idx[3];
+        for(int k=0;k<3;k++)
+            idx[k]=(int)faces.as.list->data[fi*3+(size_t)k]
+                       .as.number;
+        const double* ca=clipv+(size_t)idx[0]*4;
+        const double* cb=clipv+(size_t)idx[1]*4;
+        const double* cc=clipv+(size_t)idx[2]*4;
+        double poly[12*4];
+        int npoly;
+        if(!n3g_raster_clip_inside(ca)||
+           !n3g_raster_clip_inside(cb)||
+           !n3g_raster_clip_inside(cc)){
+            clipped_faces++;
+            npoly=n3g_raster_clip_triangle(ca,cb,cc,poly);
+            if(npoly<0)
+                return n3g_raster_error("invalid_geometry");
+        }else{
+            memcpy(poly,ca,4*sizeof(double));
+            memcpy(poly+4,cb,4*sizeof(double));
+            memcpy(poly+8,cc,4*sizeof(double));
+            npoly=3;
+        }
+        if(npoly>=3){
+            double screen[12*3];
+            int degenerate=0;
+            for(int pi=0;pi<npoly;pi++){
+                const double* v=poly+pi*4;
+                if(v[3]<=0){
+                    degenerate=1;
+                    screen[pi*3]=0;
+                    screen[pi*3+1]=0;
+                    screen[pi*3+2]=0;
+                }else{
+                    const double inv_w=1/v[3];
+                    const double sx=(v[0]*inv_w+1)*w/2;
+                    const double sy=(1-v[1]*inv_w)*h/2;
+                    const double sz=v[2]*inv_w;
+                    if(!n3g_raster_finite(inv_w)||
+                       !n3g_raster_finite(sx)||
+                       !n3g_raster_finite(sy)||
+                       !n3g_raster_finite(sz))
+                        return n3g_raster_error(
+                            "invalid_geometry");
+                    screen[pi*3]=sx;
+                    screen[pi*3+1]=sy;
+                    screen[pi*3+2]=sz;
+                }
+            }
+            if(!degenerate){
+                double area2=0;
+                for(int si=0;si<npoly;si++){
+                    const double* p0=screen+si*3;
+                    const double* p1=screen+
+                        (si+1<npoly?si+1:0)*3;
+                    area2=area2+p0[0]*p1[1]-p1[0]*p0[1];
+                }
+                if(fabs(area2)>0.001&&(!cull||area2<0)){
+                    const int32_t packed=(int32_t)(
+                        (int)colors.as.list->data[fi*3]
+                            .as.number*65536+
+                        (int)colors.as.list->data[fi*3+1]
+                            .as.number*256+
+                        (int)colors.as.list->data[fi*3+2]
+                            .as.number);
+                    drawn++;
+                    for(int fan=1;fan+1<npoly;fan++){
+                        int overflow=0;
+                        pixels+=n3g_raster_tri(
+                            zbuf,cbuf,ranges,w,h,screen,
+                            screen+fan*3,screen+(fan+1)*3,
+                            packed,&overflow);
+                        if(overflow)
+                            return n3g_raster_error(
+                                "invalid_geometry");
+                    }
+                }
+            }
+        }
+    }
+    N3GValue commands=n3g_list_cap(64);
+    n3g_push(commands,n3g_raster_rect(ox,oy,w,h,bg));
+    long long spans=0;
+    for(int y=0;y<h;y++){
+        int x=ranges[y*2];
+        const int x_end=ranges[y*2+1];
+        while(x<=x_end){
+            const int32_t packed=cbuf[(size_t)y*(size_t)w+
+                                      (size_t)x];
+            if(packed<0){
+                x++;
+            }else{
+                int run=1;
+                while(x+run<w&&
+                      cbuf[(size_t)y*(size_t)w+
+                           (size_t)(x+run)]==packed)
+                    run++;
+                n3g_push(commands,n3g_raster_rect(
+                    ox+x,oy+y,run,1,packed));
+                spans++;
+                if(spans>9998)
+                    return n3g_raster_error(
+                        "too_many_spans");
+                x=x+run;
+            }
+        }
+    }
+    N3GValue out=n3g_list_cap(5);
+    n3g_push(out,commands);
+    n3g_push(out,n3g_num((double)drawn));
+    n3g_push(out,n3g_num((double)spans));
+    n3g_push(out,n3g_num((double)pixels));
+    n3g_push(out,n3g_num((double)clipped_faces));
+    return out;
 }
 /* GP22: synchronize the containing directory after POSIX rename.
  * A rename is not considered durably acknowledged until directory fsync succeeds.
@@ -4374,6 +4940,7 @@ N3G_COLD N3GValue n3g_try_gfx_draw(N3GValue a,N3GValue b){(void)a;(void)b;return
 N3G_COLD N3GValue n3g_try_gfx_present(N3GValue a){(void)a;return n3g_io_result(0,n3g_nil(),"graphics_unavailable");}
 N3G_COLD N3GValue n3g_try_gfx_save(N3GValue a,const char* b,const char* c){(void)a;(void)b;(void)c;return n3g_io_result(0,n3g_nil(),"graphics_unavailable");}
 N3G_COLD N3GValue n3g_try_gfx_close(N3GValue a){(void)a;return n3g_io_result(0,n3g_nil(),"graphics_unavailable");}
+N3G_COLD N3GValue n3g_try_gfx_clipboard(N3GValue a,const char* b,const char* c){(void)a;(void)b;(void)c;return n3g_io_result(0,n3g_nil(),"graphics_unavailable");}
 #endif
 #if defined(NOD3_PACK_THREAD)
 #include "nod3_pack_thread.h"
@@ -4713,6 +5280,8 @@ N3G_COLD N3GValue n3g_builtin_inner(const char* name,int argc,...) {
     if(!strcmp(name,"try_gfx_save")) {if(argc!=3)n3g_error("try_gfx_save arity");N3G_PACK_WORKER_GUARD();if(args[1].kind==N3G_NIL)return n3g_io_result(0,n3g_nil(),"capability_denied");return n3g_try_gfx_save(args[0],n3g_string(args[1]),n3g_string(args[2]));}
     if(!strcmp(name,"try_gfx_close")) {if(argc!=1)n3g_error("try_gfx_close arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_gfx_close(args[0]);}
+    if(!strcmp(name,"try_gfx_clipboard")) {if(argc!=3)n3g_error("try_gfx_clipboard arity");N3G_PACK_WORKER_GUARD();
+    return n3g_try_gfx_clipboard(args[0],n3g_string(args[1]),n3g_string(args[2]));}
     if(!strcmp(name,"try_arr_create")) {if(argc!=3)n3g_error("try_arr_create arity");N3G_PACK_WORKER_GUARD();
     return n3g_try_arr_create(args[0],args[1],args[2]);}
     if(!strcmp(name,"try_arr_op")) {if(argc!=4)n3g_error("try_arr_op arity");N3G_PACK_WORKER_GUARD();
@@ -4934,7 +5503,7 @@ static int n3g_agent_is_effect(const char* name){
       "try_run","getpid","try_tcp_connect","try_tcp_send",
       "try_tcp_recv","try_tcp_close","try_tcp_listen","try_tcp_accept",
       "try_tcp_send_bytes","try_tcp_recv_bytes",
-      "try_https_request","try_poll","try_gfx_open","try_gfx_draw","try_gfx_present","try_gfx_save","try_gfx_close","try_sqlite_open","try_sqlite_exec",
+      "try_https_request","try_poll","try_gfx_open","try_gfx_draw","try_gfx_present","try_gfx_save","try_gfx_close","try_gfx_clipboard","try_sqlite_open","try_sqlite_exec",
       "try_sqlite_query","try_sqlite_close","exit",NULL};
     for(int i=0;effects[i];++i)if(!strcmp(name,effects[i]))return 1;
     return 0;

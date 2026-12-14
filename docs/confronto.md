@@ -22,7 +22,7 @@ formatting is being compared. Canonical sources:
 verbatim below.
 
 <table>
-<tr><th>NOD3 — task.n3 (50 lines, 1,822 B)</th><th>Python — task.py (47 lines, 1,545 B)</th></tr>
+<tr><th>NOD3 — task.n3 (56 lines, 2,029 B)</th><th>Python — task.py (47 lines, 1,545 B)</th></tr>
 <tr valign="top"><td><pre># Sales CSV -&gt; per-category report + JSON summary line.
 # Usage: task &lt;sales.csv&gt;
 # Columns: id,date,category,amount_cents,quantity,status
@@ -35,11 +35,16 @@ capabilities file_read &quot;.&quot;;
 fn main() -&gt; int {
     let text = try_read_text(args()[0]);
     if (not text[&quot;ok&quot;]) { print(&quot;error&quot;, text[&quot;error&quot;]); return 1; }
-    let parsed = parse_csv(text[&quot;value&quot;]);
-    if (not parsed[&quot;ok&quot;]) { print(&quot;error&quot;, parsed[&quot;error&quot;]); return 1; }
+    # Streaming cursor (std/csv.n3): one row at a time, like
+    # Python&#x27;s csv.reader -- the whole table is never retained.
+    var cur = csv_cursor(text[&quot;value&quot;]);
     var agg = map();  # category -&gt; [orders, revenue, units, max]
-    for i, row in parsed[&quot;value&quot;] {
-        if (i == 0 or row[5] != &quot;paid&quot;) { continue; }
+    var i: int = 0;
+    while (true) {
+        let row = csv_next(cur);
+        if (row == nil) { break; }
+        i += 1;
+        if (i == 1 or row[5] != &quot;paid&quot;) { continue; }
         let cents: int = parse_int_or(row[3], 0);
         if (not has(agg, row[2])) { agg[row[2]] = list(0, 0, 0, 0); }
         var a = agg[row[2]];
@@ -48,6 +53,7 @@ fn main() -&gt; int {
         a[2] += parse_int_or(row[4], 0);
         if (cents &gt; a[3]) { a[3] = cents; }
     }
+    if (csv_failed(cur)) { print(&quot;error&quot;, &quot;invalid_csv&quot;); return 1; }
     let ranked = sort_with(keys(agg), fn(x, y) {
         if (agg[x][1] != agg[y][1]) {
             if (agg[x][1] &gt; agg[y][1]) { return -1; }
@@ -121,10 +127,15 @@ if __name__ == &quot;__main__&quot;:
     sys.exit(main())</pre></td></tr>
 </table>
 
-What differs in the code, before any timing: Python streams rows
-through the C-accelerated `csv` module and never holds the file;
-NOD3 reads the whole text and `parse_csv` materialises every row
-(there is no streaming CSV reader in `std/`). Python errors are
+What differs in the code, before any timing: both stream rows —
+Python through the C-accelerated `csv` module over the open file,
+NOD3 through the `std/csv.n3` streaming cursor
+(`csv_cursor`/`csv_next`/`csv_failed`, native row parser) over the
+whole text read into memory first, so NOD3 holds the 3 MB text but
+only one parsed row at a time. (An earlier version of this page
+measured `parse_csv` materialising every row: Python was then
+3.3–4.1× faster at ~77 MiB RSS; the cursor is the fix, and
+`parse_csv` remains for whole-table use.) Python errors are
 exceptions (here: uncaught, so a traceback); NOD3 errors are values
 the program checks. NOD3 declares `capabilities file_read ".";` in
 source — broad, because the path arrives via argv, but a narrower
@@ -143,7 +154,7 @@ rows, 12 categories, ~85% `paid`:
 - **small** (390 B): header + first 10 rows of *quoted* — this is
   the startup-dominated case, same programs, same code path.
 
-## Results (measured 2026-12-13 UTC, this session)
+## Results (measured 2026-12-14 UTC, this session)
 
 Fresh process per run, interleaved with alternating order
 (AB, BA, …), 2 warmup rounds discarded, 15 rounds per big dataset
@@ -152,44 +163,48 @@ fresh helper per run. Output verified byte-identical on every
 dataset (SHA-256 in `results.json`). Environment: Linux x86_64
 (glibc 2.39), Python 3.12.3, GCC 13.3, NOD3 2.3.0-rc.7-dev
 (general C11 backend, `-O2`), shared VM under load
-(load average 0.3/2.5/2.3 at start, 4 vCPU visible) — absolute times
+(load average 7.2/5.0/3.3 at start, 4 vCPU visible) — absolute times
 are inflated by contention; the interleaving is what makes the
 comparison usable, and minima are shown alongside medians.
 
 | dataset | NOD3 median (min) | Python median (min) | ratio (median) | peak RSS NOD3 | peak RSS Python |
 |---|---|---|---|---|---|
-| quoted (80,000 rows) | 2008 ms (1715) | 489 ms (308) | Python 4.1× faster | 77.9 MiB | 11.3 MiB |
-| plain (80,000 rows) | 1389 ms (1020) | 416 ms (300) | Python 3.3× faster | 76.5 MiB | 11.3 MiB |
-| small (10 rows) | 3 ms (2) | 113 ms (38) | NOD3 35× faster | 11.2 MiB | 11.3 MiB |
+| quoted (80,000 rows) | 194 ms (116) | 379 ms (287) | NOD3 1.9× faster | 11.2 MiB | 11.2 MiB |
+| plain (80,000 rows) | 201 ms (126) | 379 ms (296) | NOD3 1.9× faster | 11.3 MiB | 11.2 MiB |
+| small (10 rows) | 3 ms (2) | 104 ms (81) | NOD3 42× faster | 11.2 MiB | 11.2 MiB |
 
 Build/deploy, measured in the same run: compiling `task.n3`
 (`tools/nod3.py build --no-cache`, `nod3c` already built) took
-14.8 s on the same loaded VM and produced a 166,768 B standalone executable needing
+11.1 s on the same loaded VM and produced a 153,888 B standalone executable needing
 only the system C library. `task.py` needs no build and is
 1,545 B, but needs a Python 3 interpreter installed wherever it
 runs. RSS note: this sandbox reports a ~11.2 MiB floor even for
-`/bin/true`, so the *small* RSS row cannot discriminate; the big
-rows can.
+`/bin/true`, so no RSS row here can discriminate below that floor;
+what it does show is the parsed-table retention is gone (the same
+task through `parse_csv` peaked at 77.9/76.5 MiB on this page's
+previous measurement).
 
 ## Reading the numbers (attribution)
 
-- **Python is faster on the 80k-row file, quoted or not.** Its
-  `csv` reader and `int()` are C; it streams, so it also uses far
-  less memory. NOD3's `parse_csv` is written in NOD3: with any
-  quote in the file it runs the full byte-at-a-time parser, and
-  even on the quote-free fast path (C `split`) it materialises
-  all rows, then aggregates with in-language `parse_int_or` and
-  map/list churn. Compiling to native code does not compensate
-  for doing more work in a higher-level loop here.
+- **NOD3 is faster on the 80k-row file, quoted or not.** Both
+  sides now stream one row at a time through a C row parser
+  (Python's `csv` module; NOD3's native `__csv_next` behind the
+  std cursor, same grammar as `parse_csv`). What remains is the
+  aggregation loop: compiled NOD3 with native `parse_int_or` and
+  map/list operations against interpreted Python bytecode with
+  C `int()` — and the compiled loop wins this shape. Before the
+  cursor existed, NOD3 materialised all 80,000 rows through an
+  in-language parser and lost by 3.3–4.1× at ~77 MiB; the API
+  shape, not the language label, was the term that mattered.
 - **NOD3 starts far faster.** On *small* the whole run is
   single-digit milliseconds; Python pays interpreter startup
   before the first row. For many tiny invocations (CLI glue,
   hooks, per-file tools) that is the term that matters; for one
   big file it is noise.
 - **Memory follows the API shape, not the language label:**
-  streaming reader vs materialised rows. A streaming CSV reader
-  in `std/` would change both the RSS row and the size ceiling
-  below; it does not exist today.
+  streaming reader vs materialised rows. The cursor changed the
+  RSS row; the size ceiling below is now the whole-text read,
+  not the parsed table.
 
 ## Declared limits
 
@@ -197,16 +212,17 @@ NOD3, on this task:
 
 - `try_read_text` caps a single read at 4 MiB (`TARGETS.md`), so a
   sales file only ~35% larger than *quoted* cannot be read this
-  way at all; heap budget is 64 MiB. Python streams files of any
-  size here.
-- No streaming CSV reader, no pandas-equivalent, small standard
+  way at all; the cursor streams rows over in-memory text, it does
+  not stream the file itself. Heap budget is 64 MiB. Python
+  streams files of any size here.
+- No pandas-equivalent, small standard
   library and ecosystem; errors-as-values means checking every
   result by hand, as the source shows.
 - Building needs a C11 compiler once per program (and Python 3
   for the `tools/nod3.py` runner, not for the produced binary).
-- 2.3.0-rc.7-dev is a release candidate with **no license file
-  yet** and no public release (README, *Status*); choosing a
-  license is the maintainer's pending decision. Python is
+- 2.3.0-rc.7-dev is a release candidate licensed under
+  **Apache-2.0** (`LICENSE`/`NOTICE`) with no public release yet
+  (README, *Status*); publishing is the maintainer's decision. Python is
   PSF-licensed, everywhere, with decades of libraries.
 
 Python, on this task:

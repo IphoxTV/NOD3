@@ -10,11 +10,16 @@ capabilities file_read ".";
 fn main() -> int {
     let text = try_read_text(args()[0]);
     if (not text["ok"]) { print("error", text["error"]); return 1; }
-    let parsed = parse_csv(text["value"]);
-    if (not parsed["ok"]) { print("error", parsed["error"]); return 1; }
+    # Streaming cursor (std/csv.n3): one row at a time, like
+    # Python's csv.reader -- the whole table is never retained.
+    var cur = csv_cursor(text["value"]);
     var agg = map();  # category -> [orders, revenue, units, max]
-    for i, row in parsed["value"] {
-        if (i == 0 or row[5] != "paid") { continue; }
+    var i: int = 0;
+    while (true) {
+        let row = csv_next(cur);
+        if (row == nil) { break; }
+        i += 1;
+        if (i == 1 or row[5] != "paid") { continue; }
         let cents: int = parse_int_or(row[3], 0);
         if (not has(agg, row[2])) { agg[row[2]] = list(0, 0, 0, 0); }
         var a = agg[row[2]];
@@ -23,6 +28,7 @@ fn main() -> int {
         a[2] += parse_int_or(row[4], 0);
         if (cents > a[3]) { a[3] = cents; }
     }
+    if (csv_failed(cur)) { print("error", "invalid_csv"); return 1; }
     let ranked = sort_with(keys(agg), fn(x, y) {
         if (agg[x][1] != agg[y][1]) {
             if (agg[x][1] > agg[y][1]) { return -1; }

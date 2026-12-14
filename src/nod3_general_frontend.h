@@ -95,6 +95,7 @@ typedef struct {char name[64],ret[64],types[8][64];
 #define GP_CAP_MAXROOTS 8
 typedef struct {GPToken* ts;int size,pos,tok_cap;GPFunc funcs[GP_MAXFUNC];int nf;GPGraph graphs[GP_MAXGRAPH];int ng;GPType types[GP_MAXTYPE];int nt;GPVar vars[GP_MAXVAR];int nv,depth,loops,serial,slot_used,loop_slot_floor[GP_MAXDEPTH],current_function,temp_count,current_file,files; unsigned char slot_native[GP_MAXVAR]; char filenames[GP_MAXMOD][GP_MAXPATH];char file_identity[GP_MAXMOD][1024]; GPBuffer out; jmp_buf abort; char error[512];void** temps;int ntemps,maxtemps;char file_ns[GP_MAXMOD][64];GPImportAlias aliases[GP_MAXMOD*4];int alias_count;char import_stack[12][1024];int import_stack_size;void* pending_allocation;
  int cap_declared,cap_mask,cap_rootless_mask;
+ int inf_spent; /* blocco B inference prescan budget spent */
  /* Agent intent (unsupervised LLM programs): budgets + host allowlist.
   * Defaults applied by the intent pass when `intent agent` is declared. */
  int agent_declared,agent_seed_set;
@@ -128,12 +129,22 @@ static int gp_d_any_anchor(GPParser* p,int kind); /* blocco D, below */
 
 static void gp_fail(GPParser* p,const char* detail) {
     int k=p->pos<p->size?p->pos:p->size-1;
-    if(k<0 || !p->ts){snprintf(p->error,sizeof(p->error),"lexical error: %s",detail);longjmp(p->abort,1);}
+    /* Every diagnostic carries a machine-readable repair suffix:
+     * sites with a mechanical fix or a specific hint embed
+     * repair:{...} in detail; the rest get a generic hint here so
+     * the repair loop (tools/nod3_agent.py) never faces a bare
+     * error it cannot classify. Detail is truncated before the
+     * suffix, never through it, so the JSON stays parseable. */
+    const char* suffix=strstr(detail," repair:{")?""
+        :" repair:{\"action\":\"hint\",\"text\":\"no mechanical "
+          "repair: fix the error described\"}";
+    if(k<0 || !p->ts){snprintf(p->error,sizeof(p->error),
+        "lexical error: %.300s%s",detail,suffix);longjmp(p->abort,1);}
     int id=p->ts[k].file_id;
     if(id<0||id>=p->files)id=p->current_file;
-    snprintf(p->error,sizeof(p->error),"%.160s:%d:%d: %s near '%.*s'",
+    snprintf(p->error,sizeof(p->error),"%.80s:%d:%d: %.300s%s near '%.*s'",
              id>=0&&id<p->files?p->filenames[id]:"<source>",
-             p->ts[k].line,p->ts[k].col,detail,80,
+             p->ts[k].line,p->ts[k].col,detail,suffix,16,
              p->ts[k].s?p->ts[k].s:"");
     longjmp(p->abort,1);
 }
@@ -534,7 +545,7 @@ static const char* gp_builtins[]={"print","str","type","list","map","push","get"
  "try_sqlite_close",
  /* M14 Blocco B graphics pack (5, General only). */
  "try_gfx_open","try_gfx_draw","try_gfx_present","try_gfx_save",
- "try_gfx_close",
+ "try_gfx_close","try_gfx_clipboard",
  /* M14 Blocco C dense numeric arrays (6, General only). */
  "try_arr_create","try_arr_op","try_arr_stats","try_arr_shape",
  "try_arr_get","try_arr_close",
@@ -824,7 +835,7 @@ static void gp_check_builtin_arity(GPParser* p,const char* name,int argc) {
         {"try_sqlite_close",1,1},
         {"try_gfx_open",4,4},{"try_gfx_draw",2,2},
         {"try_gfx_present",1,1},{"try_gfx_save",3,3},
-        {"try_gfx_close",1,1},
+        {"try_gfx_close",1,1},{"try_gfx_clipboard",3,3},
         {"try_arr_create",3,3},{"try_arr_op",4,4},
         {"try_arr_stats",2,2},{"try_arr_shape",1,1},
         {"try_arr_get",1,1},{"try_arr_close",1,1},
@@ -1140,6 +1151,7 @@ static const char* gp_known_type(GPParser* p,int begin,int end){
                !strcmp(name,"try_gfx_open")||!strcmp(name,"try_gfx_draw")||
                !strcmp(name,"try_gfx_present")||!strcmp(name,"try_gfx_save")||
                !strcmp(name,"try_gfx_close")||
+               !strcmp(name,"try_gfx_clipboard")||
                !strcmp(name,"try_arr_create")||!strcmp(name,"try_arr_op")||
                !strcmp(name,"try_arr_stats")||!strcmp(name,"try_arr_shape")||
                !strcmp(name,"try_arr_get")||
@@ -1160,6 +1172,8 @@ static const char* gp_known_type(GPParser* p,int begin,int end){
             if(!strcmp(name,"__upper"))return "str";
             if(!strcmp(name,"__parse_int_or"))return "int";
             if(!strcmp(name,"__hash"))return "map";
+            if(!strcmp(name,"__csv_next"))return "list";
+            if(!strcmp(name,"__raster_shaded"))return "list";
             if(!strcmp(name,"__fn_env"))return "list";
             if(!strcmp(name,"__fn_id"))return "int";
         }
@@ -1466,8 +1480,11 @@ static GPExpr gp_primary(GPParser* p,int level){
                !strcmp(t->s,"__json_write")||
                !strcmp(t->s,"__upper")||
                !strcmp(t->s,"__parse_int_or")||
+               !strcmp(t->s,"__csv_next")||
+               !strcmp(t->s,"__raster_shaded")||
                !strcmp(t->s,"__hash")){
-                const int want=!strcmp(t->s,"__fn_new")?3:
+                const int want=!strcmp(t->s,"__raster_shaded")?10:
+                    !strcmp(t->s,"__fn_new")?3:
                     (!strcmp(t->s,"__fn_env")||
                      !strcmp(t->s,"__json_parse")||
                      !strcmp(t->s,"__json_write")||
@@ -1549,6 +1566,9 @@ static GPExpr gp_primary(GPParser* p,int level){
                         !strcmp(t->s,"__json_write")?"n3g_json_write":
                         !strcmp(t->s,"__upper")?"n3g_upper":
                         !strcmp(t->s,"__parse_int_or")?"n3g_parse_int_or":
+                        !strcmp(t->s,"__csv_next")?"n3g_csv_next":
+                        !strcmp(t->s,"__raster_shaded")?
+                            "n3g_raster_shaded":
                         "n3g_fn_env";
                     char* code=gp_fmt(p,"%s%s(",prefix,fn);
                     for(int i=0;i<n;++i)code=gp_fmt(p,"%s%sn3g_tmp[%d]",code,i?",":"",slots[i]);
@@ -1884,6 +1904,28 @@ static GPExpr gp_primary(GPParser* p,int level){
                     out.fused_op='L';out.fused_prefix=prefix;
                     out.fused_a=coll;out.fused_b=at;
                 }
+            }else if(idx.kind==3&&idx.exact){
+                /* Perf4: proved-exact integer index on a collection
+                   of unknown kind (the nested a[i][k] shape: after
+                   the first index the element type is unknown, so
+                   matmul's inner loads fell back to the generic
+                   boxed n3g_get + n3g_index floor check per load).
+                   n3g_get_i is the same helper the get() builtin
+                   already emits for this shape: list fast path,
+                   generic fallback for maps/other kinds, identical
+                   errors ("invalid index" past 1e7/negative, bounds,
+                   "expected a string" for a map, "indexing requires
+                   list or map"). Exact only: a non-exact pair may
+                   carry a fractional double, whose generic-path
+                   error ("invalid index") list_get_d would not
+                   reproduce. Container sequenced before the index,
+                   as in the known-list branch above. */
+                char* prefix=gp_fmt(p,"(");
+                char* coll=out.simple==2?gp_box(p,out)
+                    :gp_sequence_left(p,&prefix,
+                        gp_ex(gp_box(p,out),0,0),idx);
+                out=gp_ex(gp_fmt(p,"%sn3g_get_i(%s,%s))",
+                    prefix,coll,idx.code),0,0);
             }else{
                 char* prefix=gp_fmt(p,"(");
                 char* coll=gp_sequence(p,&prefix,gp_ex(gp_box(p,out),0,0));
@@ -2368,6 +2410,418 @@ static char* gp_storage_code(GPParser* p,int native,GPExpr typed){
     return typed.code;
 }
 
+/* Blocco B (typed-local inference): an unannotated let/var whose
+ * initializer is already a scalar expression (GPExpr kind 1/2/3)
+ * gets native storage of that kind, exactly as if the matching
+ * annotation had been written, so pi_sum/fib speed needs no
+ * annotations. The declared type stays "any": static acceptance
+ * (gp_known_type, binary-operand and argument checks) is unchanged;
+ * only storage, the assignment conversion, the count-loop idiom
+ * and the bounds-elision proof use the effective type. Semantics:
+ *  - let: storing the scalar is the identity (exact int64 pair,
+ *    double, or bool), so nothing observable changes.
+ *  - var: a token prescan of the enclosing block classifies every
+ *    assignment to the name (shadowing respected). Assignments
+ *    provably of the candidate class keep it; an int candidate
+ *    widened by a num assignment becomes num (y=7; y=y/2 stays
+ *    3.5); any other or unprovable assignment (x="s", x=any_expr,
+ *    x.f=, x[i]=) demotes the variable to the old boxed slot, so
+ *    dynamic-retyping programs keep working bit-for-bit.
+ *  - The one defined divergence from boxed, shared with an
+ *    explicit annotation: an inferred-int assignment that leaves
+ *    +/-(2^53-1) raises the same "expected int" runtime error an
+ *    annotated int raises, instead of rounding into a double.
+ *    The initializer is only inferred int when proved exact, so
+ *    the declaration itself never introduces that error.
+ *  - Captured vars never reach here: the closure desugar already
+ *    rewrote them as annotated list cells when the function
+ *    contains a lambda. Captured lets snapshot the boxed read.
+ *  - Not inferred (declared boundary): boxed initializers
+ *    (kind 0: strings, lists, maps, records, fn, nil, indexing,
+ *    field access, any-typed reads/calls), parameters, and any
+ *    var with an unprovable assignment. A float-spelled literal
+ *    anywhere in the initializer makes the candidate num, never
+ *    int (var s=0.0 is num even though 0.0 is exact). */
+enum { GP_INF_UNKNOWN=0, GP_INF_NUM=1, GP_INF_BOOL=2, GP_INF_INT=3,
+       GP_INF_OTHER=4 };
+static const char* gp_effective_type(GPVar* v){
+    if(!strcmp(v->type,"any")&&v->native)
+        return v->native==3?"int":v->native==1?"num":"bool";
+    return v->type;
+}
+static int gp_inf_float_spelled(const char* s){
+    if(s[0]=='0'&&(s[1]=='x'||s[1]=='X')){
+        for(const char* q=s+2;*q;++q)
+            if(*q=='.'||*q=='p'||*q=='P')return 1;
+        return 0;
+    }
+    for(const char* q=s;*q;++q)
+        if(*q=='.'||*q=='e'||*q=='E')return 1;
+    return 0;
+}
+static int gp_inf_class_of_type(const char* type){
+    if(!strcmp(type,"int"))return GP_INF_INT;
+    if(!strcmp(type,"num"))return GP_INF_NUM;
+    if(!strcmp(type,"bool"))return GP_INF_BOOL;
+    if(!strcmp(type,"any"))return GP_INF_UNKNOWN;
+    return GP_INF_OTHER;
+}
+/* Prescan environment: declarations encountered while scanning a
+ * candidate var's scope, in token order, so an assignment RHS can
+ * resolve variables declared after the candidate but before the
+ * assignment (var acc=0; var i=1; acc=acc+i). Entries pop when
+ * their block closes, which also implements shadowing: an
+ * assignment belongs to the candidate only when the nearest entry
+ * for its name is the candidate entry. A later var's entry class
+ * is its own inferred kind, computed by recursing into the same
+ * prescan; recursion depth and a global token budget bound the
+ * work, and exhausting either demotes to boxed (never rejects). */
+#define GP_INF_ENV_MAX 256
+typedef struct {const char* name;int cls,depth,is_candidate;} GPInfEnv;
+typedef struct {int budget,recursion;} GPInfCtx;
+static int gp_inf_lookup(GPInfEnv* env,int nenv,const char* name){
+    for(int i=nenv-1;i>=0;--i)
+        if(!strcmp(env[i].name,name))return env[i].cls;
+    return -1;
+}
+static int gp_inf_var_class(GPParser* p,const char* name,
+                            GPInfEnv* env,int nenv){
+    int c=gp_inf_lookup(env,nenv,name);
+    if(c>=0)return c;
+    GPVar* v=gp_findvar(p,name);
+    if(!v)return GP_INF_UNKNOWN;
+    return gp_inf_class_of_type(gp_effective_type(v));
+}
+/* Conservative syntactic class of an assignment RHS, from the
+ * token range plus the prescan environment and the types visible
+ * at the declaration. Anything not provably int/num/bool is
+ * UNKNOWN/OTHER and demotes the candidate to boxed. */
+static int gp_inf_expr_class(GPParser* p,int begin,int end,
+                             GPInfEnv* env,int nenv,GPInfCtx* ctx,
+                             int depth){
+    if(depth>64||begin>=end||--ctx->budget<0)return GP_INF_UNKNOWN;
+    while(end-begin>=2&&!strcmp(p->ts[begin].s,"(")&&
+          !strcmp(p->ts[end-1].s,")")){
+        int d=0,outer=1;
+        for(int i=begin;i<end;++i){
+            if(!strcmp(p->ts[i].s,"(")||!strcmp(p->ts[i].s,"["))d++;
+            else if(!strcmp(p->ts[i].s,")")||!strcmp(p->ts[i].s,"]")){
+                d--;if(d==0&&i!=end-1)outer=0;
+            }
+        }
+        if(!outer||d!=0)break;
+        begin++;end--;
+    }
+    if(begin>=end)return GP_INF_UNKNOWN;
+    int best=-1,best_prec=99,d=0;
+    for(int i=begin;i<end;++i){
+        const char* s=p->ts[i].s;
+        if(!strcmp(s,"(")||!strcmp(s,"[")){d++;continue;}
+        if(!strcmp(s,")")||!strcmp(s,"]")){d--;continue;}
+        if(d!=0)continue;
+        int prec=gp_prec(s);
+        if(!prec)continue;
+        if((!strcmp(s,"-")||!strcmp(s,"+"))&&
+           (i==begin||gp_prec(p->ts[i-1].s)||
+            !strcmp(p->ts[i-1].s,"(")||!strcmp(p->ts[i-1].s,"[")||
+            !strcmp(p->ts[i-1].s,",")||!strcmp(p->ts[i-1].s,"!")||
+            !strcmp(p->ts[i-1].s,"not")))
+            continue; /* unary sign, not a binary operator */
+        if(prec<=best_prec){best_prec=prec;best=i;}
+    }
+    if(best>begin&&best+1<end){
+        const char* op=p->ts[best].s;
+        if(best_prec<=4)return GP_INF_BOOL; /* logic/comparison */
+        int lc=gp_inf_expr_class(p,begin,best,env,nenv,ctx,depth+1);
+        int rc=gp_inf_expr_class(p,best+1,end,env,nenv,ctx,depth+1);
+        if((lc!=GP_INF_INT&&lc!=GP_INF_NUM)||
+           (rc!=GP_INF_INT&&rc!=GP_INF_NUM))return GP_INF_UNKNOWN;
+        if(!strcmp(op,"/"))return GP_INF_NUM;
+        return lc==GP_INF_INT&&rc==GP_INF_INT?GP_INF_INT:GP_INF_NUM;
+    }
+    if(best>=0)return GP_INF_UNKNOWN;
+    if(!strcmp(p->ts[begin].s,"-")){
+        int c=gp_inf_expr_class(p,begin+1,end,env,nenv,ctx,depth+1);
+        return c==GP_INF_INT||c==GP_INF_NUM?c:GP_INF_UNKNOWN;
+    }
+    if(!strcmp(p->ts[begin].s,"not")||!strcmp(p->ts[begin].s,"!"))
+        return GP_INF_BOOL;
+    if(end==begin+1){
+        GPToken* t=&p->ts[begin];
+        if(t->kind==GP_NUMBER){
+            double v=strtod(t->s,NULL);
+            if(gp_inf_float_spelled(t->s))return GP_INF_NUM;
+            return isfinite(v)&&floor(v)==v&&
+                   fabs(v)<=9007199254740991.0?GP_INF_INT:GP_INF_NUM;
+        }
+        if(t->kind==GP_STRING)return GP_INF_OTHER;
+        if(!strcmp(t->s,"true")||!strcmp(t->s,"false"))
+            return GP_INF_BOOL;
+        if(!strcmp(t->s,"nil"))return GP_INF_OTHER;
+        if(t->kind==GP_IDENT){
+            int c=gp_inf_var_class(p,t->s,env,nenv);
+            if(c!=GP_INF_UNKNOWN)return c;
+            if(gp_findfunc(p,t->s)||gp_builtin(t->s))
+                return GP_INF_OTHER;
+            return GP_INF_UNKNOWN;
+        }
+        return GP_INF_UNKNOWN;
+    }
+    if(p->ts[begin].kind==GP_IDENT&&!strcmp(p->ts[begin+1].s,"(")&&
+       !strcmp(p->ts[end-1].s,")")){
+        int dd=0,whole=1;
+        for(int i=begin+1;i<end;++i){
+            if(!strcmp(p->ts[i].s,"(")||!strcmp(p->ts[i].s,"["))dd++;
+            else if(!strcmp(p->ts[i].s,")")||!strcmp(p->ts[i].s,"]")){
+                dd--;if(dd==0&&i!=end-1)whole=0;
+            }
+        }
+        if(whole&&dd==0){
+            const char* name=p->ts[begin].s;
+            if(gp_inf_lookup(env,nenv,name)>=0||gp_findvar(p,name))
+                return GP_INF_UNKNOWN; /* indirect call via local */
+            GPFunc* f=gp_findfunc(p,name);
+            if(f)return gp_inf_class_of_type(f->ret);
+            if(gp_findtype(p,name)||gp_findgraph(p,name,NULL))
+                return GP_INF_OTHER;
+            if(!strcmp(name,"len")||!strcmp(name,"__fn_id")||
+               !strcmp(name,"__parse_int_or"))return GP_INF_INT;
+            if(!strcmp(name,"abs")){
+                int c=gp_inf_expr_class(p,begin+2,end-1,env,nenv,
+                                        ctx,depth+1);
+                return c==GP_INF_INT||c==GP_INF_NUM?c
+                                                    :GP_INF_UNKNOWN;
+            }
+            if(!strcmp(name,"__check")){
+                if(end-begin>=4&&p->ts[end-2].kind==GP_STRING){
+                    const char* lit=p->ts[end-2].s;
+                    if(!strcmp(lit,"\"int\""))return GP_INF_INT;
+                    if(!strcmp(lit,"\"num\""))return GP_INF_NUM;
+                    if(!strcmp(lit,"\"bool\""))return GP_INF_BOOL;
+                }
+                return GP_INF_UNKNOWN;
+            }
+            const char* num[]={"sqrt","floor","ceil","sin","cos",
+                "tan","asin","acos","atan","atan2","sinh","cosh",
+                "tanh","log","log10","exp","pow","gc","memory_used",
+                "now_epoch","monotonic","getpid",NULL};
+            for(int i=0;num[i];++i)
+                if(!strcmp(name,num[i]))return GP_INF_NUM;
+            const char* boolean[]={"has","contains","file_exists",
+                "try_sqlite_available",NULL};
+            for(int i=0;boolean[i];++i)
+                if(!strcmp(name,boolean[i]))return GP_INF_BOOL;
+            return GP_INF_UNKNOWN;
+        }
+    }
+    return GP_INF_UNKNOWN; /* index/field/other postfix */
+}
+/* Proved-exact int initializer, syntactically: safe literal, int
+ * variable read, len/int-returning call, abs or % of exact ints.
+ * a+b of int vars is not exact (may cross the bound), so such a
+ * declaration's speculative class is num, matching the storage
+ * the frontend will actually choose for it. */
+static int gp_inf_exact_int(GPParser* p,int begin,int end,
+                            GPInfEnv* env,int nenv,GPInfCtx* ctx,
+                            int depth){
+    if(depth>64||begin>=end||--ctx->budget<0)return 0;
+    while(end-begin>=2&&!strcmp(p->ts[begin].s,"(")&&
+          !strcmp(p->ts[end-1].s,")")){
+        int d=0,outer=1;
+        for(int i=begin;i<end;++i){
+            if(!strcmp(p->ts[i].s,"(")||!strcmp(p->ts[i].s,"["))d++;
+            else if(!strcmp(p->ts[i].s,")")||!strcmp(p->ts[i].s,"]")){
+                d--;if(d==0&&i!=end-1)outer=0;
+            }
+        }
+        if(!outer||d!=0)break;
+        begin++;end--;
+    }
+    if(begin>=end)return 0;
+    if(!strcmp(p->ts[begin].s,"-"))
+        return gp_inf_exact_int(p,begin+1,end,env,nenv,ctx,depth+1);
+    if(end==begin+1){
+        GPToken* t=&p->ts[begin];
+        if(t->kind==GP_NUMBER){
+            double v=strtod(t->s,NULL);
+            return !gp_inf_float_spelled(t->s)&&isfinite(v)&&
+                   floor(v)==v&&fabs(v)<=9007199254740991.0;
+        }
+        if(t->kind==GP_IDENT)
+            return gp_inf_var_class(p,t->s,env,nenv)==GP_INF_INT;
+        return 0;
+    }
+    /* a % b with both exact stays exact */
+    int d=0;
+    for(int i=begin;i<end;++i){
+        const char* s=p->ts[i].s;
+        if(!strcmp(s,"(")||!strcmp(s,"["))d++;
+        else if(!strcmp(s,")")||!strcmp(s,"]"))d--;
+        else if(d==0&&!strcmp(s,"%")&&i>begin&&i+1<end)
+            return gp_inf_exact_int(p,begin,i,env,nenv,ctx,depth+1)&&
+                   gp_inf_exact_int(p,i+1,end,env,nenv,ctx,depth+1);
+    }
+    if(p->ts[begin].kind==GP_IDENT&&!strcmp(p->ts[begin+1].s,"(")&&
+       !strcmp(p->ts[end-1].s,")")){
+        const char* name=p->ts[begin].s;
+        if(gp_inf_lookup(env,nenv,name)>=0||gp_findvar(p,name))
+            return 0;
+        GPFunc* f=gp_findfunc(p,name);
+        if(f)return !strcmp(f->ret,"int");
+        if(!strcmp(name,"len")||!strcmp(name,"__fn_id")||
+           !strcmp(name,"__parse_int_or"))return 1;
+        if(!strcmp(name,"abs"))
+            return gp_inf_exact_int(p,begin+2,end-1,env,nenv,ctx,
+                                    depth+1);
+        if(!strcmp(name,"__check")&&end-begin>=4&&
+           p->ts[end-2].kind==GP_STRING)
+            return !strcmp(p->ts[end-2].s,"\"int\"");
+    }
+    return 0;
+}
+static int gp_inf_init_candidate(GPParser* p,int begin,int end,
+                                 GPInfEnv* env,int nenv,GPInfCtx* ctx){
+    int c=gp_inf_expr_class(p,begin,end,env,nenv,ctx,0);
+    if(c==GP_INF_BOOL||c==GP_INF_NUM)return c;
+    if(c!=GP_INF_INT)return 0;
+    return gp_inf_exact_int(p,begin,end,env,nenv,ctx,0)
+               ?GP_INF_INT:GP_INF_NUM;
+}
+static int gp_inf_candidate(GPParser* p,GPExpr expr,int begin,int end){
+    if(expr.kind==2)return GP_INF_BOOL;
+    if(expr.kind==1)return GP_INF_NUM;
+    if(expr.kind!=3)return 0;
+    for(int i=begin;i<end;++i)
+        if(p->ts[i].kind==GP_NUMBER&&
+           gp_inf_float_spelled(p->ts[i].s))
+            return GP_INF_NUM;
+    /* Non-exact int pair (a+b past the bound): num storage is the
+     * identity on its double value; int storage would add a check
+     * the boxed program does not have. */
+    return expr.exact?GP_INF_INT:GP_INF_NUM;
+}
+/* Prescan the enclosing block for assignments to a var candidate.
+ * Returns the final native kind (int possibly widened to num), or
+ * 0 to demote to boxed. The scan stops at the enclosing block's
+ * close, which is also the end of the variable's scope. */
+static int gp_inf_var_kind(GPParser* p,const char* name,int candidate,
+                           int scan_begin,GPInfCtx* ctx,
+                           GPInfEnv* env_in,int nenv_in,
+                           int base_depth){
+    GPInfEnv env[GP_INF_ENV_MAX];
+    int nenv=nenv_in;
+    if(nenv>=GP_INF_ENV_MAX)return 0;
+    if(nenv>0)memcpy(env,env_in,(size_t)nenv*sizeof(env[0]));
+    env[nenv].name=name;env[nenv].cls=candidate;
+    env[nenv].depth=base_depth;env[nenv].is_candidate=1;nenv++;
+    int result=candidate;
+    int depth=base_depth;
+    for(int i=scan_begin;i<p->size;++i){
+        if(--ctx->budget<0)return 0;
+        GPToken* t=&p->ts[i];
+        if(t->kind==GP_END)break;
+        if(!strcmp(t->s,"{")){depth++;continue;}
+        if(!strcmp(t->s,"}")){
+            if(depth==base_depth)break;
+            depth--;
+            while(nenv>0&&env[nenv-1].depth>depth)nenv--;
+            continue;
+        }
+        if((!strcmp(t->s,"let")||!strcmp(t->s,"var"))&&
+           i+1<p->size&&p->ts[i+1].kind==GP_IDENT){
+            int mutable=!strcmp(t->s,"var");
+            const char* name2=p->ts[i+1].s;
+            int j=i+2,cls=GP_INF_UNKNOWN,annotated=0;
+            if(j+1<p->size&&!strcmp(p->ts[j].s,":")&&
+               p->ts[j+1].kind==GP_IDENT){
+                annotated=1;
+                cls=gp_inf_class_of_type(p->ts[j+1].s);
+                j+=2;
+            }
+            if(j>=p->size||strcmp(p->ts[j].s,"="))return 0;
+            int init_begin=j+1,init_end=-1,d=0;
+            for(int k=init_begin;k<p->size;++k){
+                const char* s=p->ts[k].s;
+                if(!strcmp(s,"(")||!strcmp(s,"[")||!strcmp(s,"{"))d++;
+                else if(!strcmp(s,")")||!strcmp(s,"]")||
+                        !strcmp(s,"}")){
+                    if(d==0)break;
+                    d--;
+                }
+                else if(!strcmp(s,";")&&d==0){init_end=k;break;}
+            }
+            if(init_end<0)return 0;
+            if(!annotated){
+                int cand=gp_inf_init_candidate(p,init_begin,init_end,
+                                               env,nenv,ctx);
+                if(!cand)cls=GP_INF_UNKNOWN;
+                else if(!mutable)cls=cand;
+                else if(ctx->recursion>=32)cls=GP_INF_UNKNOWN;
+                else{
+                    /* The later var's own inferred kind, under
+                     * the environment visible at its declaration
+                     * (candidate entry included for self reads). */
+                    if(nenv>=GP_INF_ENV_MAX)return 0;
+                    env[nenv].name=name2;env[nenv].cls=cand;
+                    env[nenv].depth=depth;
+                    env[nenv].is_candidate=0;nenv++;
+                    ctx->recursion++;
+                    int kind=gp_inf_var_kind(p,name2,cand,init_end+1,
+                                             ctx,env,nenv,depth);
+                    ctx->recursion--;
+                    nenv--;
+                    cls=kind?kind:GP_INF_UNKNOWN;
+                }
+            }
+            if(nenv>=GP_INF_ENV_MAX)return 0;
+            env[nenv].name=name2;env[nenv].cls=cls;
+            env[nenv].depth=depth;env[nenv].is_candidate=0;nenv++;
+            i=init_end;continue;
+        }
+        if(t->kind!=GP_IDENT||strcmp(t->s,name))continue;
+        int nearest=-1;
+        for(int k=nenv-1;k>=0;--k)
+            if(!strcmp(env[k].name,name)){nearest=k;break;}
+        if(nearest<0||!env[nearest].is_candidate)continue;
+        if(i+1>=p->size)break;
+        const char* next=p->ts[i+1].s;
+        if(!strcmp(next,"=")){
+            int rhs_begin=i+2,rhs_end=-1,d=0;
+            for(int j=rhs_begin;j<p->size;++j){
+                const char* s=p->ts[j].s;
+                if(!strcmp(s,"(")||!strcmp(s,"[")||!strcmp(s,"{"))d++;
+                else if(!strcmp(s,")")||!strcmp(s,"]")||
+                        !strcmp(s,"}")){
+                    if(d==0)break;
+                    d--;
+                }
+                else if(!strcmp(s,";")&&d==0){rhs_end=j;break;}
+            }
+            if(rhs_end<0)return 0;
+            int c=gp_inf_expr_class(p,rhs_begin,rhs_end,env,nenv,
+                                    ctx,0);
+            if(candidate==GP_INF_BOOL){
+                if(c!=GP_INF_BOOL)return 0;
+            }else if(c==GP_INF_NUM)result=GP_INF_NUM;
+            else if(c!=GP_INF_INT)return 0;
+            i=rhs_end;continue;
+        }
+        if(!strcmp(next,".")&&i+3<p->size&&
+           p->ts[i+2].kind==GP_IDENT&&!strcmp(p->ts[i+3].s,"="))
+            return 0; /* field assignment: demote */
+        if(!strcmp(next,"[")){
+            int d=0,j=i+1;
+            for(;j<p->size;++j){
+                if(!strcmp(p->ts[j].s,"["))d++;
+                else if(!strcmp(p->ts[j].s,"]")){d--;if(d==0)break;}
+            }
+            if(j+1<p->size&&!strcmp(p->ts[j+1].s,"="))return 0;
+            i=j;continue;
+        }
+    }
+    return result;
+}
+
 /* Blocco A2: statement flags returned by gp_statement.
  * NATIVE: no GC/agent tick needed outside agent mode.
  * LINE: the statement can error or call, so its line must be
@@ -2385,15 +2839,34 @@ static char* gp_storage_code(GPParser* p,int native,GPExpr typed){
 enum { GP_STMT_NATIVE=1, GP_STMT_LINE=2, GP_STMT_KEEP=4 };
 static int gp_expr_noerror(GPParser* p,int begin,int end){
     if(begin>=end)return 0;
+    /* Blocco B: operand classes matter. "not y" with y num and
+     * "a < c" with a any both emit a kind-2 expression whose
+     * runtime truthiness/number check can error; eliding the line
+     * store then blames the previous statement. Inference widened
+     * that exposure (a bool var assigned "not y" became a native
+     * pure statement), so purity now requires every identifier to
+     * be a native scalar of one class, bool operators only on
+     * bools, ordering comparisons and unary minus only on
+     * numerics. Anything else keeps its line store. */
+    int all_numeric=1,all_bool=1,has_bool_op=0,has_order=0;
+    int has_unary_minus=0;
     for(int i=begin;i<end;++i){
         GPToken* t=&p->ts[i];
-        if(t->kind==GP_NUMBER)continue;
+        if(t->kind==GP_NUMBER){all_bool=0;continue;}
         if(t->kind==GP_IDENT){
             if(!strcmp(t->s,"and")||!strcmp(t->s,"or")||
-               !strcmp(t->s,"not")||!strcmp(t->s,"true")||
-               !strcmp(t->s,"false"))continue;
+               !strcmp(t->s,"not")){has_bool_op=1;continue;}
+            if(!strcmp(t->s,"true")||!strcmp(t->s,"false")){
+                all_numeric=0;continue;
+            }
             if(gp_reserved(t->s)||gp_builtin(t->s))return 0;
             if(i+1<end&&!strcmp(p->ts[i+1].s,"("))return 0;
+            GPVar* v=gp_findvar(p,t->s);
+            if(!v)return 0;
+            const char* et=gp_effective_type(v);
+            if(!strcmp(et,"int")||!strcmp(et,"num"))all_bool=0;
+            else if(!strcmp(et,"bool"))all_numeric=0;
+            else return 0;
             continue;
         }
         if(t->kind!=GP_PUNCT)return 0;
@@ -2405,24 +2878,29 @@ static int gp_expr_noerror(GPParser* p,int begin,int end){
             continue;
         }
         if(!strcmp(t->s,")")||!strcmp(t->s,"==")||
-           !strcmp(t->s,"!=")||!strcmp(t->s,"<")||
-           !strcmp(t->s,">")||!strcmp(t->s,"<=")||
-           !strcmp(t->s,">=")||!strcmp(t->s,"!"))continue;
+           !strcmp(t->s,"!="))continue;
+        if(!strcmp(t->s,"<")||!strcmp(t->s,">")||
+           !strcmp(t->s,"<=")||!strcmp(t->s,">=")){
+            has_order=1;continue;
+        }
+        if(!strcmp(t->s,"!")){has_bool_op=1;continue;}
         if(!strcmp(t->s,"-")){
             /* unary minus only: exact on int, finite on num */
-            if(i==begin)continue;
+            if(i==begin){has_unary_minus=1;continue;}
             const char* prev=p->ts[i-1].s;
             if(!strcmp(prev,"(")||!strcmp(prev,"==")||
                !strcmp(prev,"!=")||!strcmp(prev,"<")||
                !strcmp(prev,">")||!strcmp(prev,"<=")||
                !strcmp(prev,">=")||!strcmp(prev,"and")||
                !strcmp(prev,"or")||!strcmp(prev,"not")||
-               !strcmp(prev,"!"))continue;
+               !strcmp(prev,"!")){has_unary_minus=1;continue;}
             return 0;
         }
         return 0;
     }
-    return 1;
+    if(has_bool_op&&!all_bool)return 0;
+    if((has_order||has_unary_minus)&&!all_numeric)return 0;
+    return all_numeric||all_bool;
 }
 
 /* SUPERARE2 idiom-loop: the counting accumulation loop
@@ -2514,8 +2992,9 @@ static int gp_try_count_loop(GPParser* p){
     GPVar* iv=gp_findvar(p,iname);
     GPVar* nv=gp_findvar(p,nname);
     if(!acc||!iv||!nv)return 0;
-    if(strcmp(acc->type,"int")||strcmp(iv->type,"int")||
-       strcmp(nv->type,"int"))return 0;
+    if(strcmp(gp_effective_type(acc),"int")||
+       strcmp(gp_effective_type(iv),"int")||
+       strcmp(gp_effective_type(nv),"int"))return 0;
     if(!acc->mutable||!iv->mutable)return 0;
     char acc_c[48],i_c[48],n_c[48];
     gp_copy_checked(p,acc_c,sizeof(acc_c),acc->cname);
@@ -2564,13 +3043,41 @@ static int gp_statement(GPParser* p,int level){
     if(gp_is(p,"{")){gp_block(p,level+1);return GP_STMT_NATIVE;}
     if(gp_take(p,"let")||gp_take(p,"var")){
         int mutable=!strcmp(p->ts[p->pos-1].s,"var");char name[64];gp_copy_checked(p,name,sizeof(name),gp_name(p,2));
-        char type[64]="any";if(gp_take(p,":"))gp_type(p,type);gp_expect(p,"=");
+        char type[64]="any";int has_type=0;
+        if(gp_take(p,":")){has_type=1;gp_type(p,type);}
+        gp_expect(p,"=");
         int expr_begin=p->pos;GPExpr expr=gp_expr(p,1,0);int expr_end=p->pos;
         gp_static_check(p,type,expr_begin,expr_end);gp_expect(p,";");
-        int native=gp_native_kind(type);int slot=p->slot_used++;
+        int native=gp_native_kind(type);
+        char eff_type[64];gp_copy_checked(p,eff_type,sizeof(eff_type),type);
+        if(!has_type){
+            /* Blocco B: infer native storage from a scalar
+             * initializer; the declared type stays "any" (see
+             * gp_inf_candidate). An explicit ": any" opts out. */
+            int cand=gp_inf_candidate(p,expr,expr_begin,expr_end);
+            if(cand&&mutable){
+                /* Global prescan budget: pathological programs
+                 * demote to boxed instead of slowing compilation. */
+                GPInfCtx ctx;ctx.recursion=0;
+                ctx.budget=20000000-p->inf_spent;
+                if(ctx.budget>2000000)ctx.budget=2000000;
+                int before=ctx.budget;
+                cand=ctx.budget>0
+                    ?gp_inf_var_kind(p,name,cand,p->pos,&ctx,NULL,0,0)
+                    :0;
+                p->inf_spent+=before-ctx.budget;
+            }
+            if(cand){
+                native=cand;
+                gp_copy_checked(p,eff_type,sizeof(eff_type),
+                    cand==GP_INF_INT?"int":
+                    cand==GP_INF_NUM?"num":"bool");
+            }
+        }
+        int slot=p->slot_used++;
         if(slot<GP_MAXVAR)p->slot_native[slot]=(unsigned char)native;
         char cname[48];
-        GPExpr typed=gp_typed_expr(p,type,expr,gp_known_type(p,expr_begin,expr_end));
+        GPExpr typed=gp_typed_expr(p,eff_type,expr,gp_known_type(p,expr_begin,expr_end));
         if(native){
             snprintf(cname,sizeof(cname),"n3g_v_%d",slot);
             gp_emit(p,"%s %s=%s;\n",gp_native_ctype_of(native),cname,
@@ -2645,7 +3152,8 @@ static int gp_statement(GPParser* p,int level){
                     }
                 }
                 if(lv&&iv&&!strcmp(lv->type,"list")&&
-                   !strcmp(iv->type,"int")&&iv->nonneg&&body_end>body){
+                   !strcmp(gp_effective_type(iv),"int")&&
+                   iv->nonneg&&body_end>body){
                     int ok=1,first_increment=-1;
                     for(int i=body;i<body_end&&ok;++i){
                         const char* tok=p->ts[i].s;
@@ -2807,11 +3315,16 @@ static int gp_statement(GPParser* p,int level){
         if(!v->mutable){char msg[256];snprintf(msg,sizeof(msg),
             "assignment to immutable let '%.63s' repair:{\"action\":\"make_mutable\",\"name\":\"%s\"}",name,name);
             p->pos=name_pos;gp_fail(p,msg);}
-        char c[48],type[64];int native=v->native;
+        char c[48],type[64],eff_type[64];int native=v->native;
         gp_copy_checked(p,c,sizeof(c),v->cname);gp_copy_checked(p,type,sizeof(type),v->type);
+        /* Blocco B: inferred locals keep declared type "any" for
+         * the static check (acceptance unchanged) but convert the
+         * RHS with the effective type for native storage. The
+         * prescan already proved this RHS compatible. */
+        gp_copy_checked(p,eff_type,sizeof(eff_type),gp_effective_type(v));
         int rhs_begin=p->pos;GPExpr rhs=gp_expr(p,1,0);int rhs_end=p->pos;
         gp_static_check(p,type,rhs_begin,rhs_end);gp_expect(p,";");
-        GPExpr typed=gp_typed_expr(p,type,rhs,gp_known_type(p,rhs_begin,rhs_end));
+        GPExpr typed=gp_typed_expr(p,eff_type,rhs,gp_known_type(p,rhs_begin,rhs_end));
         if(native)gp_emit(p,"%s=%s;\n",c,gp_storage_code(p,native,typed));
         else gp_emit(p,"%s=%s;\n",c,gp_box(p,typed));
         /* nonneg maintenance: nonneg RHS sets it, i=i+positive keeps

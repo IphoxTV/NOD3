@@ -102,7 +102,18 @@ enum {N3B_LIST=1,N3B_MAP,N3B_PUSH,N3B_GET,N3B_SET,
   * (General-only, declared divergence in TARGETS.md). */
  N3B_TRY_THREAD_SPAWN,N3B_TRY_THREAD_JOIN,N3B_TRY_THREAD_CANCEL,
  N3B_TRY_THREAD_CHANNEL,N3B_TRY_THREAD_SEND,N3B_TRY_THREAD_RECV,
- N3B_TRY_THREAD_CLOSE};
+ N3B_TRY_THREAD_CLOSE,
+ /* CSV streaming: internal native one-row parser behind std/csv
+  * csv_cursor/csv_next/parse_csv. Same append-only rule; value =
+  * argument count (2). PE64 emits it natively (ir91). */
+ N3B_CSV_NEXT,
+ /* Raster pack: internal native shaded rasterizer behind
+  * std/scene3d's compiled path. Same append-only rule; value =
+  * argument count (10). General/freestanding only: PE64 IR79
+  * has no native blob and refuses it by name in the tagged
+  * validator (declared divergence, TARGETS.md); the classic
+  * pure-NOD3 s3_render/g3_render_shaded path stays PE64. */
+ N3B_RASTER_SHADED};
 static const char*n3ir38_builtin_name(int id){
  /* Internal closure primitives: not public builtins, not in the
   * 36-name catalogue below. */
@@ -116,6 +127,8 @@ static const char*n3ir38_builtin_name(int id){
  if(id==N3B_UPPER)return "__upper";
  if(id==N3B_PARSE_INT_OR)return "__parse_int_or";
  if(id==N3B_HASH)return "__hash";
+ if(id==N3B_CSV_NEXT)return "__csv_next";
+ if(id==N3B_RASTER_SHADED)return "__raster_shaded";
  static const char*names[]={"","list","map","push","get","set",
   "has","str","type","assert","gc","memory_used","len",
   "print","read_text","write_text","try_read_text","try_write_text",
@@ -134,6 +147,7 @@ static const char*n3ir38_builtin_name(int id){
   "try_sqlite_open","try_sqlite_exec","try_sqlite_query",
   "try_sqlite_close","try_gfx_open","try_gfx_draw",
   "try_gfx_present","try_gfx_save","try_gfx_close",
+  "try_gfx_clipboard",
   "try_arr_create","try_arr_op","try_arr_stats","try_arr_shape",
   "try_arr_get","try_arr_close",
   "try_tcp_send_bytes","try_tcp_recv_bytes",
@@ -147,7 +161,7 @@ static const char*n3ir38_builtin_name(int id){
         ?names[id]:NULL;
 }
 static int n3ir38_builtin_id(const char*name){
- for(int i=N3B_LIST;i<=N3B_TRY_THREAD_CLOSE;i++){
+ for(int i=N3B_LIST;i<=N3B_RASTER_SHADED;i++){
   const char* candidate=n3ir38_builtin_name(i);
   if(candidate&&!strcmp(name,candidate))return i;
  }
@@ -711,6 +725,31 @@ static int n3ir40_atom_base(N3IR31Parser*x){
     (void)n3ir31_pop(x);(void)n3ir31_pop(x);
     n3ir31_emit(x,I38_BUILTIN,T_INT,N3B_PARSE_INT_OR,2);
     n3ir31_push(x,T_INT);return T_INT;
+   }
+   if(!strcmp(name,"__csv_next")){
+    int arg_type=n3ir31_expr(x,1);
+    (void)arg_type;
+    gp_expect(p,",");
+    arg_type=n3ir31_expr(x,1);
+    (void)arg_type;
+    gp_expect(p,")");
+    (void)n3ir31_pop(x);(void)n3ir31_pop(x);
+    n3ir31_emit(x,I38_BUILTIN,N3T_LIST,N3B_CSV_NEXT,2);
+    n3ir31_push(x,N3T_LIST);return N3T_LIST;
+   }
+   if(!strcmp(name,"__raster_shaded")){
+    int argc=0;
+    if(!gp_is(p,")"))do{
+     if(argc>=GP_MAXARGS)gp_fail(p,"too many arguments");
+     int arg_type=n3ir31_expr(x,1);
+     (void)arg_type;
+     argc++;
+    }while(gp_take(p,","));
+    gp_expect(p,")");
+    if(argc!=10)gp_fail(p,"internal primitive arity");
+    for(int i=0;i<argc;i++)(void)n3ir31_pop(x);
+    n3ir31_emit(x,I38_BUILTIN,N3T_LIST,N3B_RASTER_SHADED,10);
+    n3ir31_push(x,N3T_LIST);return N3T_LIST;
    }
    if(!strcmp(name,"__hash")){
     int arg_type=n3ir31_expr(x,1);

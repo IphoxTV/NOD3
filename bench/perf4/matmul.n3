@@ -1,0 +1,37 @@
+fn main() -> int {
+    let n: int = try_parse_int(args()[0])["value"];
+    var a = list();
+    var b = list();
+    var i: int = 0;
+    while (i < n) {
+        var ra = list();
+        var rb = list();
+        var j: int = 0;
+        while (j < n) {
+            push(ra, (i * 3 + j * 5) % 7);
+            push(rb, (i * 7 + j * 2) % 5);
+            j = j + 1;
+        }
+        push(a, ra);
+        push(b, rb);
+        i = i + 1;
+    }
+    var checksum: int = 0;
+    i = 0;
+    while (i < n) {
+        var j: int = 0;
+        while (j < n) {
+            var s: int = 0;
+            var k: int = 0;
+            while (k < n) {
+                s = s + a[i][k] * b[k][j];
+                k = k + 1;
+            }
+            checksum = checksum + s;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    print(checksum);
+    return 0;
+}

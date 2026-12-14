@@ -259,6 +259,21 @@ static int n3ir37_emit_general(const N3IR31Module*m,const char*destination){
              "while(sp>n3base)(void)n3t_pop(s,&sp);s[sp++]=out;}\n",f);
        break;
       }
+      if(o.arg==N3B_CSV_NEXT){
+       fputs("{int n3base=sp-2;N3GValue out=n3g_csv_next("
+             "s[n3base],s[n3base+1]);"
+             "while(sp>n3base)(void)n3t_pop(s,&sp);s[sp++]=out;}\n",f);
+       break;
+      }
+      if(o.arg==N3B_RASTER_SHADED){
+       if(o.value!=10){fclose(f);remove(temp);return 0;}
+       fputs("{int n3base=sp-10;N3GValue out=n3g_raster_shaded("
+             "s[n3base],s[n3base+1],s[n3base+2],s[n3base+3],"
+             "s[n3base+4],s[n3base+5],s[n3base+6],s[n3base+7],"
+             "s[n3base+8],s[n3base+9]);"
+             "while(sp>n3base)(void)n3t_pop(s,&sp);s[sp++]=out;}\n",f);
+       break;
+      }
       if(o.arg==N3B_HASH){
        if(o.value<0||o.value>4){fclose(f);remove(temp);return 0;}
        fprintf(f,"s[sp-1]=n3g_hash(s[sp-1],%d);\n",(int)o.value);

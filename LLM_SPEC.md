@@ -70,7 +70,7 @@ try_poll(list,t) try_https_request(method,host,port,path,body,t,ca) // General-o
 try_sqlite_available() try_sqlite_open(p) try_sqlite_exec(h,sql,params) try_sqlite_query(h,sql,params)
 try_sqlite_close(h) // bound params; ATTACH/VACUUM INTO/load_extension=sqlite_not_authorized
 try_gfx_open(w,h,title,mode) try_gfx_draw(h,list) try_gfx_present(h) try_gfx_save(h,p,fmt)
-try_gfx_close(h) // mode headless|window|auto batch validated whole
+try_gfx_close(h) try_gfx_clipboard(h,op,text) // mode headless|window|auto batch validated whole; clipboard get|set OS, headless=clipboard_unavailable
 try_arr_create(r,c,fill) try_arr_op(op,h,arg,num) try_arr_stats(op,h) try_arr_shape(h)
 try_arr_get(h) try_arr_close(h) // dense f64 no capability
 try_thread_spawn(f,arg) try_thread_join(id,t) try_thread_cancel(id) // real OS threads,cap thread,both backends
@@ -120,7 +120,7 @@ bytes: byte_value byte_char bytes_of string_of_bytes is_byte_list read_bytes_fil
  result_ok result_err type_code // 0nil1num2bool3str4list5map6fn7record
 json: parse_json to_json read_json_file(p) write_json_atomic(p,v) // strict dup last-wins \u+surrogates
  depth>64 too_deep invalid_json/unsupported_byte; native parse both backends; file caps, atomic+NL
-csv: parse_csv to_csv // RFC4180 subset str cells, LF join no trailing LF, invalid_csv
+csv: parse_csv csv_cursor csv_next csv_failed to_csv // RFC4180 subset str cells, LF join no trailing LF, invalid_csv; native row parser both backends, cursor streams one row at a time (prefer for large input), parse_csv collects the whole table
 datetime: is_leap_year days_in_month days_from_civil civil_from_days weekday_from_days(0Mon)
  epoch_to_civil civil_to_epoch format_iso parse_iso // UTC; format_iso/epoch_to_civil num(floor)
 regex: regex_search regex_match regex_replace // .[][^]\d\D\w\W\s\S greedy *+?{n,m}|()(?:)^$ no lazy/backref/lookahead; search{start,end,text,groups}|nil $1..$9 $$ regex_limit
@@ -170,8 +170,10 @@ schema: schema_validate schema_to_json schema_from_json // rule type|{type,requi
  // ->{ok,value,error,errors:["f:problem"],repairs:[{field,problem,repair}]}
 ml: ml_from ml_zeros ml_ones ml_rand ml_softmax_rows ml_normalize_rows ml_matmul ml_add ml_sub ml_mul ml_dot ml_transpose ml_zscore ml_mean ml_std ml_get
  ml_linreg ml_kmeans ml_mlp_train ml_mlp_predict ml_close // dense f64
+numeric: num_* 102 fn broadcasting/slicing/reductions/linalg/stats/special,docs/numeric.md
+plan: plan_* fused elementwise plan-as-data+views,docs/plan.md
 ```
-Pack docs:docs/{web,data,task,thread,sqlite,https,graphics,ml,idee,native,agent}.md
+Pack docs:docs/{web,data,task,thread,sqlite,https,graphics,ml,numeric,plan,idee,native,agent}.md
 ## Limits
 Source<=8MiB/mod imports<=32MiB/256mod/depth12 tokens<=262144 fns<=1024
 types<=256 fields<=24 params/args<=24 locals<=2048 nesting<=80 literal<1024B

@@ -154,6 +154,8 @@ static int g_is_callable_name(GDesugar* d, const char* name) {
            !strcmp(name, "__json_write") || /* leva2 native JSON write */
            !strcmp(name, "__upper") || /* leva2 native upper */
            !strcmp(name, "__parse_int_or") || /* leva2 native parse */
+           !strcmp(name, "__csv_next") || /* csv streaming */
+           !strcmp(name, "__raster_shaded") || /* raster pack */
            !strcmp(name, "__hash"); /* hash-native */
 }
 

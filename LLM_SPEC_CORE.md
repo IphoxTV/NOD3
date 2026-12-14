@@ -57,6 +57,6 @@ group_sum/count;sum_field=key,count_by=values.+text/list/sort; chars=1B
 strs,lines drop trailing empty,words=whitespace) sort:sort_{num,num_desc,str};text:trim starts_with ends_with replace upper;
 list:{sum,average,min,max}_num reverse_list;math:clamp sign pow_int gcd lcm
 json:parse_json to_json read_json_file write_json_atomic csv:parse_csv
-to_csv;hash:sha256 fnv1a32(result) L1:agent cli-fs data net-web db gfx ml
+csv_cursor csv_next csv_failed to_csv;hash:sha256 fnv1a32(result) L1:agent cli-fs data net-web db gfx ml
 task thread(docs/thread.md).Limits:recursion<=256,alloc<=64MiB,params/args<=24,fns<=1024,
 literal<1024B,list/map<=1e6.
