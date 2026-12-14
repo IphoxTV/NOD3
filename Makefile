@@ -52,7 +52,7 @@ clean:
 #   $(PREFIX)/lib/nod3/{std,include,tools,spec,demo,examples,docs,
 #                       grammar}/
 #   $(PREFIX)/README.md INSTALL.md BUILDING.md PACKAGES.md
-#             GENERAL_LANGUAGE.md
+#             GENERAL_LANGUAGE.md LICENSE NOTICE
 # No absolute paths are baked in: the prefix can be moved after
 # install. Paths are quoted so a PREFIX containing spaces works.
 # Install into a clean prefix (or uninstall first): copying over an
@@ -107,7 +107,7 @@ install: $(BIN)
 	$(INSTALL) -m 0644 docs/*.md "$(LIBDIR)/docs/"
 	$(INSTALL) -m 0644 grammar/*.gbnf "$(LIBDIR)/grammar/"
 	$(INSTALL) -m 0644 README.md INSTALL.md BUILDING.md PACKAGES.md \
-		GENERAL_LANGUAGE.md "$(DEST)/"
+		GENERAL_LANGUAGE.md LICENSE NOTICE "$(DEST)/"
 	cp -R examples/general "$(LIBDIR)/examples/"
 	cp -R demo/logvault "$(LIBDIR)/demo/"
 	rm -rf "$(LIBDIR)/demo/logvault/__pycache__" \
@@ -123,7 +123,8 @@ uninstall:
 		{ echo "uninstall: refusing PREFIX='$(PREFIX)'"; exit 1; }
 	rm -f "$(DEST)/bin/nod3c" "$(DEST)/bin/nod3" \
 		"$(DEST)/README.md" "$(DEST)/INSTALL.md" "$(DEST)/BUILDING.md" \
-		"$(DEST)/PACKAGES.md" "$(DEST)/GENERAL_LANGUAGE.md"
+		"$(DEST)/PACKAGES.md" "$(DEST)/GENERAL_LANGUAGE.md" \
+		"$(DEST)/LICENSE" "$(DEST)/NOTICE"
 	rm -rf "$(LIBDIR)"
 	-rmdir "$(DEST)/lib" "$(DEST)/bin" 2>/dev/null
 	@echo "uninstalled NOD3 from $(DEST)"

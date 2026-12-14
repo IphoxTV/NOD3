@@ -1,0 +1,13 @@
+{
+ "model": "Muse Spark (benchmark author, same session that designed the tasks)",
+ "date": "2026-12-14",
+ "external_model": false,
+ "independent": false,
+ "independence_grade": "NON-independent author dry run: solver designed tasks, saw sealed cases and full repo; NOT fresh-context, NOT external. Proves protocol executes and spec can express tasks; first-shot/repair numbers must not be quoted as model performance.",
+ "token_source": "estimate ceil(bytes/4); no provider usage available",
+ "seal_manifest_sha256_before_answers": "253fa1aa051628e10beb5d32de609b14e2bcec678ae56fd28f851c78da1790fb",
+ "nod3c_sha256": "e559b30f75a48770aacc0a9e58178db97d9f43fc5ffe70eb321efc7c99a5de7a",
+ "l0_spec_bytes": 4343,
+ "seal_manifest_sha256_current": "0f48844e72750b96e0149438e2276a7310529e3879dc3725750652e09c36be46",
+ "reseal_note": "audit regex fix in tasks.json after gate false positive; prompts/statements unchanged; rescored"
+}

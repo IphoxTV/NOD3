@@ -70,7 +70,7 @@ be declared here, not discovered.
 | List / map size | up to ~1M entries | segments of 128 / 32 with checked growth |
 | Recursion | explicit cap 256, clean runtime error | no declared cap (Windows stack) |
 | Heap budget | 64 MiB | 64 MiB |
-| Builtins | 99 | same 99 names known to the IR (36 through M8, +14 system builtins in M9, +4 network builtins in M10, +4 binary-I/O/TCP-server and +14 numeric builtins in M13, +7 M14 Blocco A capability-pack (5 `try_sqlite_*` now on both backends, `try_poll`/`try_https_request` General only), +5 M14 Blocco B graphics (General only), +6 M14 Blocco C dense-array (both backends), +2 SUPERARE blocco 5 binary-TCP builtins (General only, rejected by name on PE64) and +7 thread-pack builtins (both backends since Blocco C; PE64 thread blob, emulator-verified, real Windows unverified)) |
+| Builtins | 100 | same 100 names known to the IR (36 through M8, +14 system builtins in M9, +4 network builtins in M10, +4 binary-I/O/TCP-server and +14 numeric builtins in M13, +7 M14 Blocco A capability-pack (5 `try_sqlite_*` now on both backends, `try_poll`/`try_https_request` General only), +5 M14 Blocco B graphics (General only), +6 M14 Blocco C dense-array (both backends), +2 SUPERARE blocco 5 binary-TCP builtins (General only, rejected by name on PE64) +7 thread-pack builtins and +1 try_gfx_clipboard (General only) (both backends since Blocco C; PE64 thread blob, emulator-verified, real Windows unverified)) |
 | Function values / closures | lambda arity <=23, captures <=256 | lambda arity <=23 (env + params <= 24, M13), captures <=256; each lambda/reference + one dispatch counts toward the 1024-function ceiling (dead-code lambdas stay reachable through dispatch: shaking is conservative there) |
 
 ## Capabilities and sandbox (M9)
@@ -525,6 +525,18 @@ freestanding subset was faked.
    same main-thread confinement on both backends (pack builtin
    in a worker = `thread_unsafe_builtin`; `try_sqlite_available`
    in a worker is a runtime error, generic message on PE64).
+   The internal raster primitive `__raster_shaded` (not a
+   public builtin: the 100-name surface is unchanged) is in
+   the same class: implemented in the General and freestanding
+   runtimes as an exact C replica of the shaded branch of
+   `std/gfx3d.n3` `g3_render_core`, refused at compile time
+   by name on PE64 IR79 (no native blob). No parity-corpus
+   case uses it; `std/scene3d.n3` reaches it only through the
+   compiled path (`s3_compile`/`s3_render_compiled`), while
+   the classic pure-NOD3 `s3_render`/`g3_render_shaded` route
+   remains PE64 (tree-shaking drops the compiled path when
+   unreachable, verified by
+   `tests/raster_shaded_integration.py`).
    Corpus cases `std_sqlite_pack`, `sqlite_errors`,
    `std_ml_pack`, `ml_ops_errors`, `thread_pack`,
    `thread_channel`, `thread_copy_cancel`,

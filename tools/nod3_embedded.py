@@ -55,7 +55,8 @@ FORBIDDEN = {
     "try_sqlite_available", "try_sqlite_open", "try_sqlite_exec",
     "try_sqlite_query", "try_sqlite_close", "try_gfx_open",
     "try_gfx_draw", "try_gfx_present", "try_gfx_save",
-    "try_gfx_close", "try_arr_create", "try_arr_op",
+    "try_gfx_close", "try_gfx_clipboard", "try_arr_create",
+    "try_arr_op",
     "try_arr_stats", "try_arr_shape", "try_arr_get", "try_arr_close",
 }
 ALLOWED_TRY = {"try_parse_int"}

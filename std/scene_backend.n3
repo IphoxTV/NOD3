@@ -1,0 +1,199 @@
+# std/scene_backend.n3 - backend selection as pure data.
+# Import: import "std/scene_backend.n3";  Mini-spec: docs/gpu3d.md.
+#
+# Why this module contains no OpenGL: `native fn` declarations are
+# root-file only (the compiler rejects them in an imported module:
+# "native declarations may only appear in the main source file"),
+# and they need the explicit `native` capability, which legacy
+# full access does not cover. A std/gpu3d.n3 wrapper around GL
+# therefore cannot exist without a new pack builtin -- which this
+# design deliberately does not add, so the core stays light and
+# importing backend selection drags in no capability at all.
+#
+# Split instead:
+#   - this module: pure selection logic over a probe map (data).
+#   - the root program: declares the platform GL entry points
+#     with `native fn` (examples/general/gpu_probe.n3 on
+#     Linux/GLX; native_gl_wgl.n3 / native_gl_cocoa.n3 show the
+#     Windows/macOS declarations) and fills the probe map.
+#   - std/gfx3d.n3: the defined software fallback (deterministic
+#     pure-NOD3 rasterizer over the graphics pack's 2D commands).
+#
+#   scene_backend_probe_template() -> map
+#     {gl_available:false, gl_renderer:"", gl_version:"",
+#      gl_vendor:"", gl_error:"not_probed"}: the shape a root
+#     probe fills in. Extra keys are ignored by selection.
+#   scene_backend_classify_renderer(renderer) -> str
+#     "software_gl" | "hardware_gl_candidate" | "unknown".
+#     Known CPU renderers (Mesa llvmpipe/softpipe, SwiftShader,
+#     Microsoft's GDI/Basic Render) classify as software_gl: a
+#     working GL context on llvmpipe is not a hardware GPU and is
+#     never reported as one. Any other non-empty renderer string
+#     is only a candidate -- the string is evidence, not proof of
+#     which device executed the work.
+#   scene_backend_select(request, probe) -> result map
+#     request "auto" | "software" | "opengl"; probe is a map in
+#     the template shape ({} means not probed). Value:
+#     {backend:"software"|"opengl", reason, renderer_class,
+#      fallback:bool, deterministic:bool}.
+#     - "software" always selects software (reason "requested");
+#       no native call is needed to reach it.
+#     - "opengl" selects opengl only when probe.gl_available is
+#       true (even on a software GL renderer: the caller asked
+#       explicitly, renderer_class tells the truth); otherwise
+#       the defined error "opengl_unavailable", never a silent
+#       fallback.
+#     - "auto" selects opengl only for a hardware candidate.
+#       A software GL renderer, a failed probe, or no probe all
+#       select the deterministic software backend with
+#       fallback:true and a reason naming which case it was
+#       ("gl_is_software_renderer", "gl_unavailable",
+#       "gl_not_probed"): llvmpipe buys no GPU and would give up
+#       gfx3d's bit-identical frames.
+#     Errors: "invalid_backend_request", "invalid_probe"
+#     (probe not a map, or a present field has the wrong type),
+#     "opengl_unavailable".
+#   scene_backend_known() -> list of descriptor maps
+#     {name, kind, needs_native, needs_display, deterministic,
+#      shaders, note} for "software" and "opengl", as data a
+#     program can print or branch on. The opengl descriptor is
+#     honest about the current FFI surface: immediate-mode
+#     GL 1.1-style calls, no shader programs (glShaderSource
+#     wants char**, which the declared types cannot express).
+
+fn scene_ok(value: any) -> map {
+    var r: map = map();
+    set(r, "ok", true); set(r, "value", value); set(r, "error", nil);
+    return r;
+}
+fn scene_err(error: str) -> map {
+    var r: map = map();
+    set(r, "ok", false); set(r, "value", nil); set(r, "error", error);
+    return r;
+}
+
+fn scene_backend_probe_template() -> map {
+    var probe: map = map();
+    set(probe, "gl_available", false);
+    set(probe, "gl_renderer", "");
+    set(probe, "gl_version", "");
+    set(probe, "gl_vendor", "");
+    set(probe, "gl_error", "not_probed");
+    return probe;
+}
+
+fn scene_backend_classify_renderer(renderer: str) -> str {
+    let name: str = lower(renderer);
+    if (len(name) == 0) { return "unknown"; }
+    # CPU GL implementations, by the renderer strings they
+    # actually report. Substring match on the lowercased string.
+    let software: list = list(
+        "llvmpipe", "softpipe", "swiftshader", "software",
+        "gdi generic", "basic render");
+    var i: int = 0;
+    while (i < len(software)) {
+        if (contains(name, software[i])) { return "software_gl"; }
+        i = i + 1;
+    }
+    return "hardware_gl_candidate";
+}
+
+fn scene_backend_known() -> list {
+    var software: map = map();
+    set(software, "name", "software");
+    set(software, "kind", "software");
+    set(software, "needs_native", false);
+    set(software, "needs_display", false);
+    set(software, "deterministic", true);
+    set(software, "shaders", false);
+    set(software, "note",
+        "std/gfx3d.n3 rasterizer; viewport <=640x480, " +
+        "<=4000 faces per render, textures <=256x256");
+    var opengl: map = map();
+    set(opengl, "name", "opengl");
+    set(opengl, "kind", "opengl");
+    set(opengl, "needs_native", true);
+    set(opengl, "needs_display", true);
+    set(opengl, "deterministic", false);
+    set(opengl, "shaders", false);
+    set(opengl, "note",
+        "root-declared native fn only (GLX/WGL/NSOpenGL); " +
+        "immediate-mode GL, no shader programs today");
+    return list(software, opengl);
+}
+
+# A present probe field with the wrong type is a caller bug and
+# a defined error, not a silent "unavailable".
+fn scene_probe_valid(probe: any) -> bool {
+    if (type(probe) != "map") { return false; }
+    if (has(probe, "gl_available") and
+        type(probe["gl_available"]) != "bool") { return false; }
+    let text_fields: list = list("gl_renderer", "gl_version",
+                                 "gl_vendor", "gl_error");
+    var i: int = 0;
+    while (i < len(text_fields)) {
+        if (has(probe, text_fields[i]) and
+            type(probe[text_fields[i]]) != "str") { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn scene_selection(backend: str, reason: str,
+                   renderer_class: str,
+                   fallback: bool) -> map {
+    var value: map = map();
+    set(value, "backend", backend);
+    set(value, "reason", reason);
+    set(value, "renderer_class", renderer_class);
+    set(value, "fallback", fallback);
+    set(value, "deterministic", backend == "software");
+    return scene_ok(value);
+}
+
+fn scene_backend_select(request: str, probe: any) -> map {
+    if (request != "auto" and request != "software" and
+        request != "opengl") {
+        return scene_err("invalid_backend_request");
+    }
+    if (not scene_probe_valid(probe)) {
+        return scene_err("invalid_probe");
+    }
+    var renderer: str = "";
+    if (has(probe, "gl_renderer")) { renderer = probe["gl_renderer"]; }
+    let renderer_class: str =
+        scene_backend_classify_renderer(renderer);
+    if (request == "software") {
+        return scene_selection("software", "requested",
+                               renderer_class, false);
+    }
+    let probed: bool = has(probe, "gl_available");
+    var available: bool = false;
+    if (probed) { available = probe["gl_available"]; }
+    if (request == "opengl") {
+        if (not available) {
+            return scene_err("opengl_unavailable");
+        }
+        return scene_selection("opengl", "requested",
+                               renderer_class, false);
+    }
+    # auto
+    if (not probed) {
+        return scene_selection("software", "gl_not_probed",
+                               renderer_class, true);
+    }
+    if (not available) {
+        return scene_selection("software", "gl_unavailable",
+                               renderer_class, true);
+    }
+    if (renderer_class != "hardware_gl_candidate") {
+        # Working GL, but on the CPU (or an unnamed renderer):
+        # the deterministic software rasterizer is the better
+        # default and the reason says why.
+        return scene_selection("software",
+                               "gl_is_software_renderer",
+                               renderer_class, true);
+    }
+    return scene_selection("opengl", "gl_hardware_candidate",
+                           renderer_class, false);
+}

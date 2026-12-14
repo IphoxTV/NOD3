@@ -1,0 +1,1984 @@
+# std/scene3d.n3 - scene as DATA over std/gfx3d.n3.
+# Import: import "std/scene3d.n3";  Mini-spec: docs/scene3d.md.
+#
+# A scene is a plain map you can build by hand, print, store,
+# diff and validate before rendering -- not a graph of objects
+# with hidden state:
+#
+#   {"kind": "scene3d", "version": 1,
+#    "camera": {"kind": "camera", "eye": list(0, 2, 6),
+#               "target": list(0, 0, 0), "up": list(0, 1, 0),
+#               "fov_deg": 55, "near": 0.1, "far": 100},
+#    "lights": list(
+#        {"kind": "ambient", "color": list(1, 1, 1),
+#         "intensity": 0.25},
+#        {"kind": "directional", "direction": list(-1, -2, -1),
+#         "color": list(1, 1, 1), "intensity": 1},
+#        {"kind": "point", "position": list(2, 3, 2),
+#         "color": list(1, 0.8, 0.6), "intensity": 1,
+#         "range": 12, "decay": 1}),
+#    "nodes": list(
+#        {"kind": "node", "name": "cube",
+#         "mesh": g3_cube(2)["value"],
+#         "material": {"kind": "material",
+#                      "albedo": list(0.8, 0.3, 0.2),
+#                      "roughness": 0.6, "metallic": 0,
+#                      "emissive": list(0, 0, 0),
+#                      "emissive_intensity": 1},
+#         "position": list(0, 0, 0),
+#         "rotation": list(0, 0.6, 0),   # euler radians
+#         "scale": list(1, 1, 1), "visible": true}),
+#    "background": list(0.05, 0.07, 0.1),
+#    "fog": {"kind": "fog", "mode": "linear",
+#            "color": list(0.05, 0.07, 0.1),
+#            "near": 8, "far": 40},
+#    "exposure": 1}
+#
+# Colors are linear list(r,g,b) floats, normally 0..1 (emissive
+# may reach 4); they are written to the 8-bit framebuffer
+# directly after exposure and clamping -- no gamma/tone curve
+# beyond that is applied or implied. A directional light's
+# "direction" is the direction the light TRAVELS (from the sun
+# toward the scene); shading uses L = -direction. A point
+# light attenuates as clamp(1 - d/range, 0, 1)^decay, with
+# range 0 meaning no cutoff (attenuation 1). Node transform is
+# either "matrix" (row-major 16, gfx3d convention) or
+# position/rotation/scale, composed T * Rz * Ry * Rx * S;
+# giving both is a validation error. s3_validate returns the
+# canonical form (defaults filled, transform as matrix only,
+# meshes copied through g3_mesh), so a validated scene can be
+# re-validated and later mutation of the caller's maps cannot
+# smuggle unvalidated values into the renderer.
+#
+# Rendering merges every visible node, transformed to world
+# space, into ONE mesh and shades each face once in world
+# space (standard material: GGX distribution, Smith-Schlick
+# geometry, Schlick Fresnel with F0 = mix(0.04, albedo,
+# metallic), diffuse albedo * (1 - metallic), ambient and
+# emissive terms; exact formula in docs/scene3d.md), then
+# hands the merged mesh plus the precomputed final face colors
+# to g3_render_shaded. There is exactly one z-buffer for the
+# whole scene, so occlusion between nodes is per-pixel, never
+# painter's order. Fog is evaluated per face at its centroid.
+#
+# Every result-returning function returns
+# {ok, value, error, repairs}; repairs is a list of
+# {field, problem, repair} (the std/schema.n3 convention),
+# collected across the whole scene, empty on success.
+# Constructors (s3_scene, s3_node, s3_material, ...) return
+# plain data maps and do not validate: validation is
+# s3_validate's one job, and s3_render always validates first.
+#
+# Compile-once path: s3_compile validates once and flattens
+# the scene into dense buffers; s3_render_compiled shades
+# per face identically and rasterizes through the General
+# __raster_shaded builtin (bit-identical commands/hash to
+# the classic path), and s3_compiled_set_transform moves one
+# named node. The classic s3_render/s3_render_ex path stays
+# pure NOD3 and PE64-safe; compiled rendering is
+# General-only. See the compiled-scene section below.
+#
+# Declared boundaries: flat per-face shading only (no
+# per-vertex normals, no textures on materials -- mesh uvs are
+# carried but ignored), no shadows, no transparency/alpha, fog
+# per face not per pixel, two-sided lighting (the face normal
+# flips toward the camera when back-facing, which matters with
+# cull=false), roughness is clamped to at least 0.04 inside the
+# BRDF so the GGX peak stays finite. Caps: 256 nodes, 64
+# lights, 4000 visible faces and 12000 visible vertices per
+# render (the gfx3d rasterizer caps), viewport 16..640 x
+# 16..480. Errors: scene_invalid, scene_too_large,
+# invalid_viewport, empty_scene, shade_invalid,
+# invalid_ground, invalid_grid, compiled_invalid,
+# unknown_node, invalid_transform, plus gfx3d's
+# too_many_spans.
+
+import "gfx3d.n3";
+
+# ----------------------------------------------------------------
+# Result maps, repairs, small helpers
+# ----------------------------------------------------------------
+
+fn _s3_ok(value: any) -> map {
+    var r: map = map();
+    set(r, "ok", true);
+    set(r, "value", value);
+    set(r, "error", nil);
+    set(r, "repairs", list());
+    return r;
+}
+
+fn _s3_err(error: str, repairs: list) -> map {
+    var r: map = map();
+    set(r, "ok", false);
+    set(r, "value", nil);
+    set(r, "error", error);
+    set(r, "repairs", repairs);
+    return r;
+}
+
+# Repairs are capped so a hostile map with thousands of unknown
+# fields cannot make validation allocate without bound; the
+# scene is invalid either way and the first 128 repairs name
+# what to fix first.
+fn _s3_repair(repairs: list, field: str, problem: str,
+              fix: str) -> list {
+    if (len(repairs) < 128) {
+        var r: map = map();
+        set(r, "field", field);
+        set(r, "problem", problem);
+        set(r, "repair", fix);
+        push(repairs, r);
+    }
+    return repairs;
+}
+
+fn _s3_one_repair(field: str, problem: str, fix: str) -> list {
+    return _s3_repair(list(), field, problem, fix);
+}
+
+fn _s3_is_num(x: any) -> bool {
+    if (type(x) != "num") { return false; }
+    if (x != x) { return false; }
+    return abs(x) <= 1e308;
+}
+
+fn _s3_clamp(x: num, lo: num, hi: num) -> num {
+    if (x < lo) { return lo; }
+    if (x > hi) { return hi; }
+    return x;
+}
+
+fn _s3_contains(items: list, want: str) -> bool {
+    var i: int = 0;
+    while (i < len(items)) {
+        if (items[i] == want) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn _s3_unknown(raw: map, allowed: list, prefix: str,
+               repairs: list) -> nil {
+    let ks: list = keys(raw);
+    var i: int = 0;
+    while (i < len(ks)) {
+        if (not _s3_contains(allowed, ks[i])) {
+            var field: str = ks[i];
+            if (prefix != "") { field = prefix + "." + ks[i]; }
+            _s3_repair(repairs, field, "unknown_field",
+                "remove field \"" + ks[i] +
+                "\"; it is not part of the scene data model");
+        }
+        i = i + 1;
+    }
+    return nil;
+}
+
+fn _s3_kind(raw: map, want: str, prefix: str, required: bool,
+             repairs: list) -> nil {
+    var path: str = prefix + ".kind";
+    if (prefix == "") { path = "kind"; }
+    if (not has(raw, "kind")) {
+        if (required) {
+            _s3_repair(repairs, path, "missing",
+                "set kind to \"" + want + "\"");
+        }
+        return nil;
+    }
+    if (type(raw["kind"]) != "str" or raw["kind"] != want) {
+        _s3_repair(repairs, path,
+            "value:" + str(raw["kind"]),
+            "set kind to \"" + want + "\"");
+    }
+    return nil;
+}
+
+# Numeric field with inclusive bounds; on any problem a repair
+# is added and the default is returned (the normalized value is
+# only used when no repair was added anywhere).
+fn _s3_num_field(raw: map, field: str, prefix: str,
+                 required: bool, fallback: num, lo: num,
+                 hi: num, repairs: list) -> num {
+    let path: str = prefix + "." + field;
+    if (not has(raw, field)) {
+        if (required) {
+            _s3_repair(repairs, path, "missing",
+                "set " + field + " to a number between " +
+                str(lo) + " and " + str(hi));
+        }
+        return fallback;
+    }
+    let v: any = raw[field];
+    if (not _s3_is_num(v)) {
+        _s3_repair(repairs, path, "type:" + type(v),
+            "set " + field + " to a finite number");
+        return fallback;
+    }
+    if (v < lo or v > hi) {
+        _s3_repair(repairs, path, "range",
+            "set " + field + " between " + str(lo) + " and " +
+            str(hi) + " (got " + str(v) + ")");
+        return fallback;
+    }
+    return v;
+}
+
+fn _s3_vec3_value(v: any, path: str, lo: num, hi: num,
+                   repairs: list) -> list {
+    if (type(v) != "list") {
+        _s3_repair(repairs, path, "type:" + type(v),
+            "set it to list(x, y, z) of finite numbers");
+        return list(0, 0, 0);
+    }
+    if (len(v) != 3) {
+        _s3_repair(repairs, path, "length",
+            "give exactly 3 components (got " + str(len(v)) +
+            ")");
+        return list(0, 0, 0);
+    }
+    var out: list = list();
+    var i: int = 0;
+    var bad: bool = false;
+    while (i < 3) {
+        if (not _s3_is_num(v[i])) {
+            _s3_repair(repairs, path + "[" + str(i) + "]",
+                "type:" + type(v[i]),
+                "set the component to a finite number");
+            bad = true;
+            push(out, 0);
+        } else if (v[i] < lo or v[i] > hi) {
+            _s3_repair(repairs, path + "[" + str(i) + "]",
+                "range",
+                "set the component between " + str(lo) +
+                " and " + str(hi) + " (got " + str(v[i]) + ")");
+            bad = true;
+            push(out, 0);
+        } else {
+            push(out, v[i]);
+        }
+        i = i + 1;
+    }
+    if (bad) { return list(0, 0, 0); }
+    return out;
+}
+
+fn _s3_vec3_field(raw: map, field: str, prefix: str,
+                  required: bool, fallback: list, lo: num,
+                  hi: num, repairs: list) -> list {
+    if (not has(raw, field)) {
+        if (required) {
+            _s3_repair(repairs, prefix + "." + field, "missing",
+                "set " + field + " to list(x, y, z)");
+        }
+        return list(fallback[0], fallback[1], fallback[2]);
+    }
+    return _s3_vec3_value(raw[field], prefix + "." + field,
+                          lo, hi, repairs);
+}
+
+fn _s3_bool_field(raw: map, field: str, prefix: str,
+                  fallback: bool, repairs: list) -> bool {
+    if (not has(raw, field)) { return fallback; }
+    if (type(raw[field]) != "bool") {
+        _s3_repair(repairs, prefix + "." + field,
+            "type:" + type(raw[field]),
+            "set " + field + " to true or false");
+        return fallback;
+    }
+    return raw[field];
+}
+
+# ----------------------------------------------------------------
+# Validators: each returns the canonical map for its piece and
+# appends a repair for every problem it finds.
+# ----------------------------------------------------------------
+
+fn _s3_validate_camera(raw: any, prefix: str,
+                       repairs: list) -> map {
+    var cam: map = map();
+    set(cam, "kind", "camera");
+    set(cam, "eye", list(0, 0, 5));
+    set(cam, "target", list(0, 0, 0));
+    set(cam, "up", list(0, 1, 0));
+    set(cam, "fov_deg", 55);
+    set(cam, "near", 0.1);
+    set(cam, "far", 100);
+    if (type(raw) != "map") {
+        _s3_repair(repairs, prefix, "type:" + type(raw),
+            "set camera to a map with eye and target");
+        return cam;
+    }
+    _s3_unknown(raw, list("kind", "eye", "target", "up",
+                          "fov_deg", "near", "far"),
+                prefix, repairs);
+    _s3_kind(raw, "camera", prefix, false, repairs);
+    var vec_repairs_before: int = len(repairs);
+    set(cam, "eye", _s3_vec3_field(raw, "eye", prefix, true,
+        list(0, 0, 5), -1000000, 1000000, repairs));
+    set(cam, "target", _s3_vec3_field(raw, "target", prefix,
+        true, list(0, 0, 0), -1000000, 1000000, repairs));
+    set(cam, "up", _s3_vec3_field(raw, "up", prefix, false,
+        list(0, 1, 0), -1000000, 1000000, repairs));
+    let vecs_usable: bool = len(repairs) == vec_repairs_before;
+    # fov bounds match g3_perspective: strictly inside (1, 179).
+    let fov: num = _s3_num_field(raw, "fov_deg", prefix, false,
+                                 55, 1, 179, repairs);
+    if (has(raw, "fov_deg") and _s3_is_num(raw["fov_deg"]) and
+        (raw["fov_deg"] == 1 or raw["fov_deg"] == 179)) {
+        _s3_repair(repairs, prefix + ".fov_deg", "range",
+            "set fov_deg strictly between 1 and 179");
+    }
+    set(cam, "fov_deg", fov);
+    let near: num = _s3_num_field(raw, "near", prefix, false,
+                                  0.1, 0, 1000000, repairs);
+    if (has(raw, "near") and _s3_is_num(raw["near"]) and
+        raw["near"] == 0) {
+        _s3_repair(repairs, prefix + ".near", "range",
+            "set near above 0");
+    }
+    set(cam, "near", near);
+    let far: num = _s3_num_field(raw, "far", prefix, false,
+                                 100, 0, 10000000, repairs);
+    set(cam, "far", far);
+    if (far <= near) {
+        _s3_repair(repairs, prefix + ".far", "range",
+            "set far above near (" + str(near) + ")");
+    }
+    # Degenerate view: eye == target, zero/parallel up. Only
+    # checked when the vectors themselves were usable, which
+    # the repair count tells us (an invalid eye already has
+    # its own repair; a spurious degenerate one would mislead).
+    var look_ok: bool = true;
+    if (vecs_usable) {
+        let look: map = g3_look_at(cam["eye"], cam["target"],
+                                   cam["up"]);
+        look_ok = look["ok"];
+    }
+    if (not look_ok) {
+        _s3_repair(repairs, prefix, "degenerate",
+            "move eye away from target and give an up vector " +
+            "not parallel to the view direction");
+    }
+    return cam;
+}
+
+fn _s3_validate_material(raw: any, prefix: str,
+                         repairs: list) -> map {
+    var mat: map = map();
+    set(mat, "kind", "material");
+    set(mat, "albedo", list(1, 1, 1));
+    set(mat, "roughness", 0.8);
+    set(mat, "metallic", 0);
+    set(mat, "emissive", list(0, 0, 0));
+    set(mat, "emissive_intensity", 1);
+    if (type(raw) != "map") {
+        _s3_repair(repairs, prefix, "type:" + type(raw),
+            "set material to a map with albedo/roughness/" +
+            "metallic/emissive");
+        return mat;
+    }
+    _s3_unknown(raw, list("kind", "albedo", "roughness",
+                          "metallic", "emissive",
+                          "emissive_intensity"),
+                prefix, repairs);
+    _s3_kind(raw, "material", prefix, false, repairs);
+    set(mat, "albedo", _s3_vec3_field(raw, "albedo", prefix,
+        false, list(1, 1, 1), 0, 1, repairs));
+    set(mat, "roughness", _s3_num_field(raw, "roughness",
+        prefix, false, 0.8, 0, 1, repairs));
+    set(mat, "metallic", _s3_num_field(raw, "metallic",
+        prefix, false, 0, 0, 1, repairs));
+    set(mat, "emissive", _s3_vec3_field(raw, "emissive",
+        prefix, false, list(0, 0, 0), 0, 4, repairs));
+    set(mat, "emissive_intensity",
+        _s3_num_field(raw, "emissive_intensity", prefix, false,
+                      1, 0, 16, repairs));
+    return mat;
+}
+
+fn _s3_validate_light(raw: any, prefix: str,
+                      repairs: list) -> map {
+    var light: map = map();
+    set(light, "kind", "ambient");
+    set(light, "color", list(1, 1, 1));
+    set(light, "intensity", 1);
+    if (type(raw) != "map") {
+        _s3_repair(repairs, prefix, "type:" + type(raw),
+            "set the light to a map with a kind");
+        return light;
+    }
+    if (not has(raw, "kind") or type(raw["kind"]) != "str" or
+        (raw["kind"] != "ambient" and
+         raw["kind"] != "directional" and
+         raw["kind"] != "point")) {
+        var got: str = "missing";
+        if (has(raw, "kind")) { got = str(raw["kind"]); }
+        _s3_repair(repairs, prefix + ".kind", "value:" + got,
+            "set kind to \"ambient\", \"directional\" or " +
+            "\"point\"");
+        return light;
+    }
+    let kind: str = raw["kind"];
+    set(light, "kind", kind);
+    var allowed: list = list("kind", "color", "intensity");
+    if (kind == "directional") { push(allowed, "direction"); }
+    if (kind == "point") {
+        push(allowed, "position");
+        push(allowed, "range");
+        push(allowed, "decay");
+    }
+    _s3_unknown(raw, allowed, prefix, repairs);
+    set(light, "color", _s3_vec3_field(raw, "color", prefix,
+        false, list(1, 1, 1), 0, 1, repairs));
+    set(light, "intensity", _s3_num_field(raw, "intensity",
+        prefix, false, 1, 0, 16, repairs));
+    if (kind == "directional") {
+        let dir_repairs_before: int = len(repairs);
+        let dir: list = _s3_vec3_field(raw, "direction",
+            prefix, true, list(0, -1, 0),
+            -1000000, 1000000, repairs);
+        set(light, "direction", dir);
+        if (len(repairs) == dir_repairs_before and
+            g3_len(dir) < 0.0000001) {
+            _s3_repair(repairs, prefix + ".direction",
+                "degenerate",
+                "give a non-zero direction (the way the " +
+                "light travels)");
+        }
+    }
+    if (kind == "point") {
+        set(light, "position", _s3_vec3_field(raw, "position",
+            prefix, true, list(0, 0, 0),
+            -1000000, 1000000, repairs));
+        set(light, "range", _s3_num_field(raw, "range", prefix,
+            false, 0, 0, 1000000, repairs));
+        set(light, "decay", _s3_num_field(raw, "decay", prefix,
+            false, 1, 0, 8, repairs));
+    }
+    return light;
+}
+
+fn _s3_validate_fog(raw: any, prefix: str,
+                    repairs: list) -> any {
+    if (type(raw) == "nil") { return nil; }
+    var fog: map = map();
+    set(fog, "kind", "fog");
+    set(fog, "mode", "linear");
+    set(fog, "color", list(0, 0, 0));
+    set(fog, "near", 10);
+    set(fog, "far", 50);
+    set(fog, "density", 0);
+    if (type(raw) != "map") {
+        _s3_repair(repairs, prefix, "type:" + type(raw),
+            "set fog to nil or a fog map");
+        return fog;
+    }
+    _s3_unknown(raw, list("kind", "mode", "color", "near",
+                          "far", "density"),
+                prefix, repairs);
+    _s3_kind(raw, "fog", prefix, false, repairs);
+    var mode: str = "linear";
+    if (has(raw, "mode")) {
+        if (type(raw["mode"]) != "str" or
+            (raw["mode"] != "linear" and
+             raw["mode"] != "exp2")) {
+            _s3_repair(repairs, prefix + ".mode",
+                "value:" + str(raw["mode"]),
+                "set mode to \"linear\" or \"exp2\"");
+        } else {
+            mode = raw["mode"];
+        }
+    }
+    set(fog, "mode", mode);
+    set(fog, "color", _s3_vec3_field(raw, "color", prefix,
+        false, list(0, 0, 0), 0, 1, repairs));
+    let near: num = _s3_num_field(raw, "near", prefix, false,
+                                  10, 0, 1000000, repairs);
+    let far: num = _s3_num_field(raw, "far", prefix, false,
+                                 50, 0, 10000000, repairs);
+    set(fog, "near", near);
+    set(fog, "far", far);
+    if (mode == "linear" and far <= near) {
+        _s3_repair(repairs, prefix + ".far", "range",
+            "set fog far above fog near (" + str(near) + ")");
+    }
+    set(fog, "density", _s3_num_field(raw, "density", prefix,
+        mode == "exp2", 0, 0, 10, repairs));
+    return fog;
+}
+
+# Mesh validation is stricter than g3_render's shape check: the
+# mesh is fully re-validated and copied through g3_mesh, and
+# vertex magnitudes are bounded so world transforms cannot
+# overflow into a runtime non-finite error. Length caps are
+# checked before iterating, so a forged huge list is refused
+# without walking it.
+fn _s3_validate_mesh(raw: any, prefix: str,
+                     repairs: list) -> map {
+    let empty: map = g3_cube(1)["value"];
+    if (type(raw) != "map") {
+        _s3_repair(repairs, prefix, "type:" + type(raw),
+            "set mesh to a gfx3d mesh map (g3_cube, g3_mesh, " +
+            "...)");
+        return empty;
+    }
+    _s3_unknown(raw, list("vertices", "faces", "uvs"),
+                prefix, repairs);
+    if (not has(raw, "vertices") or
+        type(raw["vertices"]) != "list" or
+        not has(raw, "faces") or
+        type(raw["faces"]) != "list") {
+        _s3_repair(repairs, prefix, "invalid_mesh",
+            "give the mesh vertices and faces lists");
+        return empty;
+    }
+    let vertices: list = raw["vertices"];
+    let faces: list = raw["faces"];
+    if (len(vertices) > 12000 or len(faces) > 4000) {
+        _s3_repair(repairs, prefix, "mesh_too_large",
+            "keep one mesh within 12000 vertices and 4000 " +
+            "faces");
+        return empty;
+    }
+    var i: int = 0;
+    while (i < len(vertices)) {
+        let v: any = vertices[i];
+        if (type(v) != "list" or
+            (len(v) != 3 and len(v) != 5)) {
+            _s3_repair(repairs,
+                prefix + ".vertices[" + str(i) + "]",
+                "invalid_mesh",
+                "make every vertex list(x, y, z) or " +
+                "list(x, y, z, u, v)");
+            return empty;
+        }
+        var k: int = 0;
+        while (k < len(v)) {
+            var bound: num = 1000000;
+            if (k >= 3) { bound = 10000; }
+            if (not _s3_is_num(v[k]) or abs(v[k]) > bound) {
+                _s3_repair(repairs,
+                    prefix + ".vertices[" + str(i) + "]",
+                    "range",
+                    "keep vertex components finite and " +
+                    "within " + str(bound));
+                return empty;
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    # A separate uvs list (the canonical g3_mesh output shape)
+    # is folded back into 5-component vertices for g3_mesh;
+    # giving both 5-component vertices and uvs is ambiguous.
+    var build_vertices: list = vertices;
+    if (has(raw, "uvs")) {
+        let uvs: any = raw["uvs"];
+        if (type(uvs) != "list" or
+            len(uvs) != len(vertices)) {
+            _s3_repair(repairs, prefix + ".uvs",
+                "invalid_mesh",
+                "give one list(u, v) per vertex");
+            return empty;
+        }
+        build_vertices = list();
+        i = 0;
+        while (i < len(vertices)) {
+            let v: list = vertices[i];
+            let uv: any = uvs[i];
+            if (len(v) == 5) {
+                _s3_repair(repairs, prefix + ".uvs", "value",
+                    "drop uvs or use list(x, y, z) vertices, " +
+                    "not both");
+                return empty;
+            }
+            if (type(uv) != "list" or len(uv) != 2 or
+                not _s3_is_num(uv[0]) or
+                not _s3_is_num(uv[1]) or
+                abs(uv[0]) > 10000 or abs(uv[1]) > 10000) {
+                _s3_repair(repairs,
+                    prefix + ".uvs[" + str(i) + "]",
+                    "invalid_mesh",
+                    "make every uv list(u, v) of finite " +
+                    "numbers");
+                return empty;
+            }
+            push(build_vertices,
+                 list(v[0], v[1], v[2], uv[0], uv[1]));
+            i = i + 1;
+        }
+    }
+    let built: map = g3_mesh(build_vertices, faces);
+    if (not built["ok"]) {
+        _s3_repair(repairs, prefix, built["error"],
+            "fix the mesh: face indices inside the vertex " +
+            "list, distinct per face, colors 0..255");
+        return empty;
+    }
+    return built["value"];
+}
+
+fn _s3_node_matrix(raw: map, prefix: str,
+                   repairs: list) -> list {
+    let has_matrix: bool = has(raw, "matrix") and
+        type(raw["matrix"]) != "nil";
+    let has_trs: bool = has(raw, "position") or
+        has(raw, "rotation") or has(raw, "scale");
+    if (has_matrix and has_trs) {
+        _s3_repair(repairs, prefix + ".matrix", "value",
+            "give either matrix or position/rotation/scale, " +
+            "not both");
+    }
+    if (has_matrix) {
+        let m: any = raw["matrix"];
+        if (type(m) != "list" or len(m) != 16) {
+            _s3_repair(repairs, prefix + ".matrix", "length",
+                "give matrix as a row-major list of 16 numbers");
+            return g3_mat_identity();
+        }
+        var out: list = list();
+        var i: int = 0;
+        while (i < 16) {
+            if (not _s3_is_num(m[i]) or abs(m[i]) > 1000000) {
+                _s3_repair(repairs,
+                    prefix + ".matrix[" + str(i) + "]",
+                    "range",
+                    "keep matrix entries finite and within " +
+                    "1000000");
+                return g3_mat_identity();
+            }
+            push(out, m[i]);
+            i = i + 1;
+        }
+        return out;
+    }
+    let position: list = _s3_vec3_field(raw, "position",
+        prefix, false, list(0, 0, 0),
+        -1000000, 1000000, repairs);
+    let rotation: list = _s3_vec3_field(raw, "rotation",
+        prefix, false, list(0, 0, 0), -1000, 1000, repairs);
+    let scale: list = _s3_vec3_field(raw, "scale", prefix,
+        false, list(1, 1, 1), -10000, 10000, repairs);
+    var m: list = g3_translate(position[0], position[1],
+                               position[2]);
+    m = g3_mat_mul(m, g3_rot_z(rotation[2]));
+    m = g3_mat_mul(m, g3_rot_y(rotation[1]));
+    m = g3_mat_mul(m, g3_rot_x(rotation[0]));
+    m = g3_mat_mul(m, g3_scale(scale[0], scale[1], scale[2]));
+    return m;
+}
+
+fn _s3_validate_node(raw: any, prefix: str, names: list,
+                     repairs: list) -> map {
+    var node: map = map();
+    set(node, "kind", "node");
+    set(node, "name", "");
+    set(node, "mesh", g3_cube(1)["value"]);
+    set(node, "material",
+        _s3_validate_material(map(), prefix + ".material",
+                              list()));
+    set(node, "visible", true);
+    set(node, "matrix", g3_mat_identity());
+    if (type(raw) != "map") {
+        _s3_repair(repairs, prefix, "type:" + type(raw),
+            "set the node to a map with mesh and material");
+        return node;
+    }
+    _s3_unknown(raw, list("kind", "name", "mesh", "material",
+                          "visible", "position", "rotation",
+                          "scale", "matrix"),
+                prefix, repairs);
+    _s3_kind(raw, "node", prefix, false, repairs);
+    if (has(raw, "name")) {
+        if (type(raw["name"]) != "str" or
+            len(raw["name"]) > 64) {
+            _s3_repair(repairs, prefix + ".name",
+                "type:" + type(raw["name"]),
+                "set name to a string of at most 64 chars");
+        } else {
+            set(node, "name", raw["name"]);
+            if (raw["name"] != "") {
+                if (_s3_contains(names, raw["name"])) {
+                    _s3_repair(repairs, prefix + ".name",
+                        "duplicate_name",
+                        "rename the node; non-empty names " +
+                        "must be unique in a scene");
+                } else {
+                    push(names, raw["name"]);
+                }
+            }
+        }
+    }
+    if (not has(raw, "mesh")) {
+        _s3_repair(repairs, prefix + ".mesh", "missing",
+            "set mesh to a gfx3d mesh map");
+    } else {
+        set(node, "mesh",
+            _s3_validate_mesh(raw["mesh"], prefix + ".mesh",
+                              repairs));
+    }
+    if (not has(raw, "material")) {
+        _s3_repair(repairs, prefix + ".material", "missing",
+            "set material to a standard material map");
+    } else {
+        set(node, "material",
+            _s3_validate_material(raw["material"],
+                                  prefix + ".material",
+                                  repairs));
+    }
+    set(node, "visible",
+        _s3_bool_field(raw, "visible", prefix, true, repairs));
+    set(node, "matrix", _s3_node_matrix(raw, prefix, repairs));
+    return node;
+}
+
+# Validate a scene and return its canonical form: defaults
+# filled, node transforms as matrices, meshes copied. The
+# input is never mutated. Visible totals beyond the gfx3d
+# rasterizer caps are scene_too_large (when nothing else is
+# wrong); every other problem is scene_invalid with all
+# repairs collected.
+fn s3_validate(scene: any) -> map {
+    var repairs: list = list();
+    var out: map = map();
+    set(out, "kind", "scene3d");
+    set(out, "version", 1);
+    set(out, "camera", _s3_validate_camera(
+        {"eye": list(0, 0, 5), "target": list(0, 0, 0)},
+        "camera", list()));
+    set(out, "lights", list());
+    set(out, "nodes", list());
+    set(out, "background", list(0, 0, 0));
+    set(out, "fog", nil);
+    set(out, "exposure", 1);
+    if (type(scene) != "map") {
+        _s3_repair(repairs, "scene", "type:" + type(scene),
+            "give the scene as a map with kind \"scene3d\"");
+        return _s3_err("scene_invalid", repairs);
+    }
+    _s3_unknown(scene, list("kind", "version", "camera",
+                            "lights", "nodes", "background",
+                            "fog", "exposure"),
+                "", repairs);
+    _s3_kind(scene, "scene3d", "", true, repairs);
+    if (not has(scene, "version")) {
+        _s3_repair(repairs, "version", "missing",
+            "set version to 1");
+    } else if (not _s3_is_num(scene["version"]) or
+               scene["version"] != 1) {
+        _s3_repair(repairs, "version",
+            "value:" + str(scene["version"]),
+            "set version to 1");
+    }
+    if (not has(scene, "camera")) {
+        _s3_repair(repairs, "camera", "missing",
+            "set camera to a camera map with eye and target");
+    } else {
+        set(out, "camera", _s3_validate_camera(
+            scene["camera"], "camera", repairs));
+    }
+    var lights: list = list();
+    if (has(scene, "lights")) {
+        if (type(scene["lights"]) != "list") {
+            _s3_repair(repairs, "lights",
+                "type:" + type(scene["lights"]),
+                "set lights to a list of light maps");
+        } else if (len(scene["lights"]) > 64) {
+            _s3_repair(repairs, "lights", "too_many",
+                "keep at most 64 lights");
+        } else {
+            var i: int = 0;
+            while (i < len(scene["lights"])) {
+                push(lights, _s3_validate_light(
+                    scene["lights"][i],
+                    "lights[" + str(i) + "]", repairs));
+                i = i + 1;
+            }
+        }
+    }
+    set(out, "lights", lights);
+    var nodes: list = list();
+    var names: list = list();
+    var visible_faces: int = 0;
+    var visible_vertices: int = 0;
+    if (has(scene, "nodes")) {
+        if (type(scene["nodes"]) != "list") {
+            _s3_repair(repairs, "nodes",
+                "type:" + type(scene["nodes"]),
+                "set nodes to a list of node maps");
+        } else if (len(scene["nodes"]) > 256) {
+            _s3_repair(repairs, "nodes", "too_many",
+                "keep at most 256 nodes");
+        } else {
+            var i: int = 0;
+            while (i < len(scene["nodes"])) {
+                let node: map = _s3_validate_node(
+                    scene["nodes"][i],
+                    "nodes[" + str(i) + "]", names, repairs);
+                push(nodes, node);
+                if (node["visible"]) {
+                    visible_faces = visible_faces +
+                        len(node["mesh"]["faces"]);
+                    visible_vertices = visible_vertices +
+                        len(node["mesh"]["vertices"]);
+                }
+                i = i + 1;
+            }
+        }
+    }
+    set(out, "nodes", nodes);
+    if (has(scene, "background")) {
+        set(out, "background", _s3_vec3_value(
+            scene["background"], "background", 0, 1, repairs));
+    }
+    if (has(scene, "fog")) {
+        set(out, "fog", _s3_validate_fog(scene["fog"], "fog",
+                                         repairs));
+    }
+    if (has(scene, "exposure")) {
+        if (not _s3_is_num(scene["exposure"]) or
+            scene["exposure"] <= 0 or
+            scene["exposure"] > 16) {
+            _s3_repair(repairs, "exposure", "range",
+                "set exposure above 0 and at most 16");
+        } else {
+            set(out, "exposure", scene["exposure"]);
+        }
+    }
+    var too_large: bool = false;
+    if (visible_faces > 4000 or visible_vertices > 12000) {
+        too_large = true;
+        _s3_repair(repairs, "nodes", "too_many",
+            "keep visible totals within 4000 faces and " +
+            "12000 vertices (got " + str(visible_faces) +
+            " faces, " + str(visible_vertices) +
+            " vertices); hide or split nodes");
+    }
+    if (len(repairs) > 0) {
+        if (too_large and len(repairs) == 1) {
+            return _s3_err("scene_too_large", repairs);
+        }
+        return _s3_err("scene_invalid", repairs);
+    }
+    return _s3_ok(out);
+}
+
+# ----------------------------------------------------------------
+# Constructors: plain data, no validation (s3_validate's job).
+# ----------------------------------------------------------------
+
+fn s3_camera(eye: list, target: list, up: list,
+             fov_deg: num, near: num, far: num) -> map {
+    var cam: map = map();
+    set(cam, "kind", "camera");
+    set(cam, "eye", eye);
+    set(cam, "target", target);
+    set(cam, "up", up);
+    set(cam, "fov_deg", fov_deg);
+    set(cam, "near", near);
+    set(cam, "far", far);
+    return cam;
+}
+
+fn s3_light_ambient(color: list, intensity: num) -> map {
+    var light: map = map();
+    set(light, "kind", "ambient");
+    set(light, "color", color);
+    set(light, "intensity", intensity);
+    return light;
+}
+
+# direction is the way the light travels.
+fn s3_light_directional(direction: list, color: list,
+                        intensity: num) -> map {
+    var light: map = map();
+    set(light, "kind", "directional");
+    set(light, "direction", direction);
+    set(light, "color", color);
+    set(light, "intensity", intensity);
+    return light;
+}
+
+# range 0 means no cutoff; otherwise attenuation is
+# clamp(1 - d/range, 0, 1)^decay.
+fn s3_light_point(position: list, color: list,
+                  intensity: num, range: num,
+                  decay: num) -> map {
+    var light: map = map();
+    set(light, "kind", "point");
+    set(light, "position", position);
+    set(light, "color", color);
+    set(light, "intensity", intensity);
+    set(light, "range", range);
+    set(light, "decay", decay);
+    return light;
+}
+
+fn s3_material(albedo: list, roughness: num,
+               metallic: num) -> map {
+    var mat: map = map();
+    set(mat, "kind", "material");
+    set(mat, "albedo", albedo);
+    set(mat, "roughness", roughness);
+    set(mat, "metallic", metallic);
+    set(mat, "emissive", list(0, 0, 0));
+    set(mat, "emissive_intensity", 1);
+    return mat;
+}
+
+fn s3_material_standard(albedo: list, roughness: num,
+                        metallic: num, emissive: list,
+                        emissive_intensity: num) -> map {
+    var mat: map = s3_material(albedo, roughness, metallic);
+    set(mat, "emissive", emissive);
+    set(mat, "emissive_intensity", emissive_intensity);
+    return mat;
+}
+
+# Standard-material presets.
+fn s3_mat_matte(albedo: list) -> map {
+    return s3_material(albedo, 0.95, 0);
+}
+fn s3_mat_glossy(albedo: list) -> map {
+    return s3_material(albedo, 0.25, 0);
+}
+fn s3_mat_metal(albedo: list, roughness: num) -> map {
+    return s3_material(albedo, roughness, 1);
+}
+fn s3_mat_emissive(color: list, intensity: num) -> map {
+    return s3_material_standard(list(0, 0, 0), 1, 0, color,
+                                intensity);
+}
+
+fn s3_node(name: str, mesh: map, material: map,
+           position: list, rotation: list,
+           scale: list) -> map {
+    var node: map = map();
+    set(node, "kind", "node");
+    set(node, "name", name);
+    set(node, "mesh", mesh);
+    set(node, "material", material);
+    set(node, "visible", true);
+    set(node, "position", position);
+    set(node, "rotation", rotation);
+    set(node, "scale", scale);
+    return node;
+}
+
+fn s3_node_matrix(name: str, mesh: map, material: map,
+                  matrix: list) -> map {
+    var node: map = map();
+    set(node, "kind", "node");
+    set(node, "name", name);
+    set(node, "mesh", mesh);
+    set(node, "material", material);
+    set(node, "visible", true);
+    set(node, "matrix", matrix);
+    return node;
+}
+
+fn s3_fog_linear(color: list, near: num, far: num) -> map {
+    var fog: map = map();
+    set(fog, "kind", "fog");
+    set(fog, "mode", "linear");
+    set(fog, "color", color);
+    set(fog, "near", near);
+    set(fog, "far", far);
+    set(fog, "density", 0);
+    return fog;
+}
+
+fn s3_fog_exp2(color: list, density: num) -> map {
+    var fog: map = map();
+    set(fog, "kind", "fog");
+    set(fog, "mode", "exp2");
+    set(fog, "color", color);
+    set(fog, "near", 0);
+    set(fog, "far", 1);
+    set(fog, "density", density);
+    return fog;
+}
+
+fn s3_scene(camera: map, lights: list, nodes: list,
+            background: list) -> map {
+    return s3_scene_ex(camera, lights, nodes, background,
+                       nil, 1);
+}
+
+fn s3_scene_ex(camera: map, lights: list, nodes: list,
+               background: list, fog: any,
+               exposure: num) -> map {
+    var scene: map = map();
+    set(scene, "kind", "scene3d");
+    set(scene, "version", 1);
+    set(scene, "camera", camera);
+    set(scene, "lights", lights);
+    set(scene, "nodes", nodes);
+    set(scene, "background", background);
+    set(scene, "fog", fog);
+    set(scene, "exposure", exposure);
+    return scene;
+}
+
+# Ground plane node at y=0 (normal +Y), matte material.
+# Result-returning because it builds a mesh: invalid size or
+# color is invalid_ground with repairs.
+fn s3_ground_node(name: str, size: num, color: list) -> map {
+    var repairs: list = list();
+    if (not _s3_is_num(size) or size <= 0 or size > 1000000) {
+        _s3_repair(repairs, "size", "range",
+            "set size above 0 and at most 1000000");
+    }
+    _s3_vec3_value(color, "color", 0, 1, repairs);
+    if (len(repairs) > 0) {
+        return _s3_err("invalid_ground", repairs);
+    }
+    let s: num = size / 2;
+    let mesh: map = g3_mesh(
+        list(list(0 - s, 0, 0 - s), list(0 - s, 0, s),
+             list(s, 0, s), list(s, 0, 0 - s)),
+        list(list(0, 1, 2, 255, 255, 255),
+             list(0, 2, 3, 255, 255, 255)));
+    if (not mesh["ok"]) {
+        return _s3_err("invalid_ground",
+            _s3_one_repair("size", mesh["error"],
+                           "use a smaller ground size"));
+    }
+    return _s3_ok(s3_node(name, mesh["value"],
+        s3_material(color, 0.95, 0),
+        list(0, 0, 0), list(0, 0, 0), list(1, 1, 1)));
+}
+
+# Grid of thin quads in the XZ plane, lifted 0.01 above y=0 so
+# it does not z-fight a ground plane at y=0. divisions is the
+# number of cells per side (1..64); line width is
+# size/divisions*0.05. The material is slightly emissive so
+# the grid stays readable under weak light.
+fn s3_grid_node(name: str, size: num, divisions: int,
+                color: list) -> map {
+    var repairs: list = list();
+    if (not _s3_is_num(size) or size <= 0 or size > 1000000) {
+        _s3_repair(repairs, "size", "range",
+            "set size above 0 and at most 1000000");
+    }
+    if (divisions < 1 or divisions > 64) {
+        _s3_repair(repairs, "divisions", "range",
+            "set divisions between 1 and 64");
+    }
+    _s3_vec3_value(color, "color", 0, 1, repairs);
+    if (len(repairs) > 0) {
+        return _s3_err("invalid_grid", repairs);
+    }
+    let half: num = size / 2;
+    let step: num = size / divisions;
+    let width: num = step * 0.05;
+    let y: num = 0.01;
+    var vertices: list = list();
+    var faces: list = list();
+    var i: int = 0;
+    while (i <= divisions) {
+        let at: num = 0 - half + step * i;
+        # Line along Z at x=at, then line along X at z=at;
+        # winding keeps the normal +Y like the ground plane.
+        var base: int = len(vertices);
+        push(vertices, list(at - width / 2, y, 0 - half));
+        push(vertices, list(at - width / 2, y, half));
+        push(vertices, list(at + width / 2, y, half));
+        push(vertices, list(at + width / 2, y, 0 - half));
+        push(faces, list(base, base + 1, base + 2,
+                         255, 255, 255));
+        push(faces, list(base, base + 2, base + 3,
+                         255, 255, 255));
+        base = len(vertices);
+        push(vertices, list(0 - half, y, at - width / 2));
+        push(vertices, list(0 - half, y, at + width / 2));
+        push(vertices, list(half, y, at + width / 2));
+        push(vertices, list(half, y, at - width / 2));
+        push(faces, list(base, base + 1, base + 2,
+                         255, 255, 255));
+        push(faces, list(base, base + 2, base + 3,
+                         255, 255, 255));
+        i = i + 1;
+    }
+    let mesh: map = g3_mesh(vertices, faces);
+    if (not mesh["ok"]) {
+        return _s3_err("invalid_grid",
+            _s3_one_repair("divisions", mesh["error"],
+                           "use fewer divisions"));
+    }
+    return _s3_ok(s3_node(name, mesh["value"],
+        s3_material_standard(color, 1, 0, color, 0.35),
+        list(0, 0, 0), list(0, 0, 0), list(1, 1, 1)));
+}
+
+# ----------------------------------------------------------------
+# Standard-material shading, per face, in world space.
+# Exact formula (docs/scene3d.md mirrors this; the integration
+# test re-derives it independently in Python):
+#   r = max(roughness, 0.04); alpha = r^2; alpha2 = alpha^2
+#   F0 = mix(0.04, albedo, metallic)        (per channel)
+#   diffuse_albedo = albedo * (1 - metallic)
+#   out = emissive * emissive_intensity
+#       + (diffuse_albedo + F0) * sum_ambient(color * intensity)
+#     (the F0 ambient term is the declared environment
+#     approximation: without it metals, whose diffuse is 0,
+#     would be black outside direct specular highlights)
+#   N flips toward the camera when dot(N, V) < 0 (two-sided)
+#   per directional/point light, with L toward the light,
+#   radiance = color * intensity * attenuation:
+#     D = alpha2 / (pi * (NdotH^2 * (alpha2 - 1) + 1)^2)
+#     k = (r + 1)^2 / 8;  G1(x) = x / (x * (1 - k) + k)
+#     G = G1(NdotL) * G1(NdotV)
+#     F = F0 + (1 - F0) * (1 - VdotH)^5
+#     spec = pi * D * G * F / (4 * NdotL * NdotV)
+#     out += radiance * NdotL * (diffuse_albedo + spec)
+# Diffuse carries no 1/pi and spec carries pi, so a head-on
+# intensity-1 light on a white matte surface reads ~1.0.
+# A zero normal (degenerate face) or a point light exactly at
+# the shading point contributes no direct light.
+# ----------------------------------------------------------------
+
+fn _s3_shade(material: map, lights: list, normal: list,
+             point: list, eye: list) -> list {
+    let albedo: list = material["albedo"];
+    let metallic: num = material["metallic"];
+    var rough: num = material["roughness"];
+    if (rough < 0.04) { rough = 0.04; }
+    let alpha: num = rough * rough;
+    let alpha2: num = alpha * alpha;
+    var diffuse_albedo: list = list();
+    var f0: list = list();
+    var out: list = list();
+    var ambient: list = list(0, 0, 0);
+    var i: int = 0;
+    while (i < len(lights)) {
+        let light: map = lights[i];
+        if (light["kind"] == "ambient") {
+            var c: int = 0;
+            while (c < 3) {
+                ambient[c] = ambient[c] + light["color"][c] *
+                    light["intensity"];
+                c = c + 1;
+            }
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 3) {
+        push(diffuse_albedo, albedo[i] * (1 - metallic));
+        push(f0, 0.04 * (1 - metallic) + albedo[i] * metallic);
+        push(out, material["emissive"][i] *
+             material["emissive_intensity"] +
+             (diffuse_albedo[i] + f0[i]) * ambient[i]);
+        i = i + 1;
+    }
+    var n: list = g3_normalize(normal);
+    if (g3_len(n) < 0.5) { return out; }
+    let v: list = g3_normalize(g3_sub(eye, point));
+    if (g3_dot(n, v) < 0) {
+        n = list(0 - n[0], 0 - n[1], 0 - n[2]);
+    }
+    var ndotv: num = g3_dot(n, v);
+    if (ndotv < 0) { ndotv = 0; }
+    let k_smith: num = (rough + 1) * (rough + 1) / 8;
+    i = 0;
+    while (i < len(lights)) {
+        let light: map = lights[i];
+        var l: list = list(0, 0, 0);
+        var attenuation: num = 1;
+        var usable: bool = true;
+        if (light["kind"] == "directional") {
+            let d: list = light["direction"];
+            l = g3_normalize(list(0 - d[0], 0 - d[1],
+                                  0 - d[2]));
+        } else if (light["kind"] == "point") {
+            let to_light: list = g3_sub(light["position"],
+                                        point);
+            let dist: num = g3_len(to_light);
+            if (dist < 0.0000001) {
+                usable = false;
+            } else {
+                l = g3_scale_vec(to_light, 1 / dist);
+                if (light["range"] > 0) {
+                    if (dist >= light["range"]) {
+                        attenuation = 0;
+                    } else {
+                        attenuation = pow(
+                            1 - dist / light["range"],
+                            light["decay"]);
+                    }
+                }
+            }
+        } else {
+            usable = false;
+        }
+        if (usable and attenuation > 0) {
+            let ndotl: num = g3_dot(n, l);
+            if (ndotl > 0) {
+                let h_raw: list = g3_add(l, v);
+                if (g3_len(h_raw) > 0.0000001) {
+                    let h: list = g3_normalize(h_raw);
+                    var ndoth: num = g3_dot(n, h);
+                    if (ndoth < 0) { ndoth = 0; }
+                    var vdoth: num = g3_dot(v, h);
+                    if (vdoth < 0) { vdoth = 0; }
+                    let denom: num = ndoth * ndoth *
+                        (alpha2 - 1) + 1;
+                    let dist_ggx: num = alpha2 /
+                        (3.141592653589793 * denom * denom);
+                    let g_l: num = ndotl /
+                        (ndotl * (1 - k_smith) + k_smith);
+                    var g_v: num = 0;
+                    if (ndotv > 0) {
+                        g_v = ndotv /
+                            (ndotv * (1 - k_smith) + k_smith);
+                    }
+                    var spec_factor: num = 0;
+                    if (ndotv > 0) {
+                        spec_factor = 3.141592653589793 *
+                            dist_ggx * g_l * g_v /
+                            (4 * ndotl * ndotv);
+                    }
+                    let fresnel_pow: num = pow(1 - vdoth, 5);
+                    var c: int = 0;
+                    while (c < 3) {
+                        let fresnel: num = f0[c] +
+                            (1 - f0[c]) * fresnel_pow;
+                        let radiance: num = light["color"][c] *
+                            light["intensity"] * attenuation;
+                        out[c] = out[c] + radiance * ndotl *
+                            (diffuse_albedo[c] +
+                             spec_factor * fresnel);
+                        c = c + 1;
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+# Public pure shading: linear RGB (unclamped, emissive and
+# ambient included, no fog/exposure) for one surface point.
+# Material and lights are validated exactly as in a scene.
+fn s3_shade_point(material: any, lights: any, normal: any,
+                  point: any, eye: any) -> map {
+    var repairs: list = list();
+    let mat: map = _s3_validate_material(material, "material",
+                                          repairs);
+    var clean_lights: list = list();
+    if (type(lights) != "list") {
+        _s3_repair(repairs, "lights", "type:" + type(lights),
+            "set lights to a list of light maps");
+    } else if (len(lights) > 64) {
+        _s3_repair(repairs, "lights", "too_many",
+            "keep at most 64 lights");
+    } else {
+        var i: int = 0;
+        while (i < len(lights)) {
+            push(clean_lights, _s3_validate_light(
+                lights[i], "lights[" + str(i) + "]", repairs));
+            i = i + 1;
+        }
+    }
+    let n: list = _s3_vec3_value(normal, "normal",
+        -1000000, 1000000, repairs);
+    let p: list = _s3_vec3_value(point, "point",
+        -1000000, 1000000, repairs);
+    let e: list = _s3_vec3_value(eye, "eye",
+        -1000000, 1000000, repairs);
+    if (len(repairs) > 0) {
+        return _s3_err("shade_invalid", repairs);
+    }
+    return _s3_ok(_s3_shade(mat, clean_lights, n, p, e));
+}
+
+fn _s3_fog_factor(fog: any, dist: num) -> num {
+    if (type(fog) == "nil") { return 0; }
+    if (fog["mode"] == "exp2") {
+        let x: num = fog["density"] * dist;
+        if (x >= 8) { return 1; }
+        return 1 - exp(0 - x * x);
+    }
+    return _s3_clamp((dist - fog["near"]) /
+                     (fog["far"] - fog["near"]), 0, 1);
+}
+
+fn _s3_to_byte(c: num) -> int {
+    return floor(_s3_clamp(c, 0, 1) * 255 + 0.5);
+}
+
+fn _s3_det3(m: list) -> num {
+    return m[0] * (m[5] * m[10] - m[6] * m[9]) -
+           m[1] * (m[4] * m[10] - m[6] * m[8]) +
+           m[2] * (m[4] * m[9] - m[5] * m[8]);
+}
+
+# Render a scene into gfx3d rect-span commands over the
+# viewport rect (ox, oy, w, h). Value: {commands, triangles,
+# drawn, spans, pixels, clipped, nodes, nodes_total, lights,
+# hash, background}. hash is g3_commands_hash(commands):
+# deterministic for a given scene and viewport.
+fn s3_render(scene: any, ox: int, oy: int, w: int,
+             h: int) -> map {
+    return s3_render_ex(scene, ox, oy, w, h, true);
+}
+
+fn s3_render_ex(scene: any, ox: int, oy: int, w: int,
+                h: int, cull: bool) -> map {
+    if (w < 16 or h < 16 or w > 640 or h > 480 or
+        abs(ox) > 100000 or abs(oy) > 100000) {
+        return _s3_err("invalid_viewport",
+            _s3_one_repair("viewport", "range",
+                "use a viewport 16..640 x 16..480 with " +
+                "origin within 100000"));
+    }
+    let valid: map = s3_validate(scene);
+    if (not valid["ok"]) { return valid; }
+    let s: map = valid["value"];
+    let camera: map = s["camera"];
+    let eye: list = camera["eye"];
+    let view: map = g3_look_at(eye, camera["target"],
+                               camera["up"]);
+    let proj: map = g3_perspective(camera["fov_deg"], w / h,
+                                   camera["near"],
+                                   camera["far"]);
+    if (not view["ok"] or not proj["ok"]) {
+        # Validation already excluded this; keep a defined
+        # error instead of trusting that forever.
+        return _s3_err("scene_invalid",
+            _s3_one_repair("camera", "degenerate",
+                "fix the camera eye/target/up/fov/near/far"));
+    }
+    let view_proj: list = g3_mat_mul(proj["value"],
+                                     view["value"]);
+    let bg: list = list(_s3_to_byte(s["background"][0]),
+                        _s3_to_byte(s["background"][1]),
+                        _s3_to_byte(s["background"][2]));
+    # Merge visible nodes into one world-space mesh with a
+    # precomputed final color per face: one z-buffer below
+    # decides occlusion between nodes per pixel.
+    var vertices: list = list();
+    var faces: list = list();
+    var face_colors: list = list();
+    var visible_nodes: int = 0;
+    var ni: int = 0;
+    while (ni < len(s["nodes"])) {
+        let node: map = s["nodes"][ni];
+        if (node["visible"]) {
+            visible_nodes = visible_nodes + 1;
+            let mesh: map = node["mesh"];
+            let matrix: list = node["matrix"];
+            let base: int = len(vertices);
+            var world: list = list();
+            var vi: int = 0;
+            while (vi < len(mesh["vertices"])) {
+                let t: list = g3_transform(
+                    matrix, mesh["vertices"][vi]);
+                let wp: list = list(t[0], t[1], t[2]);
+                push(world, wp);
+                push(vertices, wp);
+                vi = vi + 1;
+            }
+            # A mirrored transform (negative determinant)
+            # flips winding; swapping two indices restores
+            # outward faces so culling and normals stay right.
+            let mirrored: bool = _s3_det3(matrix) < 0;
+            var fi: int = 0;
+            while (fi < len(mesh["faces"])) {
+                let face: list = mesh["faces"][fi];
+                var i1: int = face[1];
+                var i2: int = face[2];
+                if (mirrored) { i1 = face[2]; i2 = face[1]; }
+                push(faces, list(base + face[0], base + i1,
+                                 base + i2, 255, 255, 255));
+                let a: list = world[face[0]];
+                let b: list = world[i1];
+                let c: list = world[i2];
+                let normal: list = g3_cross(g3_sub(b, a),
+                                            g3_sub(c, a));
+                let centroid: list = list(
+                    (a[0] + b[0] + c[0]) / 3,
+                    (a[1] + b[1] + c[1]) / 3,
+                    (a[2] + b[2] + c[2]) / 3);
+                var color: list = _s3_shade(node["material"],
+                    s["lights"], normal, centroid, eye);
+                let dist: num = g3_len(g3_sub(centroid, eye));
+                let fog_factor: num = _s3_fog_factor(
+                    s["fog"], dist);
+                if (fog_factor > 0) {
+                    var ch: int = 0;
+                    while (ch < 3) {
+                        color[ch] = color[ch] *
+                            (1 - fog_factor) +
+                            s["fog"]["color"][ch] * fog_factor;
+                        ch = ch + 1;
+                    }
+                }
+                push(face_colors, list(
+                    _s3_to_byte(color[0] * s["exposure"]),
+                    _s3_to_byte(color[1] * s["exposure"]),
+                    _s3_to_byte(color[2] * s["exposure"])));
+                fi = fi + 1;
+            }
+        }
+        ni = ni + 1;
+    }
+    var value: map = map();
+    if (len(faces) == 0) {
+        let commands: list = list(
+            list("rect", ox, oy, w, h, bg[0], bg[1], bg[2]));
+        set(value, "commands", commands);
+        set(value, "triangles", 0);
+        set(value, "drawn", 0);
+        set(value, "spans", 0);
+        set(value, "pixels", 0);
+        set(value, "clipped", 0);
+        set(value, "hash", g3_commands_hash(commands));
+    } else {
+        let merged: map = g3_mesh(vertices, faces);
+        if (not merged["ok"]) {
+            return _s3_err("scene_too_large",
+                _s3_one_repair("nodes", merged["error"],
+                    "keep visible totals within 4000 faces " +
+                    "and 12000 vertices"));
+        }
+        let rendered: map = g3_render_shaded(
+            merged["value"], g3_mat_identity(), view_proj,
+            ox, oy, w, h, bg, cull, face_colors);
+        if (not rendered["ok"]) {
+            return _s3_err(rendered["error"],
+                _s3_one_repair("render", rendered["error"],
+                    "reduce viewport or scene complexity"));
+        }
+        let rv: map = rendered["value"];
+        set(value, "commands", rv["commands"]);
+        set(value, "triangles", rv["triangles"]);
+        set(value, "drawn", rv["drawn"]);
+        set(value, "spans", rv["spans"]);
+        set(value, "pixels", rv["pixels"]);
+        set(value, "clipped", rv["clipped"]);
+        set(value, "hash", g3_commands_hash(rv["commands"]));
+    }
+    set(value, "nodes", visible_nodes);
+    set(value, "nodes_total", len(s["nodes"]));
+    set(value, "lights", len(s["lights"]));
+    set(value, "background", bg);
+    return _s3_ok(value);
+}
+
+# ----------------------------------------------------------------
+# Compiled scene: validate ONCE, render many times.
+#
+# s3_compile(scene) runs the full s3_validate exactly once and
+# flattens the canonical scene into dense buffers in the same
+# node/vertex/face order the classic s3_render_ex merge uses,
+# so a compiled render is bit-identical (commands and hash)
+# to the classic render of the same scene and viewport:
+#   verts     flat world-space xyz per visible vertex
+#   faces     flat vertex-index triples, mirrored winding
+#             swap already applied
+#   normals   flat xyz per face (unnormalized cross product,
+#             exactly as the classic merge computes it)
+#   centroids flat xyz per face
+#   materials one canonical material map per face (shared
+#             reference per node, not a copy per face)
+# plus the canonical camera/lights/fog/background/exposure
+# and node_ranges: name -> {visible, vertex_start,
+# vertex_count, face_start, face_count, local, matrix,
+# mirrored} for every non-empty node name (local is the flat
+# local-space xyz kept so s3_compiled_set_transform can move
+# that node without touching the others). Invisible nodes
+# contribute nothing to the buffers (vertex/face counts 0);
+# their range still records matrix/mirrored so set_transform
+# on them is a defined no-op for rendering. Unnamed nodes
+# render normally but cannot be moved by name.
+#
+# s3_render_compiled shades each face with the same
+# _s3_shade + fog + exposure + _s3_to_byte pipeline as the
+# classic path, flattens the final color as r,g,b bytes per
+# face, and
+# hands verts/faces/colors plus the view-projection matrix
+# to the __raster_shaded builtin, whose commands are
+# identical to g3_render_shaded's. An empty compiled scene
+# (no visible faces) renders the background clear rect
+# without calling the builtin, exactly like the classic
+# path. camera_or_nil nil reuses the compiled camera; a
+# camera map is validated per render (one camera is cheap;
+# the scene is not re-validated).
+#
+# Boundary: the compiled path is General-backend only --
+# __raster_shaded is a General builtin. The classic
+# s3_render/s3_render_ex path stays pure NOD3 over
+# g3_render_shaded and remains the PE64-safe route; its
+# semantics and hashes are unchanged. A compiled value is
+# opaque: build it with s3_compile, move nodes with
+# s3_compiled_set_transform, do not forge or hand-edit the
+# buffers (structural forgery is compiled_invalid; element
+# values are trusted, as with any compiled artifact).
+# Errors: s3_compile passes s3_validate's errors through;
+# s3_render_compiled adds invalid_viewport (same check as
+# classic, first), compiled_invalid, scene_invalid (bad
+# camera override, repairs under camera.*) and whatever
+# error string __raster_shaded returns (e.g.
+# too_many_spans); s3_compiled_set_transform adds
+# unknown_node and invalid_transform.
+# ----------------------------------------------------------------
+
+fn s3_compile(scene: any) -> map {
+    let valid: map = s3_validate(scene);
+    if (not valid["ok"]) { return valid; }
+    let s: map = valid["value"];
+    var verts: list = list();
+    var faces: list = list();
+    var normals: list = list();
+    var centroids: list = list();
+    var materials: list = list();
+    var ranges: map = map();
+    var visible_nodes: int = 0;
+    var vertex_total: int = 0;
+    var face_total: int = 0;
+    var ni: int = 0;
+    while (ni < len(s["nodes"])) {
+        let node: map = s["nodes"][ni];
+        let mesh: map = node["mesh"];
+        let matrix: list = node["matrix"];
+        let mirrored: bool = _s3_det3(matrix) < 0;
+        var range: map = map();
+        set(range, "visible", node["visible"]);
+        set(range, "vertex_start", vertex_total);
+        set(range, "vertex_count", 0);
+        set(range, "face_start", face_total);
+        set(range, "face_count", 0);
+        set(range, "matrix", matrix);
+        set(range, "mirrored", mirrored);
+        var local: list = list();
+        if (node["name"] != "") {
+            var li: int = 0;
+            while (li < len(mesh["vertices"])) {
+                let v: list = mesh["vertices"][li];
+                push(local, v[0]);
+                push(local, v[1]);
+                push(local, v[2]);
+                li = li + 1;
+            }
+        }
+        set(range, "local", local);
+        if (node["visible"]) {
+            visible_nodes = visible_nodes + 1;
+            let base: int = vertex_total;
+            var world: list = list();
+            var vi: int = 0;
+            while (vi < len(mesh["vertices"])) {
+                let t: list = g3_transform(
+                    matrix, mesh["vertices"][vi]);
+                push(world, list(t[0], t[1], t[2]));
+                push(verts, t[0]);
+                push(verts, t[1]);
+                push(verts, t[2]);
+                vi = vi + 1;
+            }
+            var fi: int = 0;
+            while (fi < len(mesh["faces"])) {
+                let face: list = mesh["faces"][fi];
+                var i1: int = face[1];
+                var i2: int = face[2];
+                if (mirrored) { i1 = face[2]; i2 = face[1]; }
+                push(faces, base + face[0]);
+                push(faces, base + i1);
+                push(faces, base + i2);
+                let a: list = world[face[0]];
+                let b: list = world[i1];
+                let c: list = world[i2];
+                let normal: list = g3_cross(g3_sub(b, a),
+                                            g3_sub(c, a));
+                push(normals, normal[0]);
+                push(normals, normal[1]);
+                push(normals, normal[2]);
+                push(centroids, (a[0] + b[0] + c[0]) / 3);
+                push(centroids, (a[1] + b[1] + c[1]) / 3);
+                push(centroids, (a[2] + b[2] + c[2]) / 3);
+                push(materials, node["material"]);
+                fi = fi + 1;
+            }
+            set(range, "vertex_count", len(mesh["vertices"]));
+            set(range, "face_count", len(mesh["faces"]));
+            vertex_total = vertex_total +
+                len(mesh["vertices"]);
+            face_total = face_total + len(mesh["faces"]);
+        }
+        if (node["name"] != "") {
+            set(ranges, node["name"], range);
+        }
+        ni = ni + 1;
+    }
+    var compiled: map = map();
+    set(compiled, "kind", "scene3d_compiled");
+    set(compiled, "version", 1);
+    set(compiled, "verts", verts);
+    set(compiled, "faces", faces);
+    set(compiled, "normals", normals);
+    set(compiled, "centroids", centroids);
+    set(compiled, "materials", materials);
+    set(compiled, "camera", s["camera"]);
+    set(compiled, "lights", s["lights"]);
+    set(compiled, "fog", s["fog"]);
+    set(compiled, "background", s["background"]);
+    set(compiled, "exposure", s["exposure"]);
+    set(compiled, "nodes", visible_nodes);
+    set(compiled, "nodes_total", len(s["nodes"]));
+    set(compiled, "node_ranges", ranges);
+    return _s3_ok(compiled);
+}
+
+# Structural check only (no per-element walk: that would
+# defeat compile-once). Returns an error result map, or nil
+# when the shape is usable.
+fn _s3_compiled_check(compiled: any) -> any {
+    var bad: bool = false;
+    if (type(compiled) != "map") {
+        bad = true;
+    } else if (not has(compiled, "kind") or
+               compiled["kind"] != "scene3d_compiled" or
+               not has(compiled, "version") or
+               compiled["version"] != 1) {
+        bad = true;
+    } else if (type(compiled["verts"]) != "list" or
+               type(compiled["faces"]) != "list" or
+               type(compiled["normals"]) != "list" or
+               type(compiled["centroids"]) != "list" or
+               type(compiled["materials"]) != "list" or
+               type(compiled["lights"]) != "list" or
+               type(compiled["camera"]) != "map" or
+               type(compiled["background"]) != "list" or
+               len(compiled["background"]) != 3 or
+               not _s3_is_num(compiled["exposure"]) or
+               type(compiled["node_ranges"]) != "map") {
+        bad = true;
+    } else if (len(compiled["verts"]) % 3 != 0 or
+               len(compiled["faces"]) % 3 != 0 or
+               len(compiled["normals"]) !=
+                   len(compiled["faces"]) or
+               len(compiled["centroids"]) !=
+                   len(compiled["faces"]) or
+               len(compiled["materials"]) * 3 !=
+                   len(compiled["faces"])) {
+        bad = true;
+    }
+    if (bad) {
+        return _s3_err("compiled_invalid",
+            _s3_one_repair("compiled", "value",
+                "pass the value s3_compile returned, " +
+                "unmodified except through " +
+                "s3_compiled_set_transform"));
+    }
+    return nil;
+}
+
+# Move one named node of a compiled scene: recomputes only
+# that node's world vertices, face normals and centroids
+# from its stored local vertices. A mirrored<->unmirrored
+# change swaps the winding indices back/forth in place, so
+# culling and normals stay outward exactly as a classic
+# render of the moved scene. Mutates compiled in place;
+# value is the same compiled map. matrix16 is validated
+# like a node matrix in s3_validate (16 finite numbers,
+# each within 1000000).
+fn s3_compiled_set_transform(compiled: any, name: any,
+                             matrix16: any) -> map {
+    let shape_err: any = _s3_compiled_check(compiled);
+    if (type(shape_err) != "nil") { return shape_err; }
+    let ranges: map = compiled["node_ranges"];
+    if (type(name) != "str" or name == "" or
+        not has(ranges, name)) {
+        return _s3_err("unknown_node",
+            _s3_one_repair("name", "value:" + str(name),
+                "name a node of the compiled scene " +
+                "(non-empty names only)"));
+    }
+    if (type(matrix16) != "list" or len(matrix16) != 16) {
+        return _s3_err("invalid_transform",
+            _s3_one_repair("matrix", "length",
+                "give matrix as a row-major list of " +
+                "16 numbers"));
+    }
+    var matrix: list = list();
+    var i: int = 0;
+    while (i < 16) {
+        if (not _s3_is_num(matrix16[i]) or
+            abs(matrix16[i]) > 1000000) {
+            return _s3_err("invalid_transform",
+                _s3_one_repair(
+                    "matrix[" + str(i) + "]", "range",
+                    "keep matrix entries finite and " +
+                    "within 1000000"));
+        }
+        push(matrix, matrix16[i]);
+        i = i + 1;
+    }
+    let range: map = ranges[name];
+    let mirrored: bool = _s3_det3(matrix) < 0;
+    set(range, "matrix", matrix);
+    if (not range["visible"]) {
+        set(range, "mirrored", mirrored);
+        return _s3_ok(compiled);
+    }
+    let faces: list = compiled["faces"];
+    let face_start: int = range["face_start"];
+    let face_count: int = range["face_count"];
+    if (mirrored != range["mirrored"]) {
+        var fi: int = 0;
+        while (fi < face_count) {
+            let at: int = (face_start + fi) * 3;
+            let tmp: int = faces[at + 1];
+            faces[at + 1] = faces[at + 2];
+            faces[at + 2] = tmp;
+            fi = fi + 1;
+        }
+        set(range, "mirrored", mirrored);
+    }
+    let verts: list = compiled["verts"];
+    let local: list = range["local"];
+    let vertex_start: int = range["vertex_start"];
+    var vi: int = 0;
+    while (vi < range["vertex_count"]) {
+        let t: list = g3_transform(matrix, list(
+            local[vi * 3], local[vi * 3 + 1],
+            local[vi * 3 + 2]));
+        verts[(vertex_start + vi) * 3] = t[0];
+        verts[(vertex_start + vi) * 3 + 1] = t[1];
+        verts[(vertex_start + vi) * 3 + 2] = t[2];
+        vi = vi + 1;
+    }
+    let normals: list = compiled["normals"];
+    let centroids: list = compiled["centroids"];
+    var fj: int = 0;
+    while (fj < face_count) {
+        let at: int = (face_start + fj) * 3;
+        let ia: int = faces[at] * 3;
+        let ib: int = faces[at + 1] * 3;
+        let ic: int = faces[at + 2] * 3;
+        let a: list = list(verts[ia], verts[ia + 1],
+                            verts[ia + 2]);
+        let b: list = list(verts[ib], verts[ib + 1],
+                            verts[ib + 2]);
+        let c: list = list(verts[ic], verts[ic + 1],
+                            verts[ic + 2]);
+        let normal: list = g3_cross(g3_sub(b, a),
+                                    g3_sub(c, a));
+        normals[at] = normal[0];
+        normals[at + 1] = normal[1];
+        normals[at + 2] = normal[2];
+        centroids[at] = (a[0] + b[0] + c[0]) / 3;
+        centroids[at + 1] = (a[1] + b[1] + c[1]) / 3;
+        centroids[at + 2] = (a[2] + b[2] + c[2]) / 3;
+        fj = fj + 1;
+    }
+    return _s3_ok(compiled);
+}
+
+# Render a compiled scene. Same value shape as
+# s3_render_ex: {commands, triangles, drawn, spans, pixels,
+# clipped, hash, nodes, nodes_total, lights, background}.
+# camera_or_nil nil reuses the compiled camera.
+fn s3_render_compiled(compiled: any, camera_or_nil: any,
+                      ox: int, oy: int, w: int, h: int,
+                      cull: bool) -> map {
+    if (w < 16 or h < 16 or w > 640 or h > 480 or
+        abs(ox) > 100000 or abs(oy) > 100000) {
+        return _s3_err("invalid_viewport",
+            _s3_one_repair("viewport", "range",
+                "use a viewport 16..640 x 16..480 with " +
+                "origin within 100000"));
+    }
+    let shape_err: any = _s3_compiled_check(compiled);
+    if (type(shape_err) != "nil") { return shape_err; }
+    var camera: map = compiled["camera"];
+    if (type(camera_or_nil) != "nil") {
+        var repairs: list = list();
+        camera = _s3_validate_camera(camera_or_nil, "camera",
+                                     repairs);
+        if (len(repairs) > 0) {
+            return _s3_err("scene_invalid", repairs);
+        }
+    }
+    let eye: list = camera["eye"];
+    let view: map = g3_look_at(eye, camera["target"],
+                               camera["up"]);
+    let proj: map = g3_perspective(camera["fov_deg"], w / h,
+                                   camera["near"],
+                                   camera["far"]);
+    if (not view["ok"] or not proj["ok"]) {
+        return _s3_err("scene_invalid",
+            _s3_one_repair("camera", "degenerate",
+                "fix the camera eye/target/up/fov/near/far"));
+    }
+    # World verts already carry the model transform, so the
+    # MVP is the view-projection alone (classic multiplies
+    # by identity, which is exact in doubles).
+    let view_proj: list = g3_mat_mul(proj["value"],
+                                     view["value"]);
+    let bg: list = list(
+        _s3_to_byte(compiled["background"][0]),
+        _s3_to_byte(compiled["background"][1]),
+        _s3_to_byte(compiled["background"][2]));
+    let faces: list = compiled["faces"];
+    let face_count: int = floor(len(faces) / 3);
+    var value: map = map();
+    if (face_count == 0) {
+        let commands: list = list(
+            list("rect", ox, oy, w, h, bg[0], bg[1], bg[2]));
+        set(value, "commands", commands);
+        set(value, "triangles", 0);
+        set(value, "drawn", 0);
+        set(value, "spans", 0);
+        set(value, "pixels", 0);
+        set(value, "clipped", 0);
+        set(value, "hash", g3_commands_hash(commands));
+    } else {
+        let normals: list = compiled["normals"];
+        let centroids: list = compiled["centroids"];
+        let materials: list = compiled["materials"];
+        let lights: list = compiled["lights"];
+        let fog: any = compiled["fog"];
+        let exposure: num = compiled["exposure"];
+        var colors: list = list();
+        var fi: int = 0;
+        while (fi < face_count) {
+            let at: int = fi * 3;
+            let centroid: list = list(centroids[at],
+                centroids[at + 1], centroids[at + 2]);
+            var color: list = _s3_shade(materials[fi], lights,
+                list(normals[at], normals[at + 1],
+                     normals[at + 2]),
+                centroid, eye);
+            let dist: num = g3_len(g3_sub(centroid, eye));
+            let fog_factor: num = _s3_fog_factor(fog, dist);
+            if (fog_factor > 0) {
+                var ch: int = 0;
+                while (ch < 3) {
+                    color[ch] = color[ch] *
+                        (1 - fog_factor) +
+                        fog["color"][ch] * fog_factor;
+                    ch = ch + 1;
+                }
+            }
+            push(colors, _s3_to_byte(color[0] * exposure));
+            push(colors, _s3_to_byte(color[1] * exposure));
+            push(colors, _s3_to_byte(color[2] * exposure));
+            fi = fi + 1;
+        }
+        var cull_int: int = 0;
+        if (cull) { cull_int = 1; }
+        let raster: list = __raster_shaded(
+            compiled["verts"], faces, colors, view_proj,
+            ox, oy, w, h,
+            bg[0] * 65536 + bg[1] * 256 + bg[2], cull_int);
+        if (type(raster) != "list" or len(raster) != 5 or
+            type(raster[0]) == "nil") {
+            var raster_error: str = "raster_failed";
+            if (type(raster) == "list" and
+                len(raster) >= 2 and
+                type(raster[1]) == "str") {
+                raster_error = raster[1];
+            }
+            return _s3_err(raster_error,
+                _s3_one_repair("render", raster_error,
+                    "reduce viewport or scene complexity"));
+        }
+        set(value, "commands", raster[0]);
+        set(value, "triangles", face_count);
+        set(value, "drawn", raster[1]);
+        set(value, "spans", raster[2]);
+        set(value, "pixels", raster[3]);
+        set(value, "clipped", raster[4]);
+        set(value, "hash", g3_commands_hash(raster[0]));
+    }
+    set(value, "nodes", compiled["nodes"]);
+    set(value, "nodes_total", compiled["nodes_total"]);
+    set(value, "lights", len(compiled["lights"]));
+    set(value, "background", bg);
+    return _s3_ok(value);
+}
+
+# World-space bounds of the visible nodes:
+# {min, max, center, radius} with radius the half diagonal.
+# A scene with nothing visible is empty_scene.
+fn s3_bounds(scene: any) -> map {
+    let valid: map = s3_validate(scene);
+    if (not valid["ok"]) { return valid; }
+    let s: map = valid["value"];
+    var lo: list = list(0, 0, 0);
+    var hi: list = list(0, 0, 0);
+    var seen: bool = false;
+    var ni: int = 0;
+    while (ni < len(s["nodes"])) {
+        let node: map = s["nodes"][ni];
+        if (node["visible"]) {
+            var vi: int = 0;
+            while (vi < len(node["mesh"]["vertices"])) {
+                let t: list = g3_transform(
+                    node["matrix"],
+                    node["mesh"]["vertices"][vi]);
+                if (not seen) {
+                    lo = list(t[0], t[1], t[2]);
+                    hi = list(t[0], t[1], t[2]);
+                    seen = true;
+                } else {
+                    var c: int = 0;
+                    while (c < 3) {
+                        if (t[c] < lo[c]) { lo[c] = t[c]; }
+                        if (t[c] > hi[c]) { hi[c] = t[c]; }
+                        c = c + 1;
+                    }
+                }
+                vi = vi + 1;
+            }
+        }
+        ni = ni + 1;
+    }
+    if (not seen) {
+        return _s3_err("empty_scene",
+            _s3_one_repair("nodes", "missing",
+                "add at least one visible node"));
+    }
+    let center: list = list((lo[0] + hi[0]) / 2,
+                            (lo[1] + hi[1]) / 2,
+                            (lo[2] + hi[2]) / 2);
+    var value: map = map();
+    set(value, "min", lo);
+    set(value, "max", hi);
+    set(value, "center", center);
+    set(value, "radius", g3_len(g3_sub(hi, center)));
+    return _s3_ok(value);
+}
+
+fn s3_describe(scene: any) -> map {
+    let valid: map = s3_validate(scene);
+    if (not valid["ok"]) { return valid; }
+    let s: map = valid["value"];
+    var visible: int = 0;
+    var faces: int = 0;
+    var ni: int = 0;
+    while (ni < len(s["nodes"])) {
+        if (s["nodes"][ni]["visible"]) {
+            visible = visible + 1;
+            faces = faces +
+                len(s["nodes"][ni]["mesh"]["faces"]);
+        }
+        ni = ni + 1;
+    }
+    var fog_text: str = "none";
+    if (type(s["fog"]) != "nil") {
+        fog_text = s["fog"]["mode"];
+    }
+    return _s3_ok("scene3d nodes=" + str(len(s["nodes"])) +
+        " visible=" + str(visible) +
+        " lights=" + str(len(s["lights"])) +
+        " faces=" + str(faces) +
+        " fov_deg=" + str(s["camera"]["fov_deg"]) +
+        " fog=" + fog_text +
+        " exposure=" + str(s["exposure"]));
+}

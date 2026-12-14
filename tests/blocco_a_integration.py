@@ -451,7 +451,7 @@ int main(int argc, char** argv) {
         n3g_cocoa.cls_thread = (void*)"NSThread";
         n3g_cocoa.s_is_main = (void*)"isMainThread";
         n3g_cocoa.msg_send = (void*)stub_guard;
-        n3g_gfx_queue(&g, 2, 0, 0, 0, 0, NULL);
+        n3g_gfx_queue(&g, 2, 0, 0, 0, 0, NULL, 0, 0);
         npushed = 0; sel_log[0] = 0;
         n3g_gfx_backend_present(&g, n3g_list());
         CHECK(npushed == 1 && !strcmp(pushed[0].kind, "close"));
@@ -577,7 +577,8 @@ int main(void) {
                     (void*)n3g_try_gfx_draw,
                     (void*)n3g_try_gfx_present,
                     (void*)n3g_try_gfx_save,
-                    (void*)n3g_try_gfx_close};
+                    (void*)n3g_try_gfx_close,
+                    (void*)n3g_try_gfx_clipboard};
     return refs[0] != NULL && refs[4] != NULL ? 0 : 1;
 }
 """

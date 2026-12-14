@@ -27,11 +27,12 @@ fn main() {
 ## Status — read this first
 
 - Version `2.3.0-rc.7-dev`. This is a **release candidate under
-  active development, not a 1.0** and not yet a public release:
-  there is **no license file yet** (default copyright applies;
-  choosing a license and making the repository public are the
-  maintainer's decisions, deliberately not taken here) and the
-  remaining 1.0 decisions are listed in `RELEASE_GATE.md`.
+  active development, not a 1.0** and not yet a public release.
+  It is licensed under the **Apache License, Version 2.0**
+  (`LICENSE`, with attribution in `NOTICE`; copyright Dario
+  Serafini / IphoxTV). Making the repository public and the
+  remaining 1.0 decisions are still the maintainer's, listed in
+  `RELEASE_GATE.md`.
 - CI run #53 is green 4/4 at head `446303d` (Linux GCC/Clang,
   Windows MSVC + PE64 parity incl. native threads, macOS executed).
   Regression 100/100, General↔PE64 parity 81/81 with no divergences
@@ -217,12 +218,50 @@ copy-semantics only; audio is synthesised PCM/WAV, with device
 playback going through typed native declarations rather than a
 bundled audio stack. And the status at the top of this README
 still applies unchanged: this is a release candidate under active
-development, with **no license file and no public release yet** —
-choosing a license and publishing remain the maintainer's
-decisions. What the app proves is narrower and, for that reason,
+development, licensed under Apache-2.0 (`LICENSE`/`NOTICE`) with
+**no public release yet** — publishing remains the maintainer's
+decision. What the app proves is narrower and, for that reason,
 checkable: one NOD3 source file, compiled to one native
 executable, doing GUI + database + threads + audio + a
 hash-verifiable headless frame.
+
+## A complex desktop demo: NOD3 Studio
+
+![NOD3 Studio, dark theme, Vista menu open](examples/app/studio_00.png)
+
+`examples/app/studio.n3` is an IDE-shaped desktop application in
+one NOD3 source file: menubar, twelve-action toolbar with search,
+project sidebar (tree + symbol outline) behind a draggable split,
+file table, editor tabs with real buffers and a line-number
+gutter, output panel, properties column, informative statusbar
+and a modal dialog — one 1440×864 window built as nested layout
+containers (`dk_vbox`/`dk_hbox`/`dk_grid` with flex/min/max from
+`std/desktop.n3`), rendered with the proportional anti-aliased
+`ptext` font and rounded panels under dark/light/high-contrast
+themes with WCAG-checked contrast. The same tree runs headlessly
+(scripted interactions through `dk_event`, 47 PASS/FAIL checks,
+three hash-verifiable PNGs including light theme at DPI 1.25) and
+in a native window, where Ctrl+C/X/V sync with the real OS
+clipboard and headless clipboard attempts declare
+`clipboard_unavailable` instead of faking it.
+
+```sh
+# Headless: scripted interactions, three screenshots, checks
+python3 tools/nod3.py run examples/app/studio.n3 headless examples/app/studio
+
+# Window: native window (X11 / Cocoa / Win32)
+python3 tools/nod3.py run examples/app/studio.n3 window examples/app/studio
+```
+
+Honest boundaries: software rendering, no IME, no text-selection
+model, flat menu model, DPI scales geometry not glyphs, and the
+accessibility tree is application data (validated, 0 audit
+errors), not OS screen-reader exposure. Full guide:
+`examples/app/STUDIO.md`. Integration test:
+
+```sh
+python3 tests/studio_integration.py
+```
 
 ## Try it in 60 seconds — and where we lose
 
@@ -241,12 +280,16 @@ rounding down. The CPU total is the evidence it fits with margin
 on an unthrottled machine; details and boundaries in
 `docs/try60.md`.
 
-Three small complete apps, one per audience: **Ledger**
-(desktop GUI + SQLite + threads + audio, above),
-**backup-report** (CLI/automation: recursive copy, SHA-256
-verification, lock, retries, deterministic manifest) and
-**agent-triage** (declared intent, capability roots, budgets,
-audit/replay, denied-probe verdict) — see `examples/apps/`,
+Small complete apps, one per audience: **Ledger** (desktop
+GUI + SQLite + threads + audio, above) and four unsupervised
+agent programs on the same declared-intent contract —
+**backup-report** (recursive copy, SHA-256 verification, lock,
+retries, deterministic manifest), **agent-triage** (ticket
+queue summary, denied-probe verdict), **log-report**
+(error-budget verdict over an event log) and **drift-monitor**
+(tree-vs-manifest drift with exit-code alerting) — each with
+minimum permissions, hard budgets, audit/replay and hostile
+input counted or refused, never echoed. See `examples/apps/`,
 each with the exact command and verified output.
 
 And the honest comparison, same task in NOD3 and Python with
@@ -382,6 +425,7 @@ as external-model performance yet.
 make test                                   # compiler + general regression
 python3 demo/logvault/test_logvault.py      # 19 checks, NOD3 vs Python + agent
 python3 tests/app_ledger_integration.py     # NOD3 Ledger: headless frame, SQLite, stats
+python3 tests/studio_integration.py         # NOD3 Studio: headless checks, screenshots, X11 window
 python3 tests/check_consistency.py          # anti-drift: builtins, limits, cited files
 ```
 
@@ -395,6 +439,20 @@ the native arm is
 reported SKIPPED, never counted as PASS (PE64 evidence for the
 new cases is Unicorn-emulator only, real Windows unverified).
 
+## License
+
+Copyright 2026 Dario Serafini (IphoxTV). NOD3 is licensed under
+the Apache License, Version 2.0: see `LICENSE` for the full text
+and `NOTICE` for attribution, including the third-party font
+data in `include/nod3_font_ptext.h`, which remains under the
+SIL Open Font License 1.1 as stated there and in `NOTICE`.
+Redistributions must include `LICENSE` and `NOTICE` as the
+Apache License requires; the installed prefix and the prebuilt
+bundle carry both at their root (`INSTALL.md`). The license
+grants the rights it states in the code as distributed; it is
+not a 1.0 or stability promise — the status at the top of this
+README still applies.
+
 ## Documentation map
 
 | File | What it is |
@@ -407,8 +465,10 @@ new cases is Unicorn-emulator only, real Windows unverified).
 | `std/README.md` | Standard library module map |
 | `examples/public/README.md` | Four guided examples (CLI/data/web/agent), verified output |
 | `examples/app/README.md` | NOD3 Ledger: native GUI app (widgets, SQLite, threads, audio, headless screenshot) |
+| `examples/app/STUDIO.md` | NOD3 Studio: IDE-shaped desktop demo (nested containers, ptext, modal dialog, OS clipboard in window) |
 | `demo/logvault/README.md` | Guided demo + measured comparison vs Python |
 | `CHANGELOG.md` / `CONTRIBUTING.md` / `SECURITY.md` | Version state, how to contribute, how to report |
+| `LICENSE` / `NOTICE` | Apache License 2.0 text; copyright and third-party attribution |
 | `docs/public-package.md` | What this public package contains and what is still the maintainer's call |
 | `docs/TESI.md` | Comparative thesis vs other language families (Italian, dated measurements) |
 | `RELEASE_GATE.md` | 1.0 evidence checklist and the decisions still open |

@@ -2,11 +2,20 @@
 
 Version state is **proposed, not released**: the current version
 string is `2.3.0-rc.7-dev` (source of truth: `CMakeLists.txt`,
-`NOD3_VERSION`). There is no public release, no binary distribution
-and **no license file yet** — license choice, repository visibility
-and any 1.0 tag are the maintainer's (Dario's) decisions, recorded
-as open in `RELEASE_GATE.md`. Nothing in this file grants rights
-beyond default copyright.
+`NOD3_VERSION`). There is no public release and no binary
+distribution. The code is licensed under the Apache License,
+Version 2.0 (`LICENSE`/`NOTICE`, copyright Dario Serafini /
+IphoxTV); repository visibility and any 1.0 tag remain the
+maintainer's (Dario's) decisions, recorded in `RELEASE_GATE.md`.
+
+## Unreleased — Apache-2.0 license (2026-12-14)
+
+- License decided by Dario: Apache License, Version 2.0.
+  `LICENSE` (official text) and `NOTICE` (copyright, third-party
+  font attribution) added; both ship in the installed prefix and
+  the prebuilt bundle. README/INSTALL/CONTRIBUTING/SECURITY/
+  RELEASE_GATE updated to match. Nothing published; repository
+  visibility and the 1.0 gate are unchanged.
 
 ## Unreleased — public package preparation (2026-12-13)
 

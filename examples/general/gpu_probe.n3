@@ -1,0 +1,172 @@
+# GPU/backend probe: which scene backend would this machine use?
+# Run: xvfb-run -a python3 tools/nod3.py run \
+#          examples/general/gpu_probe.n3 -- auto
+#      python3 tools/nod3.py run \
+#          examples/general/gpu_probe.n3 -- software
+#      xvfb-run -a python3 tools/nod3.py run \
+#          examples/general/gpu_probe.n3 -- opengl
+#
+# This file is the root program, so it may declare `native fn`
+# (imported modules may not: the compiler rejects native
+# declarations outside the main source file). It probes a real
+# GLX context on Linux -- version/vendor/renderer strings as
+# reported, a clear, and a 1-pixel glReadPixels check that the
+# context actually rendered -- fills the probe map shape from
+# std/scene_backend.n3, and lets that pure module select the
+# backend. No new builtin, no GPU pack.
+#
+# Exit codes: 0 = a backend was selected (auto falling back to
+# the deterministic software rasterizer is a selection, not a
+# failure); 2 = explicit "opengl" requested but unavailable, or
+# a bad argument. The "software" request never calls a native
+# function, so it works with no display and no libGL at all.
+#
+# Honesty: under Xvfb/CI the renderer is Mesa llvmpipe (CPU).
+# The probe prints it as-is and scene_backend classifies it
+# software_gl, so "auto" selects std/gfx3d.n3 software rather
+# than claiming a hardware GPU. Windows/macOS roots declare
+# WGL/NSOpenGL the same way (native_gl_wgl.n3 /
+# native_gl_cocoa.n3) and feed the same probe map to
+# scene_backend_select; this probe file is Linux/GLX only.
+import "std/scene_backend.n3";
+capabilities native, env;
+
+native fn x_open(name: str) -> handle from "X11"
+    symbol "XOpenDisplay";
+native fn x_root(dpy: handle, screen: i32) -> int from "X11"
+    symbol "XRootWindow";
+native fn x_pixmap(dpy: handle, drawable: int, w: int, h: int,
+                   depth: int) -> int from "X11"
+    symbol "XCreatePixmap";
+native fn glx_visual(dpy: handle, screen: i32, attribs: bytes)
+    -> handle from "GL" symbol "glXChooseVisual";
+native fn glx_ctx(dpy: handle, visual: handle, share: handle,
+                  direct: i32) -> handle from "GL"
+    symbol "glXCreateContext";
+native fn glx_pixmap(dpy: handle, visual: handle, pixmap: int)
+    -> int from "GL" symbol "glXCreateGLXPixmap";
+native fn glx_current(dpy: handle, drawable: int, ctx: handle)
+    -> bool from "GL" symbol "glXMakeCurrent";
+native fn gl_clear_color(r: f32, g: f32, b: f32, a: f32) -> nil
+    from "GL" symbol "glClearColor";
+native fn gl_clear(mask: i32) -> nil from "GL" symbol "glClear";
+native fn gl_viewport(x: i32, y: i32, w: i32, h: i32) -> nil
+    from "GL" symbol "glViewport";
+native fn gl_flush() -> nil from "GL" symbol "glFlush";
+native fn gl_finish() -> nil from "GL" symbol "glFinish";
+native fn gl_error() -> i32 from "GL" symbol "glGetError";
+native fn gl_string(name: i32) -> str from "GL"
+    symbol "glGetString";
+native fn gl_read(x: i32, y: i32, w: i32, h: i32, format: i32,
+                  typ: i32, buf: handle) -> nil from "GL"
+    symbol "glReadPixels";
+native fn c_calloc(n: int, size: int) -> handle from "c"
+    symbol "calloc";
+native fn c_free(p: handle) -> nil from "c" symbol "free";
+native fn c_memcmp(a: handle, b: bytes, n: int) -> int from "c"
+    symbol "memcmp";
+
+# Fill a scene_backend probe map from a real GLX context.
+# gl_available is true only after the clear+readback check
+# passes; every failure path names itself in gl_error.
+fn probe_glx() -> map {
+    var probe: map = scene_backend_probe_template();
+    # env() is nil when the variable is unset, not "".
+    let display_raw: any = env("DISPLAY");
+    if (type(display_raw) != "str" or len(display_raw) == 0) {
+        set(probe, "gl_error", "display_not_set");
+        return probe;
+    }
+    let display: str = display_raw;
+    let dpy: handle = x_open(display);
+    if (dpy == 0) {
+        set(probe, "gl_error", "x_open_display_failed");
+        return probe;
+    }
+    # GLX_RGBA=4, GLX_DEPTH_SIZE=12, 24, None=0 (i32 LE bytes).
+    let attribs: bytes = list(4, 0, 0, 0, 12, 0, 0, 0,
+                              24, 0, 0, 0, 0, 0, 0, 0);
+    let visual: handle = glx_visual(dpy, 0, attribs);
+    if (visual == 0) {
+        set(probe, "gl_error", "glx_choose_visual_failed");
+        return probe;
+    }
+    let ctx: handle = glx_ctx(dpy, visual, 0, 1);
+    let root: int = x_root(dpy, 0);
+    let pix: int = x_pixmap(dpy, root, 16, 16, 24);
+    let glpix: int = glx_pixmap(dpy, visual, pix);
+    if (ctx == 0 or glpix == 0 or
+        not glx_current(dpy, glpix, ctx)) {
+        set(probe, "gl_error", "glx_context_failed");
+        return probe;
+    }
+    # GL_VENDOR=7936, GL_RENDERER=7937, GL_VERSION=7938.
+    set(probe, "gl_vendor", gl_string(7936));
+    set(probe, "gl_renderer", gl_string(7937));
+    set(probe, "gl_version", gl_string(7938));
+    gl_viewport(0, 0, 16, 16);
+    gl_clear_color(0, 0, 1, 1);
+    gl_clear(16384);              # GL_COLOR_BUFFER_BIT
+    gl_flush();
+    gl_finish();
+    var err_box: list = list(gl_error());
+    var err: int = err_box[0];
+    let buf: handle = c_calloc(3, 1);
+    # GL_RGB=6407, GL_UNSIGNED_BYTE=5121.
+    gl_read(0, 0, 1, 1, 6407, 5121, buf);
+    err_box = list(gl_error());
+    err = err + err_box[0];
+    let blue_ok: bool = c_memcmp(buf, list(0, 0, 255), 3) == 0;
+    c_free(buf);
+    if (err != 0 or not blue_ok) {
+        set(probe, "gl_error", "gl_render_check_failed");
+        return probe;
+    }
+    set(probe, "gl_available", true);
+    set(probe, "gl_error", "");
+    return probe;
+}
+
+fn main() -> int {
+    let argv: list = args();
+    var request: str = "auto";
+    if (len(argv) > 1) {
+        print("gpu_probe error=invalid_argument");
+        return 2;
+    }
+    if (len(argv) == 1) { request = argv[0]; }
+    if (request != "auto" and request != "software" and
+        request != "opengl") {
+        print("gpu_probe error=invalid_argument request=" + request);
+        return 2;
+    }
+    var probe: map = scene_backend_probe_template();
+    if (request != "software") {
+        probe = probe_glx();
+        if (len(probe["gl_renderer"]) > 0) {
+            print("gl_version=" + probe["gl_version"]);
+            print("gl_vendor=" + probe["gl_vendor"]);
+            print("gl_renderer=" + probe["gl_renderer"]);
+        }
+        if (len(probe["gl_error"]) > 0) {
+            print("gl_error=" + probe["gl_error"]);
+        }
+    }
+    let selection: map = scene_backend_select(request, probe);
+    if (not selection["ok"]) {
+        print("gpu_probe request=" + request +
+              " error=" + selection["error"]);
+        return 2;
+    }
+    let value: map = selection["value"];
+    print("gpu_probe request=" + request +
+          " backend=" + value["backend"] +
+          " reason=" + value["reason"] +
+          " renderer_class=" + value["renderer_class"] +
+          " fallback=" + str(value["fallback"]) +
+          " deterministic=" + str(value["deterministic"]));
+    if (value["backend"] == "software") {
+        print("software_backend=std/gfx3d.n3");
+    }
+    return 0;
+}

@@ -1,0 +1,287 @@
+{
+  "schema": 1,
+  "kind": "check",
+  "label": "final",
+  "environment": {
+    "recorded_at_utc": "2026-12-14T10:02:48.965869+00:00",
+    "recorded_at_local": "2026-12-14T10:02:48.965903+00:00",
+    "platform": "Linux-7.0.0-56-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3",
+    "cpu_count": 4,
+    "loadavg_at_start": [
+      2.23,
+      2.66,
+      2.7
+    ]
+  },
+  "loadavg_at_end": [
+    2.13,
+    2.64,
+    2.69
+  ],
+  "invariants_expected": {
+    "frames": 60,
+    "triangles": 3148,
+    "spans_total": 487524,
+    "canvas": [
+      960,
+      600
+    ],
+    "viewport": [
+      576,
+      432
+    ]
+  },
+  "prior_known": {
+    "ms_per_frame": 323.2,
+    "frames": 60,
+    "loadavg_1m": 5.07,
+    "earlier_declared_ms_per_frame": 209,
+    "spans_total": 487524,
+    "triangles": 3148,
+    "viewport": [
+      576,
+      432
+    ],
+    "source": "task brief (pre-harness measurement, shared machine)"
+  },
+  "protocol": {
+    "headless_first_warms_compile_cache": true,
+    "bench_runs": 3,
+    "bench_command": "python3 tools/nod3.py run examples/app/island.n3 bench",
+    "headless_command": "python3 tools/nod3.py run examples/app/island.n3 headless bench/island_opt/current.png",
+    "timing_source": "island.n3 internal monotonic() over 60 orbit frames, warm-up frame excluded; excludes start-up and compile/cache",
+    "headline_statistic": "min ms_per_frame (least load-contaminated), median alongside"
+  },
+  "headless": {
+    "png": "bench/island_opt/current.png",
+    "bytes": 1728798,
+    "triangles": 3148,
+    "drawn": 2802,
+    "spans": 7909,
+    "nodes": 44,
+    "frame_hash": "527d5f416eacefe0",
+    "png_sha256": "5438a55c1cbfca5e2e032011fa034f73f9590c8d7aad48c30ea5d0d474c9a675",
+    "png_bytes_on_disk": 1728798,
+    "width": 960,
+    "height": 600,
+    "channels": 3,
+    "run": {
+      "command": "/usr/bin/python3 tools/nod3.py run examples/app/island.n3 headless bench/island_opt/current.png",
+      "returncode": 0,
+      "wall_seconds": 0.353,
+      "loadavg_before": [
+        2.23,
+        2.66,
+        2.7
+      ],
+      "loadavg_after": [
+        2.23,
+        2.66,
+        2.7
+      ],
+      "stdout": "backend software gl_unavailable\nisland png bench/island_opt/current.png bytes 1728798 triangles 3148 drawn 2802 spans 7909 nodes 44 hash 527d5f416eacefe0",
+      "stderr": "",
+      "backend": "software",
+      "backend_reason": "gl_unavailable"
+    }
+  },
+  "bench": {
+    "runs": [
+      {
+        "frames": 60,
+        "ms": 1521.0,
+        "ms_per_frame": 25.3,
+        "fps": 39.4,
+        "triangles": 3148,
+        "spans_total": 487524,
+        "run": {
+          "command": "/usr/bin/python3 tools/nod3.py run examples/app/island.n3 bench",
+          "returncode": 0,
+          "wall_seconds": 1.817,
+          "loadavg_before": [
+            2.23,
+            2.66,
+            2.7
+          ],
+          "loadavg_after": [
+            2.13,
+            2.64,
+            2.69
+          ],
+          "stdout": "backend software gl_unavailable\nbench frames 60 ms 1521 ms_per_frame 25.3 fps 39.4 triangles 3148 spans_total 487524",
+          "stderr": "",
+          "backend": "software",
+          "backend_reason": "gl_unavailable"
+        }
+      },
+      {
+        "frames": 60,
+        "ms": 1553.0,
+        "ms_per_frame": 25.8,
+        "fps": 38.6,
+        "triangles": 3148,
+        "spans_total": 487524,
+        "run": {
+          "command": "/usr/bin/python3 tools/nod3.py run examples/app/island.n3 bench",
+          "returncode": 0,
+          "wall_seconds": 1.813,
+          "loadavg_before": [
+            2.13,
+            2.64,
+            2.69
+          ],
+          "loadavg_after": [
+            2.13,
+            2.64,
+            2.69
+          ],
+          "stdout": "backend software gl_unavailable\nbench frames 60 ms 1553 ms_per_frame 25.8 fps 38.6 triangles 3148 spans_total 487524",
+          "stderr": "",
+          "backend": "software",
+          "backend_reason": "gl_unavailable"
+        }
+      },
+      {
+        "frames": 60,
+        "ms": 1639.0,
+        "ms_per_frame": 27.3,
+        "fps": 36.5,
+        "triangles": 3148,
+        "spans_total": 487524,
+        "run": {
+          "command": "/usr/bin/python3 tools/nod3.py run examples/app/island.n3 bench",
+          "returncode": 0,
+          "wall_seconds": 1.905,
+          "loadavg_before": [
+            2.13,
+            2.64,
+            2.69
+          ],
+          "loadavg_after": [
+            2.13,
+            2.64,
+            2.69
+          ],
+          "stdout": "backend software gl_unavailable\nbench frames 60 ms 1639 ms_per_frame 27.3 fps 36.5 triangles 3148 spans_total 487524",
+          "stderr": "",
+          "backend": "software",
+          "backend_reason": "gl_unavailable"
+        }
+      }
+    ],
+    "ms_per_frame": {
+      "n": 3,
+      "min": 25.3,
+      "median": 25.8,
+      "mean": 26.133,
+      "max": 27.3,
+      "stdev": 0.85,
+      "values": [
+        25.3,
+        25.8,
+        27.3
+      ]
+    },
+    "ms_total": {
+      "n": 3,
+      "min": 1521.0,
+      "median": 1553.0,
+      "mean": 1571.0,
+      "max": 1639.0,
+      "stdev": 49.826,
+      "values": [
+        1521.0,
+        1553.0,
+        1639.0
+      ]
+    },
+    "fps": {
+      "n": 3,
+      "min": 36.5,
+      "median": 38.6,
+      "mean": 38.167,
+      "max": 39.4,
+      "stdev": 1.223,
+      "values": [
+        39.4,
+        38.6,
+        36.5
+      ]
+    }
+  },
+  "source_fingerprint": {
+    "examples/app/island.n3": {
+      "sha256": "c33152f18a87ad395d7ebeafb8a089f2ce2daf3bd1f9bcc28fd5f014c7f9e0d1",
+      "bytes": 19242,
+      "mtime_utc": "2026-12-14T09:53:58.975341+00:00"
+    },
+    "std/scene3d.n3": {
+      "sha256": "b0aecc77350e6d257319a904b16390e83b242602267aea531a2148dae8cdf372",
+      "bytes": 76037,
+      "mtime_utc": "2026-12-14T09:55:13.048871+00:00"
+    },
+    "std/gfx3d.n3": {
+      "sha256": "70947b9f7ee19893e69e2c141a937c5e01747e7cbd1a5687faf18b0b6d00fef4",
+      "bytes": 51087,
+      "mtime_utc": "2026-12-14T09:19:45.967359+00:00"
+    },
+    "std/graphics.n3": {
+      "sha256": "ab462fffd63f06157f9d480e4d801e526cfc7ef2828df020c4d240bc2bb91e95",
+      "bytes": 12504,
+      "mtime_utc": "2026-12-14T08:42:52.921595+00:00"
+    },
+    "std/scene_backend.n3": {
+      "sha256": "72ad1597db146b733c3bfd842fa7c9ed33a25547d41edfd15f1d2dcd17ba1a27",
+      "bytes": 8289,
+      "mtime_utc": "2026-12-14T09:24:08.020369+00:00"
+    },
+    "tools/nod3.py": {
+      "sha256": "d3f36d7bf7ca41160fd24658916faa933ae86696177f0ee9d2ff1fbb14fe0b19",
+      "bytes": 39629,
+      "mtime_utc": "2026-12-13T21:02:25.704935+00:00"
+    }
+  },
+  "boundaries": [
+    "Sequential before/after on one tree; interleaved AB/BA is impossible once the optimization replaces the old code, so baseline.json + before.png are the frozen 'before'.",
+    "Shared machine: loadavg recorded around every run; min ms_per_frame is the headline, median reported alongside. Timing deltas under different load are not proof by themselves.",
+    "Internal timing excludes process start-up and compile/cache; headless runs first to warm the cache. Wall time is separate.",
+    "frames/triangles/spans_total/PNG hash/pixels are hard invariants: if they move, the scene or raster work changed and timings stop being apples-to-apples until explained.",
+    "Source fingerprint hashes pin exactly which tree was measured; parallel edits to std/ or examples/ during a run would show up as a fingerprint that matches neither before nor after.",
+    "This script writes only under bench/island_opt/ (plus the program's own normal build cache)."
+  ],
+  "invariant_problems": [],
+  "verdict": "PASS",
+  "pixel_diff_vs_before": {
+    "before": "bench/island_opt/before.png",
+    "current": "bench/island_opt/current.png",
+    "before_size": [
+      960,
+      600
+    ],
+    "current_size": [
+      960,
+      600
+    ],
+    "before_channels": 3,
+    "current_channels": 3,
+    "identical": true,
+    "differing_pixels": 0,
+    "max_channel_delta": 0,
+    "mean_abs_channel_delta": 0.0
+  },
+  "timing_vs_baseline": {
+    "baseline_min_ms_per_frame": 323.2,
+    "baseline_median_ms_per_frame": 323.2,
+    "current_min_ms_per_frame": 25.3,
+    "current_median_ms_per_frame": 25.8,
+    "min_delta_pct": -92.17,
+    "median_delta_pct": -92.02,
+    "note": "negative = faster; read with the loadavg recorded around each run on both sides"
+  },
+  "source_files_changed_vs_baseline": [],
+  "source_files_unknown_vs_baseline": [
+    "examples/app/island.n3",
+    "std/scene3d.n3"
+  ]
+}

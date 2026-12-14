@@ -7,8 +7,10 @@ Report suspected vulnerabilities privately to the maintainer
 enabled, or by direct contact — not in a public issue. Include:
 affected version/commit, platform/backend, a minimal `.n3` program
 or command sequence that reproduces it, and the observed vs
-expected behavior. There is no public release yet and no license
-file; response times are best-effort, with no SLA.
+expected behavior. There is no public release yet; the code is
+Apache-2.0 licensed (`LICENSE`/`NOTICE`) and provided "AS IS"
+without warranties, as the license states. Response times are
+best-effort, with no SLA.
 
 ## What counts as a security bug here
 

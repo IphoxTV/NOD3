@@ -142,7 +142,8 @@ static const char*const n85_effect_names[]={
  "try_tcp_recv","try_tcp_close","try_tcp_listen","try_tcp_accept",
  "try_tcp_send_bytes","try_tcp_recv_bytes","try_https_request",
  "try_poll","try_gfx_open","try_gfx_draw","try_gfx_present",
- "try_gfx_save","try_gfx_close","try_sqlite_open","try_sqlite_exec",
+ "try_gfx_save","try_gfx_close","try_gfx_clipboard",
+ "try_sqlite_open","try_sqlite_exec",
  "try_sqlite_query","try_sqlite_close","exit",NULL};
 #endif /* N3IR43_FEATURE agent state */
 /* Compile-time rejection of overlapping relocation symbol namespaces.

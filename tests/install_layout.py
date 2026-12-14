@@ -226,7 +226,7 @@ def main() -> int:
                     "lib/nod3/spec/LLM_SPEC.md",
                     "lib/nod3/spec/LLM_SPEC_CORE.md",
                     "lib/nod3/spec/INDEX.md",
-                    "README.md", "INSTALL.md",
+                    "README.md", "INSTALL.md", "LICENSE", "NOTICE",
                     "lib/nod3/examples/general/mod_main.n3",
                     "lib/nod3/demo/logvault/logvault.n3",
                     "lib/nod3/docs/agent.md",

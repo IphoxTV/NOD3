@@ -1,0 +1,965 @@
+# std/asset3d.n3 - asset subset: glTF 2.0 JSON geometry + PNG.
+# Import: import "std/asset3d.n3";  Mini-spec: docs/gpu3d.md.
+#
+# Pure data in, pure data out: no capability, no file access, no
+# native declaration. The caller reads the file (try_read_text /
+# try_read_bytes under its own capabilities) and passes text or a
+# byte list (ints 0..255, the try_read_bytes shape) in. Results
+# are result maps {"ok","value","error"} like the try_* builtins.
+# Caps match std/gfx3d.n3 so a parsed asset is always inside the
+# software rasterizer's limits: <=12000 vertices, <=4000 faces,
+# decoded texture <=256x256.
+#
+#   a3_gltf_parse(text) -> result
+#   a3_gltf_parse_buffer(text, buffer0_bytes_or_nil) -> result
+#     Subset: asset.version 2.x, meshes[].primitives[] with
+#     mode absent or 4 (TRIANGLES), attributes.POSITION
+#     (float32 VEC3 accessor), optional indices (uint8/16/32
+#     SCALAR; absent means sequential), optional material with
+#     pbrMetallicRoughness.baseColorFactor. All meshes and
+#     primitives are merged into one geometry in local mesh
+#     space; scene/node transforms are NOT applied (declared).
+#     Buffers must be embedded data: URIs (base64), except
+#     buffer 0, whose bytes the caller may supply directly to
+#     a3_gltf_parse_buffer (the external .bin case, read under
+#     the caller's file_read capability). bufferView byteStride
+#     (interleaved attributes) is supported. Degenerate
+#     triangles (repeated index) are dropped and counted, since
+#     g3_mesh rejects them. Value:
+#       {vertices:[[x,y,z]...],
+#        faces:[[i,j,k,r,g,b]...],   # g3_mesh-ready
+#        materials:[{name, base_color:[r,g,b], alpha,
+#                    has_base_color_texture}...],
+#        mesh_count, primitive_count, vertex_count, face_count,
+#        degenerate_dropped}
+#     A primitive without a material gets white (255,255,255);
+#     baseColorTexture is reported, not loaded. Normals, UVs,
+#     skins, animations, cameras and extensionsRequired are
+#     outside the subset (extensionsRequired -> defined error).
+#     Errors: parse_json errors pass through ("invalid_json",
+#     "too_deep", "unsupported_byte"); then "invalid_gltf",
+#     "unsupported_gltf_version", "unsupported_extension",
+#     "unsupported_buffer_uri", "invalid_base64",
+#     "truncated_buffer", "invalid_buffer_view",
+#     "invalid_accessor", "unsupported_accessor",
+#     "unsupported_primitive_mode", "invalid_index",
+#     "invalid_material", "invalid_position" (non-finite
+#     float32), "empty_asset", "asset_too_large".
+#
+#   a3_png_info(bytes) -> result
+#     Any structurally valid PNG up to 4 MiB: signature, chunk
+#     walk with CRC32 verification of every chunk, IHDR field
+#     and bit-depth/color-type combination validation. Value:
+#     {width, height, bit_depth, color_type, channels,
+#      interlace, idat_bytes, chunk_types, has_plte}.
+#   a3_png_decode(bytes) -> result
+#     Pixel subset: 8-bit, color types 0/2/4/6 (gray, RGB,
+#     gray+alpha, RGBA), non-interlaced, <=256x256, and a zlib
+#     stream of stored (uncompressed) DEFLATE blocks -- exactly
+#     what the graphics pack's own PNG encoder writes
+#     (try_gfx_save), so NOD3-written PNGs round-trip into
+#     g3_texture(width, height, pixels). All five scanline
+#     filters are undone; Adler32 is verified. Huffman-coded
+#     IDAT (most external PNGs) is the defined error
+#     "unsupported_png_compression", never a wrong image;
+#     a3_png_info still describes those files. Value:
+#     {width, height, channels, color_type,
+#      pixels:[packed 0xRRGGBB...], alpha:[0..255...]}
+#     (alpha is 255 where the format has none; gray expands to
+#     r=g=b). Errors: "invalid_png", "truncated_png",
+#     "invalid_png_crc", "unsupported_png_format",
+#     "unsupported_png_compression", "invalid_png_data",
+#     "asset_too_large".
+
+import "json.n3";
+
+fn a3_ok(value: any) -> map {
+    var r: map = map();
+    set(r, "ok", true); set(r, "value", value); set(r, "error", nil);
+    return r;
+}
+fn a3_err(error: str) -> map {
+    var r: map = map();
+    set(r, "ok", false); set(r, "value", nil); set(r, "error", error);
+    return r;
+}
+fn a3_is_int(v: any) -> bool {
+    return type(v) == "num" and floor(v) == v;
+}
+# Map field or default; non-map / missing key both give default.
+fn a3_get(m: any, key: str, fallback: any) -> any {
+    if (type(m) != "map" or not has(m, key)) { return fallback; }
+    return m[key];
+}
+fn a3_is_byte_list(bytes: any) -> bool {
+    if (type(bytes) != "list") { return false; }
+    var i: int = 0;
+    while (i < len(bytes)) {
+        if (not a3_is_int(bytes[i]) or bytes[i] < 0 or
+            bytes[i] > 255) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+fn a3_starts_with(s: str, prefix: str) -> bool {
+    return len(s) >= len(prefix) and
+           slice(s, 0, len(prefix)) == prefix;
+}
+fn a3_ends_with(s: str, suffix: str) -> bool {
+    return len(s) >= len(suffix) and
+           slice(s, len(s) - len(suffix), len(s)) == suffix;
+}
+fn a3_u16le(bytes: list, at: int) -> int {
+    return bytes[at] + bytes[at + 1] * 256;
+}
+fn a3_u32le(bytes: list, at: int) -> num {
+    return bytes[at] + bytes[at + 1] * 256 +
+           bytes[at + 2] * 65536 + bytes[at + 3] * 16777216;
+}
+fn a3_u32be(bytes: list, at: int) -> num {
+    return bytes[at] * 16777216 + bytes[at + 1] * 65536 +
+           bytes[at + 2] * 256 + bytes[at + 3];
+}
+
+# ---- base64 to a byte list (std/encoding.n3 decodes to a
+# string, which cannot hold NUL/control bytes; float32 vertex
+# data is full of them, so the asset path needs bytes) ----
+fn a3_b64_value(c: str) -> int {
+    let alpha: str =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let parts: list = split(alpha, c);
+    if (len(parts) == 1) { return -1; }
+    return len(parts[0]);
+}
+fn a3_base64_bytes(s: str) -> map {
+    if (len(s) % 4 != 0) { return a3_err("invalid_base64"); }
+    var bytes: list = list();
+    var i: int = 0;
+    while (i < len(s)) {
+        var vals: list = list();
+        var pad: int = 0;
+        var j: int = 0;
+        while (j < 4) {
+            let c: str = slice(s, i + j, i + j + 1);
+            if (c == "=") {
+                pad = pad + 1;
+                push(vals, 0);
+            } else {
+                if (pad > 0) { return a3_err("invalid_base64"); }
+                let v: int = a3_b64_value(c);
+                if (v < 0) { return a3_err("invalid_base64"); }
+                push(vals, v);
+            }
+            j = j + 1;
+        }
+        if (pad > 2 or (pad > 0 and i + 4 < len(s))) {
+            return a3_err("invalid_base64");
+        }
+        let n: int = vals[0] * 262144 + vals[1] * 4096 +
+                     vals[2] * 64 + vals[3];
+        push(bytes, floor(n / 65536));
+        if (pad < 2) { push(bytes, floor(n / 256) % 256); }
+        if (pad < 1) { push(bytes, n % 256); }
+        i = i + 4;
+    }
+    return a3_ok(bytes);
+}
+fn a3_data_uri_bytes(uri: str) -> map {
+    var comma: int = -1;
+    var i: int = 0;
+    while (i < len(uri)) {
+        if (slice(uri, i, i + 1) == ",") { comma = i; break; }
+        i = i + 1;
+    }
+    if (comma < 0) { return a3_err("unsupported_buffer_uri"); }
+    let head: str = slice(uri, 0, comma);
+    if (not a3_starts_with(head, "data:") or
+        not a3_ends_with(head, ";base64")) {
+        return a3_err("unsupported_buffer_uri");
+    }
+    return a3_base64_bytes(slice(uri, comma + 1, len(uri)));
+}
+
+# float32 at bytes[at..at+3] (little-endian) as list(value, ok);
+# ok=false for Inf/NaN. Exact in a double.
+fn a3_f32le(bytes: list, at: int) -> list {
+    let bits: num = a3_u32le(bytes, at);
+    var sign: num = 1;
+    var rest: num = bits;
+    if (bits >= 2147483648) {
+        sign = -1;
+        rest = bits - 2147483648;
+    }
+    let exponent: int = floor(rest / 8388608);
+    let fraction: num = rest % 8388608;
+    if (exponent == 255) { return list(0, false); }
+    if (exponent == 0) {
+        # Zero or subnormal: fraction * 2^-149.
+        return list(sign * fraction * pow(2, -149), true);
+    }
+    let mantissa: num = 1 + fraction / 8388608;
+    return list(sign * mantissa * pow(2, exponent - 127), true);
+}
+
+# ---- glTF ----
+# Resolve every declared buffer to {bytes, length} maps.
+fn a3_gltf_buffers(doc: map, supplied: any) -> map {
+    let declared: any = a3_get(doc, "buffers", nil);
+    if (type(declared) != "list" or len(declared) == 0) {
+        return a3_err("invalid_gltf");
+    }
+    var buffers: list = list();
+    var i: int = 0;
+    while (i < len(declared)) {
+        let entry: any = declared[i];
+        if (type(entry) != "map") { return a3_err("invalid_gltf"); }
+        let byte_length: any = a3_get(entry, "byteLength", nil);
+        if (not a3_is_int(byte_length) or byte_length < 0) {
+            return a3_err("invalid_gltf");
+        }
+        if (byte_length > 16777216) {
+            return a3_err("asset_too_large");
+        }
+        var bytes: any = nil;
+        if (i == 0 and type(supplied) != "nil") {
+            if (not a3_is_byte_list(supplied)) {
+                return a3_err("invalid_gltf");
+            }
+            bytes = supplied;
+        } else {
+            let uri: any = a3_get(entry, "uri", nil);
+            if (type(uri) != "str") {
+                return a3_err("unsupported_buffer_uri");
+            }
+            let decoded: map = a3_data_uri_bytes(uri);
+            if (not decoded["ok"]) { return decoded; }
+            bytes = decoded["value"];
+        }
+        if (len(bytes) < byte_length) {
+            return a3_err("truncated_buffer");
+        }
+        var buffer: map = map();
+        set(buffer, "bytes", bytes);
+        set(buffer, "length", byte_length);
+        push(buffers, buffer);
+        i = i + 1;
+    }
+    return a3_ok(buffers);
+}
+
+fn a3_component_size(component_type: int) -> int {
+    if (component_type == 5120 or component_type == 5121) {
+        return 1;
+    }
+    if (component_type == 5122 or component_type == 5123) {
+        return 2;
+    }
+    if (component_type == 5125 or component_type == 5126) {
+        return 4;
+    }
+    return 0;
+}
+fn a3_component_count(type_name: str) -> int {
+    if (type_name == "SCALAR") { return 1; }
+    if (type_name == "VEC2") { return 2; }
+    if (type_name == "VEC3") { return 3; }
+    if (type_name == "VEC4") { return 4; }
+    if (type_name == "MAT2") { return 4; }
+    if (type_name == "MAT3") { return 9; }
+    if (type_name == "MAT4") { return 16; }
+    return 0;
+}
+
+# Validate one accessor + its bufferView; value is
+# {bytes, offset, stride, count, component_type, type_name}
+# with offset absolute into the buffer bytes.
+fn a3_accessor(doc: map, buffers: list, index: any) -> map {
+    let accessors: any = a3_get(doc, "accessors", nil);
+    if (type(accessors) != "list" or not a3_is_int(index) or
+        index < 0 or index >= len(accessors)) {
+        return a3_err("invalid_accessor");
+    }
+    let acc: any = accessors[index];
+    if (type(acc) != "map") { return a3_err("invalid_accessor"); }
+    if (has(acc, "sparse") or not has(acc, "bufferView")) {
+        return a3_err("unsupported_accessor");
+    }
+    if (a3_get(acc, "normalized", false) == true) {
+        return a3_err("unsupported_accessor");
+    }
+    let component_type: any = a3_get(acc, "componentType", nil);
+    let type_name: any = a3_get(acc, "type", nil);
+    let count: any = a3_get(acc, "count", nil);
+    if (not a3_is_int(component_type) or
+        a3_component_size(component_type) == 0 or
+        type(type_name) != "str" or
+        a3_component_count(type_name) == 0) {
+        return a3_err("unsupported_accessor");
+    }
+    if (not a3_is_int(count) or count <= 0) {
+        return a3_err("invalid_accessor");
+    }
+    let acc_offset: any = a3_get(acc, "byteOffset", 0);
+    if (not a3_is_int(acc_offset) or acc_offset < 0) {
+        return a3_err("invalid_accessor");
+    }
+    let views: any = a3_get(doc, "bufferViews", nil);
+    let view_index: any = acc["bufferView"];
+    if (type(views) != "list" or not a3_is_int(view_index) or
+        view_index < 0 or view_index >= len(views)) {
+        return a3_err("invalid_buffer_view");
+    }
+    let view: any = views[view_index];
+    if (type(view) != "map") {
+        return a3_err("invalid_buffer_view");
+    }
+    let buffer_index: any = a3_get(view, "buffer", nil);
+    let view_length: any = a3_get(view, "byteLength", nil);
+    let view_offset: any = a3_get(view, "byteOffset", 0);
+    if (not a3_is_int(buffer_index) or buffer_index < 0 or
+        buffer_index >= len(buffers) or
+        not a3_is_int(view_length) or view_length <= 0 or
+        not a3_is_int(view_offset) or view_offset < 0) {
+        return a3_err("invalid_buffer_view");
+    }
+    let elem_size: int = a3_component_size(component_type) *
+                         a3_component_count(type_name);
+    var stride: int = elem_size;
+    if (has(view, "byteStride")) {
+        let declared_stride: any = view["byteStride"];
+        if (not a3_is_int(declared_stride) or
+            declared_stride < elem_size or
+            declared_stride % 4 != 0) {
+            return a3_err("invalid_buffer_view");
+        }
+        stride = declared_stride;
+    }
+    let buffer: map = buffers[buffer_index];
+    if (view_offset + view_length > buffer["length"]) {
+        return a3_err("truncated_buffer");
+    }
+    if (acc_offset + (count - 1) * stride + elem_size >
+        view_length) {
+        return a3_err("truncated_buffer");
+    }
+    var out: map = map();
+    set(out, "bytes", buffer["bytes"]);
+    set(out, "offset", view_offset + acc_offset);
+    set(out, "stride", stride);
+    set(out, "count", count);
+    set(out, "component_type", component_type);
+    set(out, "type_name", type_name);
+    return a3_ok(out);
+}
+
+fn a3_default_material() -> map {
+    var material: map = map();
+    set(material, "name", "");
+    set(material, "base_color", list(255, 255, 255));
+    set(material, "alpha", 1);
+    set(material, "has_base_color_texture", false);
+    return material;
+}
+fn a3_gltf_materials(doc: map) -> map {
+    let declared: any = a3_get(doc, "materials", list());
+    if (type(declared) != "list") {
+        return a3_err("invalid_material");
+    }
+    var materials: list = list();
+    var i: int = 0;
+    while (i < len(declared)) {
+        let entry: any = declared[i];
+        if (type(entry) != "map") {
+            return a3_err("invalid_material");
+        }
+        var material: map = a3_default_material();
+        if (has(entry, "name")) {
+            if (type(entry["name"]) != "str") {
+                return a3_err("invalid_material");
+            }
+            set(material, "name", entry["name"]);
+        }
+        let pbr: any = a3_get(entry, "pbrMetallicRoughness", nil);
+        if (type(pbr) != "nil") {
+            if (type(pbr) != "map") {
+                return a3_err("invalid_material");
+            }
+            if (has(pbr, "baseColorTexture")) {
+                if (type(pbr["baseColorTexture"]) != "map") {
+                    return a3_err("invalid_material");
+                }
+                set(material, "has_base_color_texture", true);
+            }
+            if (has(pbr, "baseColorFactor")) {
+                let factor: any = pbr["baseColorFactor"];
+                if (type(factor) != "list" or len(factor) != 4) {
+                    return a3_err("invalid_material");
+                }
+                var color: list = list();
+                var k: int = 0;
+                while (k < 4) {
+                    if (type(factor[k]) != "num" or
+                        factor[k] < 0 or factor[k] > 1) {
+                        return a3_err("invalid_material");
+                    }
+                    if (k < 3) {
+                        push(color,
+                             floor(factor[k] * 255 + 0.5));
+                    }
+                    k = k + 1;
+                }
+                set(material, "base_color", color);
+                set(material, "alpha", factor[3]);
+            }
+        }
+        push(materials, material);
+        i = i + 1;
+    }
+    return a3_ok(materials);
+}
+
+fn a3_gltf_parse_buffer(text: str, supplied: any) -> map {
+    let parsed: map = parse_json(text);
+    if (not parsed["ok"]) { return parsed; }
+    let doc: any = parsed["value"];
+    if (type(doc) != "map") { return a3_err("invalid_gltf"); }
+    let asset: any = a3_get(doc, "asset", nil);
+    if (type(asset) != "map") { return a3_err("invalid_gltf"); }
+    let version: any = a3_get(asset, "version", nil);
+    if (type(version) != "str" or
+        not a3_starts_with(version, "2.")) {
+        return a3_err("unsupported_gltf_version");
+    }
+    let required: any = a3_get(doc, "extensionsRequired", list());
+    if (type(required) != "list") { return a3_err("invalid_gltf"); }
+    if (len(required) > 0) {
+        return a3_err("unsupported_extension");
+    }
+    let meshes: any = a3_get(doc, "meshes", nil);
+    if (type(meshes) != "list") { return a3_err("invalid_gltf"); }
+    if (len(meshes) == 0) { return a3_err("empty_asset"); }
+    let buffers_result: map = a3_gltf_buffers(doc, supplied);
+    if (not buffers_result["ok"]) { return buffers_result; }
+    let buffers: list = buffers_result["value"];
+    let materials_result: map = a3_gltf_materials(doc);
+    if (not materials_result["ok"]) { return materials_result; }
+    let materials: list = materials_result["value"];
+
+    var vertices: list = list();
+    var faces: list = list();
+    var primitive_count: int = 0;
+    var degenerate_dropped: int = 0;
+    var mi: int = 0;
+    while (mi < len(meshes)) {
+        let mesh: any = meshes[mi];
+        if (type(mesh) != "map") { return a3_err("invalid_gltf"); }
+        let primitives: any = a3_get(mesh, "primitives", nil);
+        if (type(primitives) != "list" or
+            len(primitives) == 0) {
+            return a3_err("invalid_gltf");
+        }
+        var pi: int = 0;
+        while (pi < len(primitives)) {
+            let primitive: any = primitives[pi];
+            if (type(primitive) != "map") {
+                return a3_err("invalid_gltf");
+            }
+            primitive_count = primitive_count + 1;
+            let mode: any = a3_get(primitive, "mode", 4);
+            if (not a3_is_int(mode)) {
+                return a3_err("invalid_gltf");
+            }
+            if (mode != 4) {
+                return a3_err("unsupported_primitive_mode");
+            }
+            var color: list = list(255, 255, 255);
+            if (has(primitive, "material")) {
+                let material_index: any = primitive["material"];
+                if (not a3_is_int(material_index) or
+                    material_index < 0 or
+                    material_index >= len(materials)) {
+                    return a3_err("invalid_material");
+                }
+                color = materials[material_index]["base_color"];
+            }
+            let attributes: any =
+                a3_get(primitive, "attributes", nil);
+            if (type(attributes) != "map" or
+                not has(attributes, "POSITION")) {
+                return a3_err("invalid_gltf");
+            }
+            let pos_result: map = a3_accessor(
+                doc, buffers, attributes["POSITION"]);
+            if (not pos_result["ok"]) { return pos_result; }
+            let pos: map = pos_result["value"];
+            if (pos["component_type"] != 5126 or
+                pos["type_name"] != "VEC3") {
+                return a3_err("unsupported_accessor");
+            }
+            if (len(vertices) + pos["count"] > 12000) {
+                return a3_err("asset_too_large");
+            }
+            let vertex_base: int = len(vertices);
+            var vi: int = 0;
+            while (vi < pos["count"]) {
+                let at: int = pos["offset"] + vi * pos["stride"];
+                let x: list = a3_f32le(pos["bytes"], at);
+                let y: list = a3_f32le(pos["bytes"], at + 4);
+                let z: list = a3_f32le(pos["bytes"], at + 8);
+                if (not x[1] or not y[1] or not z[1]) {
+                    return a3_err("invalid_position");
+                }
+                push(vertices, list(x[0], y[0], z[0]));
+                vi = vi + 1;
+            }
+            # Triangle indices: accessor, or sequential.
+            var indices: list = list();
+            if (has(primitive, "indices")) {
+                let idx_result: map = a3_accessor(
+                    doc, buffers, primitive["indices"]);
+                if (not idx_result["ok"]) { return idx_result; }
+                let idx: map = idx_result["value"];
+                if (idx["type_name"] != "SCALAR" or
+                    (idx["component_type"] != 5121 and
+                     idx["component_type"] != 5123 and
+                     idx["component_type"] != 5125)) {
+                    return a3_err("unsupported_accessor");
+                }
+                var ii: int = 0;
+                while (ii < idx["count"]) {
+                    let at: int =
+                        idx["offset"] + ii * idx["stride"];
+                    var value: num = 0;
+                    if (idx["component_type"] == 5121) {
+                        value = idx["bytes"][at];
+                    } else if (idx["component_type"] == 5123) {
+                        value = a3_u16le(idx["bytes"], at);
+                    } else {
+                        value = a3_u32le(idx["bytes"], at);
+                    }
+                    if (value >= pos["count"]) {
+                        return a3_err("invalid_index");
+                    }
+                    push(indices, value);
+                    ii = ii + 1;
+                }
+            } else {
+                var si: int = 0;
+                while (si < pos["count"]) {
+                    push(indices, si);
+                    si = si + 1;
+                }
+            }
+            if (len(indices) % 3 != 0) {
+                return a3_err("invalid_index");
+            }
+            var fi: int = 0;
+            while (fi < len(indices)) {
+                let a: int = indices[fi];
+                let b: int = indices[fi + 1];
+                let c: int = indices[fi + 2];
+                if (a == b or b == c or a == c) {
+                    degenerate_dropped = degenerate_dropped + 1;
+                } else {
+                    if (len(faces) >= 4000) {
+                        return a3_err("asset_too_large");
+                    }
+                    push(faces, list(vertex_base + a,
+                                     vertex_base + b,
+                                     vertex_base + c,
+                                     color[0], color[1], color[2]));
+                }
+                fi = fi + 3;
+            }
+            pi = pi + 1;
+        }
+        mi = mi + 1;
+    }
+    if (len(faces) == 0) { return a3_err("empty_asset"); }
+    var value: map = map();
+    set(value, "vertices", vertices);
+    set(value, "faces", faces);
+    set(value, "materials", materials);
+    set(value, "mesh_count", len(meshes));
+    set(value, "primitive_count", primitive_count);
+    set(value, "vertex_count", len(vertices));
+    set(value, "face_count", len(faces));
+    set(value, "degenerate_dropped", degenerate_dropped);
+    return a3_ok(value);
+}
+fn a3_gltf_parse(text: str) -> map {
+    return a3_gltf_parse_buffer(text, nil);
+}
+
+# ---- PNG ----
+fn a3_xor8(a: int, b: int) -> int {
+    var result: int = 0;
+    var place: int = 1;
+    var x: int = a;
+    var y: int = b;
+    var i: int = 0;
+    while (i < 8) {
+        if (x % 2 != y % 2) { result = result + place; }
+        x = floor(x / 2);
+        y = floor(y / 2);
+        place = place * 2;
+        i = i + 1;
+    }
+    return result;
+}
+fn a3_xor32(a: num, b: num) -> num {
+    var result: num = 0;
+    var place: num = 1;
+    var x: num = a;
+    var y: num = b;
+    var i: int = 0;
+    while (i < 4) {
+        result = result +
+            a3_xor8(floor(x % 256), floor(y % 256)) * place;
+        x = floor(x / 256);
+        y = floor(y / 256);
+        place = place * 256;
+        i = i + 1;
+    }
+    return result;
+}
+fn a3_crc_table() -> list {
+    var table: list = list();
+    var n: int = 0;
+    while (n < 256) {
+        var c: num = n;
+        var k: int = 0;
+        while (k < 8) {
+            if (c % 2 == 1) {
+                c = a3_xor32(3988292384, floor(c / 2));
+            } else {
+                c = floor(c / 2);
+            }
+            k = k + 1;
+        }
+        push(table, c);
+        n = n + 1;
+    }
+    return table;
+}
+# CRC32 of bytes[start .. start+length), table from a3_crc_table.
+fn a3_png_crc(bytes: list, start: int, length: int,
+              table: list) -> num {
+    var crc: num = 4294967295;
+    var i: int = 0;
+    while (i < length) {
+        let index: int = a3_xor8(floor(crc % 256),
+                                 bytes[start + i]);
+        crc = a3_xor32(table[index], floor(crc / 256));
+        i = i + 1;
+    }
+    return 4294967295 - crc;
+}
+fn a3_png_channels(color_type: int) -> int {
+    if (color_type == 0 or color_type == 3) { return 1; }
+    if (color_type == 4) { return 2; }
+    if (color_type == 2) { return 3; }
+    if (color_type == 6) { return 4; }
+    return 0;
+}
+fn a3_png_depth_ok(color_type: int, bit_depth: int) -> bool {
+    if (color_type == 0) {
+        return bit_depth == 1 or bit_depth == 2 or
+               bit_depth == 4 or bit_depth == 8 or
+               bit_depth == 16;
+    }
+    if (color_type == 3) {
+        return bit_depth == 1 or bit_depth == 2 or
+               bit_depth == 4 or bit_depth == 8;
+    }
+    if (color_type == 2 or color_type == 4 or
+        color_type == 6) {
+        return bit_depth == 8 or bit_depth == 16;
+    }
+    return false;
+}
+
+# Structural walk shared by info/decode. Value carries the
+# concatenated IDAT bytes; a3_png_info strips them.
+fn a3_png_chunks(bytes: any) -> map {
+    if (type(bytes) != "list") { return a3_err("invalid_png"); }
+    if (len(bytes) > 4194304) {
+        return a3_err("asset_too_large");
+    }
+    if (not a3_is_byte_list(bytes)) {
+        return a3_err("invalid_png");
+    }
+    let signature: list = list(137, 80, 78, 71, 13, 10, 26, 10);
+    if (len(bytes) < 8) { return a3_err("truncated_png"); }
+    var si: int = 0;
+    while (si < 8) {
+        if (bytes[si] != signature[si]) {
+            return a3_err("invalid_png");
+        }
+        si = si + 1;
+    }
+    let table: list = a3_crc_table();
+    var info: map = map();
+    var idat: list = list();
+    var chunk_types: list = list();
+    var seen_idat: bool = false;
+    var seen_plte: bool = false;
+    var seen_iend: bool = false;
+    var offset: int = 8;
+    var first: bool = true;
+    while (offset < len(bytes)) {
+        if (offset + 8 > len(bytes)) {
+            return a3_err("truncated_png");
+        }
+        let length: num = a3_u32be(bytes, offset);
+        if (length > 2147483647) { return a3_err("invalid_png"); }
+        var kind: str = "";
+        var ki: int = 0;
+        while (ki < 4) {
+            let code: int = bytes[offset + 4 + ki];
+            let letter: bool =
+                (code >= 65 and code <= 90) or
+                (code >= 97 and code <= 122);
+            if (not letter) { return a3_err("invalid_png"); }
+            kind = kind + byte_char(code);
+            ki = ki + 1;
+        }
+        if (offset + 12 + length > len(bytes)) {
+            return a3_err("truncated_png");
+        }
+        let stored_crc: num =
+            a3_u32be(bytes, offset + 8 + length);
+        let actual_crc: num =
+            a3_png_crc(bytes, offset + 4, 4 + length, table);
+        if (stored_crc != actual_crc) {
+            return a3_err("invalid_png_crc");
+        }
+        push(chunk_types, kind);
+        let data: int = offset + 8;
+        if (first and kind != "IHDR") {
+            return a3_err("invalid_png");
+        }
+        if (kind == "IHDR") {
+            if (not first or length != 13) {
+                return a3_err("invalid_png");
+            }
+            let width: num = a3_u32be(bytes, data);
+            let height: num = a3_u32be(bytes, data + 4);
+            let bit_depth: int = bytes[data + 8];
+            let color_type: int = bytes[data + 9];
+            if (width <= 0 or height <= 0 or
+                not a3_png_depth_ok(color_type, bit_depth) or
+                bytes[data + 10] != 0 or bytes[data + 11] != 0 or
+                bytes[data + 12] > 1) {
+                return a3_err("invalid_png");
+            }
+            set(info, "width", width);
+            set(info, "height", height);
+            set(info, "bit_depth", bit_depth);
+            set(info, "color_type", color_type);
+            set(info, "channels", a3_png_channels(color_type));
+            set(info, "interlace", bytes[data + 12]);
+        } else if (kind == "PLTE") {
+            seen_plte = true;
+        } else if (kind == "IDAT") {
+            seen_idat = true;
+            var di: int = 0;
+            while (di < length) {
+                push(idat, bytes[data + di]);
+                di = di + 1;
+            }
+        } else if (kind == "IEND") {
+            if (length != 0) { return a3_err("invalid_png"); }
+            seen_iend = true;
+            offset = offset + 12 + length;
+            if (offset != len(bytes)) {
+                return a3_err("invalid_png");
+            }
+            break;
+        }
+        first = false;
+        offset = offset + 12 + length;
+    }
+    if (not seen_iend) { return a3_err("truncated_png"); }
+    if (not seen_idat) { return a3_err("invalid_png"); }
+    if (info["color_type"] == 3 and not seen_plte) {
+        return a3_err("invalid_png");
+    }
+    set(info, "idat_bytes", len(idat));
+    set(info, "chunk_types", chunk_types);
+    set(info, "has_plte", seen_plte);
+    set(info, "idat", idat);
+    return a3_ok(info);
+}
+
+fn a3_png_info(bytes: any) -> map {
+    let chunks: map = a3_png_chunks(bytes);
+    if (not chunks["ok"]) { return chunks; }
+    let full: map = chunks["value"];
+    var info: map = map();
+    let fields: list = list("width", "height", "bit_depth",
+                            "color_type", "channels",
+                            "interlace", "idat_bytes",
+                            "chunk_types", "has_plte");
+    var i: int = 0;
+    while (i < len(fields)) {
+        set(info, fields[i], full[fields[i]]);
+        i = i + 1;
+    }
+    return a3_ok(info);
+}
+
+# zlib stream of stored DEFLATE blocks only (the graphics
+# pack encoder's format). expected caps the inflated size.
+fn a3_inflate_stored(idat: list, expected: int) -> map {
+    if (len(idat) < 2) { return a3_err("invalid_png_data"); }
+    let cmf: int = idat[0];
+    let flg: int = idat[1];
+    if (cmf % 16 != 8 or (cmf * 256 + flg) % 31 != 0) {
+        return a3_err("invalid_png_data");
+    }
+    if (floor(flg / 32) % 2 == 1) {
+        # FDICT: preset dictionary, outside the subset.
+        return a3_err("unsupported_png_compression");
+    }
+    var raw: list = list();
+    var pos: int = 2;
+    var finished: bool = false;
+    while (not finished) {
+        if (pos >= len(idat)) {
+            return a3_err("invalid_png_data");
+        }
+        let header: int = idat[pos];
+        pos = pos + 1;
+        finished = header % 2 == 1;
+        let block_type: int = floor(header / 2) % 4;
+        if (block_type != 0) {
+            return a3_err("unsupported_png_compression");
+        }
+        if (pos + 4 > len(idat)) {
+            return a3_err("invalid_png_data");
+        }
+        let block_len: int = a3_u16le(idat, pos);
+        let block_nlen: int = a3_u16le(idat, pos + 2);
+        pos = pos + 4;
+        if (block_len + block_nlen != 65535 or
+            pos + block_len > len(idat) or
+            len(raw) + block_len > expected) {
+            return a3_err("invalid_png_data");
+        }
+        var i: int = 0;
+        while (i < block_len) {
+            push(raw, idat[pos + i]);
+            i = i + 1;
+        }
+        pos = pos + block_len;
+    }
+    if (pos + 4 != len(idat)) {
+        return a3_err("invalid_png_data");
+    }
+    var adler_a: int = 1;
+    var adler_b: int = 0;
+    var ai: int = 0;
+    while (ai < len(raw)) {
+        adler_a = (adler_a + raw[ai]) % 65521;
+        adler_b = (adler_b + adler_a) % 65521;
+        ai = ai + 1;
+    }
+    if (a3_u32be(idat, pos) != adler_b * 65536 + adler_a) {
+        return a3_err("invalid_png_data");
+    }
+    return a3_ok(raw);
+}
+
+fn a3_paeth(a: int, b: int, c: int) -> int {
+    let p: int = a + b - c;
+    let pa: int = abs(p - a);
+    let pb: int = abs(p - b);
+    let pc: int = abs(p - c);
+    if (pa <= pb and pa <= pc) { return a; }
+    if (pb <= pc) { return b; }
+    return c;
+}
+
+fn a3_png_decode(bytes: any) -> map {
+    let chunks: map = a3_png_chunks(bytes);
+    if (not chunks["ok"]) { return chunks; }
+    let info: map = chunks["value"];
+    let width: int = info["width"];
+    let height: int = info["height"];
+    let channels: int = info["channels"];
+    if (info["bit_depth"] != 8 or info["interlace"] != 0 or
+        info["color_type"] == 3) {
+        return a3_err("unsupported_png_format");
+    }
+    if (width > 256 or height > 256) {
+        return a3_err("asset_too_large");
+    }
+    let row_bytes: int = width * channels;
+    let expected: int = height * (1 + row_bytes);
+    let inflated: map = a3_inflate_stored(info["idat"], expected);
+    if (not inflated["ok"]) { return inflated; }
+    let raw: list = inflated["value"];
+    if (len(raw) != expected) {
+        return a3_err("invalid_png_data");
+    }
+    var pixels: list = list();
+    var alpha: list = list();
+    var prior: list = list();
+    var zi: int = 0;
+    while (zi < row_bytes) { push(prior, 0); zi = zi + 1; }
+    var y: int = 0;
+    while (y < height) {
+        let row_at: int = y * (1 + row_bytes);
+        let filter_type: int = raw[row_at];
+        if (filter_type > 4) {
+            return a3_err("invalid_png_data");
+        }
+        var row: list = list();
+        var x: int = 0;
+        while (x < row_bytes) {
+            var left: int = 0;
+            if (x >= channels) { left = row[x - channels]; }
+            let up: int = prior[x];
+            var up_left: int = 0;
+            if (x >= channels) { up_left = prior[x - channels]; }
+            var predictor: int = 0;
+            if (filter_type == 1) { predictor = left; }
+            else if (filter_type == 2) { predictor = up; }
+            else if (filter_type == 3) {
+                predictor = floor((left + up) / 2);
+            } else if (filter_type == 4) {
+                predictor = a3_paeth(left, up, up_left);
+            }
+            push(row, (raw[row_at + 1 + x] + predictor) % 256);
+            x = x + 1;
+        }
+        var px: int = 0;
+        while (px < width) {
+            let at: int = px * channels;
+            var r: int = row[at];
+            var g: int = row[at];
+            var b: int = row[at];
+            var a: int = 255;
+            if (channels >= 3) {
+                g = row[at + 1];
+                b = row[at + 2];
+            }
+            if (channels == 2) { a = row[at + 1]; }
+            if (channels == 4) { a = row[at + 3]; }
+            push(pixels, r * 65536 + g * 256 + b);
+            push(alpha, a);
+            px = px + 1;
+        }
+        prior = row;
+        y = y + 1;
+    }
+    var value: map = map();
+    set(value, "width", width);
+    set(value, "height", height);
+    set(value, "channels", channels);
+    set(value, "color_type", info["color_type"]);
+    set(value, "pixels", pixels);
+    set(value, "alpha", alpha);
+    return a3_ok(value);
+}

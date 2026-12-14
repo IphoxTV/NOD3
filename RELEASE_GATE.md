@@ -1,10 +1,14 @@
-# NOD3 1.0 release gate — prepared (M12), no decision taken
+# NOD3 1.0 release gate — license decided (Apache-2.0), rest open
 
 Status: prepared 2026-12-11 (M12). This document collects the evidence
-checklist for a 1.0 and the decisions that are Dario's alone. **Nothing
-here is decided**: no license is added, IR80 is not promoted, the
-repository stays private, and the release stays NO-GO / preview until
-Dario takes the decisions in the last section. Historical gate detail
+checklist for a 1.0 and the decisions that are Dario's alone. **One
+decision is now taken**: on 2026-12-14 Dario confirmed the Apache
+License, Version 2.0 — `LICENSE` (official text) and `NOTICE`
+(copyright Dario Serafini / IphoxTV, third-party font attribution)
+are in the tree and in the installed prefix/bundle. Everything else
+is unchanged: IR80 is not promoted, the repository stays private,
+nothing is published, and the release stays NO-GO / preview until
+Dario takes the remaining decisions in the last section. Historical gate detail
 is in `NOD3_1_0_RELEASE_GATES.md`; declared semantics, ceilings and
 divergences are in `TARGETS.md`; zone coverage is in `COVERAGE.md`.
 
@@ -22,15 +26,19 @@ the pack/registry/agent/tooling/thread/FFI/GUI/ML/web suites, but
 it is **not uploaded** -- the GitHub integration has no `workflows`
 permission and uploading needs Dario via browser -- so those suites
 still have local Linux evidence only. Item 16 (clean-Windows
-acceptance), the license/contract/visibility decisions, and a
-truly external LLM run remain owed. Residual lines below are
+acceptance), the contract/visibility decisions, and a
+truly external LLM run remain owed. (The license decision named
+here was taken on 2026-12-14: Apache-2.0, section B below; this
+dated update is otherwise historical.) Residual lines below are
 corrected inline where Fronte C / sistema / blocchi A-E superseded
 them (IR79 Unicode `try_*` paths, `try_sqlite_*`/`try_arr_*` and
 thread pack on both backends -- PE64 emulator-verified, real
 Windows still unverified; Android partial without device/store;
 REPL/formatter/LSP exist as declared minima). No decision below is
-taken: license/visibility/IR80-promotion remain Dario's, and IR80
-promotion is no longer needed for filenames.
+taken at that date: license/visibility/IR80-promotion remained
+Dario's (license since decided, 2026-12-14, Apache-2.0; visibility
+and IR80-promotion still his), and IR80 promotion is no longer
+needed for filenames.
 
 ## Evidence checklist
 
@@ -116,7 +124,7 @@ Capability/coverage residuals (detail in `COVERAGE.md`):
   and task step debugger exist as declared minima; no full
   debugger/profiler (`std/test.n3` unit-test framework since M13).
 
-## Decisions reserved to Dario (none taken here)
+## Decisions reserved to Dario (license decided; no decision taken here on the rest)
 
 ### A. Promote IR80 to official native profile?
 - Yes: native Unicode filenames become contract (divergence 1
@@ -128,19 +136,29 @@ Capability/coverage residuals (detail in `COVERAGE.md`):
   stay a declared divergence, IR80 stays experimental.
 - Either way the General backend is unaffected.
 
-### B. License
+### B. License — DECIDED 2026-12-14: Apache-2.0
+Dario confirmed the Apache License, Version 2.0. `LICENSE` carries
+the official text verbatim and `NOTICE` the copyright line
+(Dario Serafini / IphoxTV) plus the third-party font attribution
+(SIL Open Font License 1.1 data in `include/nod3_font_ptext.h`,
+which stays under its own terms). Both files ship at the root of
+the installed prefix and the prebuilt bundle, as Apache-2.0
+redistribution requires. This decides the license only: it does
+not publish anything, change repository visibility, or lift the
+1.0 NO-GO above. Rights already granted under Apache-2.0 to anyone
+who received a copy are irrevocable for that copy, per the license.
+
+Options as recorded before the decision (historical):
 - MIT: maximal adoption, anyone may use/copy/sell with attribution;
   irrevocable for copies already distributed.
 - Apache-2.0: like MIT plus explicit patent grant and NOTICE terms;
-  slightly heavier, common for infrastructure.
+  slightly heavier, common for infrastructure. **Chosen.**
 - Proprietary / all rights reserved: full control, no third-party
   use without permission; blocks community adoption and package
   ecosystem growth.
-- No license (current state): default copyright applies — others may
-  not legally copy/redistribute; fine while the repo is private,
-  ambiguous the moment anything is shared.
-- Note: adding a license is a file plus a decision; removing one
-  later does not revoke rights already granted under it.
+- No license (state before 2026-12-14): default copyright applied —
+  others could not legally copy/redistribute; fine while the repo
+  is private, ambiguous the moment anything is shared.
 
 ### C. Frozen public contract
 - Freezing means: the 99 builtins (current count; 90 at M12), language syntax/semantics,
@@ -238,10 +256,12 @@ Still owed before any 1.0 claim on these surfaces:
   whichever is chosen.
 
 ### F. Repository visibility
-- Private (current state): no external users, license question is
-  dormant, CI minutes are the scarce resource.
-- Public: license (B) and contract (C) become urgent, issues/PRs and
-  security reports need an owner, and the LLM-cost claim needs the
+- Private (current state): no external users, CI minutes are the
+  scarce resource. The license question is no longer dormant or
+  open — Apache-2.0 is decided and in the tree (section B) — but
+  adding it changed nothing about visibility by itself.
+- Public: contract (C) becomes urgent, issues/PRs and security
+  reports need an owner, and the LLM-cost claim needs the
   independent benchmark (item 13) before it is made in public.
 
 Idee batch locale Linux, nessun push: decisioni residue invariate + cookie/auth, WebSocket, quote capacita CPU/memoria.

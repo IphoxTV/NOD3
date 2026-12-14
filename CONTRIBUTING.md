@@ -1,11 +1,20 @@
 # Contributing to NOD3
 
-Read this first: NOD3 currently has **no license file** (default
-copyright applies) and is not yet a public release. License and
-repository visibility are the maintainer's open decisions
-(`RELEASE_GATE.md`). Until they are taken, treat contributions as
-proposals to the maintainer, who decides what lands. Do not assume
-any right to redistribute the code.
+Read this first: NOD3 is licensed under the **Apache License,
+Version 2.0** (`LICENSE`, attribution in `NOTICE`; copyright
+Dario Serafini / IphoxTV) and is not yet a public release.
+Repository visibility and the remaining 1.0 decisions are the
+maintainer's (`RELEASE_GATE.md`); treat contributions as
+proposals to the maintainer, who decides what lands.
+
+By submitting a contribution you agree that it is provided
+under the same Apache License, Version 2.0 that covers NOD3
+(Apache License section 5), unless you explicitly state
+otherwise in writing with the submission. There is no separate
+contributor license agreement. Only contribute material you
+have the right to license this way, and keep third-party
+notices intact where you touch third-party material (see
+`NOTICE`).
 
 ## Before you write code
 

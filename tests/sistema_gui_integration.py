@@ -545,6 +545,32 @@ int StretchDIBits(HDC, int, int, int, int, int, int, int, int,
 BOOL PeekMessageW(MSG*, HWND, UINT, UINT, UINT);
 BOOL TranslateMessage(const MSG*);
 LRESULT DispatchMessageW(const MSG*);
+/* Clipboard / wheel / modifiers (try_gfx_clipboard backend). */
+typedef void* HANDLE; typedef void* HGLOBAL;
+typedef struct { LONG x; LONG y; } POINT;
+#define WM_SYSCHAR 0x0106
+#define WM_MOUSEWHEEL 0x020A
+#define VK_SHIFT 0x10
+#define VK_CONTROL 0x11
+#define VK_MENU 0x12
+#define VK_LWIN 0x5B
+#define VK_RWIN 0x5C
+#define CF_UNICODETEXT 13
+#define GMEM_MOVEABLE 0x0002
+#define CP_UTF8 65001
+short GetKeyState(int);
+BOOL ScreenToClient(HWND, POINT*);
+BOOL OpenClipboard(HWND);
+BOOL CloseClipboard(void);
+BOOL EmptyClipboard(void);
+HANDLE SetClipboardData(UINT, HANDLE);
+HANDLE GetClipboardData(UINT);
+HGLOBAL GlobalAlloc(UINT, size_t);
+void* GlobalLock(HGLOBAL);
+BOOL GlobalUnlock(HGLOBAL);
+HGLOBAL GlobalFree(HGLOBAL);
+int WideCharToMultiByte(UINT, DWORD, const wchar_t*, int,
+                        char*, int, const char*, int*);
 #endif
 '''
 

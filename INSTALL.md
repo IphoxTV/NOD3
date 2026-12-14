@@ -1,9 +1,11 @@
 # Installing NOD3
 
 There is **no published binary release and no package-manager
-install yet** (no license file either — license and publication
-are the maintainer's open decisions, see `RELEASE_GATE.md` and
-`docs/public-package.md`). Guided first programs:
+install yet** (publication is still the maintainer's open
+decision, see `RELEASE_GATE.md` and `docs/public-package.md`).
+The code is licensed under the Apache License, Version 2.0
+(`LICENSE` and `NOTICE` at the repository root, and at the root
+of every installed prefix and prebuilt bundle below). Guided first programs:
 `examples/public/README.md` (verified output).
 What exists now is a self-contained **installed layout** you can
 build from source, plus the machinery to produce a **prebuilt
@@ -99,9 +101,10 @@ The bundle is **unsigned**: no signature is invented.
 signing/notarisation commands (`signtool` on Windows,
 `codesign` + `notarytool` on macOS, optional detached GPG on
 Linux) for whoever holds the certificates. Signing,
-notarisation, a license file and publishing the bundle anywhere
-are decisions for the project owner and are **not** done by this
-script. CMake/CPack is also configured for convenience archives
+notarisation and publishing the bundle anywhere are decisions
+for the project owner and are **not** done by this script. The
+bundle does carry `LICENSE` and `NOTICE` at its top level, as
+Apache-2.0 redistribution requires. CMake/CPack is also configured for convenience archives
 of the same tree (`cpack --config build/CPackConfig.cmake`:
 ZIP everywhere, plus TGZ/TXZ on Unix); CPack archives carry no
 manifest/checksums and publish nothing.
@@ -128,7 +131,8 @@ CPack ZIP, and compiles+runs a `std/json` + `std/cli` program
 from a different directory with a scrubbed environment (no
 `NOD3_HOME`): 81 checks pass, 0 failures. Measured that day
 (sources were also changing under parallel work, so byte counts
-drift): full prefix 176–178 files, ~2.3 MB of file content;
+drift; counts predate `LICENSE`/`NOTICE` joining the prefix,
+which adds those two files): full prefix 176–178 files, ~2.3 MB of file content;
 minimal prefix (`NOD3_INSTALL_EXTRAS=OFF`) 106 files, 1.96 MB;
 `lib/nod3/bin/nod3c` 443,168 bytes; bundle zip 775–797 KB
 (180 files with manifest/checksums), CPack ZIP 840 KB, TGZ
@@ -161,6 +165,7 @@ macOS is likewise CI-only proof (same CMake/Make paths, RPATH
   lib/nod3/examples/general/  lib/nod3/demo/logvault/
   lib/nod3/docs/  lib/nod3/grammar/
   README.md INSTALL.md BUILDING.md PACKAGES.md GENERAL_LANGUAGE.md
+  LICENSE NOTICE
 ```
 
 Only `bin/` is meant for PATH. The `lib/nod3/` subtree mirrors
@@ -183,8 +188,10 @@ Not shipped: `src/`, `tests/`, `bench/` (compiler sources and
 suites — the installed compiler is prebuilt and is never rebuilt
 in place), `tools/playground/` (prebuilt WASM web demo), and the
 historical IR/native corpora under `examples/` other than
-`examples/general/`. There is no license file yet, so none is
-installed.
+`examples/general/`. `LICENSE` (Apache-2.0) and `NOTICE` are
+installed at the prefix root by every install path (CMake,
+Make, `build.bat`) and included in the prebuilt bundle and the
+CPack archives of the same tree.
 
 ## Use
 

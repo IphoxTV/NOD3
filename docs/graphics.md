@@ -42,9 +42,36 @@ fn main() -> int {
   `["box",x,y,w,h,thickness,r,g,b]`,
   `["line",x1,y1,x2,y2,thickness,r,g,b]`,
   `["circle",cx,cy,radius,filled,r,g,b]`, `["pixel",x,y,r,g,b]`,
+  `["rrect",x,y,w,h,radius,r,g,b]` (filled rounded rect, corners
+  anti-aliased by signed-distance coverage, radius clamps to
+  `min(w,h)/2`, radius 0 is exactly `rect`),
   `["text",x,y,scale,r,g,b,"TEXT"]` (own 3x5 bitmap font, uppercase
-  folded, scale 1..16, at most 256 chars). Everything is clipped to
+  folded, scale 1..16, at most 256 chars; unchanged, so old frame
+  hashes hold), `["ptext",x,y,size,r,g,b,"Text"]` (proportional
+  anti-aliased font, below). Everything is clipped to
   the framebuffer; coordinates may be off-screen.
+- `ptext`: glyphs are signed distance fields derived from
+  Liberation Sans Regular (SIL OFL 1.1, attribution in the
+  generated header), rendered once at 28px em by
+  `tools/gen_gfx_font.py` (Pillow; reproducible, `--check`
+  verifies the committed header), quantized to 4 bits over
+  ±2.5 master px, nibble-packed + Ascii85 (152 glyphs, 28267
+  packed bytes in `include/nod3_font_ptext.h`, no runtime font
+  file, nothing linked). The renderer samples the SDF bilinearly
+  and alpha-blends. `size` 9..28 is the nominal body height (em)
+  in px; `y` is the top of the ascender box, ascender+descender
+  is 32/28·size (size+2 at 14, size+4 at 28), the pen starts at
+  `x`. True lowercase; printable ASCII plus
+  `àèéìòùçñü¡¿€£°·—–‘’“”…` and common European/UI glyphs
+  (`ÀÈÉÌÒÙÄËÏÖÜäëïöâêîôûß«»•©®™←→↑↓×÷±§`), decoded from UTF-8;
+  unknown/invalid codepoints render as `?`, tab is four spaces,
+  CR/LF zero width, at most 1024 bytes. Advances at size 14:
+  space 3.9, `i/l/j` 3.1, `.` 3.9, `m` 11.7, `w` 10.1, capitals
+  ~9–10, digits 7.8, average ~7; they scale linearly.
+  `gfx_text_width(text,size) -> int` in `std/graphics.n3` is the
+  exact width (per-glyph `floor(adv·size/4)` in 1/256 px, adv in
+  1/1024 em, rounded up) — layout code should measure with it,
+  not with the approximations.
 - `gfx_present(handle) -> map`: value `{frame, hash, width, height,
   window, events}`. `hash` is a word-wise FNV-1a over the RGB framebuffer as
   16 hex digits (blocco 7: 8 bytes per step, little-endian
@@ -54,10 +81,31 @@ fn main() -> int {
   `{kind:"key",key,down}` (key is the typed character or `Left`,
   `Right`, `Up`, `Down`, `Escape`, `Return`, `space`),
   `{kind:"mouse",x,y,button,down}` (motion is button 0, down
-  false) and `{kind:"close"}`; named keys include `Tab`,
+  false), `{kind:"wheel",x,y,delta}` and `{kind:"close"}`;
+  named keys include `Tab`,
   `BackSpace`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`.
-  Headless events are always empty: headless input is scripted
-  by the app.
+  Every key/mouse/wheel event also carries bool `shift`, `ctrl`,
+  `alt`, `meta` (meta is Command on Cocoa, Super/Win elsewhere);
+  Ctrl+letter reports the letter with `ctrl` true. Wheel `delta`
+  is positive = scroll down (coherent with `dk_event`), 1.0 per
+  notch: X11 buttons 4/5, Win32 `WM_MOUSEWHEEL`/120, Cocoa
+  `scrollWheel` with the `deltaY` sign flipped (precise/trackpad
+  deltas scaled by 1/16). Headless events are always empty:
+  headless input is scripted by the app.
+- `gfx_clipboard_get(handle)` / `gfx_clipboard_set(handle,text)`
+  (builtin `try_gfx_clipboard(handle,"get"|"set",text)`, the
+  100th builtin): the real OS clipboard through the window
+  backend — Win32 `CF_UNICODETEXT`, Cocoa `NSPasteboard`, X11
+  `CLIPBOARD` selection (ownership + `SelectionRequest` served
+  from the present loop, `TARGETS`/`UTF8_STRING`/`STRING`;
+  get converts `UTF8_STRING` with a bounded 500 ms wait that
+  keeps pumping input; INCR huge transfers are not supported).
+  X11 clipboard text dies with the window, standard selection
+  semantics. Headless, an empty/non-text clipboard and a failed
+  conversion are the defined error `clipboard_unavailable` —
+  never a faked empty success. Set text over 32768 bytes is
+  `clipboard_too_large`; a bad op is `invalid_op`. Needs the
+  `graphics` capability like the other `try_gfx_*`.
 - `try_gfx_save(handle, path, "png"|"ppm") -> map`: builtin used
   directly (no std wrapper, so importing `std/graphics.n3` does not
   force `file_write` on window-only programs). PNG is our own
@@ -83,7 +131,7 @@ outward act. `try_gfx_save` additionally needs `file_write`, and its
 path obeys the declared write roots. The pack header
 (`include/nod3_pack_graphics.h`) is included only when a program uses
 a `try_gfx_*` builtin; other programs compile the pre-pack runtime.
-General C11 only: PE64 IR79 rejects the five builtins at compile
+General C11 only: PE64 IR79 rejects the six builtins at compile
 time (declared divergence, `TARGETS.md`).
 
 Window backends: on Linux the system `libX11` is loaded at runtime
@@ -102,8 +150,10 @@ no GUI / not on the console and opening from a non-main thread
 
 Limits, honestly: no GPU in the pack itself (OpenGL is reached
 through typed native declarations, blocco A below), no image
-loading, no vsync, fixed 3x5 font, RGB24 only, fixed-size native
-window.
+loading, no vsync, one embedded font weight (Liberation Sans
+regular; the 3x5 `text` remains for HUDs), RGB24 only, fixed-size
+native window, no IME/composition (keys arrive as finished
+events), clipboard text only (no images/files).
 
 ## Evidence and measured advantage
 
@@ -269,8 +319,19 @@ command lists over the 10000-batch limit. Since blocco A the
 rasterizer clips in homogeneous clip space against all six
 frustum planes and renders textures (next section). Declared
 boundaries: no per-vertex shading, no mipmaps, viewport at most
-640x480, at most 4000 faces — beyond that the honest step is a
-pack triangle command, which needs a frontend builtin. Measured (`bench/sistema_gui/results.json`, median of
+640x480, at most 4000 faces. The shaded branch also exists as
+the internal primitive `__raster_shaded` (General and
+freestanding runtimes, no new public builtin): an exact C
+replica of `g3_render_core`'s shaded path over flat
+vertex/face/color buffers and a precomposed mvp, returning
+`[commands, drawn, spans, pixels, clipped]` or
+`[nil, error_name, 0, 0, 0]` (`invalid_*` / `too_many_spans`),
+with identical commands and hash on the same scene
+(`tests/raster_shaded_integration.py` differentially pins
+this, including clipping, culling and mirrored winding).
+PE64 IR79 has no native blob for it and refuses it at compile
+time by name (TARGETS.md); the pure-NOD3 path above remains
+the PE64 route. Measured (`bench/sistema_gui/results.json`, median of
 3, shared VM so absolute fps varies; identical algorithm/mesh
 in both arms, command hashes equal): cube 320x240 NOD3
 **64 fps** vs pure Python 51 fps (1.28x); teapot (632 faces)
@@ -325,9 +386,11 @@ is activated with `-[NSApplication activate]` where it exists
 coordinates are framebuffer pixels with (0,0) at the top-left,
 like X11/Win32.
 Boundaries: fixed-size window in points (Retina scales the
-layer), ASCII printable keys, modifier-only presses and
-scroll-wheel events are not reported, one NSApplication per
-process. AppKit is main-thread only, and the pack enforces
+layer), ASCII printable keys, modifier-only presses are not
+reported (modifiers ride on key/mouse/wheel events, meta =
+Command; `scrollWheel` and `NSPasteboard` clipboard included),
+one NSApplication per process. AppKit is main-thread only, and
+the pack enforces
 it: opening from another thread is the defined
 `window_unavailable` (so `"auto"` falls back to headless and
 says so in `backend`), that refusal is not cached -- a later

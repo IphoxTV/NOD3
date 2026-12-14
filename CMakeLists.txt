@@ -91,7 +91,7 @@ endif()
 #   <prefix>/lib/nod3/demo/logvault/, examples/general/, docs/,
 #   grammar/                   (NOD3_INSTALL_EXTRAS=OFF skips these)
 #   <prefix>/README.md INSTALL.md BUILDING.md PACKAGES.md
-#             GENERAL_LANGUAGE.md
+#             GENERAL_LANGUAGE.md LICENSE NOTICE
 # No absolute paths are baked in: the prefix can be moved/renamed
 # after install (spaces included), and DESTDIR staging works as
 # usual. Deliberately not GNUInstallDirs: the lib/nod3 subtree must
@@ -99,8 +99,8 @@ endif()
 # Not shipped: src/, tests/, bench/ (compiler sources and suites;
 # the installed compiler is prebuilt and never rebuilt in place),
 # tools/playground/ (prebuilt WASM web demo), other examples/
-# (historical IR/native corpora). No license file exists yet, so
-# none is installed (RELEASE_GATE.md).
+# (historical IR/native corpora). LICENSE (Apache-2.0) and NOTICE
+# are installed at the prefix root: redistribution requires them.
 # The same layout is produced by Makefile, build.bat and
 # tools/nod3_release.py; tests/install_layout.py compares trees.
 option(NOD3_INSTALL_EXTRAS
@@ -118,7 +118,7 @@ install(DIRECTORY docs/spec/ DESTINATION lib/nod3/spec
         FILES_MATCHING PATTERN "*.md")
 install(FILES LLM_SPEC.md LLM_SPEC_CORE.md DESTINATION lib/nod3/spec)
 install(FILES README.md INSTALL.md BUILDING.md PACKAGES.md
-              GENERAL_LANGUAGE.md
+              GENERAL_LANGUAGE.md LICENSE NOTICE
         DESTINATION .)
 if(NOD3_INSTALL_EXTRAS)
   install(DIRECTORY examples/general/ DESTINATION lib/nod3/examples/general

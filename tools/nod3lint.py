@@ -69,7 +69,8 @@ for _cat, _names in {
     "network": "try_tcp_connect try_tcp_send try_tcp_recv try_tcp_close "
                "try_tcp_listen try_tcp_accept try_tcp_send_bytes "
                "try_tcp_recv_bytes try_poll try_https_request",
-    "graphics": "try_gfx_open try_gfx_draw try_gfx_present try_gfx_close",
+    "graphics": "try_gfx_open try_gfx_draw try_gfx_present "
+                "try_gfx_close try_gfx_clipboard",
     "thread": "try_thread_spawn try_thread_join try_thread_cancel "
               "try_thread_channel try_thread_send try_thread_recv "
               "try_thread_close",

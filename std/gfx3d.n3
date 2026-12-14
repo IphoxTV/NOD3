@@ -45,6 +45,14 @@
 #     `clipped` counts faces the clipper touched). A triangle
 #     fully inside takes the exact pre-clipping path, so flat
 #     scenes hash identically to before.
+#   g3_render_shaded(mesh, model, view_proj, ox, oy, w, h, bg,
+#     cull, face_colors): same rasterizer and z-buffer, but the
+#     caller supplies the final flat color of every face
+#     (face_colors[i] = list(r,g,b) ints 0..255, one per face)
+#     and no directional shading is applied. This is the hook
+#     std/scene3d.n3 uses for per-face standard-material
+#     shading precomputed in world space; g3_render/g3_render_ex
+#     semantics and hashes are unchanged.
 #   Textures (blocco A): a vertex may be list(x,y,z,u,v) (all
 #     vertices of a mesh alike; g3_mesh_uv / g3_set_uvs build
 #     that, lathe/tube/sphere/cone carry uvs with a duplicated
@@ -66,7 +74,7 @@
 # frontend builtin this module cannot add). Errors:
 # invalid_projection, invalid_view, invalid_mesh, mesh_too_large,
 # invalid_viewport, invalid_light, invalid_texture,
-# too_many_spans.
+# invalid_face_colors, too_many_spans.
 
 fn g3_ok(value: any) -> map {
     var r: map = map();
@@ -875,6 +883,26 @@ fn g3_project_clip(v: list, w: int, h: int) -> list {
 fn g3_render_ex(mesh: map, model: list, view_proj: list,
                 ox: int, oy: int, w: int, h: int, light: list,
                 bg: list, cull: bool, texture: any) -> map {
+    return g3_render_core(mesh, model, view_proj, ox, oy, w, h,
+                          light, bg, cull, texture, nil);
+}
+# Caller-shaded variant: face_colors holds the final flat
+# color of each face (list(r,g,b) ints 0..255, exactly one per
+# face); no light is consulted and the mesh face colors are
+# ignored. Everything else (clipping, culling, z-buffer, spans,
+# result shape) is the shared core below.
+fn g3_render_shaded(mesh: map, model: list, view_proj: list,
+                    ox: int, oy: int, w: int, h: int,
+                    bg: list, cull: bool,
+                    face_colors: any) -> map {
+    return g3_render_core(mesh, model, view_proj, ox, oy, w, h,
+                          list(0, 0, 1), bg, cull, nil,
+                          face_colors);
+}
+fn g3_render_core(mesh: map, model: list, view_proj: list,
+                  ox: int, oy: int, w: int, h: int,
+                  light: list, bg: list, cull: bool,
+                  texture: any, face_colors: any) -> map {
     if (w < 16 or h < 16 or w > 640 or h > 480) {
         return g3_err("invalid_viewport");
     }
@@ -903,6 +931,29 @@ fn g3_render_ex(mesh: map, model: list, view_proj: list,
         uvs = mesh["uvs"];
     }
     if (len(faces) > 4000) { return g3_err("mesh_too_large"); }
+    var shaded: bool = false;
+    if (type(face_colors) != "nil") {
+        if (type(face_colors) != "list" or
+            len(face_colors) != len(faces)) {
+            return g3_err("invalid_face_colors");
+        }
+        var ci: int = 0;
+        while (ci < len(face_colors)) {
+            let fc: any = face_colors[ci];
+            if (type(fc) != "list" or len(fc) != 3 or
+                type(fc[0]) != "num" or type(fc[1]) != "num" or
+                type(fc[2]) != "num" or
+                floor(fc[0]) != fc[0] or floor(fc[1]) != fc[1] or
+                floor(fc[2]) != fc[2] or
+                fc[0] < 0 or fc[0] > 255 or
+                fc[1] < 0 or fc[1] > 255 or
+                fc[2] < 0 or fc[2] > 255) {
+                return g3_err("invalid_face_colors");
+            }
+            ci = ci + 1;
+        }
+        shaded = true;
+    }
     let light_dir: list = g3_normalize(light);
     let mvp: list = g3_mat_mul(view_proj, model);
     # Clip-space position + uv per vertex once; keep world
@@ -994,12 +1045,17 @@ fn g3_render_ex(mesh: map, model: list, view_proj: list,
                                 screen[fan + 1], texture,
                                 face, shade);
                         } else {
-                            let packed: int =
+                            var packed: int =
                                 g3_shade_channel(face[3],
                                                  shade) * 65536 +
                                 g3_shade_channel(face[4],
                                                  shade) * 256 +
                                 g3_shade_channel(face[5], shade);
+                            if (shaded) {
+                                let fc: list = face_colors[fi];
+                                packed = fc[0] * 65536 +
+                                    fc[1] * 256 + fc[2];
+                            }
                             pixels = pixels + g3_raster_tri(
                                 zbuf, cbuf, ranges, w, h,
                                 screen[0], screen[fan],
