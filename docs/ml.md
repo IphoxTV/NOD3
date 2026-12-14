@@ -43,7 +43,9 @@ handles are `invalid_handle`, never a crash.
   (vectors, result num).
 - Unary: `ml_transpose`, `ml_scale(a,s)`, `ml_shift(a,s)`,
   `ml_relu`, `ml_sigmoid`, `ml_tanh`, `ml_softmax_rows`
-  (numerically stable), `ml_zscore` (per column, population std,
+  (numerically stable; sigmoid/tanh/softmax use the pack's own
+  vectorized exp, <=3/5 ulp vs libm measured, bit-identical
+  across thread/SIMD levels), `ml_zscore` (per column, population std,
   constant column → 0), `ml_normalize_rows` (L2, zero row stays
   zero), `ml_colsum`, `ml_rowsum`.
 - Reduce/inspect: `ml_sum`, `ml_mean`, `ml_std` (population),

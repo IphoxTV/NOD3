@@ -1,0 +1,355 @@
+{
+  "meta": {
+    "machine": "AMD EPYC 9D25 126-Core Processor",
+    "cpus": 4,
+    "platform": "Linux-7.0.0-56-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3",
+    "numpy": "1.26.4",
+    "julia": null,
+    "rounds": 5,
+    "loadavg_start": [
+      3.81396484375,
+      2.87158203125,
+      1.33056640625
+    ],
+    "loadavg_end": [
+      3.56005859375,
+      3.00146484375,
+      1.48095703125
+    ],
+    "date": "2026-12-14 01:48 UTC"
+  },
+  "results": {
+    "chain_16x16": {
+      "rows": 16,
+      "cols": 16,
+      "contenders": {
+        "plan_list": {
+          "per_rep_ms": [
+            0.04600727558135985,
+            0.0440634489059448,
+            0.054585337638855,
+            0.04538488388061525,
+            0.0478779077529907
+          ],
+          "min_ms": 0.0440634489059448,
+          "median_ms": 0.04600727558135985,
+          "checksum": -334.41376607222,
+          "intermediates": "0 (one output list, native fused pass)"
+        },
+        "plan_ml": {
+          "per_rep_ms": [
+            0.0547579526901245,
+            0.0277019739151001,
+            0.076677441596985,
+            0.0426265001296997,
+            0.0628931522369385
+          ],
+          "min_ms": 0.0277019739151001,
+          "median_ms": 0.0547579526901245,
+          "checksum": -334.41376607222,
+          "intermediates": "0 handles (1 result handle; dense buffers read directly, no extraction)"
+        },
+        "plan_boxed": {
+          "per_rep_ms": [
+            0.118035078048706,
+            0.1166820526123045,
+            0.285300016403198,
+            0.128399133682251,
+            0.284438133239746
+          ],
+          "min_ms": 0.1166820526123045,
+          "median_ms": 0.128399133682251,
+          "checksum": -334.41376607222,
+          "intermediates": "0 (one output list, boxed executor)"
+        },
+        "numpy": {
+          "per_rep_ms": [
+            0.0120653305,
+            0.0332223775,
+            0.013653662,
+            0.015771212,
+            0.012190989
+          ],
+          "min_ms": 0.0120653305,
+          "median_ms": 0.013653662,
+          "checksum": -334.41376607222,
+          "intermediates": "5 temporary arrays (one per operation)"
+        }
+      },
+      "plan_build_ms_median": 0.335216522216797,
+      "checksum_max_rel_diff": 0.0
+    },
+    "chain_64x64": {
+      "rows": 64,
+      "cols": 64,
+      "contenders": {
+        "plan_list": {
+          "per_rep_ms": [
+            0.0829620361328124,
+            0.1750588417053222,
+            0.0905532836914062,
+            0.0883054733276368,
+            0.0850462913513184
+          ],
+          "min_ms": 0.0829620361328124,
+          "median_ms": 0.0883054733276368,
+          "checksum": -2874.33950124727,
+          "intermediates": "0 (one output list, native fused pass)"
+        },
+        "plan_row": {
+          "per_rep_ms": [
+            0.1638164520263672,
+            0.164231300354004,
+            0.133674144744873,
+            0.1004338264465332,
+            0.0827126502990722
+          ],
+          "min_ms": 0.0827126502990722,
+          "median_ms": 0.133674144744873,
+          "checksum": -2874.33950124727,
+          "intermediates": "0 (one output list; y never expanded)"
+        },
+        "plan_ml": {
+          "per_rep_ms": [
+            0.1293983459472656,
+            0.1284208297729492,
+            0.1672444343566894,
+            0.0658302307128906,
+            0.0567827224731446
+          ],
+          "min_ms": 0.0567827224731446,
+          "median_ms": 0.1284208297729492,
+          "checksum": -2874.33950124726,
+          "intermediates": "0 handles (1 result handle; dense buffers read directly, no extraction)"
+        },
+        "plan_boxed": {
+          "per_rep_ms": [
+            2.4285697937011803,
+            2.25860118865966,
+            2.4044466018676802,
+            1.63424015045166,
+            1.555395126342774
+          ],
+          "min_ms": 1.555395126342774,
+          "median_ms": 2.25860118865966,
+          "checksum": -2874.33950124727,
+          "intermediates": "0 (one output list, boxed executor)"
+        },
+        "num_chain": {
+          "per_rep_ms": [
+            1.57077312469482,
+            1.8313646316528298,
+            1.54941082000732,
+            1.6275882720947301,
+            1.58343315124512
+          ],
+          "min_ms": 1.54941082000732,
+          "median_ms": 1.58343315124512,
+          "checksum": -2874.33950124726,
+          "intermediates": "5 intermediate handles; add/clip also copy boxed row lists per op"
+        },
+        "ml_chain": {
+          "per_rep_ms": [
+            0.0333805084228516,
+            0.11149740219116219,
+            0.0872068405151368,
+            0.033444881439209,
+            0.0324468612670898
+          ],
+          "min_ms": 0.0324468612670898,
+          "median_ms": 0.033444881439209,
+          "checksum": -2874.33950124726,
+          "intermediates": "10 intermediate handles (11 native passes)"
+        },
+        "numpy": {
+          "per_rep_ms": [
+            0.105506092,
+            0.032518498,
+            0.029504498,
+            0.029213762,
+            0.029070067999999998
+          ],
+          "min_ms": 0.029070067999999998,
+          "median_ms": 0.029504498,
+          "checksum": -2874.33950124726,
+          "intermediates": "5 temporary arrays (one per operation)"
+        },
+        "validate": {
+          "per_rep_ms": [
+            0.03933990001678465,
+            0.01887238025665285,
+            0.01760268211364745,
+            0.01963138580322265,
+            0.017880320549011248
+          ],
+          "min_ms": 0.01760268211364745,
+          "median_ms": 0.01887238025665285,
+          "checksum": -2874.33950124727,
+          "intermediates": "n/a (overhead attribution only)"
+        },
+        "encode": {
+          "per_rep_ms": [
+            0.0074019432067871,
+            0.00404667854309082,
+            0.0244729518890381,
+            0.00416398048400879,
+            0.004049181938171385
+          ],
+          "min_ms": 0.00404667854309082,
+          "median_ms": 0.00416398048400879,
+          "checksum": -2874.33950124727,
+          "intermediates": "n/a (overhead attribution only)"
+        }
+      },
+      "plan_build_ms_median": 0.31125545501709,
+      "checksum_max_rel_diff": 3.4806054452374034e-15
+    },
+    "chain_512x512": {
+      "rows": 512,
+      "cols": 512,
+      "contenders": {
+        "plan_list": {
+          "per_rep_ms": [
+            4.963453610738133,
+            9.2515468597412,
+            4.742256800333666,
+            5.381385485331234,
+            9.9796215693156
+          ],
+          "min_ms": 4.742256800333666,
+          "median_ms": 5.381385485331234,
+          "checksum": -143795.23750436,
+          "intermediates": "0 (one output list, native fused pass)"
+        },
+        "plan_row": {
+          "per_rep_ms": [
+            5.180780092875167,
+            10.169235865275066,
+            4.809522628784166,
+            4.834953943888333,
+            9.9369446436564
+          ],
+          "min_ms": 4.809522628784166,
+          "median_ms": 5.180780092875167,
+          "checksum": -143795.23750436,
+          "intermediates": "0 (one output list; y never expanded)"
+        },
+        "plan_ml": {
+          "per_rep_ms": [
+            2.10436185201009,
+            5.0070762634277335,
+            3.31096649169922,
+            1.3394435246785468,
+            3.16614309946696
+          ],
+          "min_ms": 1.3394435246785468,
+          "median_ms": 3.16614309946696,
+          "checksum": -143795.237504369,
+          "intermediates": "0 handles (1 result handle; dense buffers read directly, no extraction)"
+        },
+        "plan_boxed": {
+          "per_rep_ms": [
+            105.720361073812,
+            166.948397954305,
+            137.25336392720533,
+            142.76846249898267,
+            164.36513264973965
+          ],
+          "min_ms": 105.720361073812,
+          "median_ms": 142.76846249898267,
+          "checksum": -143795.23750436,
+          "intermediates": "0 (one output list, boxed executor)"
+        },
+        "num_chain": {
+          "per_rep_ms": [
+            157.447814941406,
+            286.31854057312,
+            164.238929748535,
+            170.321226119995,
+            342.27728843689
+          ],
+          "min_ms": 157.447814941406,
+          "median_ms": 170.321226119995,
+          "checksum": -143795.237504369,
+          "intermediates": "5 intermediate handles; add/clip also copy boxed row lists per op"
+        },
+        "ml_chain": {
+          "per_rep_ms": [
+            3.4685293833414668,
+            4.1818141937256,
+            3.0750115712483734,
+            4.1389544804891,
+            7.136996587117499
+          ],
+          "min_ms": 3.0750115712483734,
+          "median_ms": 4.1389544804891,
+          "checksum": -143795.237504369,
+          "intermediates": "10 intermediate handles (11 native passes)"
+        },
+        "numpy": {
+          "per_rep_ms": [
+            3.491032033333333,
+            3.5109105,
+            2.3912306666666665,
+            2.4388407333333335,
+            3.7550078
+          ],
+          "min_ms": 2.3912306666666665,
+          "median_ms": 3.491032033333333,
+          "checksum": -143795.237504369,
+          "intermediates": "5 temporary arrays (one per operation)"
+        }
+      },
+      "plan_build_ms_median": 0.3261566162109375,
+      "checksum_max_rel_diff": 6.254090029134682e-14
+    },
+    "chain_1024x1024": {
+      "rows": 1024,
+      "cols": 1024,
+      "contenders": {
+        "plan_ml": {
+          "per_rep_ms": [
+            7.8471183776855336,
+            8.591127395629865,
+            12.4340375264486,
+            8.775281906127933,
+            13.761186599731467
+          ],
+          "min_ms": 7.8471183776855336,
+          "median_ms": 8.775281906127933,
+          "checksum": -568744.646103724,
+          "intermediates": "0 handles (1 result handle; dense buffers read directly, no extraction)"
+        },
+        "ml_chain": {
+          "per_rep_ms": [
+            20.475578308105465,
+            39.19499715169273,
+            26.766967773437464,
+            24.8120625813802,
+            19.992971420288068
+          ],
+          "min_ms": 19.992971420288068,
+          "median_ms": 24.8120625813802,
+          "checksum": -568744.646103724,
+          "intermediates": "10 intermediate handles (11 native passes)"
+        },
+        "numpy": {
+          "per_rep_ms": [
+            16.7597524,
+            11.715340266666667,
+            11.926074266666665,
+            7.115657666666666,
+            16.1746898
+          ],
+          "min_ms": 7.115657666666666,
+          "median_ms": 11.926074266666665,
+          "checksum": -568744.646103723,
+          "intermediates": "5 temporary arrays (one per operation)"
+        }
+      },
+      "plan_build_ms_median": 0.34022331237793,
+      "checksum_max_rel_diff": 1.842193862606196e-15
+    }
+  }
+}

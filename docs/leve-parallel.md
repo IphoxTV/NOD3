@@ -14,8 +14,17 @@ pending; this file is the leva-local spec.
 - Work is split into independent blocks. Sequential and parallel
   execution run the *identical* blocks; in parallel (Linux,
   pthread) an atomic counter hands blocks to whichever worker is
-  free. Workers are spawned per operation and joined before it
-  returns — no thread outlives the call, workers touch only pack
+  free. Workers come from a small persistent pool (Blocco C):
+  spawned lazily on the first parallel operation, parked on a
+  condition variable between operations (no spin, no CPU while
+  idle, 256 KiB stacks). Spawn-per-operation measured 63-93 us
+  for 3 workers on the local EPYC, comparable to a whole 1M
+  elementwise op; waking the pool measures ~16-30 us. Runs are
+  serialized by a mutex (pack work functions are leaves and never
+  re-enter the executor), participation is by slot index with an
+  exact check-in per generation, and a `pthread_atfork` child
+  handler resets the pool so a forked child never waits on
+  workers that do not exist there. Workers touch only pack
   buffers and a stack context (no GC, no language values), and
   partitions are disjoint, so there is no data race on the data.
   If `pthread_create` fails, the caller plus already-spawned

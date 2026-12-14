@@ -1,0 +1,3146 @@
+# std/desktop.n3 - complex desktop interface as DATA, above std/ui.n3.
+# Import: import "std/desktop.n3";   (also brings in std/ui.n3)
+#
+# A desktop screen is a list of node maps: dk_* nodes (menubar,
+# toolbar, tree, table, split, dialog, statusbar, textarea,
+# groupbox), ui nodes (rect, text, button, checkbox/radio/slider/
+# textinput/listbox/scrollbar/progress/menu/tabs) and layout
+# containers (dk_vbox/dk_hbox/dk_grid) nesting any of those.
+# dk_render lowers the list to graphics draw commands; dk_event
+# folds one input event into node+state data. Nothing opens a
+# window, reads the OS clipboard or talks to an IME: rendering and
+# input are pure data transitions, headless-testable.
+#
+# ---- METRICS (for screens built on this module, e.g. Studio) ----
+# Font: ["ptext",x,y,size,r,g,b,text] proportional AA, y = top.
+# Body 13, small 11, dialog title 17. Panels/buttons/menus/selected
+# rows are ["rrect",x,y,w,h,radius,r,g,b] (radius 4-8).
+#   menubar h=30, items packed label-width+28, dropdown row
+#     h=24, min w 180 (toolbar items stay equal-width)
+#   toolbar h=36, item inset 4, text pad-x 12
+#   statusbar h=26, text pad-x 12, size 11
+#   tree row h=22, indent 18/depth, marker x+10, label x+26+18*depth
+#   table header h=26, row h=22, cell pad-x 10
+#   textarea line h=20, pad 12 x / 10 y, size 13
+#   dialog title bar h=36 (title size 17, pad-x 16), body pad-x 16,
+#     body first line y+48, line h=20, buttons 96x32, gap 8,
+#     margin 12 bottom/right
+#   groupbox frame top y+8, title size 11 at x+14
+#   split divider 4 px accent bar
+#   ui widgets (recommended h): checkbox/radio 24, slider 36 with
+#     label, textinput 30, listbox row 22, menu/tabs 30,
+#     progress 22, button 34; menu dropdown row h=24
+# Text is truncated with "..." to its box using conservative
+# character classes: dk_text_width(text,size) (ui_text_width) never
+# under-estimates the backend advance (space/narrow 5, @ 15, W 14,
+# % 13, m/M 12, w/capitals 11, digits 9, else 8.5 at size 14,
+# linear in size); dk_truncate(text,size,max_w) fits max_w.
+#
+# Constructors return the node MAP directly. Inputs are normalised
+# (w/h raised to a minimum, split ratio clamped 0.05..0.95, lists
+# copied, table rows padded/truncated); a node mutated afterwards
+# into an invalid shape is refused whole by dk_render/dk_event.
+# Every dk node carries kind/id/x/y/w/h/label/text/r/g/b/focusable/
+# selected/scroll/open/disabled plus description/shortcut/live
+# ("" defaults, set them for accessibility).
+#
+# ---- Layout containers ----
+# dk_vbox(id,children,opts) / dk_hbox(id,children,opts) /
+# dk_grid(id,children,cols,opts) are data nodes; opts is a map
+# (dk_opts() for defaults) with gap (0), padding (0; number,
+# [x,y] or [l,t,r,b]), align "stretch"|"start"|"center"|"end"
+# (cross axis, default stretch), justify "start"|"center"|"end"
+# (main axis leftover, default start); grid also row_gap/col_gap,
+# rows (0 = auto), col_weights/row_weights (positive lists).
+# Child fields: flex (weight >= 0, default 0 = natural size;
+# basis is min_w/min_h, default 0), min_w/min_h/max_w/max_h
+# (0 = unset), grid col/row (-1 = auto, default) and
+# col_span/row_span (default 1). Helpers: dk_flex(node,weight),
+# dk_span(node,col_span,row_span), dk_place(node,col,row).
+# dk_layout(nodes,x,y,w,h) -> flat list of leaf nodes with absolute
+# geometry (containers get x/y/w/h set too, leaves are the same
+# maps, mutated in place); dk_layout_checked(nodes,x,y,w,h) ->
+# {ok,value,error}. Invalid layout returns the empty list /
+# ok:false and restores all geometry: errors are
+# "invalid_layout:<id>:children|opts|gap|padding|align|justify|
+# cols|rows|weights|flex|min|max|span|place|overlap|geometry".
+# dk_render/dk_event/dk_a11y_tree/dk_a11y_validate accept
+# containers directly: each container flattens using its own
+# x/y/w/h (set them, or run dk_layout on the screen first).
+# Minimums are respected even if they overflow the container;
+# maximums cap flex growth and the surplus is redistributed.
+#
+# dk_theme(name) -> {name,bg,panel,panel2,text,muted,accent,border,
+# sel,on_sel,on_accent}, colours [r,g,b]; "light"/"dark"/
+# "high_contrast". Unknown name: light palette + error field, and
+# dk_render refuses it. All text/background pairs of the built-in
+# themes pass WCAG contrast >= 4.5 (checked in tests);
+# dk_contrast_ratio(a,b) and dk_theme_contrast_errors(theme)
+# verify any palette.
+#
+# dk_render(nodes, theme, focus) -> {ok, value: cmds, error};
+# refused whole on the first invalid node/theme/layout, no partial
+# commands. Paint order = list order (containers depth-first).
+# Closed dialog draws nothing; focus is an id ("" = none).
+#
+# dk_state_new() -> {focus, clipboard, drag_id, drag_payload,
+# menu_open, dialog, dpi, theme_name, scroll, live_text,
+# live_priority, live_seq}. clipboard is APPLICATION state only.
+# dk_a11y_announce(state,text,priority) sets the live region
+# (priority "polite"|"assertive", seq increments per announce).
+#
+# dk_event(state, nodes, event) -> {ok, action, changed, error};
+# state and nodes mutated in place. Tab/shift-tab traverse
+# focusable enabled leaves depth-first; arrows/Home/End/PageUp/
+# PageDown act on the focused node; menubar dropdown, dialog
+# buttons, toolbar items, split drag, wheel scroll, tree/table
+# drag&drop ("drop:SRC->DST"), application clipboard ctrl+c/x/v
+# on textinput/textarea, Esc closes menu then dialog. Actions:
+# menu:ITEM, toolbar:ITEM, dialog:BUTTON, drop:SRC->DST, copy,
+# cut, paste, changed:ID, pressed:ID, submitted:ID. Invalid
+# event/state/node/layout is refused whole, nothing mutated.
+#
+# ---- Accessibility ----
+# dk_a11y_tree(nodes) -> depth-first entries {id, role, label,
+# description, shortcut, focusable, focus_order, live, state:
+# {selected, open, scroll, disabled, checked, expanded, value,
+# value_text}}; containers are role "group", rect "presentation".
+# focus_order is 1-based traversal order for focusable leaves
+# (explicit node focus_order wins), 0 otherwise. live is the node
+# live field ("polite"/"assertive"/""; statusbar defaults polite).
+# dk_a11y_validate(nodes) -> error strings: missing_id,
+# duplicate_id, missing_label, focusable_without_label,
+# duplicate_shortcut, duplicate_focus_order, invalid_node,
+# invalid_layout:... . dk_a11y_warnings(nodes) -> softer findings:
+# focusable_without_shortcut, missing_description.
+# dk_a11y_audit(nodes, theme) -> {errors, warnings} with theme
+# contrast errors (low_contrast:<pair>:<ratio>) added to errors.
+# This is application data for tests/audits/a future native
+# backend, not OS screen-reader exposure.
+#
+# dk_dpi_scale(nodes, factor) -> NEW deep-copied list with x/y/w/h
+# (and container gap/padding, recursively) scaled and rounded;
+# factor <= 0 returns the empty list (defined).
+import "ui.n3";
+
+# ---- small helpers ----
+fn dk_clamp(v: num, lo: num, hi: num) -> num {
+    if (v < lo) { return lo; }
+    if (v > hi) { return hi; }
+    return v;
+}
+fn dk_is_num(v: any) -> bool { return type(v) == "num"; }
+fn dk_field_num(n: map, key: str) -> bool {
+    return has(n, key) and type(get(n, key)) == "num";
+}
+fn dk_str_list(items: list) -> list {
+    var out: list = list();
+    var i: int = 0;
+    while (i < len(items)) {
+        if (type(items[i]) == "str") { push(out, items[i]); }
+        else { push(out, str(items[i])); }
+        i = i + 1;
+    }
+    return out;
+}
+fn dk_join(items: list, sep: str) -> str {
+    var out: str = "";
+    var i: int = 0;
+    while (i < len(items)) {
+        if (i > 0) { out = out + sep; }
+        out = out + str(items[i]);
+        i = i + 1;
+    }
+    return out;
+}
+fn dk_copy_value(v: any) -> any {
+    if (type(v) == "map") {
+        var out: map = map();
+        let keys: list = keys(v);
+        var i: int = 0;
+        while (i < len(keys)) {
+            set(out, keys[i], dk_copy_value(get(v, keys[i])));
+            i = i + 1;
+        }
+        return out;
+    }
+    if (type(v) == "list") {
+        var out2: list = list();
+        var j: int = 0;
+        while (j < len(v)) {
+            push(out2, dk_copy_value(v[j]));
+            j = j + 1;
+        }
+        return out2;
+    }
+    return v;
+}
+fn dk_result(ok: bool, action: str, changed: bool,
+             error: any) -> map {
+    var r: map = map();
+    set(r, "ok", ok);
+    set(r, "action", action);
+    set(r, "changed", changed);
+    set(r, "error", error);
+    return r;
+}
+fn dk_label_of(n: map) -> str {
+    if (has(n, "label") and type(get(n, "label")) == "str" and
+        len(get(n, "label")) > 0) {
+        return get(n, "label");
+    }
+    if (has(n, "text") and type(get(n, "text")) == "str" and
+        len(get(n, "text")) > 0) {
+        return get(n, "text");
+    }
+    # ui widgets with empty text: placeholder / selected item.
+    if (has(n, "placeholder") and
+        type(get(n, "placeholder")) == "str" and
+        len(get(n, "placeholder")) > 0) {
+        return get(n, "placeholder");
+    }
+    if (has(n, "items") and type(get(n, "items")) == "list" and
+        dk_field_num(n, "selected") and get(n, "selected") >= 0 and
+        get(n, "selected") < len(get(n, "items")) and
+        type(get(n, "items")[get(n, "selected")]) == "str") {
+        return get(n, "items")[get(n, "selected")];
+    }
+    return "";
+}
+fn dk_is_dk(kind: any) -> bool {
+    return kind == "dk_menubar" or kind == "dk_toolbar" or
+           kind == "dk_tree" or kind == "dk_table" or
+           kind == "dk_split" or kind == "dk_dialog" or
+           kind == "dk_statusbar" or kind == "dk_textarea" or
+           kind == "dk_groupbox";
+}
+fn dk_focusable(n: map) -> bool {
+    if (has(n, "disabled") and get(n, "disabled")) { return false; }
+    if (get(n, "kind") == "dk_dialog" and has(n, "open") and
+        not get(n, "open")) {
+        return false;
+    }
+    if (has(n, "focusable") and type(get(n, "focusable")) == "bool") {
+        return get(n, "focusable");
+    }
+    # ui nodes: any id node except progress (ui_focus_ids rule).
+    return has(n, "id") and type(get(n, "id")) == "str" and
+           len(get(n, "id")) > 0 and get(n, "kind") != "progress";
+}
+fn dk_find(nodes: list, id: str) -> any {
+    var i: int = 0;
+    while (i < len(nodes)) {
+        if (type(nodes[i]) == "map" and get(nodes[i], "id") == id) {
+            return nodes[i];
+        }
+        i = i + 1;
+    }
+    return nil;
+}
+
+# ---- metrics (see header) ----
+fn dk_menubar_h() -> int { return 30; }
+fn dk_toolbar_h() -> int { return 36; }
+fn dk_statusbar_h() -> int { return 26; }
+fn dk_row_h() -> int { return 22; }
+fn dk_table_header_h() -> int { return 26; }
+fn dk_menu_row_h() -> int { return 24; }
+fn dk_line_h() -> int { return 20; }
+fn dk_text_width(text: str, size: num) -> num {
+    return ui_text_width(text, size);
+}
+fn dk_truncate(text: str, size: num, max_w: num) -> str {
+    return ui_truncate(text, size, max_w);
+}
+fn dk_is_container(kind: any) -> bool {
+    return kind == "dk_vbox" or kind == "dk_hbox" or
+           kind == "dk_grid";
+}
+
+# ---- themes ----
+fn dk_theme_map(name: str, bg: list, panel: list, panel2: list,
+                text: list, muted: list, accent: list,
+                border: list, sel: list, on_sel: list,
+                on_accent: list) -> map {
+    var t: map = map();
+    set(t, "name", name);
+    set(t, "bg", bg); set(t, "panel", panel); set(t, "panel2", panel2);
+    set(t, "text", text); set(t, "muted", muted);
+    set(t, "accent", accent); set(t, "border", border);
+    set(t, "sel", sel); set(t, "on_sel", on_sel);
+    set(t, "on_accent", on_accent);
+    return t;
+}
+# Palettes: text/muted/on_sel/on_accent all >= 4.5:1 on the
+# surfaces they sit on (WCAG relative luminance, test-verified).
+fn dk_theme(name: str) -> map {
+    if (name == "dark") {
+        return dk_theme_map("dark", list(22, 24, 30),
+            list(32, 35, 43), list(42, 46, 56), list(238, 241, 246),
+            list(174, 182, 196), list(96, 165, 250),
+            list(74, 82, 98), list(30, 64, 112), list(238, 241, 246),
+            list(10, 18, 32));
+    }
+    if (name == "high_contrast") {
+        return dk_theme_map("high_contrast", list(0, 0, 0),
+            list(0, 0, 0), list(24, 24, 24), list(255, 255, 255),
+            list(255, 255, 0), list(0, 255, 255),
+            list(255, 255, 255), list(255, 255, 0), list(0, 0, 0),
+            list(0, 0, 0));
+    }
+    var t: map = dk_theme_map("light", list(243, 245, 248),
+        list(255, 255, 255), list(232, 236, 242), list(27, 31, 38),
+        list(82, 92, 108), list(11, 87, 208),
+        list(194, 201, 212), list(205, 225, 252), list(27, 31, 38),
+        list(255, 255, 255));
+    if (name != "light") {
+        set(t, "name", name);
+        set(t, "error", "unknown_theme:" + name);
+    }
+    return t;
+}
+fn dk_luminance(c: list) -> num {
+    var total: num = 0;
+    let weights: list = list(0.2126, 0.7152, 0.0722);
+    var i: int = 0;
+    while (i < 3) {
+        var v: num = c[i] / 255;
+        if (v <= 0.03928) { v = v / 12.92; }
+        else { v = pow((v + 0.055) / 1.055, 2.4); }
+        total = total + weights[i] * v;
+        i = i + 1;
+    }
+    return total;
+}
+# WCAG contrast ratio 1..21 between two [r,g,b] colours.
+fn dk_contrast_ratio(a: list, b: list) -> num {
+    let la: num = dk_luminance(a);
+    let lb: num = dk_luminance(b);
+    var hi: num = la;
+    var lo: num = lb;
+    if (lb > la) { hi = lb; lo = la; }
+    return (hi + 0.05) / (lo + 0.05);
+}
+fn dk_theme_color(theme: map, key: str, fallback: str) -> list {
+    if (dk_color_ok(get(theme, key))) { return get(theme, key); }
+    return get(theme, fallback);
+}
+# "low_contrast:<fg>_on_<bg>:<ratio>" for each failing pair.
+# Text pairs need 4.5; the accent (focus ring, non-text) needs 3.
+fn dk_theme_contrast_errors(theme: map) -> list {
+    var errors: list = list();
+    if (type(theme) != "map") {
+        push(errors, "invalid_theme:theme");
+        return errors;
+    }
+    let pairs: list = list(
+        list("text", "bg", 4.5), list("text", "panel", 4.5),
+        list("text", "panel2", 4.5), list("muted", "bg", 4.5),
+        list("muted", "panel", 4.5), list("muted", "panel2", 4.5),
+        list("on_sel", "sel", 4.5),
+        list("on_accent", "accent", 4.5),
+        list("accent", "bg", 3), list("accent", "panel", 3));
+    var i: int = 0;
+    while (i < len(pairs)) {
+        let fg_key: str = pairs[i][0];
+        let bg_key: str = pairs[i][1];
+        var fg: list = get(theme, fg_key);
+        if (not dk_color_ok(fg)) {
+            if (fg_key == "on_sel") { fg = get(theme, "text"); }
+            else if (fg_key == "on_accent") {
+                fg = get(theme, "panel");
+            }
+        }
+        let bg: list = get(theme, bg_key);
+        if (dk_color_ok(fg) and dk_color_ok(bg)) {
+            let ratio: num = dk_contrast_ratio(fg, bg);
+            if (ratio < pairs[i][2]) {
+                push(errors, "low_contrast:" + fg_key + "_on_" +
+                     bg_key + ":" + str(floor(ratio * 100) / 100));
+            }
+        }
+        i = i + 1;
+    }
+    return errors;
+}
+fn dk_color_ok(c: any) -> bool {
+    if (type(c) != "list" or len(c) != 3) { return false; }
+    var i: int = 0;
+    while (i < 3) {
+        if (type(c[i]) != "num" or c[i] < 0 or c[i] > 255) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+fn dk_theme_error(theme: any) -> str {
+    if (type(theme) != "map") { return "invalid_theme:theme"; }
+    if (has(theme, "error") and type(get(theme, "error")) == "str" and
+        len(get(theme, "error")) > 0) {
+        return get(theme, "error");
+    }
+    let fields: list = list("bg", "panel", "panel2", "text", "muted",
+                            "accent", "border", "sel");
+    let optional: list = list("on_sel", "on_accent");
+    var k: int = 0;
+    while (k < len(optional)) {
+        if (has(theme, optional[k]) and
+            not dk_color_ok(get(theme, optional[k]))) {
+            return "invalid_theme:" + optional[k];
+        }
+        k = k + 1;
+    }
+    var i: int = 0;
+    while (i < len(fields)) {
+        if (not dk_color_ok(get(theme, fields[i]))) {
+            return "invalid_theme:" + fields[i];
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+# ---- constructors ----
+fn dk_base(kind: str, id: str, x: int, y: int, w: int, h: int,
+           label: str, focusable: bool) -> map {
+    var n: map = map();
+    set(n, "kind", kind);
+    set(n, "id", id);
+    set(n, "x", x); set(n, "y", y);
+    set(n, "w", w); set(n, "h", h);
+    set(n, "label", label);
+    set(n, "text", label);
+    set(n, "r", 70); set(n, "g", 160); set(n, "b", 255);
+    set(n, "focusable", focusable);
+    set(n, "selected", -1);
+    set(n, "scroll", 0);
+    set(n, "open", false);
+    set(n, "disabled", false);
+    set(n, "description", "");
+    set(n, "shortcut", "");
+    set(n, "live", "");
+    return n;
+}
+fn dk_min(v: int, lo: int) -> int {
+    if (v < lo) { return lo; }
+    return v;
+}
+fn dk_menubar(id: str, x: int, y: int, w: int, items: list) -> map {
+    let its: list = dk_str_list(items);
+    var n: map = dk_base("dk_menubar", id, x, y, dk_min(w, 40), dk_menubar_h(),
+                         "Menubar: " + dk_join(its, ", "), true);
+    set(n, "items", its);
+    if (len(its) > 0) { set(n, "selected", 0); }
+    set(n, "open_item", -1);
+    return n;
+}
+fn dk_toolbar(id: str, x: int, y: int, w: int, items: list) -> map {
+    let its: list = dk_str_list(items);
+    var n: map = dk_base("dk_toolbar", id, x, y, dk_min(w, 40), dk_toolbar_h(),
+                         "Toolbar: " + dk_join(its, ", "), true);
+    set(n, "items", its);
+    if (len(its) > 0) { set(n, "selected", 0); }
+    return n;
+}
+fn dk_tree(id: str, x: int, y: int, w: int, h: int,
+           items: list) -> map {
+    var its: list = list();
+    var labels: list = list();
+    var i: int = 0;
+    while (i < len(items)) {
+        var label: str = "";
+        var depth: int = 0;
+        var expanded: bool = false;
+        if (type(items[i]) == "map") {
+            if (type(get(items[i], "label")) == "str") {
+                label = get(items[i], "label");
+            }
+            if (type(get(items[i], "depth")) == "num") {
+                depth = floor(get(items[i], "depth"));
+                if (depth < 0) { depth = 0; }
+            }
+            if (type(get(items[i], "expanded")) == "bool") {
+                expanded = get(items[i], "expanded");
+            }
+        } else { label = str(items[i]); }
+        var item: map = map();
+        set(item, "label", label);
+        set(item, "depth", depth);
+        set(item, "expanded", expanded);
+        push(its, item);
+        push(labels, label);
+        i = i + 1;
+    }
+    var n: map = dk_base("dk_tree", id, x, y, dk_min(w, 40),
+                         dk_min(h, dk_row_h()),
+                         "Tree: " + dk_join(labels, ", "), true);
+    set(n, "items", its);
+    if (len(its) > 0) { set(n, "selected", 0); }
+    return n;
+}
+fn dk_table(id: str, x: int, y: int, w: int, h: int, cols: list,
+            rows: list) -> map {
+    let cs: list = dk_str_list(cols);
+    var rs: list = list();
+    var i: int = 0;
+    while (i < len(rows)) {
+        var row: list = list();
+        var j: int = 0;
+        while (j < len(cs)) {
+            var cell: str = "";
+            if (type(rows[i]) == "list" and j < len(rows[i])) {
+                if (type(rows[i][j]) == "str") { cell = rows[i][j]; }
+                else { cell = str(rows[i][j]); }
+            }
+            push(row, cell);
+            j = j + 1;
+        }
+        push(rs, row);
+        i = i + 1;
+    }
+    var n: map = dk_base("dk_table", id, x, y, dk_min(w, 40),
+                         dk_min(h, dk_table_header_h() +
+                                dk_row_h()),
+                         "Table: " + dk_join(cs, ", "), true);
+    set(n, "cols", cs);
+    set(n, "rows", rs);
+    if (len(rs) > 0) { set(n, "selected", 0); }
+    return n;
+}
+fn dk_split(id: str, x: int, y: int, w: int, h: int, ratio: num,
+            vertical: bool) -> map {
+    var n: map = dk_base("dk_split", id, x, y, dk_min(w, 20),
+                         dk_min(h, 20), "Splitter", true);
+    set(n, "ratio", dk_clamp(ratio, 0.05, 0.95));
+    set(n, "vertical", vertical);
+    return n;
+}
+fn dk_dialog(id: str, x: int, y: int, w: int, h: int, title: str,
+             body: str, buttons: list) -> map {
+    let bs: list = dk_str_list(buttons);
+    var n: map = dk_base("dk_dialog", id, x, y, dk_min(w, 160),
+                         dk_min(h, 120), title, true);
+    set(n, "title", title);
+    set(n, "body", body);
+    set(n, "text", body);
+    set(n, "buttons", bs);
+    set(n, "open", true);
+    if (len(bs) > 0) { set(n, "selected", 0); }
+    return n;
+}
+fn dk_statusbar(id: str, x: int, y: int, w: int, text: str) -> map {
+    var n: map = dk_base("dk_statusbar", id, x, y, dk_min(w, 40),
+                         dk_statusbar_h(), text, false);
+    set(n, "live", "polite");
+    set(n, "text", text);
+    return n;
+}
+fn dk_textarea(id: str, x: int, y: int, w: int, h: int,
+               text: str) -> map {
+    var n: map = dk_base("dk_textarea", id, x, y, dk_min(w, 40),
+                         dk_min(h, 44), "Text area", true);
+    set(n, "text", text);
+    set(n, "cursor", len(text));
+    return n;
+}
+fn dk_groupbox(id: str, x: int, y: int, w: int, h: int,
+               title: str) -> map {
+    var n: map = dk_base("dk_groupbox", id, x, y, dk_min(w, 40),
+                         dk_min(h, 36), title, false);
+    set(n, "title", title);
+    return n;
+}
+
+# ---- layout containers ----
+fn dk_opts() -> map {
+    var o: map = map();
+    set(o, "gap", 0);
+    set(o, "padding", 0);
+    return o;
+}
+fn dk_box_opts(gap: int, padding: int) -> map {
+    var o: map = dk_opts();
+    set(o, "gap", gap);
+    set(o, "padding", padding);
+    return o;
+}
+fn dk_container(kind: str, id: str, children: any,
+                opts: any) -> map {
+    var label: str = id;
+    if (type(opts) == "map" and type(get(opts, "label")) == "str" and
+        len(get(opts, "label")) > 0) {
+        label = get(opts, "label");
+    }
+    var n: map = dk_base(kind, id, 0, 0, 0, 0, label, false);
+    set(n, "children", children);
+    set(n, "opts", opts);
+    return n;
+}
+fn dk_vbox(id: str, children: any, opts: any) -> map {
+    return dk_container("dk_vbox", id, children, opts);
+}
+fn dk_hbox(id: str, children: any, opts: any) -> map {
+    return dk_container("dk_hbox", id, children, opts);
+}
+fn dk_grid(id: str, children: any, cols: int, opts: any) -> map {
+    var n: map = dk_container("dk_grid", id, children, opts);
+    set(n, "cols", cols);
+    return n;
+}
+fn dk_flex(node: map, weight: num) -> map {
+    set(node, "flex", weight);
+    return node;
+}
+fn dk_span(node: map, col_span: int, row_span: int) -> map {
+    set(node, "col_span", col_span);
+    set(node, "row_span", row_span);
+    return node;
+}
+fn dk_place(node: map, col: int, row: int) -> map {
+    set(node, "col", col);
+    set(node, "row", row);
+    return node;
+}
+fn dk_minmax(node: map, min_w: int, min_h: int, max_w: int,
+              max_h: int) -> map {
+    set(node, "min_w", min_w); set(node, "min_h", min_h);
+    set(node, "max_w", max_w); set(node, "max_h", max_h);
+    return node;
+}
+
+# ---- node validation (shared by render and event) ----
+fn dk_str_items_ok(items: any) -> bool {
+    if (type(items) != "list") { return false; }
+    var i: int = 0;
+    while (i < len(items)) {
+        if (type(items[i]) != "str") { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+fn dk_selected_ok(n: map, count: int) -> bool {
+    if (not dk_field_num(n, "selected")) { return false; }
+    let s: num = get(n, "selected");
+    if (floor(s) != s) { return false; }
+    if (count == 0) { return s == -1; }
+    return s >= 0 and s < count;
+}
+fn dk_node_error(n: any) -> str {
+    if (type(n) != "map") { return "invalid_node:not_a_map"; }
+    let kind: any = get(n, "kind");
+    if (type(kind) != "str") { return "invalid_node:kind"; }
+    if (ui_is_widget(kind)) { return ui_widget_check(n); }
+    if (kind == "rect" or kind == "text" or kind == "button") {
+        let fields: list = list("x", "y", "w", "h", "r", "g", "b");
+        var i: int = 0;
+        while (i < len(fields)) {
+            if (not dk_field_num(n, fields[i])) {
+                return "invalid_ui_node:" + kind;
+            }
+            i = i + 1;
+        }
+        if (type(get(n, "text")) != "str" or
+            type(get(n, "id")) != "str") {
+            return "invalid_ui_node:" + kind;
+        }
+        return "";
+    }
+    if (dk_is_container(kind)) {
+        return dk_layout_validate(n);
+    }
+    if (not dk_is_dk(kind)) { return "invalid_ui_node:" + kind; }
+    var id: str = "";
+    if (type(get(n, "id")) == "str") { id = get(n, "id"); }
+    let prefix: str = "invalid_desktop_node:" + id + ":";
+    if (len(id) == 0) { return prefix + "id"; }
+    if (not dk_field_num(n, "x") or not dk_field_num(n, "y") or
+        not dk_field_num(n, "w") or not dk_field_num(n, "h") or
+        get(n, "w") <= 0 or get(n, "h") <= 0) {
+        return prefix + "geometry";
+    }
+    if (type(get(n, "label")) != "str" or
+        len(get(n, "label")) == 0) {
+        return prefix + "label";
+    }
+    if ((has(n, "description") and
+         type(get(n, "description")) != "str") or
+        (has(n, "shortcut") and
+         type(get(n, "shortcut")) != "str") or
+        (has(n, "live") and get(n, "live") != "" and
+         get(n, "live") != "polite" and
+         get(n, "live") != "assertive")) {
+        var aid: str = "";
+        if (type(get(n, "id")) == "str") { aid = get(n, "id"); }
+        return "invalid_desktop_node:" + aid + ":a11y";
+    }
+    if (type(get(n, "focusable")) != "bool" or
+        type(get(n, "open")) != "bool" or
+        not dk_field_num(n, "scroll") or get(n, "scroll") < 0 or
+        floor(get(n, "scroll")) != get(n, "scroll")) {
+        return prefix + "state";
+    }
+    if (kind == "dk_menubar" or kind == "dk_toolbar") {
+        if (not dk_str_items_ok(get(n, "items")) or
+            not dk_selected_ok(n, len(get(n, "items")))) {
+            return prefix + "items";
+        }
+    } else if (kind == "dk_tree") {
+        if (type(get(n, "items")) != "list" or
+            not dk_selected_ok(n, len(get(n, "items")))) {
+            return prefix + "items";
+        }
+        var i: int = 0;
+        while (i < len(get(n, "items"))) {
+            let item: any = get(n, "items")[i];
+            if (type(item) != "map" or
+                type(get(item, "label")) != "str" or
+                type(get(item, "depth")) != "num" or
+                get(item, "depth") < 0 or
+                type(get(item, "expanded")) != "bool") {
+                return prefix + "items";
+            }
+            i = i + 1;
+        }
+    } else if (kind == "dk_table") {
+        if (not dk_str_items_ok(get(n, "cols")) or
+            type(get(n, "rows")) != "list" or
+            not dk_selected_ok(n, len(get(n, "rows")))) {
+            return prefix + "table";
+        }
+        var i2: int = 0;
+        while (i2 < len(get(n, "rows"))) {
+            if (not dk_str_items_ok(get(n, "rows")[i2]) or
+                len(get(n, "rows")[i2]) != len(get(n, "cols"))) {
+                return prefix + "table";
+            }
+            i2 = i2 + 1;
+        }
+    } else if (kind == "dk_split") {
+        if (not dk_field_num(n, "ratio") or get(n, "ratio") < 0 or
+            get(n, "ratio") > 1 or
+            type(get(n, "vertical")) != "bool") {
+            return prefix + "ratio";
+        }
+    } else if (kind == "dk_dialog") {
+        if (type(get(n, "title")) != "str" or
+            type(get(n, "body")) != "str" or
+            not dk_str_items_ok(get(n, "buttons")) or
+            not dk_selected_ok(n, len(get(n, "buttons")))) {
+            return prefix + "dialog";
+        }
+    } else if (kind == "dk_textarea") {
+        if (type(get(n, "text")) != "str" or
+            not dk_field_num(n, "cursor") or get(n, "cursor") < 0 or
+            get(n, "cursor") > len(get(n, "text"))) {
+            return prefix + "textarea";
+        }
+    } else if (kind == "dk_statusbar") {
+        if (type(get(n, "text")) != "str") {
+            return prefix + "text";
+        }
+    } else if (kind == "dk_groupbox") {
+        if (type(get(n, "title")) != "str") {
+            return prefix + "title";
+        }
+    }
+    return "";
+}
+fn dk_nodes_error(nodes: any) -> str {
+    if (type(nodes) != "list") { return "invalid_node:not_a_list"; }
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let err: str = dk_node_error(nodes[i]);
+        if (len(err) > 0) { return err; }
+        i = i + 1;
+    }
+    return "";
+}
+
+# ---- geometry shared by render and event ----
+fn dk_bar_item_w(n: map) -> int {
+    let count: int = len(get(n, "items"));
+    if (count == 0) { return get(n, "w"); }
+    var w: int = floor(get(n, "w") / count);
+    if (w < 1) { w = 1; }
+    return w;
+}
+# Menubar items are sized to their label (+28 padding), packed
+# from the left like a real menu bar; toolbar items stay equal.
+fn dk_menu_item_w(n: map, index: int) -> int {
+    return floor(dk_text_width(get(n, "items")[index], 13) +
+                 0.5) + 28;
+}
+fn dk_menu_item_x(n: map, index: int) -> int {
+    var x: int = get(n, "x");
+    var i: int = 0;
+    while (i < index) {
+        x = x + dk_menu_item_w(n, i);
+        i = i + 1;
+    }
+    return x;
+}
+fn dk_menu_item_at(n: map, px: num) -> int {
+    var i: int = 0;
+    while (i < len(get(n, "items"))) {
+        let ix: int = dk_menu_item_x(n, i);
+        if (px >= ix and px < ix + dk_menu_item_w(n, i)) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+fn dk_dropdown_w(n: map) -> int {
+    var w: int = 180;
+    if (get(n, "selected") >= 0 and
+        dk_menu_item_w(n, get(n, "selected")) > w) {
+        w = dk_menu_item_w(n, get(n, "selected"));
+    }
+    return w;
+}
+fn dk_dialog_button_rect(n: map, index: int) -> list {
+    let count: int = len(get(n, "buttons"));
+    let bw: int = 96;
+    let bh: int = 32;
+    let total: int = count * bw + (count - 1) * 8;
+    let x0: int = get(n, "x") + get(n, "w") - 12 - total;
+    return list(x0 + index * (bw + 8),
+                get(n, "y") + get(n, "h") - 12 - bh, bw, bh);
+}
+fn dk_visible_rows(n: map, header: int) -> int {
+    var row_h: int = dk_row_h();
+    if (get(n, "kind") == "dk_textarea") { row_h = dk_line_h(); }
+    var rows: int = floor((get(n, "h") - header) / row_h);
+    if (rows < 1) { rows = 1; }
+    return rows;
+}
+fn dk_max_scroll(n: map) -> int {
+    let kind: str = get(n, "kind");
+    var count: int = 0;
+    var visible: int = 1;
+    if (kind == "dk_tree") {
+        count = len(get(n, "items"));
+        visible = dk_visible_rows(n, 0);
+    } else if (kind == "dk_table") {
+        count = len(get(n, "rows"));
+        visible = dk_visible_rows(n, dk_table_header_h());
+    } else if (kind == "dk_textarea") {
+        count = len(split(get(n, "text"), "\n"));
+        visible = dk_visible_rows(n, 20);
+    } else { return 0; }
+    var max_s: int = count - visible;
+    if (max_s < 0) { max_s = 0; }
+    return max_s;
+}
+
+# Numeric field or the -999999 sentinel when present-but-invalid.
+fn dk_num_field(n: map, key: str, fallback: num) -> num {
+    if (not has(n, key)) { return fallback; }
+    if (type(get(n, key)) != "num") { return -999999; }
+    return get(n, key);
+}
+fn dk_padding_of(opts: map) -> list {
+    if (not has(opts, "padding")) { return list(0, 0, 0, 0); }
+    let p: any = get(opts, "padding");
+    if (type(p) == "num") {
+        if (p < 0) { return list(); }
+        return list(floor(p), floor(p), floor(p), floor(p));
+    }
+    if (type(p) == "list" and (len(p) == 2 or len(p) == 4)) {
+        var out: list = list();
+        var i: int = 0;
+        while (i < len(p)) {
+            if (type(p[i]) != "num" or p[i] < 0) { return list(); }
+            push(out, floor(p[i]));
+            i = i + 1;
+        }
+        if (len(p) == 2) {
+            return list(out[0], out[1], out[0], out[1]);
+        }
+        return out;
+    }
+    return list();
+}
+fn dk_child_id(child: any, parent_id: str) -> str {
+    if (type(child) == "map" and type(get(child, "id")) == "str" and
+        len(get(child, "id")) > 0) {
+        return get(child, "id");
+    }
+    return parent_id;
+}
+fn dk_layout_child_error(child: any, parent_id: str) -> str {
+    if (type(child) != "map") {
+        return "invalid_layout:" + parent_id + ":children";
+    }
+    let cid: str = dk_child_id(child, parent_id);
+    let flex: num = dk_num_field(child, "flex", 0);
+    if (flex == -999999 or flex < 0) {
+        return "invalid_layout:" + cid + ":flex";
+    }
+    let fields: list = list("min_w", "min_h", "max_w", "max_h");
+    var i: int = 0;
+    while (i < len(fields)) {
+        let v: num = dk_num_field(child, fields[i], 0);
+        if (v == -999999 or v < 0) {
+            return "invalid_layout:" + cid + ":min";
+        }
+        i = i + 1;
+    }
+    if (dk_num_field(child, "max_w", 0) > 0 and
+        dk_num_field(child, "min_w", 0) >
+            dk_num_field(child, "max_w", 0)) {
+        return "invalid_layout:" + cid + ":max";
+    }
+    if (dk_num_field(child, "max_h", 0) > 0 and
+        dk_num_field(child, "min_h", 0) >
+            dk_num_field(child, "max_h", 0)) {
+        return "invalid_layout:" + cid + ":max";
+    }
+    let spans: list = list("col_span", "row_span");
+    i = 0;
+    while (i < len(spans)) {
+        let v2: num = dk_num_field(child, spans[i], 1);
+        if (v2 == -999999 or v2 < 1 or floor(v2) != v2) {
+            return "invalid_layout:" + cid + ":span";
+        }
+        i = i + 1;
+    }
+    let places: list = list("col", "row");
+    i = 0;
+    while (i < len(places)) {
+        let v3: num = dk_num_field(child, places[i], -1);
+        if (v3 == -999999 or v3 < -1 or floor(v3) != v3) {
+            return "invalid_layout:" + cid + ":place";
+        }
+        i = i + 1;
+    }
+    return "";
+}
+fn dk_weights_error(opts: map, key: str, count: int,
+                     id: str) -> str {
+    if (not has(opts, key)) { return ""; }
+    let ws: any = get(opts, key);
+    if (count > 0 and (type(ws) != "list" or len(ws) != count)) {
+        return "invalid_layout:" + id + ":weights";
+    }
+    if (type(ws) != "list") {
+        return "invalid_layout:" + id + ":weights";
+    }
+    var i: int = 0;
+    while (i < len(ws)) {
+        if (type(ws[i]) != "num" or ws[i] <= 0) {
+            return "invalid_layout:" + id + ":weights";
+        }
+        i = i + 1;
+    }
+    return "";
+}
+# Structural validation of a (possibly nested) container tree.
+fn dk_layout_validate(n: any) -> str {
+    if (type(n) != "map") { return "invalid_layout::children"; }
+    if (not dk_is_container(get(n, "kind"))) { return ""; }
+    var id: str = "";
+    if (type(get(n, "id")) == "str") { id = get(n, "id"); }
+    if (len(id) == 0) { return "invalid_layout::geometry"; }
+    if (type(get(n, "children")) != "list") {
+        return "invalid_layout:" + id + ":children";
+    }
+    if (type(get(n, "opts")) != "map") {
+        return "invalid_layout:" + id + ":opts";
+    }
+    let opts: map = get(n, "opts");
+    let gap: num = dk_num_field(opts, "gap", 0);
+    if (gap == -999999 or gap < 0) {
+        return "invalid_layout:" + id + ":gap";
+    }
+    let gaps: list = list("col_gap", "row_gap");
+    var gi: int = 0;
+    while (gi < len(gaps)) {
+        let gv: num = dk_num_field(opts, gaps[gi], gap);
+        if (gv == -999999 or gv < 0) {
+            return "invalid_layout:" + id + ":gap";
+        }
+        gi = gi + 1;
+    }
+    if (len(dk_padding_of(opts)) == 0) {
+        return "invalid_layout:" + id + ":padding";
+    }
+    if (has(opts, "align")) {
+        let a: any = get(opts, "align");
+        if (a != "stretch" and a != "start" and a != "center" and
+            a != "end") {
+            return "invalid_layout:" + id + ":align";
+        }
+    }
+    if (has(opts, "justify")) {
+        let j: any = get(opts, "justify");
+        if (j != "start" and j != "center" and j != "end") {
+            return "invalid_layout:" + id + ":justify";
+        }
+    }
+    if (get(n, "kind") == "dk_grid") {
+        let cols: num = dk_num_field(n, "cols", 0);
+        if (cols == -999999 or cols < 1 or floor(cols) != cols) {
+            return "invalid_layout:" + id + ":cols";
+        }
+        let rows: num = dk_num_field(opts, "rows", 0);
+        if (rows == -999999 or rows < 0 or floor(rows) != rows) {
+            return "invalid_layout:" + id + ":rows";
+        }
+        var werr: str = dk_weights_error(opts, "col_weights",
+                                         floor(cols), id);
+        if (len(werr) > 0) { return werr; }
+        werr = dk_weights_error(opts, "row_weights", floor(rows),
+                                id);
+        if (len(werr) > 0) { return werr; }
+    }
+    let children: list = get(n, "children");
+    var i: int = 0;
+    while (i < len(children)) {
+        let cerr: str = dk_layout_child_error(children[i], id);
+        if (len(cerr) > 0) { return cerr; }
+        if (get(n, "kind") == "dk_grid" and
+            dk_num_field(children[i], "col_span", 1) >
+                dk_num_field(n, "cols", 0)) {
+            return "invalid_layout:" +
+                   dk_child_id(children[i], id) + ":span";
+        }
+        let nerr: str = dk_layout_validate(children[i]);
+        if (len(nerr) > 0) { return nerr; }
+        i = i + 1;
+    }
+    return "";
+}
+fn dk_clamp_size(v: num, min_v: num, max_v: num) -> int {
+    var out: num = v;
+    if (out < min_v) { out = min_v; }
+    if (max_v > 0 and out > max_v) { out = max_v; }
+    if (out < 0) { out = 0; }
+    return floor(out);
+}
+# Natural (unflexed) size [w,h]; grid cells use the largest child.
+fn dk_natural(n: map) -> list {
+    if (not dk_is_container(get(n, "kind"))) {
+        var w: num = dk_num_field(n, "w", 0);
+        var h: num = dk_num_field(n, "h", 0);
+        if (w == -999999 or w < 0) { w = 0; }
+        if (h == -999999 or h < 0) { h = 0; }
+        return list(floor(w), floor(h));
+    }
+    let opts: map = get(n, "opts");
+    let pad: list = dk_padding_of(opts);
+    let gap: int = floor(dk_num_field(opts, "gap", 0));
+    let children: list = get(n, "children");
+    var i: int = 0;
+    if (get(n, "kind") == "dk_grid") {
+        let cols: int = floor(dk_num_field(n, "cols", 1));
+        var cell_w: int = 0;
+        var cell_h: int = 0;
+        while (i < len(children)) {
+            let nat: list = dk_natural(children[i]);
+            let cw: int = floor((nat[0] +
+                dk_num_field(children[i], "col_span", 1) - 1) /
+                dk_num_field(children[i], "col_span", 1));
+            let ch: int = floor((nat[1] +
+                dk_num_field(children[i], "row_span", 1) - 1) /
+                dk_num_field(children[i], "row_span", 1));
+            if (cw > cell_w) { cell_w = cw; }
+            if (ch > cell_h) { cell_h = ch; }
+            i = i + 1;
+        }
+        var rows: int = floor(dk_num_field(opts, "rows", 0));
+        if (rows == 0 and len(children) > 0) {
+            rows = floor((len(children) + cols - 1) / cols);
+        }
+        var gw: int = pad[0] + pad[2] + cols * cell_w;
+        if (cols > 1) { gw = gw + (cols - 1) * gap; }
+        var gh: int = pad[1] + pad[3] + rows * cell_h;
+        if (rows > 1) { gh = gh + (rows - 1) * gap; }
+        return list(gw, gh);
+    }
+    let vertical: bool = get(n, "kind") == "dk_vbox";
+    var main: int = 0;
+    var cross: int = 0;
+    while (i < len(children)) {
+        let child: map = children[i];
+        let nat: list = dk_natural(child);
+        var cw2: int = dk_clamp_size(nat[0],
+            dk_num_field(child, "min_w", 0),
+            dk_num_field(child, "max_w", 0));
+        var ch2: int = dk_clamp_size(nat[1],
+            dk_num_field(child, "min_h", 0),
+            dk_num_field(child, "max_h", 0));
+        if (dk_num_field(child, "flex", 0) > 0) {
+            if (vertical) {
+                ch2 = floor(dk_num_field(child, "min_h", 0));
+            } else {
+                cw2 = floor(dk_num_field(child, "min_w", 0));
+            }
+        }
+        if (vertical) {
+            main = main + ch2;
+            if (cw2 > cross) { cross = cw2; }
+        } else {
+            main = main + cw2;
+            if (ch2 > cross) { cross = ch2; }
+        }
+        i = i + 1;
+    }
+    if (len(children) > 1) {
+        main = main + gap * (len(children) - 1);
+    }
+    if (vertical) {
+        return list(pad[0] + pad[2] + cross,
+                    pad[1] + pad[3] + main);
+    }
+    return list(pad[0] + pad[2] + main,
+                pad[1] + pad[3] + cross);
+}
+fn dk_layout_alloc(n: map, x: int, y: int, w: int, h: int,
+                   out: list) -> str {
+    if (not dk_is_container(get(n, "kind"))) {
+        set(n, "x", x); set(n, "y", y);
+        set(n, "w", w); set(n, "h", h);
+        push(out, n);
+        return "";
+    }
+    set(n, "x", x); set(n, "y", y);
+    set(n, "w", w); set(n, "h", h);
+    if (get(n, "kind") == "dk_grid") {
+        return dk_layout_grid(n, x, y, w, h, out);
+    }
+    return dk_layout_box(n, x, y, w, h, out);
+}
+fn dk_layout_box(n: map, x: int, y: int, w: int, h: int,
+                 out: list) -> str {
+    let vertical: bool = get(n, "kind") == "dk_vbox";
+    let opts: map = get(n, "opts");
+    let pad: list = dk_padding_of(opts);
+    let gap: int = floor(dk_num_field(opts, "gap", 0));
+    var align: str = "stretch";
+    if (type(get(opts, "align")) == "str") {
+        align = get(opts, "align");
+    }
+    var justify: str = "start";
+    if (type(get(opts, "justify")) == "str") {
+        justify = get(opts, "justify");
+    }
+    let inner_x: int = x + pad[0];
+    let inner_y: int = y + pad[1];
+    var inner_w: int = w - pad[0] - pad[2];
+    var inner_h: int = h - pad[1] - pad[3];
+    if (inner_w < 0) { inner_w = 0; }
+    if (inner_h < 0) { inner_h = 0; }
+    var main_avail: int = inner_w;
+    var cross_avail: int = inner_h;
+    if (vertical) { main_avail = inner_h; cross_avail = inner_w; }
+    let children: list = get(n, "children");
+    let count: int = len(children);
+    var sizes: list = list();
+    var flexes: list = list();
+    var mins: list = list();
+    var maxes: list = list();
+    var used: int = 0;
+    if (count > 1) { used = gap * (count - 1); }
+    var i: int = 0;
+    while (i < count) {
+        let child: map = children[i];
+        let nat: list = dk_natural(child);
+        var nat_main: int = nat[0];
+        var min_main: int = floor(dk_num_field(child, "min_w", 0));
+        var max_main: int = floor(dk_num_field(child, "max_w", 0));
+        if (vertical) {
+            nat_main = nat[1];
+            min_main = floor(dk_num_field(child, "min_h", 0));
+            max_main = floor(dk_num_field(child, "max_h", 0));
+        }
+        let flex: num = dk_num_field(child, "flex", 0);
+        var size: int = dk_clamp_size(nat_main, min_main, max_main);
+        if (flex > 0) {
+            size = dk_clamp_size(min_main, min_main, max_main);
+        }
+        push(sizes, size);
+        push(flexes, flex);
+        push(mins, min_main);
+        push(maxes, max_main);
+        used = used + size;
+        i = i + 1;
+    }
+    var remaining: int = main_avail - used;
+    if (remaining > 0) {
+        # Grow flex children by weight, capped, surplus moves on.
+        var guard: int = 0;
+        while (remaining > 0 and guard < count + 2) {
+            var total_flex: num = 0;
+            i = 0;
+            while (i < count) {
+                if (flexes[i] > 0 and
+                    (maxes[i] == 0 or sizes[i] < maxes[i])) {
+                    total_flex = total_flex + flexes[i];
+                }
+                i = i + 1;
+            }
+            if (total_flex == 0) { guard = count + 2; }
+            else {
+                var given: int = 0;
+                i = 0;
+                while (i < count) {
+                    if (flexes[i] > 0 and
+                        (maxes[i] == 0 or sizes[i] < maxes[i])) {
+                        var share: int = floor(remaining *
+                            flexes[i] / total_flex);
+                        if (maxes[i] > 0 and
+                            sizes[i] + share > maxes[i]) {
+                            share = maxes[i] - sizes[i];
+                        }
+                        sizes[i] = sizes[i] + share;
+                        given = given + share;
+                    }
+                    i = i + 1;
+                }
+                remaining = remaining - given;
+                if (given == 0 and remaining > 0) {
+                    # Rounding leftovers go to the first flex child
+                    # that can still grow, one pixel at a time.
+                    i = 0;
+                    var placed: bool = false;
+                    while (i < count and not placed) {
+                        if (flexes[i] > 0 and
+                            (maxes[i] == 0 or
+                             sizes[i] < maxes[i])) {
+                            sizes[i] = sizes[i] + 1;
+                            remaining = remaining - 1;
+                            placed = true;
+                        }
+                        i = i + 1;
+                    }
+                    if (not placed) { remaining = 0; }
+                }
+            }
+            guard = guard + 1;
+        }
+    } else if (remaining < 0) {
+        # Shrink towards minimums, proportional to shrinkable room.
+        var deficit: int = -remaining;
+        var room: int = 0;
+        i = 0;
+        while (i < count) {
+            if (sizes[i] > mins[i]) {
+                room = room + sizes[i] - mins[i];
+            }
+            i = i + 1;
+        }
+        if (room > 0) {
+            var cut_total: int = 0;
+            i = 0;
+            while (i < count) {
+                if (sizes[i] > mins[i]) {
+                    var cut: int = floor(deficit *
+                        (sizes[i] - mins[i]) / room);
+                    if (cut > sizes[i] - mins[i]) {
+                        cut = sizes[i] - mins[i];
+                    }
+                    sizes[i] = sizes[i] - cut;
+                    cut_total = cut_total + cut;
+                }
+                i = i + 1;
+            }
+            deficit = deficit - cut_total;
+            i = 0;
+            while (i < count and deficit > 0) {
+                if (sizes[i] > mins[i]) {
+                    sizes[i] = sizes[i] - 1;
+                    deficit = deficit - 1;
+                }
+                i = i + 1;
+            }
+        }
+        remaining = 0;
+    }
+    var offset: int = 0;
+    if (remaining > 0) {
+        if (justify == "center") { offset = floor(remaining / 2); }
+        if (justify == "end") { offset = remaining; }
+    }
+    var cursor: int = offset;
+    i = 0;
+    while (i < count) {
+        let child: map = children[i];
+        let nat: list = dk_natural(child);
+        var nat_cross: int = nat[1];
+        var min_cross: int = floor(dk_num_field(child, "min_h", 0));
+        var max_cross: int = floor(dk_num_field(child, "max_h", 0));
+        if (vertical) {
+            nat_cross = nat[0];
+            min_cross = floor(dk_num_field(child, "min_w", 0));
+            max_cross = floor(dk_num_field(child, "max_w", 0));
+        }
+        var cross_size: int = dk_clamp_size(nat_cross, min_cross,
+                                            max_cross);
+        if (align == "stretch") {
+            cross_size = dk_clamp_size(cross_avail, min_cross,
+                                       max_cross);
+        }
+        var cross_off: int = 0;
+        if (align == "center") {
+            cross_off = floor((cross_avail - cross_size) / 2);
+        }
+        if (align == "end") {
+            cross_off = cross_avail - cross_size;
+        }
+        if (cross_off < 0) { cross_off = 0; }
+        var err: str = "";
+        if (vertical) {
+            err = dk_layout_alloc(child, inner_x + cross_off,
+                                  inner_y + cursor, cross_size,
+                                  sizes[i], out);
+        } else {
+            err = dk_layout_alloc(child, inner_x + cursor,
+                                  inner_y + cross_off, sizes[i],
+                                  cross_size, out);
+        }
+        if (len(err) > 0) { return err; }
+        cursor = cursor + sizes[i] + gap;
+        i = i + 1;
+    }
+    return "";
+}
+fn dk_track_sizes(avail: int, count: int, gap: int,
+                  weights: any) -> list {
+    var sizes: list = list();
+    if (count <= 0) { return sizes; }
+    var room: int = avail - gap * (count - 1);
+    if (room < 0) { room = 0; }
+    var total: num = 0;
+    var i: int = 0;
+    while (i < count) {
+        if (type(weights) == "list") { total = total + weights[i]; }
+        else { total = total + 1; }
+        i = i + 1;
+    }
+    var used: int = 0;
+    i = 0;
+    while (i < count) {
+        var size: int = 0;
+        if (i == count - 1) { size = room - used; }
+        else {
+            var weight: num = 1;
+            if (type(weights) == "list") { weight = weights[i]; }
+            size = floor(room * weight / total);
+            used = used + size;
+        }
+        if (size < 0) { size = 0; }
+        push(sizes, size);
+        i = i + 1;
+    }
+    return sizes;
+}
+fn dk_layout_grid(n: map, x: int, y: int, w: int, h: int,
+                  out: list) -> str {
+    let id: str = get(n, "id");
+    let opts: map = get(n, "opts");
+    let pad: list = dk_padding_of(opts);
+    let gap: int = floor(dk_num_field(opts, "gap", 0));
+    let col_gap: int = floor(dk_num_field(opts, "col_gap", gap));
+    let row_gap: int = floor(dk_num_field(opts, "row_gap", gap));
+    let cols: int = floor(dk_num_field(n, "cols", 1));
+    let rows_opt: int = floor(dk_num_field(opts, "rows", 0));
+    let children: list = get(n, "children");
+    # Placement first: no child geometry changes on a bad grid.
+    var occupied: str = ";";
+    var places: list = list();
+    var max_row: int = 0;
+    var i: int = 0;
+    while (i < len(children)) {
+        let child: map = children[i];
+        let cid: str = dk_child_id(child, id);
+        let cs: int = floor(dk_num_field(child, "col_span", 1));
+        let rs: int = floor(dk_num_field(child, "row_span", 1));
+        var col: int = floor(dk_num_field(child, "col", -1));
+        var row: int = floor(dk_num_field(child, "row", -1));
+        if (col >= 0 or row >= 0) {
+            if (col < 0 or row < 0 or col + cs > cols or
+                (rows_opt > 0 and row + rs > rows_opt)) {
+                return "invalid_layout:" + cid + ":place";
+            }
+        } else {
+            var found: bool = false;
+            var r: int = 0;
+            while (not found and (rows_opt == 0 or
+                                  r + rs <= rows_opt)) {
+                var c: int = 0;
+                while (c + cs <= cols and not found) {
+                    var free: bool = true;
+                    var dr: int = 0;
+                    while (dr < rs and free) {
+                        var dc: int = 0;
+                        while (dc < cs and free) {
+                            if (contains(occupied, ";" +
+                                         str(r + dr) + "," +
+                                         str(c + dc) + ";")) {
+                                free = false;
+                            }
+                            dc = dc + 1;
+                        }
+                        dr = dr + 1;
+                    }
+                    if (free) {
+                        row = r; col = c; found = true;
+                    }
+                    c = c + 1;
+                }
+                r = r + 1;
+            }
+            if (not found) {
+                return "invalid_layout:" + cid + ":span";
+            }
+        }
+        var dr2: int = 0;
+        while (dr2 < rs) {
+            var dc2: int = 0;
+            while (dc2 < cs) {
+                let cell: str = ";" + str(row + dr2) + "," +
+                                 str(col + dc2) + ";";
+                if (contains(occupied, cell)) {
+                    return "invalid_layout:" + cid + ":overlap";
+                }
+                occupied = occupied + slice(cell, 1, len(cell));
+                dc2 = dc2 + 1;
+            }
+            dr2 = dr2 + 1;
+        }
+        push(places, list(col, row, cs, rs));
+        if (row + rs > max_row) { max_row = row + rs; }
+        i = i + 1;
+    }
+    var rows: int = rows_opt;
+    if (rows == 0) { rows = max_row; }
+    let inner_x: int = x + pad[0];
+    let inner_y: int = y + pad[1];
+    var inner_w: int = w - pad[0] - pad[2];
+    var inner_h: int = h - pad[1] - pad[3];
+    if (inner_w < 0) { inner_w = 0; }
+    if (inner_h < 0) { inner_h = 0; }
+    let col_sizes: list = dk_track_sizes(inner_w, cols, col_gap,
+                                          get(opts, "col_weights"));
+    let row_sizes: list = dk_track_sizes(inner_h, rows, row_gap,
+                                          get(opts, "row_weights"));
+    i = 0;
+    while (i < len(children)) {
+        let child: map = children[i];
+        let place: list = places[i];
+        var cx: int = inner_x;
+        var cw: int = col_gap * (place[2] - 1);
+        var k: int = 0;
+        while (k < place[0]) {
+            cx = cx + col_sizes[k] + col_gap;
+            k = k + 1;
+        }
+        k = 0;
+        while (k < place[2]) {
+            cw = cw + col_sizes[place[0] + k];
+            k = k + 1;
+        }
+        var cy: int = inner_y;
+        var ch: int = row_gap * (place[3] - 1);
+        k = 0;
+        while (k < place[1]) {
+            cy = cy + row_sizes[k] + row_gap;
+            k = k + 1;
+        }
+        k = 0;
+        while (k < place[3]) {
+            ch = ch + row_sizes[place[1] + k];
+            k = k + 1;
+        }
+        cw = dk_clamp_size(cw, dk_num_field(child, "min_w", 0),
+                           dk_num_field(child, "max_w", 0));
+        ch = dk_clamp_size(ch, dk_num_field(child, "min_h", 0),
+                           dk_num_field(child, "max_h", 0));
+        let err: str = dk_layout_alloc(child, cx, cy, cw, ch, out);
+        if (len(err) > 0) { return err; }
+        i = i + 1;
+    }
+    return "";
+}
+fn dk_snapshot(nodes: list, snap: list) -> nil {
+    var i: int = 0;
+    while (i < len(nodes)) {
+        if (type(nodes[i]) == "map") {
+            push(snap, list(nodes[i], get(nodes[i], "x"),
+                            get(nodes[i], "y"), get(nodes[i], "w"),
+                            get(nodes[i], "h")));
+            if (dk_is_container(get(nodes[i], "kind")) and
+                type(get(nodes[i], "children")) == "list") {
+                dk_snapshot(get(nodes[i], "children"), snap);
+            }
+        }
+        i = i + 1;
+    }
+    return nil;
+}
+fn dk_restore(snap: list) -> nil {
+    var i: int = 0;
+    while (i < len(snap)) {
+        set(snap[i][0], "x", snap[i][1]);
+        set(snap[i][0], "y", snap[i][2]);
+        set(snap[i][0], "w", snap[i][3]);
+        set(snap[i][0], "h", snap[i][4]);
+        i = i + 1;
+    }
+    return nil;
+}
+# Lay a screen out in an area: one node fills it, several nodes
+# stack as an implicit vbox (gap/padding 0).
+fn dk_layout_checked(nodes: list, x: int, y: int, w: int,
+                     h: int) -> map {
+    if (type(nodes) != "list") {
+        return ui_err("invalid_layout::children");
+    }
+    if (w <= 0 or h <= 0) {
+        return ui_err("invalid_layout::geometry");
+    }
+    var i: int = 0;
+    while (i < len(nodes)) {
+        if (type(nodes[i]) != "map") {
+            return ui_err("invalid_layout::children");
+        }
+        let verr: str = dk_layout_validate(nodes[i]);
+        if (len(verr) > 0) { return ui_err(verr); }
+        let cerr: str = dk_layout_child_error(nodes[i], "");
+        if (len(cerr) > 0 and len(nodes) > 1) {
+            return ui_err(cerr);
+        }
+        i = i + 1;
+    }
+    var snap: list = list();
+    dk_snapshot(nodes, snap);
+    var out: list = list();
+    var err: str = "";
+    if (len(nodes) == 1) {
+        err = dk_layout_alloc(nodes[0], x, y, w, h, out);
+    } else if (len(nodes) > 1) {
+        var root: map = dk_vbox("root", nodes, dk_opts());
+        err = dk_layout_box(root, x, y, w, h, out);
+    }
+    if (len(err) > 0) {
+        dk_restore(snap);
+        return ui_err(err);
+    }
+    return ui_ok(out);
+}
+fn dk_layout(nodes: list, x: int, y: int, w: int, h: int) -> list {
+    let checked: map = dk_layout_checked(nodes, x, y, w, h);
+    if (not checked["ok"]) { return list(); }
+    return checked["value"];
+}
+# Flatten using each container's own x/y/w/h (render/event path).
+fn dk_flatten_checked(nodes: list) -> map {
+    if (type(nodes) != "list") {
+        return ui_err("invalid_node:not_a_list");
+    }
+    var i: int = 0;
+    while (i < len(nodes)) {
+        if (type(nodes[i]) == "map") {
+            let verr: str = dk_layout_validate(nodes[i]);
+            if (len(verr) > 0) { return ui_err(verr); }
+        }
+        i = i + 1;
+    }
+    var snap: list = list();
+    dk_snapshot(nodes, snap);
+    var out: list = list();
+    i = 0;
+    while (i < len(nodes)) {
+        let n: any = nodes[i];
+        if (type(n) == "map" and dk_is_container(get(n, "kind"))) {
+            if (not dk_field_num(n, "x") or
+                not dk_field_num(n, "y") or
+                not dk_field_num(n, "w") or
+                not dk_field_num(n, "h") or get(n, "w") <= 0 or
+                get(n, "h") <= 0) {
+                dk_restore(snap);
+                return ui_err("invalid_layout:" + get(n, "id") +
+                              ":geometry");
+            }
+            let err: str = dk_layout_alloc(n, floor(get(n, "x")),
+                floor(get(n, "y")), floor(get(n, "w")),
+                floor(get(n, "h")), out);
+            if (len(err) > 0) {
+                dk_restore(snap);
+                return ui_err(err);
+            }
+        } else {
+            push(out, n);
+        }
+        i = i + 1;
+    }
+    return ui_ok(out);
+}
+fn dk_flatten(nodes: list) -> list {
+    let checked: map = dk_flatten_checked(nodes);
+    if (not checked["ok"]) { return list(); }
+    return checked["value"];
+}
+
+# ---- rendering ----
+fn dk_rect(cmds: list, x: int, y: int, w: int, h: int,
+           color: list) -> nil {
+    if (w > 0 and h > 0) {
+        push(cmds, list("rect", x, y, w, h,
+                        color[0], color[1], color[2]));
+    }
+    return nil;
+}
+fn dk_rrect(cmds: list, x: int, y: int, w: int, h: int,
+            radius: int, color: list) -> nil {
+    ui_rrect(cmds, x, y, w, h, radius,
+             color[0], color[1], color[2]);
+    return nil;
+}
+fn dk_box(cmds: list, x: int, y: int, w: int, h: int, thick: int,
+          color: list) -> nil {
+    push(cmds, list("box", x, y, w, h, thick,
+                    color[0], color[1], color[2]));
+    return nil;
+}
+# Proportional text, truncated to max_w (never overflows).
+fn dk_ptext(cmds: list, x: int, y: int, size: int, color: list,
+            text: str, max_w: int) -> nil {
+    ui_ptext(cmds, x, y, size, color[0], color[1], color[2],
+             text, max_w);
+    return nil;
+}
+fn dk_panel(cmds: list, n: map, theme: map, fill: str) -> nil {
+    dk_rrect(cmds, get(n, "x"), get(n, "y"), get(n, "w"),
+             get(n, "h"), 8, get(theme, fill));
+    dk_box(cmds, get(n, "x"), get(n, "y"), get(n, "w"), get(n, "h"),
+           1, get(theme, "border"));
+    return nil;
+}
+fn dk_bar(cmds: list, n: map, theme: map) -> nil {
+    dk_rect(cmds, get(n, "x"), get(n, "y"), get(n, "w"),
+            get(n, "h"), get(theme, "panel2"));
+    dk_rect(cmds, get(n, "x"), get(n, "y") + get(n, "h") - 1,
+            get(n, "w"), 1, get(theme, "border"));
+    return nil;
+}
+fn dk_render_node(cmds: list, n: map, theme: map) -> nil {
+    let kind: str = get(n, "kind");
+    let x: int = get(n, "x");
+    let y: int = get(n, "y");
+    let w: int = get(n, "w");
+    let h: int = get(n, "h");
+    var text_c: list = get(theme, "text");
+    let muted: list = get(theme, "muted");
+    let accent: list = get(theme, "accent");
+    let sel: list = get(theme, "sel");
+    let on_sel: list = dk_theme_color(theme, "on_sel", "text");
+    let on_accent: list = dk_theme_color(theme, "on_accent",
+                                         "panel");
+    if (has(n, "disabled") and get(n, "disabled")) {
+        text_c = muted;
+    }
+    if (kind == "dk_menubar" or kind == "dk_toolbar") {
+        dk_bar(cmds, n, theme);
+        let items: list = get(n, "items");
+        let iw: int = dk_bar_item_w(n);
+        var i: int = 0;
+        while (i < len(items)) {
+            var ix: int = x + i * iw;
+            var item_w: int = iw;
+            if (kind == "dk_menubar") {
+                ix = dk_menu_item_x(n, i);
+                item_w = dk_menu_item_w(n, i);
+            } else if (i == len(items) - 1) {
+                item_w = x + w - ix;
+            }
+            var item_fg: list = text_c;
+            if (i == get(n, "selected")) {
+                dk_rrect(cmds, ix + 3, y + 3, item_w - 6, h - 6,
+                         6, sel);
+                item_fg = on_sel;
+            } else if (kind == "dk_toolbar") {
+                dk_rrect(cmds, ix + 3, y + 3, item_w - 6, h - 6,
+                         6, get(theme, "panel"));
+                dk_box(cmds, ix + 3, y + 3, item_w - 6, h - 6, 1,
+                       get(theme, "border"));
+            }
+            dk_ptext(cmds, ix + 12, y + floor((h - 13) / 2), 13,
+                     item_fg, items[i], item_w - 20);
+            i = i + 1;
+        }
+    } else if (kind == "dk_tree") {
+        dk_panel(cmds, n, theme, "panel");
+        let items: list = get(n, "items");
+        let visible: int = dk_visible_rows(n, 0);
+        var row: int = 0;
+        while (row < visible) {
+            let index: int = get(n, "scroll") + row;
+            if (index < len(items)) {
+                let ry: int = y + row * dk_row_h();
+                var row_fg: list = text_c;
+                if (index == get(n, "selected")) {
+                    dk_rrect(cmds, x + 2, ry + 1, w - 4,
+                             dk_row_h() - 2, 4, sel);
+                    row_fg = on_sel;
+                }
+                let depth: int = get(items[index], "depth");
+                var mark: str = ">";
+                if (get(items[index], "expanded")) { mark = "v"; }
+                dk_ptext(cmds, x + 10 + depth * 18,
+                         ry + floor((dk_row_h() - 11) / 2), 11,
+                         muted, mark, 12);
+                dk_ptext(cmds, x + 26 + depth * 18,
+                         ry + floor((dk_row_h() - 13) / 2), 13,
+                         row_fg, get(items[index], "label"),
+                         w - 34 - depth * 18);
+            }
+            row = row + 1;
+        }
+    } else if (kind == "dk_table") {
+        dk_panel(cmds, n, theme, "panel");
+        let cols: list = get(n, "cols");
+        let rows: list = get(n, "rows");
+        let header_h: int = dk_table_header_h();
+        dk_rrect(cmds, x + 1, y + 1, w - 2, header_h - 1, 6,
+                 get(theme, "panel2"));
+        dk_rect(cmds, x + 1, y + header_h - 1, w - 2, 1,
+                get(theme, "border"));
+        var col_w: int = w;
+        if (len(cols) > 0) { col_w = floor(w / len(cols)); }
+        var c: int = 0;
+        while (c < len(cols)) {
+            var cw: int = col_w;
+            if (c == len(cols) - 1) { cw = x + w - (x + c * col_w); }
+            dk_ptext(cmds, x + c * col_w + 10,
+                     y + floor((header_h - 13) / 2), 13, text_c,
+                     cols[c], cw - 16);
+            c = c + 1;
+        }
+        let visible: int = dk_visible_rows(n, header_h);
+        var row: int = 0;
+        while (row < visible) {
+            let index: int = get(n, "scroll") + row;
+            if (index < len(rows)) {
+                let ry: int = y + header_h + row * dk_row_h();
+                var row_fg: list = text_c;
+                if (index == get(n, "selected")) {
+                    dk_rrect(cmds, x + 2, ry + 1, w - 4,
+                             dk_row_h() - 2, 4, sel);
+                    row_fg = on_sel;
+                } else if (index % 2 == 1) {
+                    dk_rrect(cmds, x + 2, ry + 1, w - 4,
+                             dk_row_h() - 2, 4,
+                             get(theme, "panel2"));
+                }
+                var c2: int = 0;
+                while (c2 < len(cols)) {
+                    var cw2: int = col_w;
+                    if (c2 == len(cols) - 1) {
+                        cw2 = x + w - (x + c2 * col_w);
+                    }
+                    dk_ptext(cmds, x + c2 * col_w + 10,
+                             ry + floor((dk_row_h() - 13) / 2),
+                             13, row_fg, rows[index][c2],
+                             cw2 - 16);
+                    c2 = c2 + 1;
+                }
+            }
+            row = row + 1;
+        }
+    } else if (kind == "dk_split") {
+        dk_rect(cmds, x, y, w, h, get(theme, "panel"));
+        if (get(n, "vertical")) {
+            let dx: int = x + floor(w * get(n, "ratio"));
+            dk_rect(cmds, x, y, dx - x, h, get(theme, "panel2"));
+            dk_rrect(cmds, dx - 2, y, 4, h, 2, accent);
+        } else {
+            let dy: int = y + floor(h * get(n, "ratio"));
+            dk_rect(cmds, x, y, w, dy - y, get(theme, "panel2"));
+            dk_rrect(cmds, x, dy - 2, w, 4, 2, accent);
+        }
+        dk_box(cmds, x, y, w, h, 1, get(theme, "border"));
+    } else if (kind == "dk_dialog") {
+        if (get(n, "open")) {
+            dk_panel(cmds, n, theme, "panel");
+            dk_rrect(cmds, x + 1, y + 1, w - 2, 35, 7, accent);
+            dk_rect(cmds, x + 1, y + 28, w - 2, 8, accent);
+            dk_ptext(cmds, x + 16, y + floor((36 - 17) / 2), 17,
+                     on_accent, get(n, "title"), w - 32);
+            let lines: list = split(get(n, "body"), "\n");
+            var i: int = 0;
+            while (i < len(lines) and
+                   y + 48 + i * dk_line_h() < y + h - 52) {
+                dk_ptext(cmds, x + 16, y + 48 + i * dk_line_h(),
+                         13, text_c, lines[i], w - 32);
+                i = i + 1;
+            }
+            let buttons: list = get(n, "buttons");
+            var b: int = 0;
+            while (b < len(buttons)) {
+                let rect: list = dk_dialog_button_rect(n, b);
+                var btn_fg: list = text_c;
+                if (b == get(n, "selected")) {
+                    dk_rrect(cmds, rect[0], rect[1], rect[2],
+                             rect[3], 7, accent);
+                    btn_fg = on_accent;
+                } else {
+                    dk_rrect(cmds, rect[0], rect[1], rect[2],
+                             rect[3], 7, get(theme, "panel2"));
+                    dk_box(cmds, rect[0], rect[1], rect[2],
+                           rect[3], 1, get(theme, "border"));
+                }
+                let shown: str = dk_truncate(buttons[b], 13,
+                                             rect[2] - 16);
+                var tx: int = rect[0] + floor((rect[2] -
+                    dk_text_width(shown, 13)) / 2);
+                if (tx < rect[0] + 4) { tx = rect[0] + 4; }
+                if (len(shown) > 0) {
+                    push(cmds, list("ptext", tx,
+                                    rect[1] +
+                                        floor((rect[3] - 13) / 2),
+                                    13, btn_fg[0], btn_fg[1],
+                                    btn_fg[2], shown));
+                }
+                b = b + 1;
+            }
+        }
+    } else if (kind == "dk_statusbar") {
+        dk_rect(cmds, x, y, w, h, get(theme, "panel2"));
+        dk_rect(cmds, x, y, w, 1, get(theme, "border"));
+        dk_ptext(cmds, x + 12, y + floor((h - 11) / 2), 11, muted,
+                 get(n, "text"), w - 24);
+    } else if (kind == "dk_textarea") {
+        dk_panel(cmds, n, theme, "panel");
+        let lines: list = split(get(n, "text"), "\n");
+        let visible: int = dk_visible_rows(n, 20);
+        var row: int = 0;
+        while (row < visible) {
+            let index: int = get(n, "scroll") + row;
+            if (index < len(lines)) {
+                dk_ptext(cmds, x + 12,
+                         y + 10 + row * dk_line_h(), 13, text_c,
+                         lines[index], w - 24);
+            }
+            row = row + 1;
+        }
+    } else if (kind == "dk_groupbox") {
+        dk_rrect(cmds, x, y + 8, w, h - 8, 8, get(theme, "bg"));
+        dk_box(cmds, x, y + 8, w, h - 8, 1, get(theme, "border"));
+        let title_w: int = floor(dk_text_width(get(n, "title"),
+                                               11) + 0.5) + 16;
+        dk_rect(cmds, x + 8, y, title_w, 14, get(theme, "bg"));
+        dk_ptext(cmds, x + 16, y + 1, 11, muted, get(n, "title"),
+                 w - 32);
+    }
+    return nil;
+}
+# Open menubar dropdowns paint last, above later nodes.
+fn dk_render_dropdown(cmds: list, n: map, theme: map) -> nil {
+    let items: list = get(n, "items");
+    if (not get(n, "open") or len(items) == 0) { return nil; }
+    var text_c: list = get(theme, "text");
+    if (has(n, "disabled") and get(n, "disabled")) {
+        text_c = get(theme, "muted");
+    }
+    let on_sel: list = dk_theme_color(theme, "on_sel", "text");
+    let open_item: int = get(n, "selected");
+    let dx: int = dk_menu_item_x(n, open_item);
+    let dy: int = get(n, "y") + get(n, "h");
+    let dw: int = dk_dropdown_w(n);
+    let dh: int = len(items) * dk_menu_row_h() + 8;
+    dk_rrect(cmds, dx, dy, dw, dh, 6, get(theme, "panel"));
+    dk_box(cmds, dx, dy, dw, dh, 1, get(theme, "border"));
+    var j: int = 0;
+    while (j < len(items)) {
+        let ry: int = dy + 4 + j * dk_menu_row_h();
+        var row_fg: list = text_c;
+        if (j == open_item) {
+            dk_rrect(cmds, dx + 3, ry, dw - 6, dk_menu_row_h(),
+                     4, get(theme, "sel"));
+            row_fg = on_sel;
+        }
+        dk_ptext(cmds, dx + 12,
+                 ry + floor((dk_menu_row_h() - 13) / 2), 13,
+                 row_fg, items[j], dw - 24);
+        j = j + 1;
+    }
+    return nil;
+}
+fn dk_render(nodes: list, theme: map, focus: str) -> map {
+    let terr: str = dk_theme_error(theme);
+    if (len(terr) > 0) { return ui_err(terr); }
+    let flat_result: map = dk_flatten_checked(nodes);
+    if (not flat_result["ok"]) { return flat_result; }
+    let flat: list = flat_result["value"];
+    let nerr: str = dk_nodes_error(flat);
+    if (len(nerr) > 0) { return ui_err(nerr); }
+    let bg: list = get(theme, "bg");
+    var cmds: list = list(list("clear", bg[0], bg[1], bg[2]));
+    var i: int = 0;
+    while (i < len(flat)) {
+        let n: map = flat[i];
+        if (dk_is_dk(get(n, "kind"))) {
+            dk_render_node(cmds, n, theme);
+        } else {
+            # Delegate ui nodes in place, themed like the chrome.
+            let rendered: map = ui_render_state_pal(list(n), bg,
+                                                    focus, "",
+                                                    theme);
+            if (not rendered["ok"]) { return rendered; }
+            let sub: list = rendered["value"];
+            var j: int = 1;
+            while (j < len(sub)) {
+                push(cmds, sub[j]);
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < len(flat)) {
+        let n2: map = flat[i];
+        if (len(focus) > 0 and get(n2, "id") == focus and
+            dk_is_dk(get(n2, "kind")) and
+            not (get(n2, "kind") == "dk_dialog" and
+                 not get(n2, "open"))) {
+            dk_box(cmds, get(n2, "x") - 2, get(n2, "y") - 2,
+                   get(n2, "w") + 4, get(n2, "h") + 4, 2,
+                   get(theme, "accent"));
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < len(flat)) {
+        if (get(flat[i], "kind") == "dk_menubar") {
+            dk_render_dropdown(cmds, flat[i], theme);
+        }
+        i = i + 1;
+    }
+    return ui_ok(cmds);
+}
+
+# ---- state ----
+fn dk_state_new() -> map {
+    var state: map = map();
+    set(state, "focus", "");
+    set(state, "clipboard", "");
+    set(state, "drag_id", "");
+    set(state, "drag_payload", "");
+    set(state, "menu_open", "");
+    set(state, "dialog", "");
+    set(state, "dpi", 1);
+    set(state, "theme_name", "light");
+    set(state, "scroll", 0);
+    set(state, "live_text", "");
+    set(state, "live_priority", "");
+    set(state, "live_seq", 0);
+    return state;
+}
+# Live region: announce text to assistive tech (application data).
+# Returns false, changing nothing, on an invalid priority.
+fn dk_a11y_announce(state: map, text: str, priority: str) -> bool {
+    if (type(state) != "map") { return false; }
+    if (priority != "polite" and priority != "assertive") {
+        return false;
+    }
+    dk_state_fill(state);
+    set(state, "live_text", text);
+    set(state, "live_priority", priority);
+    set(state, "live_seq", get(state, "live_seq") + 1);
+    return true;
+}
+fn dk_a11y_live(state: map) -> map {
+    var live: map = map();
+    set(live, "text", "");
+    set(live, "priority", "");
+    set(live, "seq", 0);
+    if (type(state) == "map") {
+        if (type(get(state, "live_text")) == "str") {
+            set(live, "text", get(state, "live_text"));
+        }
+        if (type(get(state, "live_priority")) == "str") {
+            set(live, "priority", get(state, "live_priority"));
+        }
+        if (type(get(state, "live_seq")) == "num") {
+            set(live, "seq", get(state, "live_seq"));
+        }
+    }
+    return live;
+}
+fn dk_state_fill(state: map) -> nil {
+    let fresh: map = dk_state_new();
+    let keys: list = keys(fresh);
+    var i: int = 0;
+    while (i < len(keys)) {
+        if (not has(state, keys[i])) {
+            set(state, keys[i], get(fresh, keys[i]));
+        }
+        i = i + 1;
+    }
+    return nil;
+}
+fn dk_focus_ids(nodes: list) -> list {
+    var ids: list = list();
+    var i: int = 0;
+    while (i < len(nodes)) {
+        if (dk_focusable(nodes[i]) and
+            type(get(nodes[i], "id")) == "str" and
+            len(get(nodes[i], "id")) > 0) {
+            push(ids, get(nodes[i], "id"));
+        }
+        i = i + 1;
+    }
+    return ids;
+}
+fn dk_close_menus(state: map, nodes: list) -> bool {
+    var changed: bool = false;
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let n: map = nodes[i];
+        if ((get(n, "kind") == "dk_menubar" or
+             get(n, "kind") == "menu") and
+            has(n, "open") and get(n, "open")) {
+            set(n, "open", false);
+            if (has(n, "open_item")) { set(n, "open_item", -1); }
+            changed = true;
+        }
+        i = i + 1;
+    }
+    if (len(get(state, "menu_open")) > 0) {
+        set(state, "menu_open", "");
+        changed = true;
+    }
+    return changed;
+}
+fn dk_hit(nodes: list, x: num, y: num) -> any {
+    var i: int = len(nodes) - 1;
+    while (i >= 0) {
+        let n: map = nodes[i];
+        let closed_dialog: bool = get(n, "kind") == "dk_dialog" and
+            has(n, "open") and not get(n, "open");
+        if (not closed_dialog and
+            type(get(n, "id")) == "str" and len(get(n, "id")) > 0 and
+            not (has(n, "disabled") and get(n, "disabled")) and
+            x >= get(n, "x") and x < get(n, "x") + get(n, "w") and
+            y >= get(n, "y") and
+            y < get(n, "y") + ui_node_h(n)) {
+            return n;
+        }
+        i = i - 1;
+    }
+    return nil;
+}
+fn dk_ensure_visible(n: map, header: int) -> nil {
+    let selected: int = get(n, "selected");
+    let visible: int = dk_visible_rows(n, header);
+    var scroll: int = get(n, "scroll");
+    if (selected < scroll) { scroll = selected; }
+    if (selected >= scroll + visible) {
+        scroll = selected - visible + 1;
+    }
+    let max_s: int = dk_max_scroll(n);
+    if (scroll > max_s) { scroll = max_s; }
+    if (scroll < 0) { scroll = 0; }
+    set(n, "scroll", scroll);
+    return nil;
+}
+fn dk_select_move(n: map, index: int, count: int,
+                  header: int) -> bool {
+    if (count == 0) { return false; }
+    var clamped: int = index;
+    if (clamped < 0) { clamped = 0; }
+    if (clamped >= count) { clamped = count - 1; }
+    let before_sel: int = get(n, "selected");
+    let before_scroll: int = get(n, "scroll");
+    set(n, "selected", clamped);
+    dk_ensure_visible(n, header);
+    return clamped != before_sel or
+           get(n, "scroll") != before_scroll;
+}
+
+# ---- event: keyboard ----
+fn dk_clipboard_key(state: map, n: map, verb: str) -> map {
+    let text: str = get(n, "text");
+    if (verb == "c") {
+        let changed: bool = get(state, "clipboard") != text;
+        set(state, "clipboard", text);
+        return dk_result(true, "copy", changed, nil);
+    }
+    if (verb == "x") {
+        set(state, "clipboard", text);
+        set(n, "text", "");
+        set(n, "cursor", 0);
+        if (has(n, "scroll")) { set(n, "scroll", 0); }
+        return dk_result(true, "cut", len(text) > 0, nil);
+    }
+    let clip: str = get(state, "clipboard");
+    if (len(clip) == 0) {
+        return dk_result(true, "paste", false, nil);
+    }
+    let cursor: int = get(n, "cursor");
+    var inserted: str = clip;
+    if (get(n, "kind") == "textinput") {
+        let room: int = get(n, "max_len") - len(text);
+        if (room <= 0) {
+            return dk_result(true, "paste", false, nil);
+        }
+        if (len(inserted) > room) {
+            inserted = slice(inserted, 0, room);
+        }
+    }
+    set(n, "text", slice(text, 0, cursor) + inserted +
+        slice(text, cursor, len(text)));
+    set(n, "cursor", cursor + len(inserted));
+    return dk_result(true, "paste", true, nil);
+}
+fn dk_textarea_key(n: map, key: str) -> bool {
+    let text: str = get(n, "text");
+    let cursor: int = get(n, "cursor");
+    if (key == "Return" or key == "Enter") {
+        set(n, "text", slice(text, 0, cursor) + "\n" +
+            slice(text, cursor, len(text)));
+        set(n, "cursor", cursor + 1);
+        return true;
+    }
+    if (key == "BackSpace") {
+        if (cursor == 0) { return false; }
+        set(n, "text", slice(text, 0, cursor - 1) +
+            slice(text, cursor, len(text)));
+        set(n, "cursor", cursor - 1);
+        return true;
+    }
+    if (key == "Delete") {
+        if (cursor >= len(text)) { return false; }
+        set(n, "text", slice(text, 0, cursor) +
+            slice(text, cursor + 1, len(text)));
+        return true;
+    }
+    if (key == "Left") {
+        if (cursor == 0) { return false; }
+        set(n, "cursor", cursor - 1);
+        return true;
+    }
+    if (key == "Right") {
+        if (cursor >= len(text)) { return false; }
+        set(n, "cursor", cursor + 1);
+        return true;
+    }
+    if (key == "Home") {
+        if (cursor == 0) { return false; }
+        set(n, "cursor", 0);
+        return true;
+    }
+    if (key == "End") {
+        if (cursor == len(text)) { return false; }
+        set(n, "cursor", len(text));
+        return true;
+    }
+    if (key == "space" or len(key) == 1) {
+        var ch: str = key;
+        if (key == "space") { ch = " "; }
+        set(n, "text", slice(text, 0, cursor) + ch +
+            slice(text, cursor, len(text)));
+        set(n, "cursor", cursor + 1);
+        return true;
+    }
+    return false;
+}
+fn dk_ui_delegate(state: map, nodes: list, event: map) -> map {
+    var ui_state: map = ui_input_new();
+    set(ui_state, "focus", get(state, "focus"));
+    ui_input_event(ui_state, nodes, event);
+    var changed: bool = false;
+    if (get(ui_state, "focus") != get(state, "focus")) {
+        set(state, "focus", get(ui_state, "focus"));
+        changed = true;
+    }
+    var action: str = "";
+    if (len(get(ui_state, "submitted")) > 0) {
+        action = "submitted:" + get(ui_state, "submitted");
+        changed = true;
+    } else if (len(get(ui_state, "changed")) > 0) {
+        let changed_id: str = get(ui_state, "changed");
+        let node: any = dk_find(nodes, changed_id);
+        if (type(node) == "map" and get(node, "kind") == "menu" and
+            not get(node, "open")) {
+            action = "menu:" +
+                get(node, "items")[get(node, "selected")];
+            if (get(state, "menu_open") == changed_id) {
+                set(state, "menu_open", "");
+            }
+        } else { action = "changed:" + changed_id; }
+        changed = true;
+    } else if (len(get(ui_state, "pressed")) > 0) {
+        action = "pressed:" + get(ui_state, "pressed");
+        changed = true;
+    } else if (len(get(ui_state, "clicked")) > 0) {
+        changed = true;
+    }
+    # Keep menu_open in sync with a ui menu opened by delegation.
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let n: map = nodes[i];
+        if (get(n, "kind") == "menu" and get(n, "open")) {
+            if (get(state, "menu_open") != get(n, "id")) {
+                set(state, "menu_open", get(n, "id"));
+                changed = true;
+            }
+        }
+        i = i + 1;
+    }
+    return dk_result(true, action, changed, nil);
+}
+fn dk_event_key(state: map, nodes: list, event: map) -> map {
+    let key: str = get(event, "key");
+    let ctrl: bool = has(event, "ctrl") and get(event, "ctrl");
+    let shift: bool = has(event, "shift") and get(event, "shift");
+    # Clipboard first: ui would otherwise type the letter.
+    var verb: str = "";
+    if (ctrl and (key == "c" or key == "C" or key == "x" or
+                  key == "X" or key == "v" or key == "V")) {
+        verb = lower(key);
+    }
+    if (key == "ctrl+c" or key == "ctrl+x" or key == "ctrl+v") {
+        verb = slice(key, 5, 6);
+    }
+    let focused: any = dk_find(nodes, get(state, "focus"));
+    if (len(verb) > 0) {
+        if (type(focused) == "map" and
+            (get(focused, "kind") == "textinput" or
+             get(focused, "kind") == "dk_textarea")) {
+            return dk_clipboard_key(state, focused, verb);
+        }
+        return dk_result(true, "", false, nil);
+    }
+    if (key == "Escape" or key == "Esc" or key == "esc") {
+        if (dk_close_menus(state, nodes)) {
+            return dk_result(true, "", true, nil);
+        }
+        var i: int = 0;
+        while (i < len(nodes)) {
+            let n: map = nodes[i];
+            if (get(n, "kind") == "dk_dialog" and get(n, "open")) {
+                set(n, "open", false);
+                set(state, "dialog", "");
+                if (get(state, "focus") == get(n, "id")) {
+                    set(state, "focus", "");
+                }
+                return dk_result(true, "", true, nil);
+            }
+            i = i + 1;
+        }
+        return dk_result(true, "", false, nil);
+    }
+    let is_tab: bool = key == "Tab" or key == "ShiftTab" or
+        key == "shift-tab" or key == "Shift+Tab" or
+        key == "ISO_Left_Tab";
+    if (is_tab) {
+        let backwards: bool = shift or key != "Tab";
+        let ids: list = dk_focus_ids(nodes);
+        if (len(ids) == 0) {
+            return dk_result(true, "", false, nil);
+        }
+        var at: int = -1;
+        var i2: int = 0;
+        while (i2 < len(ids)) {
+            if (ids[i2] == get(state, "focus")) { at = i2; }
+            i2 = i2 + 1;
+        }
+        var next: int = 0;
+        if (backwards) {
+            next = at - 1;
+            if (next < 0) { next = len(ids) - 1; }
+        } else {
+            next = (at + 1) % len(ids);
+        }
+        let changed: bool = ids[next] != get(state, "focus");
+        set(state, "focus", ids[next]);
+        return dk_result(true, "", changed, nil);
+    }
+    if (type(focused) != "map") {
+        return dk_result(true, "", false, nil);
+    }
+    let kind: str = get(focused, "kind");
+    if (not dk_is_dk(kind)) {
+        # ui widget / button keys keep ui semantics.
+        var ui_event: map = map();
+        set(ui_event, "kind", "key");
+        set(ui_event, "key", key);
+        set(ui_event, "down", true);
+        return dk_ui_delegate(state, nodes, ui_event);
+    }
+    if (kind == "dk_tree" or kind == "dk_table") {
+        var count: int = 0;
+        var header: int = 0;
+        if (kind == "dk_tree") {
+            count = len(get(focused, "items"));
+        } else {
+            count = len(get(focused, "rows"));
+            header = dk_table_header_h();
+        }
+        let selected: int = get(focused, "selected");
+        var changed: bool = false;
+        if (key == "Down") {
+            changed = dk_select_move(focused, selected + 1, count,
+                                     header);
+        } else if (key == "Up") {
+            changed = dk_select_move(focused, selected - 1, count,
+                                     header);
+        } else if (key == "PageDown") {
+            changed = dk_select_move(focused, selected + 10, count,
+                                     header);
+        } else if (key == "PageUp") {
+            changed = dk_select_move(focused, selected - 10, count,
+                                     header);
+        } else if (key == "Home") {
+            changed = dk_select_move(focused, 0, count, header);
+        } else if (key == "End") {
+            changed = dk_select_move(focused, count - 1, count,
+                                     header);
+        } else if (kind == "dk_tree" and
+                   (key == "Left" or key == "Right") and
+                   selected >= 0) {
+            let item: map = get(focused, "items")[selected];
+            let want: bool = key == "Right";
+            if (get(item, "expanded") != want) {
+                set(item, "expanded", want);
+                changed = true;
+            }
+        }
+        if (changed) { set(state, "scroll", get(focused, "scroll")); }
+        return dk_result(true, "", changed, nil);
+    }
+    if (kind == "dk_menubar" or kind == "dk_toolbar") {
+        let items: list = get(focused, "items");
+        if (len(items) == 0) {
+            return dk_result(true, "", false, nil);
+        }
+        let selected: int = get(focused, "selected");
+        if (key == "Left" or key == "Right" or
+            (kind == "dk_menubar" and get(focused, "open") and
+             (key == "Up" or key == "Down"))) {
+            var next: int = selected + 1;
+            if (key == "Left" or key == "Up") { next = selected - 1; }
+            if (next < 0) { next = len(items) - 1; }
+            if (next >= len(items)) { next = 0; }
+            set(focused, "selected", next);
+            if (get(focused, "open")) {
+                set(focused, "open_item", next);
+            }
+            return dk_result(true, "", next != selected, nil);
+        }
+        if (key == "Return" or key == "Enter" or key == "space") {
+            if (kind == "dk_toolbar") {
+                return dk_result(true, "toolbar:" + items[selected],
+                                 true, nil);
+            }
+            if (not get(focused, "open")) {
+                set(focused, "open", true);
+                set(focused, "open_item", selected);
+                set(state, "menu_open", get(focused, "id"));
+                return dk_result(true, "", true, nil);
+            }
+            let item: str = items[selected];
+            dk_close_menus(state, nodes);
+            return dk_result(true, "menu:" + item, true, nil);
+        }
+        return dk_result(true, "", false, nil);
+    }
+    if (kind == "dk_dialog") {
+        let buttons: list = get(focused, "buttons");
+        if (len(buttons) == 0) {
+            return dk_result(true, "", false, nil);
+        }
+        let selected: int = get(focused, "selected");
+        if (key == "Left" or key == "Right") {
+            var next: int = selected + 1;
+            if (key == "Left") { next = selected - 1; }
+            if (next < 0) { next = len(buttons) - 1; }
+            if (next >= len(buttons)) { next = 0; }
+            set(focused, "selected", next);
+            return dk_result(true, "", next != selected, nil);
+        }
+        if (key == "Return" or key == "Enter" or key == "space") {
+            let button: str = buttons[selected];
+            set(focused, "open", false);
+            set(state, "dialog", "");
+            set(state, "focus", "");
+            return dk_result(true, "dialog:" + button, true, nil);
+        }
+        return dk_result(true, "", false, nil);
+    }
+    if (kind == "dk_split") {
+        var delta: num = 0;
+        if (key == "Right" or key == "Down") { delta = 0.05; }
+        if (key == "Left" or key == "Up") { delta = -0.05; }
+        if (delta == 0) { return dk_result(true, "", false, nil); }
+        let before: num = get(focused, "ratio");
+        let after: num = dk_clamp(before + delta, 0.05, 0.95);
+        set(focused, "ratio", after);
+        return dk_result(true, "", after != before, nil);
+    }
+    if (kind == "dk_textarea") {
+        let changed: bool = dk_textarea_key(focused, key);
+        return dk_result(true, "", changed, nil);
+    }
+    return dk_result(true, "", false, nil);
+}
+
+# ---- event: mouse + wheel ----
+fn dk_split_ratio_from(n: map, x: num, y: num) -> num {
+    if (get(n, "vertical")) {
+        return dk_clamp((x - get(n, "x")) / get(n, "w"), 0.05, 0.95);
+    }
+    return dk_clamp((y - get(n, "y")) / get(n, "h"), 0.05, 0.95);
+}
+fn dk_event_mouse(state: map, nodes: list, event: map) -> map {
+    let x: num = get(event, "x");
+    let y: num = get(event, "y");
+    let down: bool = get(event, "down");
+    let button: num = get(event, "button");
+    if (not down) {
+        # Release / motion.
+        let drag_id: str = get(state, "drag_id");
+        if (len(drag_id) == 0) {
+            return dk_result(true, "", false, nil);
+        }
+        let source: any = dk_find(nodes, drag_id);
+        if (type(source) == "map" and
+            get(source, "kind") == "dk_split") {
+            if (button == 0) {
+                # Motion while dragging the divider.
+                let before: num = get(source, "ratio");
+                let after: num = dk_split_ratio_from(source, x, y);
+                set(source, "ratio", after);
+                return dk_result(true, "", after != before, nil);
+            }
+            set(state, "drag_id", "");
+            set(state, "drag_payload", "");
+            return dk_result(true, "", true, nil);
+        }
+        if (button == 0) {
+            # Motion during a drag: nothing changes until drop.
+            return dk_result(true, "", false, nil);
+        }
+        let target: any = dk_hit(nodes, x, y);
+        let payload: str = get(state, "drag_payload");
+        set(state, "drag_id", "");
+        if (type(target) == "map" and
+            get(target, "id") != drag_id) {
+            return dk_result(true,
+                "drop:" + drag_id + "->" + get(target, "id"),
+                true, nil);
+        }
+        set(state, "drag_payload", "");
+        return dk_result(true, "", true, nil);
+    }
+    # Mouse down. An open menubar dropdown is hit first: it is
+    # drawn below (outside) the bar's own rectangle.
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let n: map = nodes[i];
+        if (get(n, "kind") == "dk_menubar" and get(n, "open") and
+            len(get(n, "items")) > 0) {
+            let dx: int = dk_menu_item_x(n, get(n, "selected"));
+            let dw: int = dk_dropdown_w(n);
+            let dy: int = get(n, "y") + get(n, "h");
+            if (x >= dx and x < dx + dw and y >= dy + 4 and
+                y < dy + 4 + len(get(n, "items")) *
+                    dk_menu_row_h()) {
+                let index: int = floor((y - dy - 4) /
+                                       dk_menu_row_h());
+                let item: str = get(n, "items")[index];
+                set(n, "selected", index);
+                set(state, "focus", get(n, "id"));
+                dk_close_menus(state, nodes);
+                return dk_result(true, "menu:" + item, true, nil);
+            }
+        }
+        i = i + 1;
+    }
+    let hit: any = dk_hit(nodes, x, y);
+    if (type(hit) != "map") {
+        let changed: bool = dk_close_menus(state, nodes);
+        return dk_result(true, "", changed, nil);
+    }
+    let kind: str = get(hit, "kind");
+    var changed: bool = false;
+    if (kind != "dk_menubar" and kind != "menu" and
+        len(get(state, "menu_open")) > 0) {
+        changed = dk_close_menus(state, nodes);
+    }
+    if (dk_focusable(hit) and get(state, "focus") != get(hit, "id")) {
+        set(state, "focus", get(hit, "id"));
+        changed = true;
+    }
+    if (not dk_is_dk(kind)) {
+        var ui_event: map = map();
+        set(ui_event, "kind", "mouse");
+        set(ui_event, "x", floor(x)); set(ui_event, "y", floor(y));
+        set(ui_event, "button", button);
+        set(ui_event, "down", true);
+        let delegated: map = dk_ui_delegate(state, nodes, ui_event);
+        if (changed and not delegated["changed"]) {
+            set(delegated, "changed", true);
+        }
+        return delegated;
+    }
+    if (kind == "dk_menubar" or kind == "dk_toolbar") {
+        let items: list = get(hit, "items");
+        if (len(items) == 0) {
+            return dk_result(true, "", changed, nil);
+        }
+        var index: int = 0;
+        if (kind == "dk_menubar") {
+            index = dk_menu_item_at(hit, x);
+            if (index < 0) {
+                # Empty bar area: focus only, no menu opens.
+                return dk_result(true, "", changed, nil);
+            }
+        } else {
+            let iw: int = dk_bar_item_w(hit);
+            index = floor((x - get(hit, "x")) / iw);
+            if (index >= len(items)) { index = len(items) - 1; }
+            if (index < 0) { index = 0; }
+        }
+        if (get(hit, "selected") != index) {
+            set(hit, "selected", index);
+            changed = true;
+        }
+        if (kind == "dk_toolbar") {
+            return dk_result(true, "toolbar:" + items[index],
+                             true, nil);
+        }
+        if (get(hit, "open")) {
+            set(hit, "open_item", index);
+            return dk_result(true, "", true, nil);
+        }
+        set(hit, "open", true);
+        set(hit, "open_item", index);
+        set(state, "menu_open", get(hit, "id"));
+        return dk_result(true, "", true, nil);
+    }
+    if (kind == "dk_tree" or kind == "dk_table") {
+        var count: int = 0;
+        var header: int = 0;
+        if (kind == "dk_tree") {
+            count = len(get(hit, "items"));
+        } else {
+            count = len(get(hit, "rows"));
+            header = dk_table_header_h();
+        }
+        if (count == 0 or y < get(hit, "y") + header) {
+            return dk_result(true, "", changed, nil);
+        }
+        let row: int = get(hit, "scroll") +
+            floor((y - get(hit, "y") - header) / dk_row_h());
+        if (row < 0 or row >= count) {
+            return dk_result(true, "", changed, nil);
+        }
+        if (dk_select_move(hit, row, count, header)) {
+            changed = true;
+        }
+        if (kind == "dk_tree") {
+            let item: map = get(hit, "items")[row];
+            # Clicking the expand marker toggles the item.
+            if (x < get(hit, "x") + 26 + get(item, "depth") * 18) {
+                set(item, "expanded", not get(item, "expanded"));
+                changed = true;
+            }
+            set(state, "drag_payload", get(item, "label"));
+        } else {
+            set(state, "drag_payload",
+                dk_join(get(hit, "rows")[row], ","));
+        }
+        set(state, "drag_id", get(hit, "id"));
+        set(state, "scroll", get(hit, "scroll"));
+        return dk_result(true, "", true, nil);
+    }
+    if (kind == "dk_dialog") {
+        let buttons: list = get(hit, "buttons");
+        var b: int = 0;
+        while (b < len(buttons)) {
+            let rect: list = dk_dialog_button_rect(hit, b);
+            if (x >= rect[0] and x < rect[0] + rect[2] and
+                y >= rect[1] and y < rect[1] + rect[3]) {
+                let button_name: str = buttons[b];
+                set(hit, "selected", b);
+                set(hit, "open", false);
+                set(state, "dialog", "");
+                set(state, "focus", "");
+                return dk_result(true, "dialog:" + button_name,
+                                 true, nil);
+            }
+            b = b + 1;
+        }
+        return dk_result(true, "", changed, nil);
+    }
+    if (kind == "dk_split") {
+        set(state, "drag_id", get(hit, "id"));
+        set(state, "drag_payload", "split");
+        let after: num = dk_split_ratio_from(hit, x, y);
+        set(hit, "ratio", after);
+        return dk_result(true, "", true, nil);
+    }
+    if (kind == "dk_textarea") {
+        # Place the cursor by line/column, clamped to the text.
+        let lines: list = split(get(hit, "text"), "\n");
+        var line: int = get(hit, "scroll") +
+            floor((y - get(hit, "y") - 10) / dk_line_h());
+        if (line < 0) { line = 0; }
+        if (line >= len(lines)) { line = len(lines) - 1; }
+        let rel: num = x - get(hit, "x") - 12;
+        var col: int = 0;
+        var best: num = abs(rel);
+        var ci: int = 0;
+        while (ci < len(lines[line])) {
+            let width: num = dk_text_width(
+                slice(lines[line], 0, ci + 1), 13);
+            if (abs(rel - width) < best) {
+                best = abs(rel - width);
+                col = ci + 1;
+            }
+            ci = ci + 1;
+        }
+        var cursor: int = col;
+        var li: int = 0;
+        while (li < line) {
+            cursor = cursor + len(lines[li]) + 1;
+            li = li + 1;
+        }
+        if (get(hit, "cursor") != cursor) {
+            set(hit, "cursor", cursor);
+            changed = true;
+        }
+        return dk_result(true, "", changed, nil);
+    }
+    return dk_result(true, "", changed, nil);
+}
+fn dk_event_wheel(state: map, nodes: list, event: map) -> map {
+    let x: num = get(event, "x");
+    let y: num = get(event, "y");
+    let delta: num = get(event, "delta");
+    if (delta == 0) { return dk_result(true, "", false, nil); }
+    var steps: int = floor(abs(delta));
+    if (steps < 1) { steps = 1; }
+    if (delta < 0) { steps = -steps; }
+    let hit: any = dk_hit(nodes, x, y);
+    if (type(hit) != "map") {
+        return dk_result(true, "", false, nil);
+    }
+    let kind: str = get(hit, "kind");
+    if (kind == "dk_tree" or kind == "dk_table" or
+        kind == "dk_textarea") {
+        let before: int = get(hit, "scroll");
+        var after: int = before + steps;
+        let max_s: int = dk_max_scroll(hit);
+        if (after > max_s) { after = max_s; }
+        if (after < 0) { after = 0; }
+        set(hit, "scroll", after);
+        set(state, "scroll", after);
+        return dk_result(true, "", after != before, nil);
+    }
+    if (kind == "listbox") {
+        let before: int = get(hit, "offset");
+        var after: int = before + steps;
+        var max_off: int = len(get(hit, "items")) -
+            get(hit, "visible");
+        if (max_off < 0) { max_off = 0; }
+        if (after > max_off) { after = max_off; }
+        if (after < 0) { after = 0; }
+        set(hit, "offset", after);
+        set(state, "scroll", after);
+        return dk_result(true, "", after != before, nil);
+    }
+    return dk_result(true, "", false, nil);
+}
+fn dk_event(state: map, nodes: list, event: map) -> map {
+    if (type(state) != "map") {
+        return dk_result(false, "", false, "invalid_state");
+    }
+    let flat_result: map = dk_flatten_checked(nodes);
+    if (not flat_result["ok"]) {
+        return dk_result(false, "", false, flat_result["error"]);
+    }
+    let flat: list = flat_result["value"];
+    let nerr: str = dk_nodes_error(flat);
+    if (len(nerr) > 0) {
+        return dk_result(false, "", false, nerr);
+    }
+    if (type(event) != "map" or type(get(event, "kind")) != "str") {
+        return dk_result(false, "", false, "invalid_event:kind");
+    }
+    let kind: str = get(event, "kind");
+    if (kind != "mouse" and kind != "key" and kind != "wheel") {
+        return dk_result(false, "", false,
+                         "invalid_event:" + kind);
+    }
+    # Normalise a copy; the caller's event map is not mutated.
+    var ev: map = map();
+    set(ev, "kind", kind);
+    set(ev, "x", 0); set(ev, "y", 0);
+    set(ev, "button", 0); set(ev, "down", false);
+    set(ev, "key", ""); set(ev, "ctrl", false);
+    set(ev, "shift", false); set(ev, "delta", 0);
+    let num_fields: list = list("x", "y", "button", "delta");
+    var i: int = 0;
+    while (i < len(num_fields)) {
+        if (has(event, num_fields[i])) {
+            if (type(get(event, num_fields[i])) != "num") {
+                return dk_result(false, "", false,
+                                 "invalid_event:" + num_fields[i]);
+            }
+            set(ev, num_fields[i], get(event, num_fields[i]));
+        }
+        i = i + 1;
+    }
+    let bool_fields: list = list("down", "ctrl", "shift");
+    i = 0;
+    while (i < len(bool_fields)) {
+        if (has(event, bool_fields[i])) {
+            if (type(get(event, bool_fields[i])) != "bool") {
+                return dk_result(false, "", false,
+                                 "invalid_event:" + bool_fields[i]);
+            }
+            set(ev, bool_fields[i], get(event, bool_fields[i]));
+        }
+        i = i + 1;
+    }
+    if (has(event, "key")) {
+        if (type(get(event, "key")) != "str") {
+            return dk_result(false, "", false, "invalid_event:key");
+        }
+        set(ev, "key", get(event, "key"));
+    }
+    if (kind == "key" and len(get(ev, "key")) == 0) {
+        return dk_result(false, "", false, "invalid_event:key");
+    }
+    dk_state_fill(state);
+    # Sync state.dialog with an open dialog node.
+    i = 0;
+    while (i < len(flat)) {
+        if (get(flat[i], "kind") == "dk_dialog" and
+            get(flat[i], "open") and
+            len(get(state, "dialog")) == 0) {
+            set(state, "dialog", get(flat[i], "id"));
+        }
+        i = i + 1;
+    }
+    if (kind == "key") {
+        if (has(event, "down") and not get(ev, "down")) {
+            return dk_result(true, "", false, nil);
+        }
+        return dk_event_key(state, flat, ev);
+    }
+    if (kind == "wheel") { return dk_event_wheel(state, flat, ev); }
+    return dk_event_mouse(state, flat, ev);
+}
+
+# ---- accessibility ----
+fn dk_role(n: map) -> str {
+    let kind: str = get(n, "kind");
+    if (dk_is_container(kind)) { return "group"; }
+    if (kind == "dk_menubar") { return "menubar"; }
+    if (kind == "dk_toolbar") { return "toolbar"; }
+    if (kind == "dk_tree") { return "tree"; }
+    if (kind == "dk_table") { return "table"; }
+    if (kind == "dk_split") { return "separator"; }
+    if (kind == "dk_dialog") { return "dialog"; }
+    if (kind == "dk_statusbar") { return "status"; }
+    if (kind == "dk_textarea") { return "textbox"; }
+    if (kind == "dk_groupbox") { return "group"; }
+    if (kind == "rect") { return "presentation"; }
+    if (kind == "button") { return "button"; }
+    if (kind == "text") { return "text"; }
+    return kind;
+}
+fn dk_str_field(n: map, key: str) -> str {
+    if (type(get(n, key)) == "str") { return get(n, key); }
+    return "";
+}
+fn dk_description_of(n: map) -> str {
+    let given: str = dk_str_field(n, "description");
+    if (len(given) > 0) { return given; }
+    let kind: str = get(n, "kind");
+    if (dk_is_container(kind)) {
+        if (type(get(n, "children")) == "list") {
+            return "Group of " + str(len(get(n, "children"))) +
+                   " controls";
+        }
+        return "Group";
+    }
+    if (kind == "dk_dialog") { return dk_str_field(n, "body"); }
+    if (kind == "dk_tree" and type(get(n, "items")) == "list") {
+        return "Tree, " + str(len(get(n, "items"))) + " items";
+    }
+    if (kind == "dk_table" and type(get(n, "rows")) == "list") {
+        return "Table, " + str(len(get(n, "rows"))) + " rows, " +
+               str(len(get(n, "cols"))) + " columns";
+    }
+    if (kind == "dk_menubar" or kind == "dk_toolbar" or
+        kind == "listbox" or kind == "menu" or kind == "tabs") {
+        if (type(get(n, "items")) == "list") {
+            return dk_role(n) + ", " +
+                   str(len(get(n, "items"))) + " items";
+        }
+    }
+    if (kind == "slider" or kind == "scrollbar") {
+        return dk_role(n) + " from " + str(get(n, "min")) +
+               " to " + str(get(n, "max"));
+    }
+    if (kind == "dk_statusbar") { return dk_str_field(n, "text"); }
+    if (kind == "dk_split") { return "Resize separator"; }
+    if (kind == "dk_groupbox") { return dk_str_field(n, "title"); }
+    return "";
+}
+fn dk_value_text(n: map) -> str {
+    let kind: str = get(n, "kind");
+    if (kind == "slider" or kind == "scrollbar") {
+        return str(get(n, "value")) + " of " + str(get(n, "max"));
+    }
+    if (kind == "progress") {
+        let frac: num = (get(n, "value") - get(n, "min")) /
+                        (get(n, "max") - get(n, "min"));
+        return str(floor(frac * 100 + 0.5)) + "%";
+    }
+    if (kind == "dk_split") {
+        return str(floor(get(n, "ratio") * 100 + 0.5)) + "%";
+    }
+    if (kind == "dk_tree" and type(get(n, "items")) == "list" and
+        dk_field_num(n, "selected") and get(n, "selected") >= 0 and
+        get(n, "selected") < len(get(n, "items"))) {
+        return "item " + str(get(n, "selected") + 1) + " of " +
+               str(len(get(n, "items"))) + ": " +
+               get(get(n, "items")[get(n, "selected")], "label");
+    }
+    if (kind == "dk_table" and type(get(n, "rows")) == "list" and
+        dk_field_num(n, "selected") and get(n, "selected") >= 0 and
+        get(n, "selected") < len(get(n, "rows"))) {
+        return "row " + str(get(n, "selected") + 1) + " of " +
+               str(len(get(n, "rows")));
+    }
+    if ((kind == "dk_menubar" or kind == "dk_toolbar" or
+         kind == "listbox" or kind == "menu" or kind == "tabs" or
+         kind == "dk_dialog") and
+        dk_field_num(n, "selected") and get(n, "selected") >= 0) {
+        var items: any = get(n, "items");
+        if (kind == "dk_dialog") { items = get(n, "buttons"); }
+        if (type(items) == "list" and
+            get(n, "selected") < len(items) and
+            type(items[get(n, "selected")]) == "str") {
+            return items[get(n, "selected")];
+        }
+    }
+    if (kind == "checkbox" or kind == "radio") {
+        if (has(n, "checked") and get(n, "checked")) {
+            return "checked";
+        }
+        return "unchecked";
+    }
+    if (kind == "textinput" or kind == "dk_textarea") {
+        return dk_str_field(n, "text");
+    }
+    if (kind == "dk_statusbar") { return dk_str_field(n, "text"); }
+    return "";
+}
+fn dk_a11y_entry(n: map, focus_order: int) -> map {
+    var entry: map = map();
+    set(entry, "id", dk_str_field(n, "id"));
+    set(entry, "role", dk_role(n));
+    set(entry, "label", dk_label_of(n));
+    set(entry, "description", dk_description_of(n));
+    set(entry, "shortcut", dk_str_field(n, "shortcut"));
+    let focusable: bool = dk_focusable(n) and
+        not dk_is_container(get(n, "kind"));
+    set(entry, "focusable", focusable);
+    var order: int = 0;
+    if (focusable) {
+        order = focus_order;
+        if (dk_field_num(n, "focus_order") and
+            get(n, "focus_order") > 0) {
+            order = floor(get(n, "focus_order"));
+        }
+    }
+    set(entry, "focus_order", order);
+    var live: str = dk_str_field(n, "live");
+    if (len(live) == 0 and get(n, "kind") == "dk_statusbar") {
+        live = "polite";
+    }
+    set(entry, "live", live);
+    var st: map = map();
+    var selected: int = -1;
+    if (dk_field_num(n, "selected")) {
+        selected = get(n, "selected");
+    }
+    set(st, "selected", selected);
+    set(st, "open", has(n, "open") and get(n, "open"));
+    var scroll: int = 0;
+    if (dk_field_num(n, "scroll")) { scroll = get(n, "scroll"); }
+    if (get(n, "kind") == "listbox" and dk_field_num(n, "offset")) {
+        scroll = get(n, "offset");
+    }
+    set(st, "scroll", scroll);
+    set(st, "disabled",
+        has(n, "disabled") and get(n, "disabled"));
+    var checked: any = nil;
+    if (get(n, "kind") == "checkbox" or
+        get(n, "kind") == "radio") {
+        checked = has(n, "checked") and get(n, "checked");
+    }
+    set(st, "checked", checked);
+    var expanded: any = nil;
+    if (get(n, "kind") == "dk_menubar" or
+        get(n, "kind") == "menu" or
+        get(n, "kind") == "dk_dialog") {
+        expanded = has(n, "open") and get(n, "open");
+    } else if (get(n, "kind") == "dk_tree" and
+               type(get(n, "items")) == "list" and
+               selected >= 0 and
+               selected < len(get(n, "items"))) {
+        expanded = get(get(n, "items")[selected], "expanded");
+    }
+    set(st, "expanded", expanded);
+    var value: any = nil;
+    if (dk_field_num(n, "value")) { value = get(n, "value"); }
+    if (get(n, "kind") == "dk_split" and
+        dk_field_num(n, "ratio")) {
+        value = get(n, "ratio");
+    }
+    set(st, "value", value);
+    set(st, "value_text", dk_value_text(n));
+    set(entry, "state", st);
+    return entry;
+}
+fn dk_a11y_walk(nodes: list, out: list, counter: list) -> nil {
+    var i: int = 0;
+    while (i < len(nodes)) {
+        if (type(nodes[i]) == "map" and
+            type(get(nodes[i], "kind")) == "str") {
+            let n: map = nodes[i];
+            var order: int = 0;
+            if (dk_focusable(n) and
+                not dk_is_container(get(n, "kind"))) {
+                counter[0] = counter[0] + 1;
+                order = counter[0];
+            }
+            push(out, dk_a11y_entry(n, order));
+            if (dk_is_container(get(n, "kind")) and
+                type(get(n, "children")) == "list") {
+                dk_a11y_walk(get(n, "children"), out, counter);
+            }
+        }
+        i = i + 1;
+    }
+    return nil;
+}
+fn dk_a11y_tree(nodes: list) -> list {
+    var out: list = list();
+    if (type(nodes) != "list") { return out; }
+    dk_a11y_walk(nodes, out, list(0));
+    return out;
+}
+fn dk_a11y_collect(nodes: list, out: list, base: list) -> nil {
+    var i: int = 0;
+    while (i < len(nodes)) {
+        push(out, nodes[i]);
+        push(base, base[0] + i);
+        if (type(nodes[i]) == "map" and
+            dk_is_container(get(nodes[i], "kind")) and
+            type(get(nodes[i], "children")) == "list") {
+            var sub_base: list = list(len(out));
+            dk_a11y_collect(get(nodes[i], "children"), out,
+                            sub_base);
+        }
+        i = i + 1;
+    }
+    return nil;
+}
+
+fn dk_str_in(items: list, want: str) -> bool {
+    var i: int = 0;
+    while (i < len(items)) {
+        if (items[i] == want) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+fn dk_a11y_validate(nodes: list) -> list {
+    var errors: list = list();
+    if (type(nodes) != "list") {
+        push(errors, "invalid_node:not_a_list");
+        return errors;
+    }
+    var flat: list = list();
+    var indexes: list = list(0);
+    # indexes[0] is the running base; collect appends positions.
+    dk_a11y_collect(nodes, flat, indexes);
+    var seen_ids: list = list();
+    var seen_shortcuts: list = list();
+    var seen_orders: list = list();
+    var i: int = 0;
+    while (i < len(flat)) {
+        if (type(flat[i]) != "map" or
+            type(get(flat[i], "kind")) != "str") {
+            push(errors, "invalid_node:" + str(i));
+        } else {
+            let n: map = flat[i];
+            let id: str = dk_str_field(n, "id");
+            let container: bool = dk_is_container(get(n, "kind"));
+            if (container) {
+                let lerr: str = dk_layout_validate(n);
+                if (len(lerr) > 0 and
+                    not dk_str_in(errors, lerr)) {
+                    push(errors, lerr);
+                }
+            }
+            let focusable: bool = dk_focusable(n) and not container;
+            let label: str = dk_label_of(n);
+            if (len(id) == 0) {
+                if (focusable or dk_is_dk(get(n, "kind")) or
+                    container) {
+                    push(errors, "missing_id:" + str(i));
+                }
+            } else {
+                if (dk_str_in(seen_ids, id)) {
+                    push(errors, "duplicate_id:" + id);
+                }
+                push(seen_ids, id);
+                if (len(label) == 0) {
+                    push(errors, "missing_label:" + id);
+                }
+            }
+            if (focusable and len(label) == 0) {
+                var who: str = id;
+                if (len(who) == 0) { who = str(i); }
+                push(errors, "focusable_without_label:" + who);
+            }
+            let shortcut: str = dk_str_field(n, "shortcut");
+            if (len(shortcut) > 0) {
+                if (dk_str_in(seen_shortcuts, shortcut)) {
+                    push(errors, "duplicate_shortcut:" + shortcut);
+                }
+                push(seen_shortcuts, shortcut);
+            }
+            if (dk_field_num(n, "focus_order") and
+                get(n, "focus_order") > 0) {
+                let ord: int = floor(get(n, "focus_order"));
+                if (dk_str_in(seen_orders, str(ord))) {
+                    push(errors, "duplicate_focus_order:" +
+                         str(ord));
+                }
+                push(seen_orders, str(ord));
+            }
+            let live: str = dk_str_field(n, "live");
+            if (len(live) > 0 and live != "polite" and
+                live != "assertive") {
+                push(errors, "invalid_live:" + id);
+            }
+        }
+        i = i + 1;
+    }
+    return errors;
+}
+# Softer findings: reachable by Tab but with no accelerator, or
+# with nothing for a screen reader to say beyond the label.
+fn dk_a11y_warnings(nodes: list) -> list {
+    var warnings: list = list();
+    let tree: list = dk_a11y_tree(nodes);
+    var i: int = 0;
+    while (i < len(tree)) {
+        let entry: map = tree[i];
+        if (get(entry, "focusable") and
+            len(get(entry, "shortcut")) == 0) {
+            push(warnings, "focusable_without_shortcut:" +
+                 get(entry, "id"));
+        }
+        if (len(get(entry, "id")) > 0 and
+            get(entry, "role") != "presentation" and
+            len(get(entry, "description")) == 0) {
+            push(warnings, "missing_description:" +
+                 get(entry, "id"));
+        }
+        i = i + 1;
+    }
+    return warnings;
+}
+fn dk_a11y_audit(nodes: list, theme: map) -> map {
+    var audit: map = map();
+    var errors: list = dk_a11y_validate(nodes);
+    let contrast: list = dk_theme_contrast_errors(theme);
+    var i: int = 0;
+    while (i < len(contrast)) {
+        push(errors, contrast[i]);
+        i = i + 1;
+    }
+    set(audit, "errors", errors);
+    set(audit, "warnings", dk_a11y_warnings(nodes));
+    return audit;
+}
+
+# ---- DPI scaling ----
+fn dk_dpi_node(copy: map, factor: num) -> nil {
+    let fields: list = list("x", "y", "w", "h");
+    var j: int = 0;
+    while (j < len(fields)) {
+        if (dk_field_num(copy, fields[j])) {
+            set(copy, fields[j],
+                floor(get(copy, fields[j]) * factor + 0.5));
+        }
+        j = j + 1;
+    }
+    if (dk_is_container(get(copy, "kind"))) {
+        if (type(get(copy, "opts")) == "map") {
+            let opts: map = get(copy, "opts");
+            let gap_fields: list = list("gap", "col_gap",
+                                        "row_gap");
+            j = 0;
+            while (j < len(gap_fields)) {
+                if (dk_field_num(opts, gap_fields[j])) {
+                    set(opts, gap_fields[j],
+                        floor(get(opts, gap_fields[j]) * factor +
+                              0.5));
+                }
+                j = j + 1;
+            }
+            if (dk_field_num(opts, "padding")) {
+                set(opts, "padding",
+                    floor(get(opts, "padding") * factor + 0.5));
+            } else if (type(get(opts, "padding")) == "list") {
+                let pad: list = get(opts, "padding");
+                j = 0;
+                while (j < len(pad)) {
+                    if (type(pad[j]) == "num") {
+                        pad[j] = floor(pad[j] * factor + 0.5);
+                    }
+                    j = j + 1;
+                }
+            }
+        }
+        if (type(get(copy, "children")) == "list") {
+            let children: list = get(copy, "children");
+            j = 0;
+            while (j < len(children)) {
+                if (type(children[j]) == "map") {
+                    dk_dpi_node(children[j], factor);
+                }
+                j = j + 1;
+            }
+        }
+    }
+    return nil;
+}
+fn dk_dpi_scale(nodes: list, factor: num) -> list {
+    if (factor <= 0) { return list(); }
+    var out: list = list();
+    var i: int = 0;
+    while (i < len(nodes)) {
+        let copy: any = dk_copy_value(nodes[i]);
+        if (type(copy) == "map") { dk_dpi_node(copy, factor); }
+        push(out, copy);
+        i = i + 1;
+    }
+    return out;
+}

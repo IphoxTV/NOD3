@@ -1,0 +1,152 @@
+{
+ "blas_alternative": "/usr/lib/x86_64-linux-gnu/openblas-pthread/libblas.so.3",
+ "note": "mm tasks 5 rounds loadavg~5.7; addop 7 rounds loadavg 7.7-9.4; see REPORT.md",
+ "results": {
+  "mm_256": {
+   "before_1t": {
+    "min_of_min": 1.197,
+    "med_of_med": 3.923
+   },
+   "after_1t": {
+    "min_of_min": 0.717,
+    "med_of_med": 0.868
+   },
+   "before_4t": {
+    "min_of_min": 1.527,
+    "med_of_med": 4.886
+   },
+   "after_4t": {
+    "min_of_min": 0.79,
+    "med_of_med": 1.218
+   },
+   "blas_1t": {
+    "min_of_min": 0.737,
+    "med_of_med": 0.777
+   },
+   "blas_4t": {
+    "min_of_min": 0.78,
+    "med_of_med": 11.038
+   },
+   "c_o2": {
+    "min_of_min": 9.94,
+    "med_of_med": 72.158
+   },
+   "numpy_1t": {
+    "min_of_min": 0.756,
+    "med_of_med": 0.84
+   },
+   "numpy_4t": {
+    "min_of_min": 3.515,
+    "med_of_med": 12.104
+   }
+  },
+  "mm_512": {
+   "before_1t": {
+    "min_of_min": 8.268,
+    "med_of_med": 78.037
+   },
+   "after_1t": {
+    "min_of_min": 5.952,
+    "med_of_med": 15.146
+   },
+   "before_4t": {
+    "min_of_min": 10.965,
+    "med_of_med": 17.237
+   },
+   "after_4t": {
+    "min_of_min": 5.997,
+    "med_of_med": 12.062
+   },
+   "blas_1t": {
+    "min_of_min": 8.931,
+    "med_of_med": 26.525
+   },
+   "blas_4t": {
+    "min_of_min": 10.992,
+    "med_of_med": 19.238
+   },
+   "c_o2": {
+    "min_of_min": 205.998,
+    "med_of_med": 518.548
+   },
+   "numpy_1t": {
+    "min_of_min": 6.03,
+    "med_of_med": 21.746
+   },
+   "numpy_4t": {
+    "min_of_min": 11.679,
+    "med_of_med": 26.993
+   }
+  },
+  "mm_1000": {
+   "before_1t": {
+    "min_of_min": 130.736,
+    "med_of_med": 388.363
+   },
+   "after_1t": {
+    "min_of_min": 125.151,
+    "med_of_med": 330.674
+   },
+   "before_4t": {
+    "min_of_min": 103.434,
+    "med_of_med": 184.887
+   },
+   "after_4t": {
+    "min_of_min": 98.883,
+    "med_of_med": 177.439
+   },
+   "blas_1t": {
+    "min_of_min": 98.344,
+    "med_of_med": 290.867
+   },
+   "blas_4t": {
+    "min_of_min": 95.996,
+    "med_of_med": 129.587
+   },
+   "c_o2": {
+    "min_of_min": 2037.887,
+    "med_of_med": 2603.211
+   },
+   "numpy_1t": {
+    "min_of_min": 113.734,
+    "med_of_med": 280.664
+   },
+   "numpy_4t": {
+    "min_of_min": 105.231,
+    "med_of_med": 147.401
+   }
+  },
+  "addop_1000000": {
+   "before_1t": {
+    "min_of_min": 0.4517,
+    "med_of_med": 0.5932,
+    "cs": 992253.4278350518
+   },
+   "after_1t": {
+    "min_of_min": 0.4756,
+    "med_of_med": 0.6219,
+    "cs": 992253.4278350518
+   },
+   "before_4t": {
+    "min_of_min": 0.3841,
+    "med_of_med": 2.2943,
+    "cs": 992253.4278350518
+   },
+   "after_4t": {
+    "min_of_min": 0.5215,
+    "med_of_med": 0.9312,
+    "cs": 992253.4278350518
+   },
+   "numpy_1t": {
+    "min_of_min": 0.4269,
+    "med_of_med": 0.5727,
+    "cs": 992253.4278350513
+   },
+   "numpy_4t": {
+    "min_of_min": 0.4264,
+    "med_of_med": 0.6,
+    "cs": 992253.4278350513
+   }
+  }
+ }
+}

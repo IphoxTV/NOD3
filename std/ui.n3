@@ -4,6 +4,14 @@
 # answers hit-testing. Same tree renders headless (hashable in tests),
 # in a window, or to a future backend without changing the program.
 # Node: {kind:"rect"|"text"|"button", x,y,w,h, r,g,b, text, id}
+# Text renders as ["ptext",x,y,size,r,g,b,text] (proportional AA
+# font, size 9..28, y = top) and panels/buttons as
+# ["rrect",x,y,w,h,radius,r,g,b]; the old 3x5 "text" command is no
+# longer emitted by ui/desktop. Body size 13, small 11, titles
+# 16-18. Recommended widget heights: checkbox/radio 24, slider 36
+# with label (20 without), textinput 30, listbox row 22, menu/tabs
+# 30, progress 22, button 34. Constructors keep their historical
+# minimums so existing screens still build; rendering adapts.
 # No imports: UI data must not drag file capabilities into a
 # graphics-only program (bytes.n3 wrappers need file_read/write).
 fn ui_ok(value: any) -> map {
@@ -15,6 +23,103 @@ fn ui_err(error: str) -> map {
     let r: map = map();
     set(r, "ok", false); set(r, "value", nil); set(r, "error", error);
     return r;
+}
+
+
+# ---- proportional text metrics (ptext backend contract) ----
+# Advance at size 14 is about: space 4, narrow 4, m/w 11, capitals
+# 9, digits 8, average 7.5, scaling linearly with size. The classes
+# below are deliberately conservative (wider than the real
+# Liberation advances in the backend) so ui_truncate/ui_ptext
+# never overflow their box: space 5, narrow 5, @ 15, W 14, % 13,
+# m/M 12, w and other capitals 11, digits 9, & 10, wide
+# punctuation 9, everything else 8.5, all at size 14. Non-ASCII
+# counts per UTF-8 byte, which only over-estimates further.
+fn ui_clamp_size(size: num) -> int {
+    var sz: int = floor(size + 0.5);
+    if (sz < 9) { sz = 9; }
+    if (sz > 28) { sz = 28; }
+    return sz;
+}
+fn ui_char_w14(ch: str) -> num {
+    if (ch == " ") { return 5; }
+    if (contains("iljtfI.,:;!|'`()[]{}", ch)) { return 5; }
+    if (ch == "@") { return 15; }
+    if (ch == "W") { return 14; }
+    if (ch == "%") { return 13; }
+    if (contains("mM", ch)) { return 12; }
+    if (ch == "w") { return 11; }
+    if (contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", ch)) { return 11; }
+    if (contains("0123456789", ch)) { return 9; }
+    if (ch == "&") { return 10; }
+    if (contains("-_+=<>/\\?#*~^\"$", ch)) { return 9; }
+    return 8.5;
+}
+# Conservative rendered width of text at size (9..28 clamped).
+fn ui_text_width(text: str, size: num) -> num {
+    let sz: int = ui_clamp_size(size);
+    var total: num = 0;
+    var i: int = 0;
+    while (i < len(text)) {
+        total = total + ui_char_w14(slice(text, i, i + 1));
+        i = i + 1;
+    }
+    return total * sz / 14;
+}
+# Longest prefix that fits max_w, with "..." appended when the
+# text had to be cut and the ellipsis itself fits. Never wider
+# than max_w by ui_text_width.
+fn ui_truncate(text: str, size: num, max_w: num) -> str {
+    if (max_w <= 0) { return ""; }
+    if (ui_text_width(text, size) <= max_w) { return text; }
+    let dots: str = "...";
+    var budget: num = max_w;
+    var suffix: str = "";
+    if (ui_text_width(dots, size) <= max_w) {
+        budget = max_w - ui_text_width(dots, size);
+        suffix = dots;
+    }
+    var n: int = len(text);
+    while (n > 0 and
+           ui_text_width(slice(text, 0, n), size) > budget) {
+        n = n - 1;
+    }
+    # Do not leave a dangling space before the ellipsis.
+    while (n > 0 and slice(text, n - 1, n) == " ") { n = n - 1; }
+    return slice(text, 0, n) + suffix;
+}
+fn ui_ptext(cmds: list, x: int, y: int, size: num, r: int,
+             g: int, b: int, text: str, max_w: num) -> nil {
+    let shown: str = ui_truncate(text, size, max_w);
+    if (len(shown) > 0) {
+        push(cmds, list("ptext", x, y, ui_clamp_size(size),
+                        r, g, b, shown));
+    }
+    return nil;
+}
+fn ui_rrect(cmds: list, x: int, y: int, w: int, h: int,
+             radius: int, r: int, g: int, b: int) -> nil {
+    if (w <= 0 or h <= 0) { return nil; }
+    var rad: int = radius;
+    if (rad < 0) { rad = 0; }
+    if (rad * 2 > w) { rad = floor(w / 2); }
+    if (rad * 2 > h) { rad = floor(h / 2); }
+    push(cmds, list("rrect", x, y, w, h, rad, r, g, b));
+    return nil;
+}
+# Body size for a widget of height h.
+fn ui_font_for_h(h: int) -> int {
+    if (h >= 38) { return 16; }
+    if (h >= 28) { return 14; }
+    if (h >= 20) { return 13; }
+    return 11;
+}
+fn ui_on_color(r: int, g: int, b: int) -> list {
+    # Readable text colour on a filled surface of colour r/g/b.
+    if (r * 299 + g * 587 + b * 114 > 150000) {
+        return list(20, 24, 32);
+    }
+    return list(255, 255, 255);
 }
 
 fn ui_node(kind: str, x: int, y: int, w: int, h: int) -> map {
@@ -31,6 +136,35 @@ fn ui_color(n: map, r: int, g: int, b: int) -> map {
 fn ui_label(n: map, text: str, id: str) -> map {
     set(n, "text", text); set(n, "id", id); return n;
 }
+fn ui_button_text(cmds: list, n: map, r: int, g: int,
+                   b: int) -> nil {
+    let size: int = ui_font_for_h(get(n, "h"));
+    let shown: str = ui_truncate(get(n, "text"), size,
+                                 get(n, "w") - 16);
+    let fg: list = ui_on_color(r, g, b);
+    var tx: int = get(n, "x") +
+        floor((get(n, "w") - ui_text_width(shown, size)) / 2);
+    if (tx < get(n, "x") + 4) { tx = get(n, "x") + 4; }
+    if (len(shown) > 0) {
+        push(cmds, list("ptext", tx,
+                        get(n, "y") +
+                            floor((get(n, "h") - size) / 2),
+                        size, fg[0], fg[1], fg[2], shown));
+    }
+    return nil;
+}
+fn ui_text_node(cmds: list, n: map, r: int, g: int,
+                 b: int) -> nil {
+    var size: int = 14;
+    if (has(n, "size") and type(get(n, "size")) == "num") {
+        size = ui_clamp_size(get(n, "size"));
+    }
+    var max_w: num = get(n, "w");
+    if (max_w <= 0) { max_w = 100000; }
+    ui_ptext(cmds, get(n, "x"), get(n, "y"), size, r, g, b,
+             get(n, "text"), max_w);
+    return nil;
+}
 # Lower a tree (list of nodes) to graphics draw commands.
 fn ui_render(nodes: list, bg: list) -> map {
     var cmds: list = list(list("clear", bg[0], bg[1], bg[2]));
@@ -39,13 +173,17 @@ fn ui_render(nodes: list, bg: list) -> map {
         let n: map = nodes[i];
         let kind: str = get(n, "kind");
         if (kind == "rect" or kind == "button") {
-            cmds = push(cmds, list("rect", get(n, "x"), get(n, "y"), get(n, "w"), get(n, "h"), get(n, "r"), get(n, "g"), get(n, "b")));
+            ui_rrect(cmds, get(n, "x"), get(n, "y"), get(n, "w"),
+                     get(n, "h"), 7, get(n, "r"), get(n, "g"),
+                     get(n, "b"));
             if (kind == "button" and len(get(n, "text")) > 0) {
-                cmds = push(cmds, list("text", get(n, "x") + 4, get(n, "y") + 4, 2, 0, 0, 0, get(n, "text")));
+                ui_button_text(cmds, n, get(n, "r"), get(n, "g"),
+                               get(n, "b"));
             }
         } else {
             if (kind == "text") {
-                cmds = push(cmds, list("text", get(n, "x"), get(n, "y"), 2, get(n, "r"), get(n, "g"), get(n, "b"), get(n, "text")));
+                ui_text_node(cmds, n, get(n, "r"), get(n, "g"),
+                             get(n, "b"));
             } else if (ui_is_widget(kind)) {
                 let werr: str = ui_widget_cmds(cmds, n, "", false);
                 if (len(werr) > 0) { return ui_err(werr); }
@@ -345,6 +483,14 @@ fn ui_layout_wrap(nodes: list, x: int, y: int, max_w: int,
 # on top. Same command data as ui_render/ui_render_focus.
 fn ui_render_state(nodes: list, bg: list, focus: str,
                    hover: str) -> map {
+    return ui_render_state_pal(nodes, bg, focus, hover, nil);
+}
+# Palette variant: palette is a dk_theme-shaped map (panel, panel2,
+# text, muted, accent, border, sel, on_sel, on_accent) or nil for
+# the built-in dark widget palette. Desktop passes its theme so ui
+# widgets match the surrounding dk chrome in light themes too.
+fn ui_render_state_pal(nodes: list, bg: list, focus: str,
+                       hover: str, palette: any) -> map {
     var cmds: list = list(list("clear", bg[0], bg[1], bg[2]));
     var i: int = 0;
     while (i < len(nodes)) {
@@ -357,19 +503,17 @@ fn ui_render_state(nodes: list, bg: list, focus: str,
             r = floor(r / 2); g = floor(g / 2); b = floor(b / 2);
         }
         if (kind == "rect" or kind == "button") {
-            push(cmds, list("rect", get(n, "x"), get(n, "y"),
-                            get(n, "w"), get(n, "h"), r, g, b));
+            ui_rrect(cmds, get(n, "x"), get(n, "y"), get(n, "w"),
+                     get(n, "h"), 7, r, g, b);
             if (kind == "button" and len(get(n, "text")) > 0) {
-                push(cmds, list("text", get(n, "x") + 4,
-                                get(n, "y") + 4, 2, 0, 0, 0,
-                                get(n, "text")));
+                ui_button_text(cmds, n, r, g, b);
             }
         } else if (kind == "text") {
-            push(cmds, list("text", get(n, "x"), get(n, "y"), 2,
-                            r, g, b, get(n, "text")));
+            ui_text_node(cmds, n, r, g, b);
         } else if (ui_is_widget(kind)) {
-            let werr: str = ui_widget_cmds(cmds, n, focus,
-                                           ui_disabled(n));
+            let werr: str = ui_widget_cmds_pal(cmds, n, focus,
+                                               ui_disabled(n),
+                                               palette);
             if (len(werr) > 0) { return ui_err(werr); }
         } else { return ui_err("invalid_ui_node:" + kind); }
         i = i + 1;
@@ -427,7 +571,7 @@ fn ui_node_h(n: map) -> int {
     if (type(get(n, "kind")) == "str" and get(n, "kind") == "menu" and
         has(n, "open") and get(n, "open") and
         type(get(n, "items")) == "list") {
-        return get(n, "h") + len(get(n, "items")) * 18;
+        return get(n, "h") + len(get(n, "items")) * 24;
     }
     return get(n, "h");
 }
@@ -528,7 +672,7 @@ fn ui_widget_check(n: map) -> str {
             (not ui_wfield_int(n, "visible") or
              not ui_wfield_int(n, "offset") or
              get(n, "visible") < 1 or get(n, "offset") < 0 or
-             get(n, "visible") * 10 > get(n, "h"))) {
+             get(n, "visible") * 18 > get(n, "h"))) {
             return "invalid_widget:" + id + ":listbox";
         }
         if (kind == "menu" and type(get(n, "open")) != "bool") {
@@ -607,7 +751,7 @@ fn ui_listbox(id: str, x: int, y: int, w: int, h: int,
     if (selected < 0 or selected >= len(items)) {
         return ui_err("invalid_selection");
     }
-    if (visible < 1 or visible * 10 > h) {
+    if (visible < 1 or visible * 18 > h) {
         return ui_err("invalid_widget_geometry");
     }
     let n: map = ui_widget_base("listbox", id, x, y, w, h, "");
@@ -764,49 +908,61 @@ fn ui_listbox_ensure_visible(n: map) -> nil {
     return nil;
 }
 
-# ---- Widget rendering: existing draw commands only ----
+# ---- Widget rendering: ptext/rrect draw commands ----
 fn ui_shade(v: int, dim: bool) -> int {
     if (dim) { return floor(v / 2); }
     return v;
 }
-fn ui_wtext(cmds: list, x: int, y: int, scale: int, r: int,
-             g: int, b: int, text: str, max_w: int) -> nil {
-    var max_chars: int = floor(max_w / (4 * scale));
-    if (max_chars < 0) { max_chars = 0; }
-    var shown: str = text;
-    if (len(shown) > max_chars) {
-        shown = slice(shown, 0, max_chars);
+# Palette colour (dk_theme-shaped map) or the built-in default,
+# dimmed for disabled widgets.
+fn ui_pal(palette: any, key: str, dr: int, dg: int, db: int,
+           dim: bool) -> list {
+    var r: int = dr;
+    var g: int = dg;
+    var b: int = db;
+    if (type(palette) == "map" and has(palette, key) and
+        type(get(palette, key)) == "list" and
+        len(get(palette, key)) == 3) {
+        r = get(palette, key)[0];
+        g = get(palette, key)[1];
+        b = get(palette, key)[2];
     }
-    if (len(shown) > 0) {
-        push(cmds, list("text", x, y, scale, r, g, b, shown));
-    }
+    return list(ui_shade(r, dim), ui_shade(g, dim),
+                ui_shade(b, dim));
+}
+fn ui_wpanel_pal(cmds: list, x: int, y: int, w: int, h: int,
+                 dim: bool, palette: any, fill_key: str) -> nil {
+    let fill: list = ui_pal(palette, fill_key, 30, 34, 42, dim);
+    let edge: list = ui_pal(palette, "border", 130, 140, 150, dim);
+    ui_rrect(cmds, x, y, w, h, 6, fill[0], fill[1], fill[2]);
+    push(cmds, list("box", x, y, w, h, 1,
+                    edge[0], edge[1], edge[2]));
     return nil;
 }
 fn ui_wpanel(cmds: list, x: int, y: int, w: int, h: int,
               dim: bool) -> nil {
-    push(cmds, list("rect", x, y, w, h, ui_shade(30, dim),
-                    ui_shade(34, dim), ui_shade(42, dim)));
-    push(cmds, list("box", x, y, w, h, 1, ui_shade(130, dim),
-                    ui_shade(140, dim), ui_shade(150, dim)));
-    return nil;
-}
-fn ui_text_scale(n: map) -> int {
-    if (get(n, "h") >= 22) { return 2; }
-    return 1;
+    return ui_wpanel_pal(cmds, x, y, w, h, dim, nil, "panel");
 }
 # First visible character index of a textinput (cursor kept in
-# view); shared by rendering and mouse cursor placement.
+# view, measured with proportional widths); shared by rendering
+# and mouse cursor placement.
 fn ui_text_start(n: map) -> int {
-    let scale: int = ui_text_scale(n);
-    let max_chars: int = floor((get(n, "w") - 12) / (4 * scale));
+    let size: int = ui_font_for_h(get(n, "h"));
+    let avail: num = get(n, "w") - 20;
     var start: int = 0;
-    if (get(n, "cursor") > max_chars) {
-        start = get(n, "cursor") - max_chars;
+    while (start < get(n, "cursor") and
+           ui_text_width(slice(get(n, "text"), start,
+                               get(n, "cursor")), size) > avail) {
+        start = start + 1;
     }
     return start;
 }
 fn ui_widget_cmds(cmds: list, n: map, focus: str,
                    dim: bool) -> str {
+    return ui_widget_cmds_pal(cmds, n, focus, dim, nil);
+}
+fn ui_widget_cmds_pal(cmds: list, n: map, focus: str,
+                       dim: bool, palette: any) -> str {
     let bad: str = ui_widget_check(n);
     if (len(bad) > 0) { return bad; }
     let kind: str = get(n, "kind");
@@ -817,84 +973,92 @@ fn ui_widget_cmds(cmds: list, n: map, focus: str,
     let ar: int = ui_shade(get(n, "r"), dim);
     let ag: int = ui_shade(get(n, "g"), dim);
     let ab: int = ui_shade(get(n, "b"), dim);
-    let fr: int = ui_shade(235, dim);
-    let fg: int = ui_shade(240, dim);
-    let fb: int = ui_shade(245, dim);
-    let mr: int = ui_shade(150, dim);
-    let mg: int = ui_shade(158, dim);
-    let mb: int = ui_shade(168, dim);
+    let fg: list = ui_pal(palette, "text", 235, 240, 245, dim);
+    let muted: list = ui_pal(palette, "muted", 150, 158, 168, dim);
+    var sel: list = ui_pal(palette, "sel", ar, ag, ab, false);
+    if (type(palette) != "map") { sel = list(ar, ag, ab); }
+    var on_sel: list = ui_pal(palette, "on_sel", 10, 14, 20, dim);
+    if (type(palette) != "map") {
+        on_sel = ui_on_color(ar, ag, ab);
+    }
+    let size: int = ui_font_for_h(h);
     let focused: bool = len(focus) > 0 and focus == get(n, "id");
     if (kind == "checkbox" or kind == "radio") {
-        let scale: int = ui_text_scale(n);
         let cy: int = y + floor(h / 2);
         if (kind == "checkbox") {
-            ui_wpanel(cmds, x, cy - 7, 14, 14, dim);
+            ui_wpanel_pal(cmds, x, cy - 8, 16, 16, dim, palette,
+                          "panel");
             if (get(n, "checked")) {
-                push(cmds, list("line", x + 3, cy, x + 6, cy + 4,
+                push(cmds, list("line", x + 3, cy, x + 7, cy + 5,
                                 2, ar, ag, ab));
-                push(cmds, list("line", x + 6, cy + 4, x + 11,
-                                cy - 4, 2, ar, ag, ab));
+                push(cmds, list("line", x + 7, cy + 5, x + 13,
+                                cy - 5, 2, ar, ag, ab));
             }
         } else {
-            push(cmds, list("circle", x + 8, cy, 7, 0,
-                            mr, mg, mb));
+            push(cmds, list("circle", x + 9, cy, 8, 0,
+                            muted[0], muted[1], muted[2]));
             if (get(n, "checked")) {
-                push(cmds, list("circle", x + 8, cy, 3, 1,
+                push(cmds, list("circle", x + 9, cy, 4, 1,
                                 ar, ag, ab));
             }
         }
-        ui_wtext(cmds, x + 20, cy - floor(5 * scale / 2), scale,
-                 fr, fg, fb, get(n, "text"), w - 20);
+        ui_ptext(cmds, x + 24, y + floor((h - size) / 2), size,
+                 fg[0], fg[1], fg[2], get(n, "text"), w - 24);
     } else if (kind == "slider") {
         var track_y: int = y + floor(h / 2) - 2;
         if (len(get(n, "text")) > 0) {
-            ui_wtext(cmds, x, y, 1, fr, fg, fb, get(n, "text"),
-                     w - 40);
+            ui_ptext(cmds, x, y + 1, 11, fg[0], fg[1], fg[2],
+                     get(n, "text"), w - 56);
             let vtext: str = str(get(n, "value"));
-            ui_wtext(cmds, x + w - len(vtext) * 4, y, 1,
-                     mr, mg, mb, vtext, 40);
-            track_y = y + h - 9;
+            let vw: num = ui_text_width(vtext, 11);
+            ui_ptext(cmds, x + w - floor(vw + 0.5), y + 1, 11,
+                     muted[0], muted[1], muted[2], vtext, 56);
+            track_y = y + h - 10;
         }
         let frac: num = (get(n, "value") - get(n, "min")) /
                         (get(n, "max") - get(n, "min"));
-        push(cmds, list("rect", x + 6, track_y, w - 12, 4,
-                        ui_shade(52, dim), ui_shade(58, dim),
-                        ui_shade(68, dim)));
-        let fill_w: int = floor(frac * (w - 12));
+        let track: list = ui_pal(palette, "panel2", 52, 58, 68,
+                                 dim);
+        ui_rrect(cmds, x + 7, track_y, w - 14, 5, 2,
+                 track[0], track[1], track[2]);
+        let fill_w: int = floor(frac * (w - 14));
         if (fill_w > 0) {
-            push(cmds, list("rect", x + 6, track_y, fill_w, 4,
-                            ar, ag, ab));
+            ui_rrect(cmds, x + 7, track_y, fill_w, 5, 2,
+                     ar, ag, ab);
         }
-        let thumb_x: int = x + 6 + fill_w - 5;
-        push(cmds, list("rect", thumb_x, track_y - 5, 10, 14,
-                        ar, ag, ab));
-        push(cmds, list("box", thumb_x, track_y - 5, 10, 14, 1,
-                        fr, fg, fb));
+        let thumb_x: int = x + 7 + fill_w - 6;
+        ui_rrect(cmds, thumb_x, track_y - 6, 12, 17, 5,
+                 ar, ag, ab);
+        push(cmds, list("box", thumb_x, track_y - 6, 12, 17, 1,
+                        fg[0], fg[1], fg[2]));
     } else if (kind == "textinput") {
-        ui_wpanel(cmds, x, y, w, h, dim);
+        ui_wpanel_pal(cmds, x, y, w, h, dim, palette, "panel");
         if (focused) {
             push(cmds, list("box", x, y, w, h, 1, ar, ag, ab));
         }
-        let scale: int = ui_text_scale(n);
-        let ty: int = y + floor((h - 5 * scale) / 2);
+        let ty: int = y + floor((h - size) / 2);
         if (len(get(n, "text")) == 0) {
-            ui_wtext(cmds, x + 6, ty, scale, mr, mg, mb,
-                     get(n, "placeholder"), w - 12);
+            ui_ptext(cmds, x + 10, ty, size,
+                     muted[0], muted[1], muted[2],
+                     get(n, "placeholder"), w - 20);
         } else {
             let start: int = ui_text_start(n);
             let shown: str = slice(get(n, "text"), start,
                                    len(get(n, "text")));
-            ui_wtext(cmds, x + 6, ty, scale, fr, fg, fb, shown,
-                     w - 12);
+            ui_ptext(cmds, x + 10, ty, size, fg[0], fg[1], fg[2],
+                     shown, w - 20);
         }
         if (focused) {
-            let cx: int = x + 6 + (get(n, "cursor") -
-                                   ui_text_start(n)) * 4 * scale;
-            push(cmds, list("rect", cx, y + 4, 2, h - 8,
+            let before: str = slice(get(n, "text"),
+                                    ui_text_start(n),
+                                    get(n, "cursor"));
+            let cx: int = x + 10 +
+                floor(ui_text_width(before, size) + 0.5);
+            push(cmds, list("rect", cx, y + 5, 2, h - 10,
                             ar, ag, ab));
         }
     } else if (kind == "listbox") {
-        ui_wpanel(cmds, x, y, w, h, dim);
+        ui_wpanel_pal(cmds, x, y, w, h, dim, palette, "panel");
         let items: list = get(n, "items");
         let visible: int = get(n, "visible");
         let row_h: int = floor(h / visible);
@@ -903,97 +1067,105 @@ fn ui_widget_cmds(cmds: list, n: map, focus: str,
             let index: int = get(n, "offset") + row;
             if (index < len(items)) {
                 let ry: int = y + row * row_h;
+                var row_fg: list = fg;
                 if (index == get(n, "selected")) {
-                    push(cmds, list("rect", x + 1, ry + 1, w - 2,
-                                    row_h - 2, ar, ag, ab));
-                    ui_wtext(cmds, x + 6,
-                             ry + floor((row_h - 5) / 2), 1,
-                             10, 14, 20, items[index], w - 18);
-                } else {
-                    ui_wtext(cmds, x + 6,
-                             ry + floor((row_h - 5) / 2), 1,
-                             fr, fg, fb, items[index], w - 18);
+                    ui_rrect(cmds, x + 2, ry + 1, w - 4,
+                             row_h - 2, 4,
+                             sel[0], sel[1], sel[2]);
+                    row_fg = on_sel;
                 }
+                ui_ptext(cmds, x + 10,
+                         ry + floor((row_h - 13) / 2), 13,
+                         row_fg[0], row_fg[1], row_fg[2],
+                         items[index], w - 24);
             }
             row = row + 1;
         }
         if (len(items) > visible) {
             var thumb_h: int = floor(h * visible / len(items));
-            if (thumb_h < 10) { thumb_h = 10; }
+            if (thumb_h < 12) { thumb_h = 12; }
             let max_off: int = len(items) - visible;
             let thumb_y: int = y + floor((h - thumb_h) *
                                          get(n, "offset") / max_off);
-            push(cmds, list("rect", x + w - 7, y, 6, h,
-                            ui_shade(52, dim), ui_shade(58, dim),
-                            ui_shade(68, dim)));
-            push(cmds, list("rect", x + w - 7, thumb_y, 6,
-                            thumb_h, mr, mg, mb));
+            let track2: list = ui_pal(palette, "panel2", 52, 58,
+                                      68, dim);
+            ui_rrect(cmds, x + w - 8, y + 2, 6, h - 4, 3,
+                     track2[0], track2[1], track2[2]);
+            ui_rrect(cmds, x + w - 8, thumb_y, 6, thumb_h, 3,
+                     muted[0], muted[1], muted[2]);
         }
     } else if (kind == "scrollbar") {
-        ui_wpanel(cmds, x, y, w, h, dim);
+        ui_wpanel_pal(cmds, x, y, w, h, dim, palette, "panel2");
         let range: num = get(n, "max") - get(n, "min");
         let frac: num = (get(n, "value") - get(n, "min")) / range;
         if (h >= w) {
             var thumb_h: int = floor(h * get(n, "page") /
                                      (range + get(n, "page")));
-            if (thumb_h < 12) { thumb_h = 12; }
+            if (thumb_h < 14) { thumb_h = 14; }
             let thumb_y: int = y + floor((h - thumb_h) * frac);
-            push(cmds, list("rect", x + 1, thumb_y, w - 2,
-                            thumb_h, ar, ag, ab));
-            ui_wtext(cmds, x + floor(w / 2) - 2, y + 2, 1,
-                     fr, fg, fb, "-", 4);
-            ui_wtext(cmds, x + floor(w / 2) - 2, y + h - 7, 1,
-                     fr, fg, fb, "+", 4);
+            ui_rrect(cmds, x + 2, thumb_y, w - 4, thumb_h, 4,
+                     ar, ag, ab);
+            ui_ptext(cmds, x + floor(w / 2) - 3, y + 2, 11,
+                     fg[0], fg[1], fg[2], "-", 8);
+            ui_ptext(cmds, x + floor(w / 2) - 3, y + h - 13, 11,
+                     fg[0], fg[1], fg[2], "+", 8);
         } else {
             var thumb_w: int = floor(w * get(n, "page") /
                                      (range + get(n, "page")));
-            if (thumb_w < 12) { thumb_w = 12; }
+            if (thumb_w < 14) { thumb_w = 14; }
             let thumb_x: int = x + floor((w - thumb_w) * frac);
-            push(cmds, list("rect", thumb_x, y + 1, thumb_w,
-                            h - 2, ar, ag, ab));
-            ui_wtext(cmds, x + 2, y + floor(h / 2) - 2, 1,
-                     fr, fg, fb, "-", 4);
-            ui_wtext(cmds, x + w - 6, y + floor(h / 2) - 2, 1,
-                     fr, fg, fb, "+", 4);
+            ui_rrect(cmds, thumb_x, y + 2, thumb_w, h - 4, 4,
+                     ar, ag, ab);
+            ui_ptext(cmds, x + 3, y + floor((h - 11) / 2), 11,
+                     fg[0], fg[1], fg[2], "-", 8);
+            ui_ptext(cmds, x + w - 9, y + floor((h - 11) / 2), 11,
+                     fg[0], fg[1], fg[2], "+", 8);
         }
     } else if (kind == "progress") {
-        ui_wpanel(cmds, x, y, w, h, dim);
+        ui_wpanel_pal(cmds, x, y, w, h, dim, palette, "panel2");
         let frac: num = (get(n, "value") - get(n, "min")) /
                         (get(n, "max") - get(n, "min"));
-        let fill_w: int = floor(frac * (w - 2));
+        let fill_w: int = floor(frac * (w - 4));
         if (fill_w > 0) {
-            push(cmds, list("rect", x + 1, y + 1, fill_w, h - 2,
-                            ar, ag, ab));
+            ui_rrect(cmds, x + 2, y + 2, fill_w, h - 4, 4,
+                     ar, ag, ab);
         }
+        var psize: int = 11;
+        if (h >= 24) { psize = 13; }
         let pct: str = str(floor(frac * 100 + 0.5)) + "%";
-        ui_wtext(cmds, x + 6, y + floor((h - 5) / 2), 1,
-                 fr, fg, fb, get(n, "text"), w - 48);
-        ui_wtext(cmds, x + w - len(pct) * 4 - 4,
-                 y + floor((h - 5) / 2), 1, fr, fg, fb, pct, 44);
+        let pct_w: num = ui_text_width(pct, psize);
+        var label_fg: list = fg;
+        if (frac > 0.35) { label_fg = ui_on_color(ar, ag, ab); }
+        ui_ptext(cmds, x + 10, y + floor((h - psize) / 2), psize,
+                 label_fg[0], label_fg[1], label_fg[2],
+                 get(n, "text"), w - 24 - pct_w);
+        ui_ptext(cmds, x + w - 10 - floor(pct_w + 0.5),
+                 y + floor((h - psize) / 2), psize,
+                 fg[0], fg[1], fg[2], pct, 48);
     } else if (kind == "menu") {
-        ui_wpanel(cmds, x, y, w, h, dim);
-        let scale: int = ui_text_scale(n);
-        ui_wtext(cmds, x + 6, y + floor((h - 5 * scale) / 2),
-                 scale, fr, fg, fb, get(n, "text"), w - 20);
+        ui_wpanel_pal(cmds, x, y, w, h, dim, palette, "panel");
+        ui_ptext(cmds, x + 10, y + floor((h - size) / 2), size,
+                 fg[0], fg[1], fg[2], get(n, "text"), w - 28);
         var mark: str = "+";
         if (get(n, "open")) { mark = "-"; }
-        ui_wtext(cmds, x + w - 10, y + floor((h - 5) / 2), 1,
-                 mr, mg, mb, mark, 8);
+        ui_ptext(cmds, x + w - 14, y + floor((h - 11) / 2), 11,
+                 muted[0], muted[1], muted[2], mark, 10);
         if (get(n, "open")) {
             let items: list = get(n, "items");
-            ui_wpanel(cmds, x, y + h, w, len(items) * 18, dim);
+            ui_wpanel_pal(cmds, x, y + h, w, len(items) * 24,
+                          dim, palette, "panel");
             var i: int = 0;
             while (i < len(items)) {
-                let ry: int = y + h + i * 18;
+                let ry: int = y + h + i * 24;
+                var row_fg: list = fg;
                 if (i == get(n, "selected")) {
-                    push(cmds, list("rect", x + 1, ry + 1, w - 2,
-                                    16, ar, ag, ab));
-                    ui_wtext(cmds, x + 6, ry + 6, 1, 10, 14, 20,
-                             items[i], w - 12);
-                } else {
-                    ui_wtext(cmds, x + 6, ry + 6, 1, fr, fg, fb,
-                             items[i], w - 12);
+                    ui_rrect(cmds, x + 2, ry + 1, w - 4, 22, 4,
+                             sel[0], sel[1], sel[2]);
+                    row_fg = on_sel;
                 }
+                ui_ptext(cmds, x + 10, ry + 5, 13,
+                         row_fg[0], row_fg[1], row_fg[2],
+                         items[i], w - 20);
                 i = i + 1;
             }
         }
@@ -1005,14 +1177,24 @@ fn ui_widget_cmds(cmds: list, n: map, focus: str,
             let tx: int = x + i * tab_w;
             var tw: int = tab_w;
             if (i == len(items) - 1) { tw = x + w - tx; }
+            var tab_fg: list = fg;
             if (i == get(n, "selected")) {
-                push(cmds, list("rect", tx, y, tw, h, ar, ag, ab));
-                ui_wtext(cmds, tx + 6, y + floor((h - 5) / 2), 1,
-                         10, 14, 20, items[i], tw - 12);
+                ui_rrect(cmds, tx + 1, y + 1, tw - 2, h - 2, 6,
+                         sel[0], sel[1], sel[2]);
+                tab_fg = on_sel;
             } else {
-                ui_wpanel(cmds, tx, y, tw, h, dim);
-                ui_wtext(cmds, tx + 6, y + floor((h - 5) / 2), 1,
-                         fr, fg, fb, items[i], tw - 12);
+                ui_wpanel_pal(cmds, tx, y, tw, h, dim, palette,
+                              "panel2");
+            }
+            let shown: str = ui_truncate(items[i], size, tw - 16);
+            var tx2: int = tx + floor((tw -
+                ui_text_width(shown, size)) / 2);
+            if (tx2 < tx + 4) { tx2 = tx + 4; }
+            if (len(shown) > 0) {
+                push(cmds, list("ptext", tx2,
+                                y + floor((h - size) / 2), size,
+                                tab_fg[0], tab_fg[1], tab_fg[2],
+                                shown));
             }
             i = i + 1;
         }
@@ -1036,7 +1218,7 @@ fn ui_wset_value(n: map, state: map, value: num) -> nil {
     return nil;
 }
 fn ui_slider_from_x(n: map, state: map, mx: int) -> nil {
-    let frac: num = (mx - get(n, "x") - 6) / (get(n, "w") - 12);
+    let frac: num = (mx - get(n, "x") - 7) / (get(n, "w") - 14);
     ui_wset_value(n, state, get(n, "min") +
                   ui_clamp_num(frac, 0, 1) *
                   (get(n, "max") - get(n, "min")));
@@ -1134,7 +1316,7 @@ fn ui_widget_mouse(nodes: list, n: map, state: map,
             set(n, "open", not get(n, "open"));
         } else {
             let index: int = floor((my - get(n, "y") -
-                                    get(n, "h")) / 18);
+                                    get(n, "h")) / 24);
             if (index >= 0 and index < len(get(n, "items"))) {
                 set(n, "selected", index);
                 set(state, "changed", get(n, "id"));
@@ -1154,12 +1336,21 @@ fn ui_widget_mouse(nodes: list, n: map, state: map,
             set(state, "changed", get(n, "id"));
         }
     } else if (kind == "textinput") {
-        let scale: int = ui_text_scale(n);
-        var cursor: int = ui_text_start(n) +
-            floor((mx - get(n, "x") - 6) / (4 * scale));
-        if (cursor < 0) { cursor = 0; }
-        if (cursor > len(get(n, "text"))) {
-            cursor = len(get(n, "text"));
+        # Nearest caret position by proportional character widths.
+        let size: int = ui_font_for_h(get(n, "h"));
+        let start: int = ui_text_start(n);
+        let rel: num = mx - get(n, "x") - 10;
+        var cursor: int = start;
+        var best: num = abs(rel);
+        var i: int = start;
+        while (i < len(get(n, "text"))) {
+            let width: num = ui_text_width(
+                slice(get(n, "text"), start, i + 1), size);
+            if (abs(rel - width) < best) {
+                best = abs(rel - width);
+                cursor = i + 1;
+            }
+            i = i + 1;
         }
         set(n, "cursor", cursor);
     }

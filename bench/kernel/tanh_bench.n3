@@ -1,0 +1,42 @@
+# bench/kernel/tanh_bench.n3 - tanh_1m contender, same protocol
+# and data as bench/numerico (X[i] = pattern[i]*4-2, fresh output
+# handle per rep, checksum triple). Usage: tanh_bench <reps> <warmup>
+import "std/ml.n3";
+import "std/format.n3";
+import "std/idiom.n3";
+
+fn main() -> int {
+    let argv = args();
+    let reps: int = parse_int_or(argv[0], 1);
+    let warmup: int = parse_int_or(argv[1], 0);
+    let p: int = ml_pattern(1000, 1000)["value"];
+    let sc: int = ml_scale(p, 4)["value"];
+    ml_close(p);
+    let a: int = ml_shift(sc, -2)["value"];
+    ml_close(sc);
+    var out: int = -1;
+    let times: list = list();
+    var rep: int = 0;
+    while (rep < warmup + reps) {
+        let t0: num = monotonic();
+        let fresh: int = ml_tanh(a)["value"];
+        let t1: num = monotonic();
+        if (rep >= warmup) { push(times, (t1 - t0) * 1000); }
+        if (out >= 0) { ml_close(out); }
+        out = fresh;
+        rep = rep + 1;
+    }
+    let total: num = ml_sum(out)["value"];
+    var s: str = "{\"task\":\"tanh_1m\",\"times_ms\":[";
+    var i: int = 0;
+    while (i < len(times)) {
+        if (i > 0) { s = s + ","; }
+        s = s + format_num(times[i], 6);
+        i = i + 1;
+    }
+    s = s + "],\"checksum\":[" + format_num(total, 12) + "]}";
+    print(s);
+    ml_close(out);
+    ml_close(a);
+    return 0;
+}

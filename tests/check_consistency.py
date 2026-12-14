@@ -12,7 +12,7 @@ bring it to 72; M14 capability-pack builtins bring it to 79;
 M14 Blocco B graphics builtins bring it to 84;
 M14 Blocco C array builtins bring it to 90, SUPERARE blocco 5
 binary-TCP builtins bring it to 92, thread-pack builtins
-bring it to 99), and that
+bring it to 99, try_gfx_clipboard brings it to 100), and that
 source files cited in README/ROADMAP/TARGETS/BUILDING exist.
 
 Historical reports (MACRO_A_*, PROJECT_CURRENT_STATUS, release gates)
@@ -104,7 +104,7 @@ def check_builtins() -> None:
         ("LLM_SPEC builtins", spec, f"LLM_SPEC.md:{s_line}"),
         ("General arity rules", arity, "src/nod3_general_frontend.h (arity table)"),
     ):
-        if len(names) != 99:
+        if len(names) != 100:
             errors.append(f"{where}: {label} has {len(names)} names, expected 84")
     for label, names, where in (
         ("IR37", ir37, f"src/nod3_ir37_control_core.h:{i_line}"),
@@ -125,7 +125,7 @@ def check_builtins() -> None:
             f"missing={sorted(general - grammar)} extra={sorted(grammar - general)}")
     print(f"builtins: General={len(general)} IR37={len(ir37)} "
           f"LLM_SPEC={len(spec)} arity={len(arity)} grammar={len(grammar)} "
-          f"(expected 99 each, identical sets)")
+          f"(expected 100 each, identical sets)")
 
 
 # ------------------------------------------------------------------- limits
@@ -185,7 +185,7 @@ def check_limits() -> None:
     for row in (r"\| File read / text ops \| 4 MiB \| 4 MiB",
                 r"\| Recursion \| explicit cap 256",
                 r"\| Heap budget \| 64 MiB \| 64 MiB \|",
-                r"\| Builtins \| 99 \| same 99 names"):
+                r"\| Builtins \| 100 \| same 100 names"):
         if not re.search(row, targets):
             errors.append(f"TARGETS.md: limits row missing/changed (pattern {row!r})")
     print(f"limits: {len(checks)} #define checks + {len(evidence)} code-evidence "
@@ -203,7 +203,7 @@ def check_stale_counts() -> None:
     for rel in current:
         for n, line in enumerate(read(rel).splitlines(), 1):
             if stale.search(line):
-                errors.append(f"{rel}:{n}: stale builtin count (real: 99): {line.strip()}")
+                errors.append(f"{rel}:{n}: stale builtin count (real: 100): {line.strip()}")
     print(f"stale-count scan: {len(current)} current-facing files, "
           "historical reports exempt")
 
@@ -228,6 +228,9 @@ EXEMPT_CITATIONS = {
     "examples/app/ledger.gif": "generated app animation, excluded from source snapshots, regeneration in examples/app/GIF.md",
     "examples/app/ledger.db": "generated app database, regeneration in examples/app/README.md",
     "examples/app/ledger.wav": "generated app tone, regeneration in examples/app/README.md",
+    "examples/app/studio_00.png": "generated app screenshot, excluded from source snapshots, regeneration in examples/app/STUDIO.md",
+    "examples/app/studio_01.png": "generated app screenshot, excluded from source snapshots, regeneration in examples/app/STUDIO.md",
+    "examples/app/studio_02.png": "generated app screenshot, excluded from source snapshots, regeneration in examples/app/STUDIO.md",
 }
 ROOT_FILE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.(md|n3|c|h|py|bat|sh|json|yml|txt|gbnf|toml)$")
 

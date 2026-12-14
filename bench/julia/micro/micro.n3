@@ -1,0 +1,15 @@
+import "std/ml.n3";
+fn fib(n: int) -> int { if n < 2 { return n; } return fib(n-1) + fib(n-2); }
+fn main() -> int {
+  let args = args();
+  let task = args[0];
+  if task == "fib" { var s = 0; var i = 0; while i < 200 { s = s + fib(20); i = i + 1; } print(s); return 0; }
+  if task == "fib_ann" { var s: int = 0; var i: int = 0; while i < 200 { s = s + fib(20); i = i + 1; } print(s); return 0; }
+  if task == "pisum" { var s: num = 0.0; var j: int = 0; while j < 500 { var i: int = 1; while i <= 10000 { s = s + 1.0 / (i * i); i = i + 1; } j = j + 1; } print(s); return 0; }
+  if task == "pisum_unann" { var s = 0.0; var j = 0; while j < 500 { var i = 1; while i <= 10000 { s = s + 1.0 / (i * i); i = i + 1; } j = j + 1; } print(s); return 0; }
+  if task == "loop" { var acc = 0; var i = 0; while i < 20000000 { acc = (acc + i) % 1000000007; i = i + 1; } print(acc); return 0; }
+  if task == "loop_ann" { var acc: int = 0; var i: int = 0; while i < 20000000 { acc = (acc + i) % 1000000007; i = i + 1; } print(acc); return 0; }
+  if task == "matmul" { let a = ml_pattern(1000, 1000)["value"]; let b = ml_pattern(1000, 1000)["value"]; let c = ml_matmul(a, b)["value"]; print(ml_sum(c)["value"]); return 0; }
+  if task == "matstat" { var s = 0.0; var i = 0; while i < 1000 { let a = ml_pattern(5, 5)["value"]; s = s + ml_sum(a)["value"] + ml_std(a)["value"]; ml_close(a); i = i + 1; } print(s); return 0; }
+  print("unknown"); return 2;
+}

@@ -4,8 +4,17 @@
  * docs/graphics.md.
  *
  * The renderer is our own portable C11 framebuffer (RGB24): clear,
- * filled rect, box outline, line, circle, pixel and a 3x5 bitmap font,
- * all clipped, all validated before any pixel is touched. Output is
+ * filled rect, rounded rect (AA edges), box outline, line, circle,
+ * pixel, a 3x5 bitmap font ("text", kept byte-identical for hash
+ * compatibility) and a proportional anti-aliased font ("ptext":
+ * SDF glyphs derived from Liberation Sans, embedded in
+ * nod3_font_ptext.h, alpha-blended, true lowercase + European
+ * punctuation via UTF-8), all clipped, all validated before any
+ * pixel is touched. Window events carry shift/ctrl/alt/meta and
+ * wheel deltas (positive = scroll down); try_gfx_clipboard reads
+ * and writes the real OS clipboard through the window backend
+ * (headless is the defined clipboard_unavailable, never faked).
+ * Output is
  * verifiable headless: try_gfx_present returns a deterministic word-wise FNV frame hash
  * and try_gfx_save writes PPM (P6) or PNG (own encoder: stored zlib
  * blocks, own CRC32/Adler32 -- no zlib dependency).
@@ -43,6 +52,8 @@
 #ifndef NOD3_PACK_GRAPHICS_H
 #define NOD3_PACK_GRAPHICS_H
 
+#include "nod3_font_ptext.h"
+
 #define N3G_GFX_MAX 4
 #define N3G_GFX_MAX_PIXELS (1920*1080)
 #define N3G_GFX_MAX_COMMANDS 10000
@@ -60,16 +71,29 @@ typedef struct {
     void* ns_view;              /* Cocoa content NSView */
     int cocoa_visible;          /* close-event edge detect */
     unsigned char* xbuf;        /* BGRA32 copy for the blit */
-    /* Native event queue (Win32 WndProc / Cocoa pump ->
-       present). kind 0 key,
-       1 mouse, 2 close. Overflow drops the newest event. */
+    /* Native event queue (Win32 WndProc / Cocoa pump / X11 pump
+       -> present). kind 0 key, 1 mouse, 2 close, 3 wheel.
+       Overflow drops the newest event. ev_mods bits: 1 shift,
+       2 ctrl, 4 alt, 8 meta. ev_delta: wheel, positive = down. */
     int ev_kind[N3G_GFX_EVENT_QUEUE];
     int ev_x[N3G_GFX_EVENT_QUEUE],ev_y[N3G_GFX_EVENT_QUEUE];
     int ev_button[N3G_GFX_EVENT_QUEUE];
     int ev_down[N3G_GFX_EVENT_QUEUE];
+    int ev_mods[N3G_GFX_EVENT_QUEUE];
+    double ev_delta[N3G_GFX_EVENT_QUEUE];
     char ev_key[N3G_GFX_EVENT_QUEUE][16];
     int ev_head,ev_count;
+    /* Clipboard (X11 selection ownership; other backends keep
+       the text in the OS). clip_atoms: CLIPBOARD, UTF8_STRING,
+       TARGETS, our property atom. */
+    char* clip_text; int clip_owning;
+    unsigned long clip_atoms[4];
 } N3Gfx;
+#define N3G_MOD_SHIFT 1
+#define N3G_MOD_CTRL 2
+#define N3G_MOD_ALT 4
+#define N3G_MOD_META 8
+#define N3G_GFX_CLIPBOARD_MAX 32768
 static N3Gfx n3g_gfx_table[N3G_GFX_MAX];
 
 static int n3g_gfx_int(N3GValue v,int lo,int hi,int* out){
@@ -77,6 +101,12 @@ static int n3g_gfx_int(N3GValue v,int lo,int hi,int* out){
     double d=v.as.number;
     if(floor(d)!=d||d<lo||d>hi)return 0;
     *out=(int)d;return 1;
+}
+static char* n3g_gfx_strdup(const char* s){
+    size_t n=strlen(s)+1;
+    char* copy=(char*)malloc(n);
+    if(copy)memcpy(copy,s,n);
+    return copy;
 }
 static N3Gfx* n3g_gfx_slot(N3GValue v){
     int handle;
@@ -158,6 +188,237 @@ static void n3g_gfx_text(N3Gfx* g,int x,int y,int scale,
                 n3g_gfx_rect(g,gx+col*scale,y+row*scale,scale,scale,r,gg,b);
     }
 }
+/* ---- ptext: proportional AA text + rrect -------------------------
+ * Glyphs are signed distance fields (nod3_font_ptext.h, generated
+ * by tools/gen_gfx_font.py from Liberation Sans): sampled
+ * bilinearly at the requested size, alpha = clamp(0.5 + signed
+ * distance in destination px), blended over the framebuffer.
+ * size is the nominal body height in px (the em): ascender+
+ * descender is 32/28*size (size+2 at 14, size+4 at 28), y is the
+ * top of the ascender box, the pen starts at x. Advance contract
+ * (exact, mirrored by std/graphics.n3 gfx_text_width): per glyph
+ * floor(adv*size/4) units of 1/256 px, adv in 1/1024 em. UTF-8
+ * is decoded simply; an unknown or invalid codepoint renders as
+ * '?' (consuming one byte when the sequence is invalid), tab is
+ * four spaces, CR/LF are zero width. */
+/* ceil/sqrt without <math.h> beyond floor (which the pack
+ * already required): the Darwin cross-compile harness declares
+ * only floor, and deterministic Newton iteration keeps rrect
+ * hashes identical everywhere. */
+static int n3g_gfx_ceil(double v){
+    int i=(int)floor(v);
+    return v>(double)i?i+1:i;
+}
+static double n3g_gfx_sqrt(double v){
+    if(v<=0)return 0;
+    double guess=v>1?v:1;
+    for(int i=0;i<24;++i)guess=0.5*(guess+v/guess);
+    return guess;
+}
+static void n3g_gfx_blend(N3Gfx* g,int x,int y,double alpha,
+                          int r,int gg,int b){
+    if(x<0||y<0||x>=g->w||y>=g->h||alpha<=0)return;
+    unsigned char* p=g->rgb+((size_t)y*g->w+x)*3;
+    if(alpha>=1){p[0]=(unsigned char)r;p[1]=(unsigned char)gg;
+        p[2]=(unsigned char)b;return;}
+    double keep=1-alpha;
+    p[0]=(unsigned char)(r*alpha+p[0]*keep+0.5);
+    p[1]=(unsigned char)(gg*alpha+p[1]*keep+0.5);
+    p[2]=(unsigned char)(b*alpha+p[2]*keep+0.5);
+}
+static const N3GFontGlyph* n3g_font_find(int code){
+    if(code>=32&&code<=126)return &n3g_font_glyphs[code-32];
+    for(int i=95;i<N3G_FONT_GLYPHS;++i)
+        if(n3g_font_glyphs[i].code==code)return &n3g_font_glyphs[i];
+    return &n3g_font_glyphs['?'-32];
+}
+static int n3g_utf8_decode(const unsigned char* s,int* used){
+    unsigned c=s[0];
+    if(c<128){*used=1;return (int)c;}
+    int need;unsigned cp,min_cp;
+    if((c&0xe0)==0xc0){need=2;cp=c&0x1f;min_cp=0x80;}
+    else if((c&0xf0)==0xe0){need=3;cp=c&0x0f;min_cp=0x800;}
+    else if((c&0xf8)==0xf0){need=4;cp=c&0x07;min_cp=0x10000;}
+    else{*used=1;return '?';}
+    for(int i=1;i<need;++i){
+        if((s[i]&0xc0)!=0x80){*used=1;return '?';}
+        cp=(cp<<6)|(s[i]&0x3f);
+    }
+    if(cp<min_cp||cp>0x10ffff||(cp>=0xd800&&cp<=0xdfff)){
+        *used=1;return '?';
+    }
+    *used=need;return (int)cp;
+}
+/* Rendered-alpha cache: UI frames redraw the same glyphs at the
+ * same sizes every frame, so sampling the SDF per occurrence is
+ * waste. Keyed by (glyph, size, pen phase in 1/4 px); 1024-slot
+ * open addressing, collision evicts. Bounded memory (one small
+ * alpha bitmap per live entry), main-thread only like the rest
+ * of the pack (worker guard). Pen positions snap to 1/4 px for
+ * glyph placement; advances and gfx_text_width stay exact. */
+#define N3G_FONT_CACHE_SLOTS 1024
+typedef struct {
+    int key; /* (glyph<<7)|((size-9)<<2)|phase, plus 1; 0 empty */
+    unsigned char* alpha;
+    short w,h,dx,dy;
+} N3GFontCacheEntry;
+static N3GFontCacheEntry n3g_font_cache[N3G_FONT_CACHE_SLOTS];
+static const N3GFontCacheEntry* n3g_font_cached(
+        const N3GFontGlyph* glyph,int size,int phase){
+    int index=(int)(glyph-n3g_font_glyphs);
+    int key=((index<<7)|((size-9)<<2)|phase)+1;
+    N3GFontCacheEntry* entry=
+        &n3g_font_cache[(unsigned)key%N3G_FONT_CACHE_SLOTS];
+    if(entry->key==key)return entry;
+    /* Ascii85-decode the nibble-packed SDF into a stack buffer. */
+    unsigned char packed[N3G_FONT_MAX_BYTES];
+    size_t want=((size_t)glyph->w*glyph->h+1)/2;
+    size_t got=0;
+    const unsigned char* enc=(const unsigned char*)glyph->sdf;
+    while(enc[0]&&got<want){
+        unsigned long value=0;
+        for(int i=0;i<5;++i)value=value*85+(unsigned)(enc[i]-33);
+        enc+=5;
+        for(int i=3;i>=0;--i){
+            if(got<want)packed[got++]=(unsigned char)(value>>(i*8));
+        }
+    }
+    double scale=size/(double)N3G_FONT_EM;
+    double gx=phase*0.25+glyph->x0*scale,gy=glyph->y0*scale;
+    int x0=(int)floor(gx),y0=(int)floor(gy);
+    int x1=n3g_gfx_ceil(gx+glyph->w*scale);
+    int y1=n3g_gfx_ceil(gy+glyph->h*scale);
+    int w=x1-x0,h=y1-y0;
+    if(w<=0||h<=0)return NULL;
+    unsigned char* alpha=(unsigned char*)malloc((size_t)w*h);
+    if(!alpha)return NULL;
+    for(int py=0;py<h;++py){
+        double my=(y0+py+0.5-gy)/scale-0.5;
+        int iy=(int)floor(my);double fy=my-iy;
+        for(int px=0;px<w;++px){
+            double mx=(x0+px+0.5-gx)/scale-0.5;
+            int ix=(int)floor(mx);double fx=mx-ix;
+            double v=0;
+            for(int dy=0;dy<2;++dy)for(int dx=0;dx<2;++dx){
+                int sx=ix+dx,sy=iy+dy;
+                if(sx<0)sx=0;
+                if(sy<0)sy=0;
+                if(sx>=glyph->w)sx=glyph->w-1;
+                if(sy>=glyph->h)sy=glyph->h-1;
+                size_t at=(size_t)sy*glyph->w+sx;
+                unsigned nib=(packed[at/2]>>((at%2)?0:4))&15u;
+                double sdf=(nib/15.0*2-1)*(N3G_FONT_RANGE_X2/2.0);
+                v+=sdf*(dx?fx:1-fx)*(dy?fy:1-fy);
+            }
+            double a=0.5+v*scale;
+            alpha[py*w+px]=(unsigned char)
+                (a<=0?0:a>=1?255:(int)(a*255+0.5));
+        }
+    }
+    free(entry->alpha);
+    entry->key=key;entry->alpha=alpha;
+    entry->w=(short)w;entry->h=(short)h;
+    entry->dx=(short)x0;entry->dy=(short)y0;
+    return entry;
+}
+static void n3g_gfx_ptext_glyph(N3Gfx* g,const N3GFontGlyph* glyph,
+                                int pen_x,int pen_fp,int y,int size,
+                                int r,int gg,int b){
+    if(!glyph->w||!glyph->h)return;
+    int phase=((pen_fp&255)+32)>>6;
+    if(phase==4){phase=0;pen_x++;}
+    const N3GFontCacheEntry* entry=
+        n3g_font_cached(glyph,size,phase);
+    if(!entry)return;
+    int x0=pen_x+entry->dx,y0=y+entry->dy;
+    for(int py=0;py<entry->h;++py){
+        int yy=y0+py;
+        if(yy<0||yy>=g->h)continue;
+        const unsigned char* row=entry->alpha+py*entry->w;
+        unsigned char* dst=g->rgb+(size_t)yy*g->w*3;
+        for(int px=0;px<entry->w;++px){
+            unsigned a=row[px];
+            if(!a)continue;
+            int xx=x0+px;
+            if(xx<0||xx>=g->w)continue;
+            unsigned char* p=dst+(size_t)xx*3;
+            if(a==255){
+                p[0]=(unsigned char)r;p[1]=(unsigned char)gg;
+                p[2]=(unsigned char)b;
+            }else{
+                unsigned keep=255-a;
+                p[0]=(unsigned char)((r*a+p[0]*keep+127)/255);
+                p[1]=(unsigned char)((gg*a+p[1]*keep+127)/255);
+                p[2]=(unsigned char)((b*a+p[2]*keep+127)/255);
+            }
+        }
+    }
+}
+static void n3g_gfx_ptext(N3Gfx* g,int x,int y,int size,
+                          int r,int gg,int b,const char* text){
+    const unsigned char* s=(const unsigned char*)text;
+    int pen_fp=0; /* 1/256 px from x */
+    while(*s){
+        int used,code=n3g_utf8_decode(s,&used);
+        s+=used;
+        if(code=='\n'||code=='\r')continue;
+        if(code=='\t'){
+            pen_fp+=4*(n3g_font_glyphs[0].adv*size/4);continue;
+        }
+        const N3GFontGlyph* glyph=n3g_font_find(code);
+        n3g_gfx_ptext_glyph(g,glyph,x+pen_fp/256,pen_fp,y,size,r,gg,b);
+        pen_fp+=glyph->adv*size/4;
+    }
+}
+/* Filled rounded rect; radius clamps to min(w,h)/2. Edges are
+ * anti-aliased by signed-distance coverage; radius 0 is exactly
+ * rect (same pixels, no fringe). */
+static void n3g_gfx_rrect(N3Gfx* g,int x,int y,int w,int h,
+                          int radius,int r,int gg,int b){
+    if(w<=0||h<=0)return;
+    if(radius<=0){n3g_gfx_rect(g,x,y,w,h,r,gg,b);return;}
+    int max_rad=(w<h?w:h)/2;
+    if(radius>max_rad)radius=max_rad;
+    if(radius<=0){n3g_gfx_rect(g,x,y,w,h,r,gg,b);return;}
+    /* Span fill: middle rows and the solid part of corner rows
+     * go through the memcpy rect fill; only pixels near the arc
+     * (where coverage is partial) are blended per pixel. Same
+     * pixels as evaluating the signed distance everywhere:
+     * alpha>=1 exactly where sqrt(qx^2+qy^2)<=radius-0.5. */
+    double cx0=x+radius,cy0=y+radius;
+    double cx1=x+w-radius,cy1=y+h-radius;
+    int y0=y<0?0:y,y1=y+h>g->h?g->h:y+h;
+    for(int py=y0;py<y1;++py){
+        double qy=py+0.5<cy0?cy0-(py+0.5):
+                  (py+0.5>cy1?(py+0.5)-cy1:0);
+        if(qy==0){
+            n3g_gfx_rect(g,x,py,w,1,r,gg,b);continue;
+        }
+        double inner=(radius-0.5)*(radius-0.5)-qy*qy;
+        double qx_solid=inner>0?n3g_gfx_sqrt(inner):-1;
+        int solid0=n3g_gfx_ceil(cx0-qx_solid-0.5);
+        int solid1=(int)floor(cx1+qx_solid-0.5)+1;
+        if(solid0<x)solid0=x;
+        if(solid1>x+w)solid1=x+w;
+        if(solid1>solid0)
+            n3g_gfx_rect(g,solid0,py,solid1-solid0,1,r,gg,b);
+        double outer=(radius+0.5)*(radius+0.5)-qy*qy;
+        if(outer<=0)continue;
+        double qx_edge=n3g_gfx_sqrt(outer);
+        int edge0=(int)floor(cx0-qx_edge-0.5);
+        int edge1=n3g_gfx_ceil(cx1+qx_edge-0.5)+1;
+        if(edge0<x)edge0=x;
+        if(edge1>x+w)edge1=x+w;
+        for(int px=edge0;px<edge1;++px){
+            if(px>=solid0&&px<solid1)continue;
+            double qx=px+0.5<cx0?cx0-(px+0.5):
+                      (px+0.5>cx1?(px+0.5)-cx1:0);
+            double alpha=0.5-(n3g_gfx_sqrt(qx*qx+qy*qy)-radius);
+            if(alpha>0)
+                n3g_gfx_blend(g,px,py,alpha>1?1:alpha,r,gg,b);
+        }
+    }
+}
 /* Validate one command; on success fill args[8] and *text. */
 static int n3g_gfx_validate(N3GValue cmd,int args[8],const char** text,
                             const char** kind){
@@ -196,8 +457,22 @@ static int n3g_gfx_validate(N3GValue cmd,int args[8],const char** text,
         N3GValue t=cmd.as.list->data[7];
         if(t.kind!=N3G_STRING||strlen(t.as.str)>256)return 0;
         *text=t.as.str;}
+    else if(!strcmp(name.as.str,"ptext")){spec.nargs=6;
+        spec.lo[0]=spec.lo[1]=-10000;spec.hi[0]=spec.hi[1]=10000;
+        spec.lo[2]=9;spec.hi[2]=28;
+        for(int i=3;i<6;++i){spec.lo[i]=0;spec.hi[i]=255;}
+        if(cmd.as.list->len!=8)return 0;
+        N3GValue t=cmd.as.list->data[7];
+        if(t.kind!=N3G_STRING||strlen(t.as.str)>1024)return 0;
+        *text=t.as.str;}
+    else if(!strcmp(name.as.str,"rrect")){spec.nargs=8;
+        spec.lo[0]=spec.lo[1]=-10000;spec.hi[0]=spec.hi[1]=10000;
+        spec.lo[2]=spec.lo[3]=0;spec.hi[2]=spec.hi[3]=10000;
+        spec.lo[4]=0;spec.hi[4]=10000;
+        for(int i=5;i<8;++i){spec.lo[i]=0;spec.hi[i]=255;}}
     else return 0;
-    if((int)cmd.as.list->len!=spec.nargs+1&&strcmp(name.as.str,"text"))
+    if((int)cmd.as.list->len!=spec.nargs+1&&strcmp(name.as.str,"text")&&
+       strcmp(name.as.str,"ptext"))
         return 0;
     for(int i=0;i<spec.nargs;++i)
         if(!n3g_gfx_int(cmd.as.list->data[i+1],spec.lo[i],spec.hi[i],
@@ -236,6 +511,10 @@ static void n3g_gfx_apply(N3Gfx* g,const char* kind,int a[8],
         }}
     else if(!strcmp(kind,"text"))
         n3g_gfx_text(g,a[0],a[1],a[2],a[3],a[4],a[5],text);
+    else if(!strcmp(kind,"ptext"))
+        n3g_gfx_ptext(g,a[0],a[1],a[2],a[3],a[4],a[5],text);
+    else if(!strcmp(kind,"rrect"))
+        n3g_gfx_rrect(g,a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]);
 }
 static uint64_t n3g_gfx_hash(N3Gfx* g){
     /* SUPERARE blocco 7: word-wise FNV-1a. The byte-wise chain
@@ -267,20 +546,31 @@ static N3GValue n3g_gfx_event(const char* kind){
 }
 
 /* Shared native event queue: producers (Win32 WndProc, Cocoa
- * event pump) enqueue; present drains into event maps. Overflow
- * drops the newest event. kind 0 key, 1 mouse, 2 close. */
+ * event pump, X11 pump) enqueue; present drains into event maps.
+ * Overflow drops the newest event. kind 0 key, 1 mouse, 2 close,
+ * 3 wheel. Every key/mouse/wheel event carries bool shift, ctrl,
+ * alt, meta (meta is Command on Cocoa, Super/Win elsewhere). */
 #if defined(__GNUC__)||defined(__clang__)
 __attribute__((unused))
 #endif
 static void n3g_gfx_queue(N3Gfx* g,int kind,int x,int y,
-                          int button,int down,const char* key){
+                          int button,int down,const char* key,
+                          int mods,double delta){
     if(g->ev_count>=N3G_GFX_EVENT_QUEUE)return;
     int at=(g->ev_head+g->ev_count)%N3G_GFX_EVENT_QUEUE;
     g->ev_kind[at]=kind;g->ev_x[at]=x;g->ev_y[at]=y;
     g->ev_button[at]=button;g->ev_down[at]=down;
+    g->ev_mods[at]=mods;g->ev_delta[at]=delta;
     if(key)snprintf(g->ev_key[at],sizeof(g->ev_key[at]),"%s",key);
     else g->ev_key[at][0]=0;
     g->ev_count++;
+}
+static void n3g_gfx_event_mods(N3Gfx* g,int at,N3GValue e){
+    n3g_set(e,n3g_str("shift"),
+            n3g_bool(g->ev_mods[at]&N3G_MOD_SHIFT));
+    n3g_set(e,n3g_str("ctrl"),n3g_bool(g->ev_mods[at]&N3G_MOD_CTRL));
+    n3g_set(e,n3g_str("alt"),n3g_bool(g->ev_mods[at]&N3G_MOD_ALT));
+    n3g_set(e,n3g_str("meta"),n3g_bool(g->ev_mods[at]&N3G_MOD_META));
 }
 #if defined(__GNUC__)||defined(__clang__)
 __attribute__((unused))
@@ -293,6 +583,7 @@ static void n3g_gfx_drain_events(N3Gfx* g,N3GValue events){
             n3g_set(e,n3g_str("key"),
                     n3g_str(n3g_copy(g->ev_key[at])));
             n3g_set(e,n3g_str("down"),n3g_bool(g->ev_down[at]));
+            n3g_gfx_event_mods(g,at,e);
             n3g_push(events,e);
         }else if(g->ev_kind[at]==1){
             N3GValue e=n3g_gfx_event("mouse");
@@ -300,6 +591,14 @@ static void n3g_gfx_drain_events(N3Gfx* g,N3GValue events){
             n3g_set(e,n3g_str("y"),n3g_num(g->ev_y[at]));
             n3g_set(e,n3g_str("button"),n3g_num(g->ev_button[at]));
             n3g_set(e,n3g_str("down"),n3g_bool(g->ev_down[at]));
+            n3g_gfx_event_mods(g,at,e);
+            n3g_push(events,e);
+        }else if(g->ev_kind[at]==3){
+            N3GValue e=n3g_gfx_event("wheel");
+            n3g_set(e,n3g_str("x"),n3g_num(g->ev_x[at]));
+            n3g_set(e,n3g_str("y"),n3g_num(g->ev_y[at]));
+            n3g_set(e,n3g_str("delta"),n3g_num(g->ev_delta[at]));
+            n3g_gfx_event_mods(g,at,e);
             n3g_push(events,e);
         }else{
             n3g_push(events,n3g_gfx_event("close"));
@@ -331,8 +630,15 @@ static void n3g_gfx_drain_events(N3Gfx* g,N3GValue events){
  * owns pacing, exactly like X11/Win32 present.
  *
  * Boundaries, declared: printable keys are ASCII (keyCode map
- * for named keys, same names as X11/Win32); modifier-only
- * presses and scroll-wheel events are not reported; the window
+ * for named keys, same names as X11/Win32; Ctrl+letter reports
+ * the letter with ctrl true); modifier-only presses are not
+ * reported, but every key/mouse/wheel event carries the
+ * modifierFlags as shift/ctrl/alt/meta (meta = Command);
+ * scrollWheel becomes a wheel event with delta positive =
+ * scroll down (deltaY sign flipped; precise/trackpad deltas
+ * are scaled by 1/16 so one dk_event step is ~16 points).
+ * Clipboard is NSPasteboard generalPasteboard, main thread
+ * only like the rest of AppKit here. The window
  * is fixed-size at framebuffer points (Retina scales the
  * layer); one NSApplication per process, created on first
  * window; a session without a GUI (no session dictionary, or
@@ -362,6 +668,9 @@ typedef signed char (*N3GMsgBool)(void*,void*);
 typedef signed char (*N3GMsgBoolId)(void*,void*,void*);
 typedef unsigned long (*N3GMsgULong)(void*,void*);
 typedef unsigned short (*N3GMsgUShort)(void*,void*);
+typedef double (*N3GMsgDouble)(void*,void*);
+typedef signed char (*N3GMsgBoolIdId)(void*,void*,void*,void*);
+typedef long (*N3GMsgLong)(void*,void*);
 typedef const char* (*N3GMsgCStr)(void*,void*);
 typedef N3GCocoaPoint (*N3GMsgPoint)(void*,void*);
 typedef N3GCocoaPoint (*N3GMsgPointFrom)(void*,void*,
@@ -394,7 +703,7 @@ typedef struct {
     void* app;void* colorspace;void* runloop_mode;
     /* Classes */
     void* cls_app, *cls_window, *cls_string, *cls_date, *cls_pool;
-    void* cls_thread;
+    void* cls_thread, *cls_pasteboard;
     /* Selectors */
     void* s_shared_app,*s_set_policy,*s_finish_launching;
     void* s_activate,*s_alloc,*s_init_window,*s_set_title;
@@ -406,6 +715,9 @@ typedef struct {
     void* s_type,*s_window,*s_key_code,*s_characters;
     void* s_utf8,*s_location,*s_convert_point,*s_drain;
     void* s_is_main,*s_init,*s_retain,*s_responds,*s_activate_new;
+    void* s_modifier_flags,*s_delta_y,*s_scrolling_delta_y;
+    void* s_has_precise,*s_general_pasteboard,*s_clear_contents;
+    void* s_set_string_type,*s_string_for_type;
 } N3GCocoa;
 static N3GCocoa n3g_cocoa;
 #define N3G_MSG(type) ((type)n3g_cocoa.msg_send)
@@ -548,6 +860,17 @@ static int n3g_cocoa_load(void){
     N3G_SEL(s_responds,"respondsToSelector:");
     N3G_SEL(s_activate_new,"activate");
 #undef N3G_SEL
+    /* Clipboard/wheel/modifiers: a missing NSPasteboard class
+       degrades to clipboard_unavailable, not window failure. */
+    n3g_cocoa.cls_pasteboard=n3g_cocoa.get_class("NSPasteboard");
+    n3g_cocoa.s_modifier_flags=n3g_cocoa.sel("modifierFlags");
+    n3g_cocoa.s_delta_y=n3g_cocoa.sel("deltaY");
+    n3g_cocoa.s_scrolling_delta_y=n3g_cocoa.sel("scrollingDeltaY");
+    n3g_cocoa.s_has_precise=n3g_cocoa.sel("hasPreciseScrollingDeltas");
+    n3g_cocoa.s_general_pasteboard=n3g_cocoa.sel("generalPasteboard");
+    n3g_cocoa.s_clear_contents=n3g_cocoa.sel("clearContents");
+    n3g_cocoa.s_set_string_type=n3g_cocoa.sel("setString:forType:");
+    n3g_cocoa.s_string_for_type=n3g_cocoa.sel("stringForType:");
     n3g_cocoa.colorspace=n3g_cocoa.cg_colorspace();
     if(!n3g_cocoa.colorspace)return 0;
     /* NSDefaultRunLoopMode's value; retained for the process. */
@@ -663,11 +986,23 @@ static const char* n3g_cocoa_key_name(unsigned short code){
     default:return NULL;
     }
 }
+static int n3g_cocoa_mods(void* event){
+    if(!n3g_cocoa.s_modifier_flags)return 0;
+    unsigned long flags=N3G_MSG(N3GMsgULong)(event,
+        n3g_cocoa.s_modifier_flags);
+    int mods=0;
+    if(flags&(1UL<<17))mods|=N3G_MOD_SHIFT;
+    if(flags&(1UL<<18))mods|=N3G_MOD_CTRL;
+    if(flags&(1UL<<19))mods|=N3G_MOD_ALT;   /* Option */
+    if(flags&(1UL<<20))mods|=N3G_MOD_META;  /* Command */
+    return mods;
+}
 static void n3g_cocoa_translate(N3Gfx* g,void* event,
                                 unsigned long type){
     /* NSEventType: leftDown 1 leftUp 2 rightDown 3 rightUp 4
        moved 5 leftDragged 6 rightDragged 7 keyDown 10 keyUp 11
-       otherDown 25 otherUp 26 otherDragged 27 */
+       scrollWheel 22 otherDown 25 otherUp 26 otherDragged 27 */
+    int mods=n3g_cocoa_mods(event);
     if(type==10||type==11){
         unsigned short code=N3G_MSG(N3GMsgUShort)(event,
             n3g_cocoa.s_key_code);
@@ -680,9 +1015,13 @@ static void n3g_cocoa_translate(N3Gfx* g,void* event,
                 n3g_cocoa.s_utf8):NULL;
             if(utf8&&utf8[0]>=32&&utf8[0]<127&&!utf8[1]){
                 buf[0]=utf8[0];name=buf;
+            }else if(utf8&&utf8[0]>=1&&utf8[0]<=26&&!utf8[1]){
+                /* Ctrl+letter arrives as a control character;
+                   report the letter, ctrl is in mods. */
+                buf[0]=(char)('a'+utf8[0]-1);name=buf;
             }
         }
-        if(name)n3g_gfx_queue(g,0,0,0,0,type==10,name);
+        if(name)n3g_gfx_queue(g,0,0,0,0,type==10,name,mods,0);
         return;
     }
     int button=0,down=0,is_mouse=1;
@@ -693,7 +1032,7 @@ static void n3g_cocoa_translate(N3Gfx* g,void* event,
     else if(type==25){button=2;down=1;}
     else if(type==26){button=2;}
     else if(type==5||type==6||type==7||type==27){button=0;}
-    else is_mouse=0;
+    else if(type!=22)is_mouse=0;
     if(!is_mouse)return;
     N3GCocoaPoint point=N3G_MSG(N3GMsgPoint)(event,
                                              n3g_cocoa.s_location);
@@ -703,8 +1042,59 @@ static void n3g_cocoa_translate(N3Gfx* g,void* event,
     /* View points have a bottom-left origin; framebuffer
        pixels are top-left, so the top row is y in [h-1,h)
        points and must map to pixel row 0, not 1. */
-    n3g_gfx_queue(g,1,(int)floor(point.x),
-                  (g->h-1)-(int)floor(point.y),button,down,NULL);
+    int px=(int)floor(point.x),py=(g->h-1)-(int)floor(point.y);
+    if(type==22){
+        /* deltaY positive = scroll up; our delta positive =
+           scroll down, hence the sign flip. Precise (trackpad)
+           deltas are in points: scale so ~16 points is one
+           dk_event step. */
+        double delta=0;
+        if(n3g_cocoa.s_has_precise&&
+           N3G_MSG(N3GMsgBool)(event,n3g_cocoa.s_has_precise))
+            delta=-N3G_MSG(N3GMsgDouble)(event,
+                n3g_cocoa.s_scrolling_delta_y)/16.0;
+        else if(n3g_cocoa.s_delta_y)
+            delta=-N3G_MSG(N3GMsgDouble)(event,n3g_cocoa.s_delta_y);
+        if(delta!=0)n3g_gfx_queue(g,3,px,py,0,0,NULL,mods,delta);
+        return;
+    }
+    n3g_gfx_queue(g,1,px,py,button,down,NULL,mods,0);
+}
+/* Clipboard via NSPasteboard. Returns 1 ok, 0 unavailable.
+ * Main thread only, like the rest of this backend. */
+static int n3g_gfx_backend_clipboard(N3Gfx* g,int is_set,
+                                     const char* text,char** out){
+    (void)g;
+    if(!n3g_cocoa.cls_pasteboard||!n3g_cocoa_is_main())return 0;
+    void* pool=n3g_cocoa_pool();
+    int ok=0;
+    void* board=N3G_MSG(N3GMsgId)(n3g_cocoa.cls_pasteboard,
+                                  n3g_cocoa.s_general_pasteboard);
+    void* type=N3G_MSG(N3GMsgIdCStr)(n3g_cocoa.cls_string,
+        n3g_cocoa.s_string_utf8,"public.utf8-plain-text");
+    if(board&&type){
+        if(is_set){
+            void* value=N3G_MSG(N3GMsgIdCStr)(n3g_cocoa.cls_string,
+                n3g_cocoa.s_string_utf8,text);
+            if(value){
+                (void)N3G_MSG(N3GMsgLong)(board,
+                                          n3g_cocoa.s_clear_contents);
+                ok=N3G_MSG(N3GMsgBoolIdId)(board,
+                    n3g_cocoa.s_set_string_type,value,type)!=0;
+            }
+        }else{
+            void* value=N3G_MSG(N3GMsgIdId)(board,
+                n3g_cocoa.s_string_for_type,type);
+            const char* utf8=value?N3G_MSG(N3GMsgCStr)(value,
+                n3g_cocoa.s_utf8):NULL;
+            if(utf8){
+                *out=n3g_gfx_strdup(utf8);
+                ok=*out!=NULL;
+            }
+        }
+    }
+    if(pool)N3G_MSG(N3GMsgVoid)(pool,n3g_cocoa.s_drain);
+    return ok;
 }
 static void n3g_gfx_backend_present(N3Gfx* g,N3GValue events){
     if(!n3g_cocoa_is_main()){
@@ -779,7 +1169,7 @@ static void n3g_gfx_backend_present(N3Gfx* g,N3GValue events){
         signed char mini=N3G_MSG(N3GMsgBool)(owner->ns_window,
             n3g_cocoa.s_is_miniaturized);
         if(owner->cocoa_visible&&!visible&&!mini){
-            n3g_gfx_queue(owner,2,0,0,0,0,NULL);
+            n3g_gfx_queue(owner,2,0,0,0,0,NULL,0,0);
             owner->cocoa_visible=0;
         }else if(visible)owner->cocoa_visible=1;
     }
@@ -788,6 +1178,7 @@ static void n3g_gfx_backend_present(N3Gfx* g,N3GValue events){
 }
 #elif !defined(_WIN32)&&!defined(__wasi__)
 /* ---- X11 window backend (POSIX, runtime-loaded, isolated) -------- */
+#include <poll.h>  /* clipboard get bounded wait */
 typedef void* (*N3GXOpen)(const char*);
 typedef int (*N3GXInt)(void*);
 typedef unsigned long (*N3GXULong)(void*);
@@ -810,6 +1201,23 @@ typedef int (*N3GXSetProto)(void*,unsigned long,unsigned long*,int);
 typedef int (*N3GXDestroyImage)(void*);
 typedef int (*N3GXFreeGC)(void*,void*);
 typedef int (*N3GXClose)(void*);
+/* Clipboard (selection) entry points; optional at load time: a
+ * libX11 without them degrades to clipboard_unavailable. */
+typedef int (*N3GXSetOwner)(void*,unsigned long,unsigned long,
+                            unsigned long);
+typedef unsigned long (*N3GXGetOwner)(void*,unsigned long);
+typedef int (*N3GXConvert)(void*,unsigned long,unsigned long,
+                           unsigned long,unsigned long,unsigned long);
+typedef int (*N3GXChangeProp)(void*,unsigned long,unsigned long,
+                              unsigned long,int,int,
+                              const unsigned char*,int);
+typedef int (*N3GXGetProp)(void*,unsigned long,unsigned long,long,
+                           long,int,unsigned long,unsigned long*,
+                           int*,unsigned long*,unsigned long*,
+                           unsigned char**);
+typedef int (*N3GXDeleteProp)(void*,unsigned long,unsigned long);
+typedef int (*N3GXSendEvent)(void*,unsigned long,int,long,void*);
+typedef int (*N3GXFree)(void*);
 typedef struct {
     N3GXOpen open;N3GXInt screen,depth_of,pending,flush;
     N3GXULong root;N3GXVisual visual;N3GXCreateWin create_win;
@@ -818,6 +1226,10 @@ typedef struct {
     N3GXSelect select_input;N3GXNext next;N3GXLookup lookup;
     N3GXStoreName store_name;N3GXIntern intern;N3GXSetProto set_proto;
     N3GXDestroyImage destroy_image;N3GXFreeGC free_gc;N3GXClose close;
+    N3GXSetOwner set_owner;N3GXGetOwner get_owner;
+    N3GXConvert convert;N3GXChangeProp change_prop;
+    N3GXGetProp get_prop;N3GXDeleteProp delete_prop;
+    N3GXSendEvent send_event;N3GXFree xfree;N3GXInt connection;
     int tried,ok;
 } N3GX11;
 static N3GX11 n3g_x11;
@@ -848,6 +1260,25 @@ static int n3g_gfx_x11_load(void){
     n3g_x11.depth_of=(N3GXInt)(void*)n3g_native_sym(lib,"XDefaultDepth");
     if(!n3g_x11.depth_of)return 0;
 #undef N3G_XSYM
+    /* Optional clipboard symbols (absence = clipboard_unavailable,
+       the window still opens). */
+    n3g_x11.set_owner=(N3GXSetOwner)(void*)
+        n3g_native_sym(lib,"XSetSelectionOwner");
+    n3g_x11.get_owner=(N3GXGetOwner)(void*)
+        n3g_native_sym(lib,"XGetSelectionOwner");
+    n3g_x11.convert=(N3GXConvert)(void*)
+        n3g_native_sym(lib,"XConvertSelection");
+    n3g_x11.change_prop=(N3GXChangeProp)(void*)
+        n3g_native_sym(lib,"XChangeProperty");
+    n3g_x11.get_prop=(N3GXGetProp)(void*)
+        n3g_native_sym(lib,"XGetWindowProperty");
+    n3g_x11.delete_prop=(N3GXDeleteProp)(void*)
+        n3g_native_sym(lib,"XDeleteProperty");
+    n3g_x11.send_event=(N3GXSendEvent)(void*)
+        n3g_native_sym(lib,"XSendEvent");
+    n3g_x11.xfree=(N3GXFree)(void*)n3g_native_sym(lib,"XFree");
+    n3g_x11.connection=(N3GXInt)(void*)
+        n3g_native_sym(lib,"XConnectionNumber");
     n3g_x11.ok=1;return 1;
 }
 typedef int (*N3GXDepth)(void*,int);
@@ -878,6 +1309,10 @@ static int n3g_gfx_x11_open(N3Gfx* g,const char* title){
     n3g_x11.store_name(d,win,title);
     g->wm_delete=n3g_x11.intern(d,"WM_DELETE_WINDOW",0);
     if(g->wm_delete)n3g_x11.set_proto(d,win,&g->wm_delete,1);
+    g->clip_atoms[0]=n3g_x11.intern(d,"CLIPBOARD",0);
+    g->clip_atoms[1]=n3g_x11.intern(d,"UTF8_STRING",0);
+    g->clip_atoms[2]=n3g_x11.intern(d,"TARGETS",0);
+    g->clip_atoms[3]=n3g_x11.intern(d,"NOD3_CLIPBOARD",0);
     n3g_x11.map_win(d,win);
     n3g_x11.flush(d);
     g->display=d;g->win=win;g->gc=gc;g->image=image;g->depth=depth;
@@ -893,29 +1328,79 @@ static void n3g_gfx_x11_close(N3Gfx* g){
         n3g_x11.destroy_image(g->image);g->image=NULL;
     }
     free(g->xbuf);g->xbuf=NULL;
+    /* Owned clipboard text dies with the window (standard X11
+       selection semantics, declared in docs/graphics.md). */
+    free(g->clip_text);g->clip_text=NULL;g->clip_owning=0;
     if(g->gc)n3g_x11.free_gc(g->display,g->gc);
     if(g->win)n3g_x11.destroy_win(g->display,g->win);
     if(g->display)n3g_x11.close(g->display);
     g->display=NULL;g->win=0;g->gc=NULL;g->window=0;
 }
-static void n3g_gfx_x11_present(N3Gfx* g,N3GValue events){
-    size_t n=(size_t)g->w*g->h;
-    for(size_t i=0;i<n;++i){
-        g->xbuf[i*4+0]=g->rgb[i*3+2];
-        g->xbuf[i*4+1]=g->rgb[i*3+1];
-        g->xbuf[i*4+2]=g->rgb[i*3+0];
-        g->xbuf[i*4+3]=0;
+/* X11 event offsets in the 192-byte XEvent union (64-bit):
+ * key/button/motion x=64 y=68 state=80 keycode/button=84;
+ * SelectionRequest owner=32 requestor=40 selection=48 target=56
+ * property=64 time=72; SelectionNotify requestor=32 selection=40
+ * target=48 property=56 time=64; ClientMessage data0=56. */
+static int n3g_x11_mods(unsigned state){
+    int mods=0;
+    if(state&1u)mods|=N3G_MOD_SHIFT;    /* ShiftMask */
+    if(state&4u)mods|=N3G_MOD_CTRL;     /* ControlMask */
+    if(state&8u)mods|=N3G_MOD_ALT;      /* Mod1Mask */
+    if(state&64u)mods|=N3G_MOD_META;    /* Mod4Mask (Super) */
+    return mods;
+}
+/* Serve one SelectionRequest from our owned clipboard text. */
+static void n3g_x11_serve_selection(N3Gfx* g,unsigned char* ev){
+    unsigned long requestor,selection,target,property,time;
+    memcpy(&requestor,ev+40,sizeof(requestor));
+    memcpy(&selection,ev+48,sizeof(selection));
+    memcpy(&target,ev+56,sizeof(target));
+    memcpy(&property,ev+64,sizeof(property));
+    memcpy(&time,ev+72,sizeof(time));
+    unsigned long answer=0; /* None = refuse */
+    if(g->clip_owning&&g->clip_text&&selection==g->clip_atoms[0]&&
+       property&&n3g_x11.change_prop){
+        if(target==g->clip_atoms[2]){ /* TARGETS */
+            unsigned long targets[3]={g->clip_atoms[2],
+                g->clip_atoms[1],31}; /* + XA_STRING */
+            n3g_x11.change_prop(g->display,requestor,property,
+                4 /* XA_ATOM */,32,0,
+                (const unsigned char*)targets,3);
+            answer=property;
+        }else if(target==g->clip_atoms[1]||target==31){
+            /* UTF8_STRING, or STRING with the same bytes. */
+            n3g_x11.change_prop(g->display,requestor,property,
+                target,8,0,(const unsigned char*)g->clip_text,
+                (int)strlen(g->clip_text));
+            answer=property;
+        }
     }
-    n3g_x11.put_image(g->display,g->win,g->gc,g->image,0,0,0,0,
-                      (unsigned)g->w,(unsigned)g->h);
+    if(!n3g_x11.send_event)return;
+    unsigned char reply[192];memset(reply,0,sizeof(reply));
+    int type=31; /* SelectionNotify */
+    memcpy(reply,&type,sizeof(type));
+    memcpy(reply+32,&requestor,sizeof(requestor));
+    memcpy(reply+40,&selection,sizeof(selection));
+    memcpy(reply+48,&target,sizeof(target));
+    memcpy(reply+56,&answer,sizeof(answer));
+    memcpy(reply+64,&time,sizeof(time));
+    n3g_x11.send_event(g->display,requestor,0,0,reply);
     n3g_x11.flush(g->display);
-    int guard=0;
-    while(n3g_x11.pending(g->display)>0&&guard++<256){
+}
+/* Pump pending X events into the shared queue (present drains).
+ * Returns 1 when a SelectionNotify for our property arrived
+ * (clipboard get wait), else 0. Serving selection requests here
+ * means an owned clipboard works while the app presents, and a
+ * get from ourselves cannot deadlock. */
+static int n3g_x11_pump(N3Gfx* g,int guard_max){
+    int notified=0,guard=0;
+    while(n3g_x11.pending(g->display)>0&&guard++<guard_max){
         unsigned char ev[192];memset(ev,0,sizeof(ev));
         n3g_x11.next(g->display,ev);
         int type;memcpy(&type,ev,sizeof(type));
         if(type==2||type==3){ /* KeyPress / KeyRelease */
-            char buf[16];unsigned long keysym=0;
+            char buf[16];unsigned long keysym=0;unsigned state;
+            memcpy(&state,ev+80,4);
             int got=n3g_x11.lookup(ev,buf,sizeof(buf)-1,&keysym,NULL);
             if(got<0)got=0;
             buf[got]=0;
@@ -933,36 +1418,127 @@ static void n3g_gfx_x11_present(N3Gfx* g,N3GValue events){
             else if(keysym==0xff55)key="PageUp";
             else if(keysym==0xff56)key="PageDown";
             else if(keysym==0x0020)key="space";
+            else if(buf[0]>=1&&buf[0]<=26&&!buf[1]){
+                /* Ctrl+letter: XLookupString gives the control
+                   byte; report the letter, ctrl is in mods. */
+                named[0]=(char)('a'+buf[0]-1);named[1]=0;key=named;
+            }
             else if(!buf[0]){snprintf(named,sizeof(named),"key%lu",keysym);
                 key=named;}
-            N3GValue e=n3g_gfx_event("key");
-            n3g_set(e,n3g_str("key"),n3g_str(n3g_copy(key)));
-            n3g_set(e,n3g_str("down"),n3g_bool(type==2));
-            n3g_push(events,e);
+            n3g_gfx_queue(g,0,0,0,0,type==2,key,
+                          n3g_x11_mods(state),0);
         }else if(type==4||type==5){ /* ButtonPress / Release */
-            int x,y;unsigned button;
+            int x,y;unsigned button,state;
             memcpy(&x,ev+64,4);memcpy(&y,ev+68,4);
-            memcpy(&button,ev+84,4);
-            N3GValue e=n3g_gfx_event("mouse");
-            n3g_set(e,n3g_str("x"),n3g_num(x));
-            n3g_set(e,n3g_str("y"),n3g_num(y));
-            n3g_set(e,n3g_str("button"),n3g_num(button));
-            n3g_set(e,n3g_str("down"),n3g_bool(type==4));
-            n3g_push(events,e);
+            memcpy(&state,ev+80,4);memcpy(&button,ev+84,4);
+            if(button==4||button==5){
+                /* Wheel: press only, delta positive = down. */
+                if(type==4)
+                    n3g_gfx_queue(g,3,x,y,0,0,NULL,
+                                  n3g_x11_mods(state),
+                                  button==5?1.0:-1.0);
+            }else if(button>=1&&button<=3){
+                n3g_gfx_queue(g,1,x,y,(int)button,type==4,NULL,
+                              n3g_x11_mods(state),0);
+            }
         }else if(type==6){ /* MotionNotify */
-            int x,y;
+            int x,y;unsigned state;
             memcpy(&x,ev+64,4);memcpy(&y,ev+68,4);
-            N3GValue e=n3g_gfx_event("mouse");
-            n3g_set(e,n3g_str("x"),n3g_num(x));
-            n3g_set(e,n3g_str("y"),n3g_num(y));
-            n3g_set(e,n3g_str("button"),n3g_num(0));
-            n3g_set(e,n3g_str("down"),n3g_bool(0));
-            n3g_push(events,e);
+            memcpy(&state,ev+80,4);
+            n3g_gfx_queue(g,1,x,y,0,0,NULL,n3g_x11_mods(state),0);
+        }else if(type==29){ /* SelectionClear: we lost ownership */
+            unsigned long selection;
+            memcpy(&selection,ev+40,sizeof(selection));
+            if(selection==g->clip_atoms[0])g->clip_owning=0;
+        }else if(type==30){ /* SelectionRequest */
+            n3g_x11_serve_selection(g,ev);
+        }else if(type==31){ /* SelectionNotify */
+            unsigned long property;
+            memcpy(&property,ev+56,sizeof(property));
+            if(property==g->clip_atoms[3]||property==0)notified=1;
         }else if(type==33){ /* ClientMessage */
             unsigned long data0;memcpy(&data0,ev+56,sizeof(data0));
-            if(data0==g->wm_delete)n3g_push(events,n3g_gfx_event("close"));
+            if(data0==g->wm_delete)
+                n3g_gfx_queue(g,2,0,0,0,0,NULL,0,0);
         }
     }
+    return notified;
+}
+static void n3g_gfx_x11_present(N3Gfx* g,N3GValue events){
+    size_t n=(size_t)g->w*g->h;
+    for(size_t i=0;i<n;++i){
+        g->xbuf[i*4+0]=g->rgb[i*3+2];
+        g->xbuf[i*4+1]=g->rgb[i*3+1];
+        g->xbuf[i*4+2]=g->rgb[i*3+0];
+        g->xbuf[i*4+3]=0;
+    }
+    n3g_x11.put_image(g->display,g->win,g->gc,g->image,0,0,0,0,
+                      (unsigned)g->w,(unsigned)g->h);
+    n3g_x11.flush(g->display);
+    (void)n3g_x11_pump(g,256);
+    n3g_gfx_drain_events(g,events);
+}
+/* Clipboard via the CLIPBOARD selection. Set takes ownership
+ * (served from the present pump; the text dies with the window).
+ * Get converts UTF8_STRING with a bounded 500 ms wait, pumping
+ * events meanwhile so input is not lost and self-get works.
+ * INCR (huge transfers) is not supported: clipboard_unavailable.
+ * Returns 1 ok, 0 unavailable. */
+static int n3g_gfx_backend_clipboard(N3Gfx* g,int is_set,
+                                     const char* text,char** out){
+    if(!g->clip_atoms[0]||!g->clip_atoms[1]||!g->clip_atoms[3]||
+       !n3g_x11.set_owner||!n3g_x11.get_owner||!n3g_x11.convert||
+       !n3g_x11.get_prop||!n3g_x11.xfree)
+        return 0;
+    if(is_set){
+        char* copy=n3g_gfx_strdup(text);
+        if(!copy)return 0;
+        free(g->clip_text);g->clip_text=copy;g->clip_owning=1;
+        n3g_x11.set_owner(g->display,g->clip_atoms[0],g->win,0);
+        n3g_x11.flush(g->display);
+        if(n3g_x11.get_owner(g->display,g->clip_atoms[0])!=g->win){
+            g->clip_owning=0;return 0;
+        }
+        return 1;
+    }
+    if(n3g_x11.get_owner(g->display,g->clip_atoms[0])==0)return 0;
+    if(n3g_x11.delete_prop)
+        n3g_x11.delete_prop(g->display,g->win,g->clip_atoms[3]);
+    n3g_x11.convert(g->display,g->clip_atoms[0],g->clip_atoms[1],
+                    g->clip_atoms[3],g->win,0);
+    n3g_x11.flush(g->display);
+    int notified=0;
+    for(int waited=0;waited<500&&!notified;){
+        notified=n3g_x11_pump(g,256);
+        if(notified)break;
+        int fd=n3g_x11.connection?n3g_x11.connection(g->display):-1;
+        if(fd>=0){
+            struct pollfd pfd;pfd.fd=fd;pfd.events=POLLIN;
+            pfd.revents=0;
+            int ready=poll(&pfd,1,50);
+            waited+=50;
+            if(ready<0)break;
+        }else{
+            (void)poll(NULL,0,5);waited+=5;
+        }
+    }
+    if(!notified)return 0;
+    unsigned long actual_type=0,nitems=0,bytes_after=0;
+    int actual_format=0;
+    unsigned char* data=NULL;
+    int status=n3g_x11.get_prop(g->display,g->win,g->clip_atoms[3],
+        0,262144,1 /* delete after */,0 /* AnyPropertyType */,
+        &actual_type,&actual_format,&nitems,&bytes_after,&data);
+    if(status!=0||!data||actual_format!=8||bytes_after>0){
+        if(data)n3g_x11.xfree(data);
+        return 0;
+    }
+    if(nitems>N3G_GFX_CLIPBOARD_MAX*4){n3g_x11.xfree(data);return 0;}
+    *out=(char*)malloc(nitems+1);
+    if(!*out){n3g_x11.xfree(data);return 0;}
+    memcpy(*out,data,nitems);(*out)[nitems]=0;
+    n3g_x11.xfree(data);
+    return 1;
 }
 #define N3G_GFX_BACKEND_NAME "x11"
 static int n3g_gfx_backend_open(N3Gfx* g,const char* title){
@@ -982,8 +1558,11 @@ static void n3g_gfx_backend_present(N3Gfx* g,N3GValue events){
  * (MinGW: add -luser32 -lgdi32, declared in docs/graphics.md).
  * Conservative C11 for MSVC: no GNU extensions in this branch.
  * Printable keys arrive as WM_CHAR (down only, ASCII; space is
- * reported as "space" to match X11), named keys as WM_KEYDOWN/UP
- * pairs. The window is fixed-size (the framebuffer size). */
+ * reported as "space" to match X11; Ctrl+letter reports the
+ * letter with ctrl true), named keys as WM_KEYDOWN/UP pairs,
+ * modifiers from GetKeyState, wheel from WM_MOUSEWHEEL (delta
+ * positive = scroll down, 1.0 per notch), clipboard through
+ * CF_UNICODETEXT. The window is fixed-size (framebuffer). */
 #if defined(_MSC_VER)
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -1001,61 +1580,138 @@ static const char* n3g_gfx_win_key_name(WPARAM vk){
     default:return NULL;
     }
 }
+static int n3g_gfx_win_mods(void){
+    int mods=0;
+    if(GetKeyState(VK_SHIFT)<0)mods|=N3G_MOD_SHIFT;
+    if(GetKeyState(VK_CONTROL)<0)mods|=N3G_MOD_CTRL;
+    if(GetKeyState(VK_MENU)<0)mods|=N3G_MOD_ALT;
+    if(GetKeyState(VK_LWIN)<0||GetKeyState(VK_RWIN)<0)
+        mods|=N3G_MOD_META;
+    return mods;
+}
 static LRESULT CALLBACK n3g_gfx_win_proc(HWND hwnd,UINT msg,
                                          WPARAM wp,LPARAM lp){
     N3Gfx* g=(N3Gfx*)GetWindowLongPtrW(hwnd,GWLP_USERDATA);
     if(!g)return DefWindowProcW(hwnd,msg,wp,lp);
+    int mods=n3g_gfx_win_mods();
     switch(msg){
     case WM_CLOSE:
-        n3g_gfx_queue(g,2,0,0,0,0,NULL);return 0;
+        n3g_gfx_queue(g,2,0,0,0,0,NULL,0,0);return 0;
     case WM_DESTROY:
-        n3g_gfx_queue(g,2,0,0,0,0,NULL);return 0;
+        n3g_gfx_queue(g,2,0,0,0,0,NULL,0,0);return 0;
     case WM_PAINT:
         ValidateRect(hwnd,NULL);return 0;
     case WM_KEYDOWN:case WM_SYSKEYDOWN:{
         const char* name=n3g_gfx_win_key_name(wp);
-        if(name)n3g_gfx_queue(g,0,0,0,0,1,name);
+        if(name)n3g_gfx_queue(g,0,0,0,0,1,name,mods,0);
         return 0;}
     case WM_KEYUP:case WM_SYSKEYUP:{
         const char* name=n3g_gfx_win_key_name(wp);
-        if(name)n3g_gfx_queue(g,0,0,0,0,0,name);
+        if(name)n3g_gfx_queue(g,0,0,0,0,0,name,mods,0);
         return 0;}
-    case WM_CHAR:
+    case WM_CHAR:case WM_SYSCHAR:
         if(wp>=32&&wp<127){
             char buf[2];buf[0]=(char)wp;buf[1]=0;
-            n3g_gfx_queue(g,0,0,0,0,1,wp==32?"space":buf);
+            n3g_gfx_queue(g,0,0,0,0,1,wp==32?"space":buf,mods,0);
+        }else if(wp>=1&&wp<=26){
+            /* Ctrl+letter arrives as a control code; report the
+               letter, ctrl is in mods. Tab/Return/BackSpace
+               already arrive as named WM_KEYDOWN keys. */
+            if(wp!=8&&wp!=9&&wp!=13){
+                char buf[2];buf[0]=(char)('a'+wp-1);buf[1]=0;
+                n3g_gfx_queue(g,0,0,0,0,1,buf,mods,0);
+            }
         }
         return 0;
+    case WM_MOUSEWHEEL:{
+        /* lp is in screen coordinates here, unlike mouse
+           button/move messages; delta positive = scroll down
+           (WM_MOUSEWHEEL positive is away from the user = up),
+           1.0 per standard 120-unit notch. */
+        POINT point;point.x=(short)LOWORD(lp);
+        point.y=(short)HIWORD(lp);
+        ScreenToClient(hwnd,&point);
+        double delta=-(double)(short)HIWORD(wp)/120.0;
+        if(delta!=0)
+            n3g_gfx_queue(g,3,(int)point.x,(int)point.y,0,0,
+                          NULL,mods,delta);
+        return 0;}
     case WM_LBUTTONDOWN:
         SetCapture(hwnd);
         n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
-                          1,1,NULL);return 0;
+                          1,1,NULL,mods,0);return 0;
     case WM_MBUTTONDOWN:
         SetCapture(hwnd);
         n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
-                          2,1,NULL);return 0;
+                          2,1,NULL,mods,0);return 0;
     case WM_RBUTTONDOWN:
         SetCapture(hwnd);
         n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
-                          3,1,NULL);return 0;
+                          3,1,NULL,mods,0);return 0;
     case WM_LBUTTONUP:
         ReleaseCapture();
         n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
-                          1,0,NULL);return 0;
+                          1,0,NULL,mods,0);return 0;
     case WM_MBUTTONUP:
         ReleaseCapture();
         n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
-                          2,0,NULL);return 0;
+                          2,0,NULL,mods,0);return 0;
     case WM_RBUTTONUP:
         ReleaseCapture();
         n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
-                          3,0,NULL);return 0;
+                          3,0,NULL,mods,0);return 0;
     case WM_MOUSEMOVE:
         n3g_gfx_queue(g,1,(short)LOWORD(lp),(short)HIWORD(lp),
-                          0,0,NULL);return 0;
+                          0,0,NULL,mods,0);return 0;
     default:
         return DefWindowProcW(hwnd,msg,wp,lp);
     }
+}
+/* Clipboard via CF_UNICODETEXT. Returns 1 ok, 0 unavailable
+ * (including an empty/non-text clipboard on get). */
+static int n3g_gfx_backend_clipboard(N3Gfx* g,int is_set,
+                                     const char* text,char** out){
+    HWND hwnd=(HWND)g->hwnd;
+    if(!OpenClipboard(hwnd))return 0;
+    int ok=0;
+    if(is_set){
+        wchar_t* wide=n3g_utf8_to_wide(text);
+        if(wide){
+            size_t bytes=(wcslen(wide)+1)*sizeof(wchar_t);
+            HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,bytes);
+            if(mem){
+                void* dst=GlobalLock(mem);
+                if(dst){
+                    memcpy(dst,wide,bytes);
+                    GlobalUnlock(mem);
+                    if(EmptyClipboard()&&
+                       SetClipboardData(CF_UNICODETEXT,mem))
+                        ok=1; /* the OS owns mem now */
+                }
+                if(!ok)GlobalFree(mem);
+            }
+            free(wide);
+        }
+    }else{
+        HANDLE data=GetClipboardData(CF_UNICODETEXT);
+        if(data){
+            const wchar_t* wide=(const wchar_t*)GlobalLock(data);
+            if(wide){
+                int need=WideCharToMultiByte(CP_UTF8,0,wide,-1,
+                                             NULL,0,NULL,NULL);
+                if(need>0&&need<=N3G_GFX_CLIPBOARD_MAX*4+1){
+                    *out=(char*)malloc((size_t)need);
+                    if(*out&&WideCharToMultiByte(CP_UTF8,0,wide,-1,
+                            *out,need,NULL,NULL)>0)
+                        ok=1;
+                    else{free(*out);*out=NULL;}
+                }
+                GlobalUnlock(data);
+            }
+        }
+    }
+    CloseClipboard();
+    return ok;
 }
 static int n3g_gfx_backend_open(N3Gfx* g,const char* title){
     static int registered=0;
@@ -1139,6 +1795,10 @@ static int n3g_gfx_backend_open(N3Gfx* g,const char* title){
 static void n3g_gfx_backend_close(N3Gfx* g){(void)g;}
 static void n3g_gfx_backend_present(N3Gfx* g,N3GValue events){
     (void)g;(void)events;
+}
+static int n3g_gfx_backend_clipboard(N3Gfx* g,int is_set,
+                                     const char* text,char** out){
+    (void)g;(void)is_set;(void)text;(void)out;return 0;
 }
 #endif
 
@@ -1350,7 +2010,36 @@ N3G_COLD N3GValue n3g_try_gfx_close(N3GValue handle_v){
     N3Gfx* g=n3g_gfx_slot(handle_v);
     if(!g)return n3g_io_result(0,n3g_nil(),"invalid_handle");
     n3g_gfx_backend_close(g);
+    free(g->clip_text);g->clip_text=NULL;g->clip_owning=0;
     free(g->rgb);g->rgb=NULL;g->used=0;g->gen++;
     return n3g_io_result(1,n3g_nil(),NULL);
+}
+/* Real OS clipboard through the window backend (Win32
+ * CF_UNICODETEXT, Cocoa NSPasteboard, X11 CLIPBOARD selection).
+ * op "get" (text ignored) -> value is the clipboard text;
+ * op "set" -> value nil. Headless, an empty/non-text clipboard
+ * and a failed conversion are the defined clipboard_unavailable
+ * -- never a faked empty success. Text is capped at
+ * N3G_GFX_CLIPBOARD_MAX bytes on set (clipboard_too_large). */
+N3G_COLD N3GValue n3g_try_gfx_clipboard(N3GValue handle_v,
+                                        const char* op,
+                                        const char* text){
+    N3Gfx* g=n3g_gfx_slot(handle_v);
+    if(!g)return n3g_io_result(0,n3g_nil(),"invalid_handle");
+    int is_set;
+    if(!strcmp(op,"set"))is_set=1;
+    else if(!strcmp(op,"get"))is_set=0;
+    else return n3g_io_result(0,n3g_nil(),"invalid_op");
+    if(is_set&&strlen(text)>N3G_GFX_CLIPBOARD_MAX)
+        return n3g_io_result(0,n3g_nil(),"clipboard_too_large");
+    if(!g->window)
+        return n3g_io_result(0,n3g_nil(),"clipboard_unavailable");
+    char* out=NULL;
+    if(!n3g_gfx_backend_clipboard(g,is_set,text,&out))
+        return n3g_io_result(0,n3g_nil(),"clipboard_unavailable");
+    if(is_set)return n3g_io_result(1,n3g_nil(),NULL);
+    N3GValue value=n3g_str(out);
+    free(out);
+    return n3g_io_result(1,value,NULL);
 }
 #endif /* NOD3_PACK_GRAPHICS_H */

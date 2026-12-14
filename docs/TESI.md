@@ -301,6 +301,17 @@ delle righe sopra dove il programma ha spostato l'evidenza:
 7. **GUI/giochi — superato vs Python equivalente.** Breakout
    completo 2532 fps headless contro 642, finestra X11, audio
    sintetizzato proprio. pygame assente e non installato.
+   Desktop complesso come dati (`std/desktop.n3`,
+   `docs/desktop.md`): menubar/toolbar/tree/table/split/dialog/
+   statusbar/textarea/groupbox, temi light/dark/high_contrast,
+   a11y tree/validate, scaling DPI geometrico, drag&drop e
+   clipboard di stato-app; verifica indipendente blocco C
+   `tests/desktop_scenarios.py` 87 PASS, indipendente dall'autore
+   del modulo. Confine: widget pixel software, non controlli
+   nativi; niente screen reader/clipboard/drag OS, IME o stampa;
+   dialog non modale; ctrl/shift/wheel solo eventi scriptati
+   finché le mappe evento della finestra nativa non portano
+   modificatori/rotella.
 8. **Mobile/embedded — parziale.** ARM64 statico eseguito sotto
    qemu con output identico, arena embedded con pause GC zero per
    costruzione; app mobile/store/touch **no**, confine dichiarato.
