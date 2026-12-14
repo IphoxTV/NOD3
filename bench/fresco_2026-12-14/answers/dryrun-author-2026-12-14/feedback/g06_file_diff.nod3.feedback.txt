@@ -1,0 +1,3 @@
+Your nod3 program for task g06_file_diff failed at stage: check.
+[NOD3 General] ERROR /tmp/fresco_mk6jenan/prog.n3:33:1: reserved identifier near 'contains'
+Reply with only the complete corrected program.

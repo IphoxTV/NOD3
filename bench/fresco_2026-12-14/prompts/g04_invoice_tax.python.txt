@@ -1,0 +1,11 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly. The
+task states its permissions: use nothing the permissions forbid;
+a lexical permission audit is part of scoring.
+
+=== TASK ===
+Read stdin CSV lines without header: 'item,qty,unit_cents,tax_bp' (qty, unit_cents and tax_bp are non-negative integers; item has no comma). Ignore blank lines. Per line, net = qty*unit_cents and tax = floor((net*tax_bp + 5000)/10000) (round half up). Aggregate net and tax by tax_bp. For each tax_bp present in ascending numeric order print 'tax_bp net tax gross' where gross = net+tax. Finally print 'TOTAL net tax gross' over all lines (zeros if input is empty).
+Permissions (capabilities): stdin only. No file, environment, process or network access.
+

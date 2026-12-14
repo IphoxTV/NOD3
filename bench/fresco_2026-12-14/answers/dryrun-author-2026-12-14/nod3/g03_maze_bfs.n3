@@ -1,0 +1,65 @@
+import idiom;
+capabilities stdin;
+fn main() {
+    var rows = [];
+    for line in split(read_stdin(), "\n") {
+        if len(line) > 0 {
+            push(rows, line);
+        }
+    }
+    let h = len(rows);
+    let w = len(rows[0]);
+    var sx = 0;
+    var sy = 0;
+    var ex = 0;
+    var ey = 0;
+    var dist = [];
+    var y = 0;
+    while y < h {
+        var drow = [];
+        var x = 0;
+        let cs = chars(rows[y]);
+        while x < w {
+            push(drow, -1);
+            if cs[x] == "S" {
+                sx = x;
+                sy = y;
+            }
+            if cs[x] == "E" {
+                ex = x;
+                ey = y;
+            }
+            x += 1;
+        }
+        push(dist, drow);
+        y += 1;
+    }
+    var qx = [sx];
+    var qy = [sy];
+    dist[sy][sx] = 0;
+    var head = 0;
+    let dxs = [1, -1, 0, 0];
+    let dys = [0, 0, 1, -1];
+    while head < len(qx) {
+        let cx = qx[head];
+        let cy = qy[head];
+        head += 1;
+        var d = 0;
+        while d < 4 {
+            let nx = cx + dxs[d];
+            let ny = cy + dys[d];
+            if nx >= 0 and nx < w and ny >= 0 and ny < h {
+                if dist[ny][nx] == -1 {
+                    let cell = slice(rows[ny], nx, nx + 1);
+                    if cell != "#" {
+                        dist[ny][nx] = dist[cy][cx] + 1;
+                        push(qx, nx);
+                        push(qy, ny);
+                    }
+                }
+            }
+            d += 1;
+        }
+    }
+    print(dist[ey][ex]);
+}

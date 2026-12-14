@@ -1,0 +1,44 @@
+import idiom;
+capabilities stdin;
+fn main() {
+    var xs = [];
+    var tok = "";
+    for c in chars(read_stdin()) {
+        if c == " " or c == "\n" or c == "\t" or c == "\r" {
+            if len(tok) > 0 {
+                push(xs, try_parse_int(tok)["value"]);
+                tok = "";
+            }
+        } else {
+            tok = tok + c;
+        }
+    }
+    if len(tok) > 0 {
+        push(xs, try_parse_int(tok)["value"]);
+    }
+    if len(xs) == 0 {
+        print("EMPTY");
+        return;
+    }
+    var i = 0;
+    while i < len(xs) {
+        var j = 0;
+        while j + 1 < len(xs) - i {
+            if xs[j + 1] < xs[j] {
+                let tmp = xs[j];
+                xs[j] = xs[j + 1];
+                xs[j + 1] = tmp;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    let n = len(xs);
+    var med2 = 0;
+    if n % 2 == 1 {
+        med2 = xs[floor(n / 2)] * 2;
+    } else {
+        med2 = xs[n / 2 - 1] + xs[n / 2];
+    }
+    print(n, xs[0], xs[n - 1], med2);
+}

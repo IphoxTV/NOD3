@@ -1,0 +1,19 @@
+import idiom;
+capabilities stdin;
+fn main() {
+    var cap = try_parse_int(args()[0])["value"];
+    for line in split(read_stdin(), "\n") {
+        let t = trim(line);
+        if len(t) > 0 {
+            let parts = split(t, " ");
+            let size = try_parse_int(parts[1])["value"];
+            if size <= cap {
+                cap -= size;
+                print("SEATED", parts[0]);
+            } else {
+                print("WAIT", parts[0]);
+            }
+        }
+    }
+    print("REMAINING", cap);
+}

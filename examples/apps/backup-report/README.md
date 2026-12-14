@@ -4,19 +4,33 @@
 file under `data/` (recursively, relative paths preserved) into
 `out/backup/`, verifies each copy by re-reading it and comparing
 SHA-256 hashes, and writes a sorted manifest to `out/manifest.txt`.
-It is the second of the three example apps (the desktop Ledger in
-`examples/app/`, this CLI tool, and the agent program in
-`examples/apps/agent-triage/`).
+It is one of the agent apps in `examples/apps/` (backup,
+triage, log reporting, drift monitoring), all on the same
+declared-intent contract, next to the desktop Ledger in
+`examples/app/`.
 
 What it demonstrates, concretely:
 
 - **Spec-driven CLI** (`std/cli.n3`): one option table drives
   parsing, typed values, defaults, minimums and `--help`.
-- **Minimum capabilities**: `file_read "data"`, `file_read "out"`
-  (verification re-reads), `file_write "out"`. No process,
-  environment, network or stdin. `--source` must stay under
-  `data/` and `--dest` under `out/`; anything else is refused
-  before any file is touched.
+- **Declared intent + minimum capabilities**:
+  `intent agent, time_ms 60000, ops 100000000, memory_kb 65536,
+  output_bytes 1048576, seed 1` with `file_read "data"`,
+  `file_read "out"` (verification re-reads), `file_write "out"`.
+  No process, environment, network or stdin. `--source` must
+  stay under `data/` and `--dest` under `out/`; anything else
+  is refused before any file is touched. Hard budgets bound
+  the run, and under the supervising runner
+  (`tools/nod3_agent.py`) every effect lands in the audit log
+  and the run replays byte for byte.
+- **Hostile trees fail before writing**: agent mode resolves
+  symlinks, so a link inside `data/` pointing outside it is
+  `capability_denied`; the walk reports that as
+  `error: walk:capability_denied` (exit 1, nothing written)
+  instead of silently skipping the file and reporting success
+  on an incomplete backup. Filenames with control bytes are
+  refused as `error: walk:unsafe_filename`, so they cannot
+  inject fake lines into the plan or the manifest.
 - **Lock**: a cooperative file lock (`out/.backup.lock`, held
   until exit) makes a second concurrent run fail fast with
   `error: lock_busy` and exit code 3 instead of interleaving
@@ -83,10 +97,13 @@ Text files only: copies go through `try_read_text` /
 `try_write_text_atomic` (read cap 4 MiB, NUL bytes rejected), so
 this backs up documents and data files, not arbitrary binaries.
 The lock is cooperative and held until process exit; there is no
-release call. Capability roots are lexical, as everywhere in
-NOD3. Project status from the top-level README applies unchanged:
-release candidate, no license file and no public release yet.
+release call. The walk is capped at 1,000,000 entries and 32
+levels; the declared budgets are generous but finite, so a tree
+beyond them is a defined `budget_exceeded` error, not a hang. Project status from the top-level README applies unchanged:
+release candidate, Apache-2.0 licensed, no public release yet.
 
 Covered by `tests/apps_integration.py` (dry-run, real copy +
 manifest hashes, rerun determinism, lock contention, retry
-exhaustion, CLI errors).
+exhaustion, CLI errors) and `tests/agent_apps_integration.py`
+(symlink escape denied before writing, control-byte filename
+refused).

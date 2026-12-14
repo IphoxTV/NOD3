@@ -1,0 +1,11 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly. The
+task states its permissions: use nothing the permissions forbid;
+a lexical permission audit is part of scoring.
+
+=== TASK ===
+The first command-line argument is a capacity (integer >= 1). Read stdin commands, one per line, ignoring blank lines: 'PUSH v' (v integer) appends v, silently dropping the oldest item first if the buffer is full; 'POP' removes and prints the oldest item, or prints 'EMPTY' if none; 'PEEK' prints the oldest item without removing it, or 'EMPTY'. After all commands print 'ITEMS' followed by the remaining items oldest to newest separated by single spaces, or 'ITEMS -' if none remain.
+Permissions (capabilities): stdin only. No file, environment, process or network access.
+

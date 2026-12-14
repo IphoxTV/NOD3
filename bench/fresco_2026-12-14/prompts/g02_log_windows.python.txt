@@ -1,0 +1,11 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly. The
+task states its permissions: use nothing the permissions forbid;
+a lexical permission audit is part of scoring.
+
+=== TASK ===
+Read stdin log lines of the form 'HH:MM LEVEL message' where HH is zero-padded 00-23 and LEVEL is INFO, WARN or ERROR; ignore blank lines. For each hour present, in ascending hour order, print 'HH total errors' where total is the number of lines in that hour and errors is how many of them are ERROR. If there are no log lines print 'EMPTY'.
+Permissions (capabilities): stdin only. No file, environment, process or network access.
+

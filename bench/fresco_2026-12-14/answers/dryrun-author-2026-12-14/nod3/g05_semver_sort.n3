@@ -1,0 +1,120 @@
+import idiom;
+capabilities stdin;
+fn core_of(v) {
+    var i = 0;
+    for c in chars(v) {
+        if c == "-" {
+            return slice(v, 0, i);
+        }
+        i += 1;
+    }
+    return v;
+}
+fn pre_of(v) {
+    var i = 0;
+    for c in chars(v) {
+        if c == "-" {
+            return slice(v, i + 1, len(v));
+        }
+        i += 1;
+    }
+    return "";
+}
+fn is_num(s) {
+    if len(s) == 0 {
+        return false;
+    }
+    for c in chars(s) {
+        if c < "0" or c > "9" {
+            return false;
+        }
+    }
+    return true;
+}
+fn cmp_ver(a, b) {
+    let ca = split(core_of(a), ".");
+    let cb = split(core_of(b), ".");
+    var i = 0;
+    while i < 3 {
+        let na = try_parse_int(ca[i])["value"];
+        let nb = try_parse_int(cb[i])["value"];
+        if na != nb {
+            if na < nb {
+                return -1;
+            }
+            return 1;
+        }
+        i += 1;
+    }
+    let pa = pre_of(a);
+    let pb = pre_of(b);
+    if pa == "" and pb == "" {
+        return 0;
+    }
+    if pa == "" {
+        return 1;
+    }
+    if pb == "" {
+        return -1;
+    }
+    let ia = split(pa, ".");
+    let ib = split(pb, ".");
+    i = 0;
+    while i < len(ia) and i < len(ib) {
+        let xa = ia[i];
+        let xb = ib[i];
+        if xa != xb {
+            let na = is_num(xa);
+            let nb = is_num(xb);
+            if na and nb {
+                if try_parse_int(xa)["value"] < try_parse_int(xb)["value"] {
+                    return -1;
+                }
+                return 1;
+            }
+            if na {
+                return -1;
+            }
+            if nb {
+                return 1;
+            }
+            if xa < xb {
+                return -1;
+            }
+            return 1;
+        }
+        i += 1;
+    }
+    if len(ia) == len(ib) {
+        return 0;
+    }
+    if len(ia) < len(ib) {
+        return -1;
+    }
+    return 1;
+}
+fn main() {
+    var vs = [];
+    for line in split(read_stdin(), "\n") {
+        let t = trim(line);
+        if len(t) > 0 {
+            push(vs, t);
+        }
+    }
+    var i = 0;
+    while i < len(vs) {
+        var j = 0;
+        while j + 1 < len(vs) - i {
+            if cmp_ver(vs[j], vs[j + 1]) > 0 {
+                let tmp = vs[j];
+                vs[j] = vs[j + 1];
+                vs[j + 1] = tmp;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    for v in vs {
+        print(v);
+    }
+}

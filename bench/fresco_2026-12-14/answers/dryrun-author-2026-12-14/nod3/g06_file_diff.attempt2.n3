@@ -1,0 +1,68 @@
+import idiom;
+capabilities file_read ".";
+fn uniq_sorted(text) {
+    var out = [];
+    for line in split(text, "\n") {
+        if len(line) > 0 {
+            var seen = false;
+            for x in out {
+                if x == line {
+                    seen = true;
+                }
+            }
+            if not seen {
+                push(out, line);
+            }
+        }
+    }
+    var i = 0;
+    while i < len(out) {
+        var j = 0;
+        while j + 1 < len(out) - i {
+            if out[j + 1] < out[j] {
+                let tmp = out[j];
+                out[j] = out[j + 1];
+                out[j + 1] = tmp;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    return out;
+}
+fn has_line(xs, v) {
+    for x in xs {
+        if x == v {
+            return true;
+        }
+    }
+    return false;
+}
+fn main() {
+    let a = uniq_sorted(read_text("a.txt"));
+    let b = uniq_sorted(read_text("b.txt"));
+    var only_a = [];
+    var only_b = [];
+    var common = 0;
+    for x in a {
+        if has_line(b, x) {
+            common += 1;
+        } else {
+            push(only_a, x);
+        }
+    }
+    for x in b {
+        if not has_line(a, x) {
+            push(only_b, x);
+        }
+    }
+    print("A_ONLY", len(only_a));
+    for x in only_a {
+        print("-", x);
+    }
+    print("B_ONLY", len(only_b));
+    for x in only_b {
+        print("+", x);
+    }
+    print("COMMON", common);
+}

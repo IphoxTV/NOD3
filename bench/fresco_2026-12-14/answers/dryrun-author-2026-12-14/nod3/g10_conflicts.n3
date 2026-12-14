@@ -1,0 +1,32 @@
+import idiom;
+capabilities stdin;
+fn main() {
+    var names = [];
+    var starts = [];
+    var ends = [];
+    for line in split(read_stdin(), "\n") {
+        let t = trim(line);
+        if len(t) > 0 {
+            let p = split(t, " ");
+            push(names, p[0]);
+            push(starts, try_parse_int(p[1])["value"]);
+            push(ends, try_parse_int(p[2])["value"]);
+        }
+    }
+    var found = false;
+    var i = 0;
+    while i < len(names) {
+        var j = i + 1;
+        while j < len(names) {
+            if starts[i] < ends[j] and starts[j] < ends[i] {
+                print(names[i], names[j]);
+                found = true;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    if not found {
+        print("NONE");
+    }
+}

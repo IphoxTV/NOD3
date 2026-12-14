@@ -22,8 +22,8 @@ repair: mechanical LLM repair loop over --check errors carrying a
         repair:{...} suffix (add_capability, remove_capability,
 add_capability_root, add_declaration,
         add_intent_host, replace_call, replace_token, insert_before,
-        make_mutable; hint/move_path_under_root are reported, not
-        guessed). Line-scoped edits use the error's line:col.
+        make_mutable, write; hint/move_path_under_root are reported
+        as hint_only, not guessed). Up to 64 rounds, cycle-detected. Line-scoped edits use the error's line:col.
         Prints each round; exit 0 when --check passes.
 """
 import argparse, base64, hashlib, json, math, os, re, subprocess, sys, tempfile
@@ -331,19 +331,81 @@ def _cap_entries(text: str, m) -> list[str]:
     return entries
 
 
+def _find_occurrence(text: str, find: str, line=None):
+    """Offset of `find` as code, not inside a comment/string.
+
+    The masked copy blanks comments/strings at identical offsets,
+    so searching it cannot land inside a literal (the old plain
+    search rewrote "sort(" inside a string, then the real call on
+    the next round). A find that itself contains a quote (map-key
+    repairs) cannot match the mask; search the original then.
+    Prefer an occurrence on the error line; require identifier
+    boundaries where find starts/ends with an identifier char."""
+    hay = text if '"' in find else _mask_comments_strings(text)
+    starts, at = [], hay.find(find)
+    while at >= 0:
+        before = hay[at - 1] if at else ""
+        after = hay[at + len(find)] if at + len(find) < len(hay) else ""
+        if not (find[:1].isalnum() or find[:1] == "_") or \
+                not (before.isalnum() or before == "_"):
+            if not (find[-1:].isalnum() or find[-1:] == "_") or \
+                    not (after.isalnum() or after == "_"):
+                starts.append(at)
+        at = hay.find(find, at + 1)
+    if not starts:
+        return None
+    if line:
+        lines = text.splitlines(keepends=True)
+        if 1 <= line <= len(lines):
+            lo = sum(len(l) for l in lines[:line - 1])
+            hi = lo + len(lines[line - 1])
+            on_line = [s for s in starts if lo <= s < hi]
+            if on_line:
+                return on_line[0]
+    return starts[0]
+
+
+def _insert_decl(text: str, decl: str) -> str:
+    """Insert a declaration after the import/intent block."""
+    lines = text.splitlines(keepends=True)
+    at = 0
+    for i, ln in enumerate(lines):
+        if ln.lstrip().startswith(("import ", "intent ")):
+            at = i + 1
+    lines.insert(at, decl + "\n")
+    return "".join(lines)
+
+
+def _literal_hosts(text: str) -> list[str]:
+    """Literal hosts named by network calls in code (not in
+    comments/strings), in source order. Used when the compiler
+    reports add_intent_host without a host: agent coherence
+    (network needs a host clause) fires before the literal-host
+    check that would name it, but the host the author already
+    wrote in the call is a transcription, not an invention."""
+    masked = _mask_comments_strings(text)
+    found = []
+    for m in re.finditer(r"\btry_tcp_(?:connect|listen)\s*\(", masked):
+        lit = re.match(r'\s*"([^"]+)"', text[m.end():])
+        if lit:
+            found.append((m.start(), lit.group(1)))
+    for m in re.finditer(r"\btry_https_request\s*\(", masked):
+        # host is arg 1: skip a literal or simple first argument
+        lit = re.match(r'\s*(?:"[^"]*"|[A-Za-z_][A-Za-z0-9_]*)\s*,'
+                       r'\s*"([^"]+)"', text[m.end():])
+        if lit:
+            found.append((m.start(), lit.group(1)))
+    return [h for _at, h in sorted(found)]
+
+
 def apply_repair(text: str, repair: dict, line=None, col=None):
     action = repair.get("action")
     if action in ("replace_call", "replace_token"):
         find, repl = repair["find"], repair["text"]
-        lines = text.splitlines(keepends=True)
-        idx = (line - 1) if line and 1 <= line <= len(lines) else None
-        if idx is not None and find in lines[idx]:
-            lines[idx] = lines[idx].replace(find, repl, 1)
-            text = "".join(lines)
-        elif find in text:
-            text = text.replace(find, repl, 1)
-        else:
+        at = _find_occurrence(text, find, line)
+        if at is None:
             return None
+        text = text[:at] + repl + text[at + len(find):]
         imp = repair.get("import")
         if imp and f'import "{imp}"' not in text:
             text = f'import "{imp}";\n' + text
@@ -354,27 +416,60 @@ def apply_repair(text: str, repair: dict, line=None, col=None):
         lines = text.splitlines(keepends=True)
         if not (1 <= line <= len(lines)):
             return None
-        at = max(0, col - 1)
+        # The compiler column is a byte offset; Python indexes
+        # characters. With a multibyte character before the
+        # insertion point the naive index landed inside the next
+        # token and the loop inserted ';' forever.
+        raw = lines[line - 1].encode("utf-8")[:max(0, col - 1)]
+        at = len(raw.decode("utf-8", errors="ignore"))
         lines[line - 1] = (lines[line - 1][:at] + repair["text"] +
                            lines[line - 1][at:])
         return "".join(lines)
     if action == "make_mutable":
-        new, n = re.subn(r"\blet(\s+" + re.escape(repair["name"]) + r"\b)",
-                         r"var\1", text, count=1)
-        return new if n else None
-
-    action = repair.get("action")
+        # The binding to mutate is the nearest `let name` before
+        # the assignment error, in code (not a comment/string and
+        # not an earlier function's same-named local, which the
+        # old first-match search rewrote gratuitously).
+        masked = _mask_comments_strings(text)
+        matches = list(re.finditer(
+            r"\blet(\s+" + re.escape(repair["name"]) + r"\b)", masked))
+        if not matches:
+            return None
+        chosen = matches[0]
+        if line:
+            lines = text.splitlines(keepends=True)
+            if 1 <= line <= len(lines):
+                err_at = sum(len(l) for l in lines[:line])
+                before = [m for m in matches if m.start() < err_at]
+                if before:
+                    chosen = before[-1]
+        return text[:chosen.start()] + "var" + text[chosen.start() + 3:]
+    if action == "write":
+        # e.g. malformed `intent;` -> `intent agent;`: replace the
+        # existing declaration the error points at. Only the exact
+        # declaration the compiler emits may be written.
+        decl = repair.get("text", "")
+        if decl != "intent agent;":
+            return None
+        m = _find_decl(text, "intent")
+        if not m:
+            return _insert_decl(text, decl)
+        return text[:m.start()] + decl + text[m.end():]
     if action == "add_capability":
         cap = repair.get("capability")
         if cap not in _CAP_NAMES:
             return None
+        roots = {"file_read": 'file_read "."', "file_write": 'file_write "."'}
         m = _find_decl(text, "capabilities")
         if not m:
-            return None
+            # Legacy program (graphics/thread/native are never
+            # covered by legacy full access): create the
+            # declaration instead of giving up.
+            return _insert_decl(
+                text, f"capabilities {roots.get(cap, cap)};")
         entries = _cap_entries(text, m)
         if any(e.split()[0] == cap for e in entries):
             return None
-        roots = {"file_read": 'file_read "."', "file_write": 'file_write "."'}
         entries.append(roots.get(cap, cap))
         return (text[:m.start()] + "capabilities "
                 + ", ".join(entries) + ";" + text[m.end():])
@@ -410,22 +505,26 @@ def apply_repair(text: str, repair: dict, line=None, col=None):
                 + ", ".join(entries) + ";" + text[m.end():])
     if action == "add_declaration":
         decl = repair["text"]
-        # insert after imports / intent line
-        lines = text.splitlines(keepends=True)
-        at = 0
-        for i, line in enumerate(lines):
-            if line.startswith(("import ", "intent ")):
-                at = i + 1
-        lines.insert(at, decl + "\n")
-        return "".join(lines)
+        if decl == "capabilities;" and _find_decl(text, "capabilities"):
+            return None  # already declared: never duplicate it
+        return _insert_decl(text, decl)
     if action == "add_intent_host":
         host = repair.get("host", "")
+        m = _find_decl(text, r"intent\s+agent")
+        if not m:
+            return None
+        if not host:
+            # Coherence error without a named host: transcribe the
+            # first literal host the program itself calls that is
+            # not allowlisted yet. A dynamic host names nothing to
+            # transcribe -- refuse rather than invent an allowlist.
+            declared = set(re.findall(r'\bhost\s+"([^"]+)"',
+                                      text[m.start():m.end()]))
+            host = next((h for h in _literal_hosts(text)
+                         if h not in declared), "")
         # A host is interpolated into source: only hostname/IP
         # characters may pass, never a quote or statement break.
         if not re.fullmatch(r"[A-Za-z0-9._:-]{1,125}", host or ""):
-            return None
-        m = _find_decl(text, r"intent\s+agent")
-        if not m:
             return None
         body = text[m.start():m.end()].rstrip(";").rstrip()
         return text[:m.start()] + f'{body}, host "{host}";' + text[m.end():]
@@ -460,7 +559,10 @@ def cmd_repair(ns):
     work = sibling if sibling is not None else Path(tmp) / "prog.n3"
     seen_texts = {text}
     try:
-        while rounds <= 10:
+        # 64 rounds: a program with many injected errors of the
+        # same class (15 alias calls) needs one round per site;
+        # cycle detection, not a low limit, stops non-progress.
+        while rounds <= 64:
             work.write_text(text)
             proc = check(work)
             if proc.returncode == 0:
@@ -469,16 +571,30 @@ def cmd_repair(ns):
                                   "rounds": rounds, "out": ns.out}))
                 return 0
             err = proc.stderr + proc.stdout
-            m = re.search(r"repair:(\{.*?\})(?:\s+near|\s*$)", err, re.M)
-            if not m:
+            at = err.find("repair:{")
+            if at < 0:
                 print(json.dumps({"repair": "no_mechanical_repair",
                                   "rounds": rounds, "error": err.strip()}))
                 return 1
             try:
-                repair = json.loads(m.group(1))
+                # raw_decode, not a regex: hint text may contain
+                # braces (map literals) that end a non-greedy
+                # match early and made the repair unparseable.
+                repair, _end = json.JSONDecoder().raw_decode(
+                    err[at + len("repair:"):])
+                if not isinstance(repair, dict):
+                    raise json.JSONDecodeError("not an object", err, at)
             except json.JSONDecodeError:
                 print(json.dumps({"repair": "unparseable_repair",
                                   "rounds": rounds, "error": err.strip()}))
+                return 1
+            if repair.get("action") in ("hint", "move_path_under_root"):
+                # Reported, never guessed: a hint needs a human/LLM
+                # decision, and moving a path under a root changes
+                # what the program reads.
+                print(json.dumps({"repair": "hint_only",
+                                  "rounds": rounds, "action": repair,
+                                  "error": err.strip()}))
                 return 1
             pos = re.search(r":(\d+):(\d+):", err)
             new_text = apply_repair(
@@ -487,7 +603,7 @@ def cmd_repair(ns):
                 int(pos.group(2)) if pos else None)
             if new_text is None or new_text == text:
                 print(json.dumps({"repair": "not_applicable",
-                                  "rounds": rounds, "repair": repair,
+                                  "rounds": rounds, "action": repair,
                                   "error": err.strip()}))
                 return 1
             if new_text in seen_texts:

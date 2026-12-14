@@ -1,0 +1,674 @@
+{
+ "seal_ok": true,
+ "seal_problems": [],
+ "scoring_wall_s": 32.95,
+ "reports": [
+  {
+   "answer_dir": "bench/fresco_2026-12-14/answers/dryrun-author-2026-12-14",
+   "meta": {
+    "model": "Muse Spark (benchmark author, same session that designed the tasks)",
+    "date": "2026-12-14",
+    "external_model": false,
+    "independent": false,
+    "independence_grade": "NON-independent author dry run: solver designed tasks, saw sealed cases and full repo; NOT fresh-context, NOT external. Proves protocol executes and spec can express tasks; first-shot/repair numbers must not be quoted as model performance.",
+    "token_source": "estimate ceil(bytes/4); no provider usage available",
+    "seal_manifest_sha256_before_answers": "253fa1aa051628e10beb5d32de609b14e2bcec678ae56fd28f851c78da1790fb",
+    "nod3c_sha256": "e559b30f75a48770aacc0a9e58178db97d9f43fc5ffe70eb321efc7c99a5de7a",
+    "l0_spec_bytes": 4343,
+    "seal_manifest_sha256_current": "0f48844e72750b96e0149438e2276a7310529e3879dc3725750652e09c36be46",
+    "reseal_note": "audit regex fix in tasks.json after gate false positive; prompts/statements unchanged; rescored"
+   },
+   "meta_warnings": [],
+   "languages": {
+    "nod3": {
+     "summary": {
+      "tasks": 10,
+      "check_first_try": 9,
+      "pass_first_shot": 9,
+      "pass_final": 10,
+      "repair_rounds_total": 1,
+      "permission_violations_total": 0,
+      "context_bytes_total": 68163,
+      "output_bytes_total": 14987,
+      "context_tokens_est_total": 17041,
+      "output_tokens_est_total": 3747,
+      "total_tokens_est_fresh_context_each": 20788,
+      "common_prefix_bytes": 6301,
+      "total_tokens_est_prefix_paid_once": 6604,
+      "median_check_ms": 18.9,
+      "total_build_ms": 30495.5,
+      "total_run_ms": 92.4,
+      "token_source": "estimate ceil(bytes/4)",
+      "usage_reported": null
+     },
+     "tasks": [
+      {
+       "id": "g01_seat_allocator",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6865,
+       "context_tokens_est": 1717,
+       "output_bytes": 511,
+       "output_tokens_est": 128,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 22.0,
+        "build_ms": 2361.0,
+        "run_ms": 5.0,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 22.0,
+        "build_ms": 2361.0,
+        "run_ms": 5.0,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g02_log_windows",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6733,
+       "context_tokens_est": 1684,
+       "output_bytes": 1028,
+       "output_tokens_est": 257,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 17.9,
+        "build_ms": 1698.8,
+        "run_ms": 4.6,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 17.9,
+        "build_ms": 1698.8,
+        "run_ms": 4.6,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g03_maze_bfs",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6705,
+       "context_tokens_est": 1677,
+       "output_bytes": 1525,
+       "output_tokens_est": 382,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 18.2,
+        "build_ms": 1759.9,
+        "run_ms": 4.6,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 18.2,
+        "build_ms": 1759.9,
+        "run_ms": 4.6,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g04_invoice_tax",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6857,
+       "context_tokens_est": 1715,
+       "output_bytes": 1632,
+       "output_tokens_est": 408,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 17.4,
+        "build_ms": 2730.0,
+        "run_ms": 4.6,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 17.4,
+        "build_ms": 2730.0,
+        "run_ms": 4.6,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g05_semver_sort",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 7052,
+       "context_tokens_est": 1763,
+       "output_bytes": 2413,
+       "output_tokens_est": 604,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 18.1,
+        "build_ms": 3193.8,
+        "run_ms": 21.6,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 18.1,
+        "build_ms": 3193.8,
+        "run_ms": 21.6,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g06_file_diff",
+       "attempts": 2,
+       "repair_rounds": 1,
+       "context_bytes": 6885,
+       "context_tokens_est": 1722,
+       "output_bytes": 2842,
+       "output_tokens_est": 711,
+       "first_shot": {
+        "check_pass": false,
+        "check_ms": 18.0,
+        "build_ms": null,
+        "run_ms": null,
+        "pass": false,
+        "stage": "check",
+        "error": "[NOD3 General] ERROR /tmp/fresco_7ccgufh4/prog.n3:33:1: reserved identifier repair:{\"action\":\"hint\",\"text\":\"no mechanical repair: fix the error described\"} near 'contains'",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 27.2,
+        "build_ms": 2132.9,
+        "run_ms": 5.6,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g07_stdin_stats",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6696,
+       "context_tokens_est": 1674,
+       "output_bytes": 998,
+       "output_tokens_est": 250,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 17.2,
+        "build_ms": 3398.1,
+        "run_ms": 6.6,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 17.2,
+        "build_ms": 3398.1,
+        "run_ms": 6.6,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g08_ring_buffer",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6876,
+       "context_tokens_est": 1719,
+       "output_bytes": 1443,
+       "output_tokens_est": 361,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 47.3,
+        "build_ms": 4161.8,
+        "run_ms": 30.3,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 47.3,
+        "build_ms": 4161.8,
+        "run_ms": 30.3,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g09_components",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6671,
+       "context_tokens_est": 1668,
+       "output_bytes": 1832,
+       "output_tokens_est": 458,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 19.5,
+        "build_ms": 4112.3,
+        "run_ms": 4.3,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 19.5,
+        "build_ms": 4112.3,
+        "run_ms": 4.3,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g10_conflicts",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6823,
+       "context_tokens_est": 1706,
+       "output_bytes": 763,
+       "output_tokens_est": 191,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 67.8,
+        "build_ms": 4946.9,
+        "run_ms": 5.2,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 67.8,
+        "build_ms": 4946.9,
+        "run_ms": 5.2,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      }
+     ]
+    },
+    "python": {
+     "summary": {
+      "tasks": 10,
+      "check_first_try": 10,
+      "pass_first_shot": 10,
+      "pass_final": 10,
+      "repair_rounds_total": 0,
+      "permission_violations_total": 0,
+      "context_bytes_total": 9003,
+      "output_bytes_total": 4329,
+      "context_tokens_est_total": 2251,
+      "output_tokens_est_total": 1083,
+      "total_tokens_est_fresh_context_each": 3334,
+      "common_prefix_bytes": 385,
+      "total_tokens_est_prefix_paid_once": 2461,
+      "median_check_ms": 83.9,
+      "total_build_ms": 0,
+      "total_run_ms": 1177.4,
+      "token_source": "estimate ceil(bytes/4)",
+      "usage_reported": null
+     },
+     "tasks": [
+      {
+       "id": "g01_seat_allocator",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 949,
+       "context_tokens_est": 238,
+       "output_bytes": 310,
+       "output_tokens_est": 78,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 54.1,
+        "build_ms": 0.0,
+        "run_ms": 113.9,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 54.1,
+        "build_ms": 0.0,
+        "run_ms": 113.9,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g02_log_windows",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 817,
+       "context_tokens_est": 205,
+       "output_bytes": 350,
+       "output_tokens_est": 88,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 51.5,
+        "build_ms": 0.0,
+        "run_ms": 108.9,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 51.5,
+        "build_ms": 0.0,
+        "run_ms": 108.9,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g03_maze_bfs",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 789,
+       "context_tokens_est": 198,
+       "output_bytes": 665,
+       "output_tokens_est": 167,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 86.2,
+        "build_ms": 0.0,
+        "run_ms": 111.8,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 86.2,
+        "build_ms": 0.0,
+        "run_ms": 111.8,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g04_invoice_tax",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 941,
+       "context_tokens_est": 236,
+       "output_bytes": 453,
+       "output_tokens_est": 114,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 84.7,
+        "build_ms": 0.0,
+        "run_ms": 112.5,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 84.7,
+        "build_ms": 0.0,
+        "run_ms": 112.5,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g05_semver_sort",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 1136,
+       "context_tokens_est": 284,
+       "output_bytes": 471,
+       "output_tokens_est": 118,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 79.4,
+        "build_ms": 0.0,
+        "run_ms": 107.7,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 79.4,
+        "build_ms": 0.0,
+        "run_ms": 107.7,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g06_file_diff",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 969,
+       "context_tokens_est": 243,
+       "output_bytes": 350,
+       "output_tokens_est": 88,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 84.5,
+        "build_ms": 0.0,
+        "run_ms": 121.2,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 84.5,
+        "build_ms": 0.0,
+        "run_ms": 121.2,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g07_stdin_stats",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 780,
+       "context_tokens_est": 195,
+       "output_bytes": 219,
+       "output_tokens_est": 55,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 101.4,
+        "build_ms": 0.0,
+        "run_ms": 169.8,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 101.4,
+        "build_ms": 0.0,
+        "run_ms": 169.8,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g08_ring_buffer",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 960,
+       "context_tokens_est": 240,
+       "output_bytes": 465,
+       "output_tokens_est": 117,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 93.2,
+        "build_ms": 0.0,
+        "run_ms": 109.1,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 93.2,
+        "build_ms": 0.0,
+        "run_ms": 109.1,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g09_components",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 755,
+       "context_tokens_est": 189,
+       "output_bytes": 639,
+       "output_tokens_est": 160,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 83.3,
+        "build_ms": 0.0,
+        "run_ms": 112.0,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 83.3,
+        "build_ms": 0.0,
+        "run_ms": 112.0,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g10_conflicts",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 907,
+       "context_tokens_est": 227,
+       "output_bytes": 407,
+       "output_tokens_est": 102,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 77.9,
+        "build_ms": 0.0,
+        "run_ms": 110.5,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 77.9,
+        "build_ms": 0.0,
+        "run_ms": 110.5,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

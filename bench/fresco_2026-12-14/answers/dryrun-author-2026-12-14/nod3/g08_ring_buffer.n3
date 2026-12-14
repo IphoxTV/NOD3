@@ -1,0 +1,52 @@
+import idiom;
+capabilities stdin;
+fn main() {
+    let cap = try_parse_int(args()[0])["value"];
+    var buf = [];
+    for line in split(read_stdin(), "\n") {
+        let t = trim(line);
+        if len(t) > 0 {
+            let p = split(t, " ");
+            if p[0] == "PUSH" {
+                if len(buf) == cap {
+                    var nb = [];
+                    var i = 1;
+                    while i < len(buf) {
+                        push(nb, buf[i]);
+                        i += 1;
+                    }
+                    buf = nb;
+                }
+                push(buf, try_parse_int(p[1])["value"]);
+            } else if p[0] == "POP" {
+                if len(buf) == 0 {
+                    print("EMPTY");
+                } else {
+                    print(buf[0]);
+                    var nb = [];
+                    var i = 1;
+                    while i < len(buf) {
+                        push(nb, buf[i]);
+                        i += 1;
+                    }
+                    buf = nb;
+                }
+            } else if p[0] == "PEEK" {
+                if len(buf) == 0 {
+                    print("EMPTY");
+                } else {
+                    print(buf[0]);
+                }
+            }
+        }
+    }
+    if len(buf) == 0 {
+        print("ITEMS -");
+    } else {
+        var out = "ITEMS";
+        for v in buf {
+            out = out + " " + str(v);
+        }
+        print(out);
+    }
+}

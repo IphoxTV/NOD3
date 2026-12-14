@@ -102,7 +102,8 @@ def main():
     path, proof = emit_src(
         'intent agent, ops 5000;\ncapabilities;\n'
         'fn f(n) { return f(n + 1); }\n'
-        'fn main() -> int { while (true) { print(1); } return 0; }\n',
+        'fn main() -> int { print(f(1)); while (true) { print(1); }'
+        ' return 0; }\n',
         tmp, "budget.n3")
     claim = npf.verify(path, proof)
     check("ops budget covers loop+recursion",
@@ -143,9 +144,17 @@ def main():
     rejects("pkg import outside subset",
             'import "pkg:demo";\ncapabilities;\n'
             'fn main() -> int { return 0; }\n', tmp, "imports")
+    # subset/2 reachability: an imported module whose effect fns
+    # are never referenced pulls nothing in; calling one does
+    path, proof = emit_src(
+        'import "std/fs.n3";\ncapabilities;\n'
+        'fn main() -> int { print(1); return 0; }\n', tmp, "fs_unused.n3")
+    check("unused import pulls no effect",
+          npf.verify(path, proof)["effects"] == [])
     rejects("import pulls undeclared effect (std/fs)",
             'import "std/fs.n3";\ncapabilities;\n'
-            'fn main() -> int { print(1); return 0; }\n',
+            'fn main() -> int { let r: map = fs_walk("data");'
+            ' print(r["ok"]); return 0; }\n',
             tmp, "effect-categories")
     rejects("capped recursion",
             'capabilities;\nfn f(n) { return f(n + 1); }\n'

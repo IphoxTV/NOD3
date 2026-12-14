@@ -4,9 +4,9 @@
 `id,priority,minutes`) and writes `out/summary.txt`. The point is
 not the summary; it is that the program declares, up front, what
 it may touch and what it may spend, and a supervising runner can
-prove afterwards exactly what it did. It is the third of the
-three example apps (the desktop Ledger in `examples/app/`, the
-CLI tool in `examples/apps/backup-report/`, and this agent).
+prove afterwards exactly what it did. It is one of the agent
+apps in `examples/apps/` (backup, triage, log reporting, drift
+monitoring), next to the desktop Ledger in `examples/app/`.
 
 The declaration is the contract:
 
@@ -24,6 +24,14 @@ capabilities file_read "data", file_write "out";
   4 KiB of stdout. Exceeding one is a defined runtime error
   (`budget_exceeded:<name>` with a machine-readable `repair:{...}`
   suffix, exit 2), never a hang or silent truncation.
+- **Hostile rows fail closed**: the header must match exactly,
+  ids must match `[A-Za-z0-9_-]{1,64}`, priority must be 1..5
+  and minutes 0..100000 (at most 100,000 rows). A violation is
+  a fixed error code with the row number only
+  (`error: bad_id:2`, `error: out_of_range:1`), exit 1, no
+  summary written — raw field bytes never reach stdout and
+  nonsense values never enter the totals. An empty queue
+  reports `tickets=0 ... top=none priority=0`.
 - **Seed = deterministic replay surface**: `seed 42` fixes the
   virtual clock, so `now_epoch()` is always `1700000042` and the
   same input produces the same stdout, summary file and audit
@@ -94,9 +102,11 @@ symlink resolution on POSIX and the PE64 profile). The runner
 builds the program first without quotas, then executes it under
 POSIX rlimits derived from the intent with only `NOD3_AUDIT_FILE`
 in its environment. Project status from the top-level README
-applies unchanged: release candidate, no license file and no
+applies unchanged: release candidate, Apache-2.0 licensed, no
 public release yet.
 
 Covered by `tests/apps_integration.py` (supervised run + audit
 shape, replay identical, probe denied, seed determinism, and a
-shrunk-ops variant proving the budget error).
+shrunk-ops variant proving the budget error) and
+`tests/agent_apps_integration.py` (hostile id and out-of-range
+rows rejected, empty queue).

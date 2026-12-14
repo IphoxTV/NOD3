@@ -1,0 +1,11 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly. The
+task states its permissions: use nothing the permissions forbid;
+a lexical permission audit is part of scoring.
+
+=== TASK ===
+Read stdin: the first line is an integer n >= 0 (nodes are 0..n-1), each following non-blank line is 'a b' an undirected edge between nodes a and b. Print the sizes of the connected components in descending order, separated by single spaces, on one line. If n is 0 print 'EMPTY'.
+Permissions (capabilities): stdin only. No file, environment, process or network access.
+

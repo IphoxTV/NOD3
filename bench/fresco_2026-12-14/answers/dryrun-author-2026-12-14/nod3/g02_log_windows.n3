@@ -1,0 +1,44 @@
+import idiom;
+capabilities stdin;
+fn main() {
+    var tot = map();
+    var err = map();
+    var hours = [];
+    for line in split(read_stdin(), "\n") {
+        let t = trim(line);
+        if len(t) > 0 {
+            let parts = split(t, " ");
+            let hh = slice(parts[0], 0, 2);
+            if has(tot, hh) {
+                tot[hh] += 1;
+            } else {
+                tot[hh] = 1;
+                err[hh] = 0;
+                push(hours, hh);
+            }
+            if parts[1] == "ERROR" {
+                err[hh] += 1;
+            }
+        }
+    }
+    if len(hours) == 0 {
+        print("EMPTY");
+        return;
+    }
+    var i = 0;
+    while i < len(hours) {
+        var j = 0;
+        while j + 1 < len(hours) - i {
+            if hours[j + 1] < hours[j] {
+                let tmp = hours[j];
+                hours[j] = hours[j + 1];
+                hours[j + 1] = tmp;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    for hh in hours {
+        print(hh, tot[hh], err[hh]);
+    }
+}

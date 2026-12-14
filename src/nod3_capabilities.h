@@ -551,7 +551,7 @@ static void gp_capabilities_process_inner(GPParser* p){
                !strcmp(p->ts[i+1].s,"(")&&
                !(i>0&&!strcmp(p->ts[i-1].s,"."))){
                 p->pos=i;
-                gp_fail(p,"capability not declared: graphics required by try_gfx_* (legacy full access does not cover graphics)");
+                gp_fail(p,"capability not declared: graphics required by try_gfx_* (legacy full access does not cover graphics) repair:{\"action\":\"add_capability\",\"capability\":\"graphics\"}");
             }
         }
     }
@@ -565,7 +565,7 @@ static void gp_capabilities_process_inner(GPParser* p){
                !strcmp(p->ts[i+1].s,"(")&&
                !(i>0&&!strcmp(p->ts[i-1].s,"."))){
                 p->pos=i;
-                gp_fail(p,"capability not declared: thread required by try_thread_* (legacy full access does not cover thread)");
+                gp_fail(p,"capability not declared: thread required by try_thread_* (legacy full access does not cover thread) repair:{\"action\":\"add_capability\",\"capability\":\"thread\"}");
             }
         }
     }
@@ -943,7 +943,7 @@ static void gp_native_process(GPParser* p){
         if(t->file_id!=0)
             gp_fail(p,"native declarations may only appear in the main source file");
         if(!p->cap_declared||!(p->cap_mask&GP_CAP_NATIVE))
-            gp_fail(p,"native declaration requires capabilities native");
+            gp_fail(p,"native declaration requires capabilities native repair:{\"action\":\"add_capability\",\"capability\":\"native\"}");
         if(p->n_native_decls>=GP_MAXNATIVE)
             gp_fail(p,"too many native declarations (max 64)");
         GPNativeDecl* d=&p->native_decls[p->n_native_decls];

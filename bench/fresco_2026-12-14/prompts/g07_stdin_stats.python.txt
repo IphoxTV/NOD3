@@ -1,0 +1,11 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly. The
+task states its permissions: use nothing the permissions forbid;
+a lexical permission audit is part of scoring.
+
+=== TASK ===
+Read whitespace-separated integers (possibly negative) from stdin. If there are none print 'EMPTY'. Otherwise print 'count min max median_x2' where median_x2 is twice the median as an integer: for an odd count twice the middle value of the sorted list, for an even count the sum of the two middle values.
+Permissions (capabilities): stdin only. No file, environment, process or network access.
+

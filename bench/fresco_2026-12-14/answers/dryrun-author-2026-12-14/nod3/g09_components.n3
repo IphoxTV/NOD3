@@ -1,0 +1,86 @@
+import idiom;
+capabilities stdin;
+fn find(parent, x) {
+    var r = x;
+    while parent[r] != r {
+        r = parent[r];
+    }
+    return r;
+}
+fn main() {
+    var toks = [];
+    var tok = "";
+    for c in chars(read_stdin()) {
+        if c == " " or c == "\n" or c == "\t" or c == "\r" {
+            if len(tok) > 0 {
+                push(toks, try_parse_int(tok)["value"]);
+                tok = "";
+            }
+        } else {
+            tok = tok + c;
+        }
+    }
+    if len(tok) > 0 {
+        push(toks, try_parse_int(tok)["value"]);
+    }
+    let n = toks[0];
+    if n == 0 {
+        print("EMPTY");
+        return;
+    }
+    var parent = [];
+    var i = 0;
+    while i < n {
+        push(parent, i);
+        i += 1;
+    }
+    var k = 1;
+    while k + 1 < len(toks) {
+        let ra = find(parent, toks[k]);
+        let rb = find(parent, toks[k + 1]);
+        if ra != rb {
+            parent[ra] = rb;
+        }
+        k += 2;
+    }
+    var sizes = [];
+    i = 0;
+    while i < n {
+        if find(parent, i) == i {
+            var cnt = 0;
+            var j = 0;
+            while j < n {
+                if find(parent, j) == i {
+                    cnt += 1;
+                }
+                j += 1;
+            }
+            push(sizes, cnt);
+        }
+        i += 1;
+    }
+    i = 0;
+    while i < len(sizes) {
+        var j = 0;
+        while j + 1 < len(sizes) - i {
+            if sizes[j + 1] > sizes[j] {
+                let tmp = sizes[j];
+                sizes[j] = sizes[j + 1];
+                sizes[j + 1] = tmp;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    var out = "";
+    var first = true;
+    for s in sizes {
+        if first {
+            out = str(s);
+            first = false;
+        } else {
+            out = out + " " + str(s);
+        }
+    }
+    print(out);
+}

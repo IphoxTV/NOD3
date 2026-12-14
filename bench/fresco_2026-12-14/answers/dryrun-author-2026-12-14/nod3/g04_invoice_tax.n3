@@ -1,0 +1,61 @@
+import idiom;
+capabilities stdin;
+fn main() {
+    var bps = [];
+    var nets = [];
+    var taxes = [];
+    for line in split(read_stdin(), "\n") {
+        let t = trim(line);
+        if len(t) > 0 {
+            let p = split(t, ",");
+            let net = try_parse_int(p[1])["value"] * try_parse_int(p[2])["value"];
+            let bp = try_parse_int(p[3])["value"];
+            let tax = floor((net * bp + 5000) / 10000);
+            var idx = -1;
+            var i = 0;
+            while i < len(bps) {
+                if bps[i] == bp {
+                    idx = i;
+                }
+                i += 1;
+            }
+            if idx == -1 {
+                push(bps, bp);
+                push(nets, net);
+                push(taxes, tax);
+            } else {
+                nets[idx] += net;
+                taxes[idx] += tax;
+            }
+        }
+    }
+    var i = 0;
+    while i < len(bps) {
+        var j = 0;
+        while j + 1 < len(bps) - i {
+            if bps[j + 1] < bps[j] {
+                let tb = bps[j];
+                bps[j] = bps[j + 1];
+                bps[j + 1] = tb;
+                let tn = nets[j];
+                nets[j] = nets[j + 1];
+                nets[j + 1] = tn;
+                let tt = taxes[j];
+                taxes[j] = taxes[j + 1];
+                taxes[j + 1] = tt;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    var tn = 0;
+    var tt = 0;
+    var k = 0;
+    while k < len(bps) {
+        print(bps[k], nets[k], taxes[k], nets[k] + taxes[k]);
+        tn += nets[k];
+        tt += taxes[k];
+        k += 1;
+    }
+    print("TOTAL", tn, tt, tn + tt);
+}

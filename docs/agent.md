@@ -84,17 +84,32 @@ services are the caller's fixture, passed the same args.
 
 ## Mechanical repair
 
-`--check` errors with `repair:{...}` are applied by
-`tools/nod3_agent.py repair` in a loop (add_capability,
-add_declaration, add_intent_host, replace_call, replace_token,
-insert_before, make_mutable — line-scoped edits from the error's
-line:col) until check passes or no mechanical repair exists —
-reported, never guessed (hint actions included). Measured:
+Every `--check` error carries a machine-readable `repair:{...}`
+suffix: sites with a mechanical fix or a specific hint embed it,
+all other diagnostics get a generic `hint` suffix from `gp_fail`
+itself, so the loop can always classify the failure.
+`tools/nod3_agent.py repair` applies mechanical repairs in a loop
+(add_capability — creating the declaration for legacy
+graphics/thread/native programs — add_declaration,
+add_capability_root, remove_capability, add_intent_host,
+replace_call, replace_token, insert_before, make_mutable, write;
+edits are comment/string-masked and scoped by the error's
+line:col, byte columns converted for multibyte text) for up to
+64 rounds with cycle detection, until check passes. Hint-only
+errors, path traversal (`move_path_under_root`), dynamic hosts
+(no allowlist entry is invented; a literal host already written
+in the call is transcribed) and contradictions (agent + thread)
+are reported with a machine-readable status (`hint_only`,
+`not_applicable`, `cycle_detected`), never guessed. Measured:
 4 injected intent errors repaired in 4 rounds, zero human edits
 (`bench/agent/results.json`); common LLM alias errors
 (sort/append/length/null/missing-semicolon/immutable-let) repaired
 6/8 in 1 round each, 2 hints reported (`bench/superare/repair_cases.py`,
-report in `bench/superare/REPORT.md`).
+report in `bench/superare/REPORT.md`); multi-error chains
+(capability + alias + immutable let, intent + root + host,
+15 alias sites, string/comment traps, unicode columns) repaired
+to green in `tests/repair_proof_real_integration.py` (69 checks
+with the proof cases below).
 
 ## Boundaries, declared
 
@@ -145,6 +160,14 @@ report in `bench/superare/REPORT.md`).
 - Audit records effects attempted through builtins with outcomes;
   it is not an OS-level trace. Native code is refused precisely
   because it would escape this surface.
+- Complete agent apps live in `examples/apps/` (backup-report,
+  agent-triage, log-report, drift-monitor): real jobs on this
+  contract with minimum permissions, verified outputs and
+  hostile-input handling, covered by
+  `tests/agent_apps_integration.py` (supervised run, audit
+  shape, replay identical, symlink escape, injection-shaped
+  rows, invalid manifest, shrunk-budget errors) plus
+  `tests/apps_integration.py` for backup/triage.
 - The demo (`examples/general/agent_report.n3`) was written in a
   Muse session from the spec + this file, declared honestly; the
   independent fresh-context LLM benchmark is still owed.

@@ -1,0 +1,11 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly. The
+task states its permissions: use nothing the permissions forbid;
+a lexical permission audit is part of scoring.
+
+=== TASK ===
+Read stdin lines 'name start end' (name has no spaces, start and end are integers with start < end); ignore blank lines. Two entries conflict if their intervals overlap with positive length (touching at an endpoint is not a conflict). For every conflicting pair, in order of the first entry's input position then the second's, print 'name1 name2' with name1 the earlier entry in input order. If there are no conflicts print 'NONE'.
+Permissions (capabilities): stdin only. No file, environment, process or network access.
+

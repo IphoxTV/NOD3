@@ -1,0 +1,11 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly. The
+task states its permissions: use nothing the permissions forbid;
+a lexical permission audit is part of scoring.
+
+=== TASK ===
+Read semantic versions from stdin, one per line, ignoring blank lines. Each is 'MAJOR.MINOR.PATCH' optionally followed by '-prerelease' where prerelease is dot-separated identifiers (numeric or alphanumeric with hyphens). Print the versions sorted ascending by semantic-version precedence: compare MAJOR, MINOR, PATCH numerically; a version with a prerelease precedes the same version without; prerelease identifiers compare left to right, numeric identifiers numerically and below alphanumeric ones, alphanumeric lexically in ASCII order, and a shorter identifier list precedes a longer one when it is a prefix. Keep duplicates. Print nothing for empty input.
+Permissions (capabilities): stdin only. No file, environment, process or network access.
+

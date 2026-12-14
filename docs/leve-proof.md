@@ -12,6 +12,10 @@ emitted the proof?*
 python3 tools/nod3proof.py emit   prog.n3 -o prog.proof.json
 python3 tools/nod3proof.py verify prog.n3 prog.proof.json
 python3 tools/nod3proof.py check  prog.n3        # emit + verify
+# capped program, termination not provable: certify permissions
+# with termination="unproven" stated in the claim (see below)
+python3 tools/nod3proof.py check --allow-unproven-termination prog.n3
+python3 tools/nod3proof.py verify --require-termination prog.n3 prog.proof.json
 ```
 
 Exit 0 = proof emitted/verified, 1 = rejected (rule + file:line on
@@ -31,7 +35,7 @@ not a signature — anyone can emit a proof; safety comes from the
 verifier recomputing every rule from the source and requiring exact
 equality with the claim.
 
-## The declared subset (`nod3proof-subset/1`)
+## The declared subset (`nod3proof-subset/2`)
 
 A proof is emitted only if **all** of these hold; anything else is
 refused with a named rule (fail-closed, never a weaker silent claim):
@@ -43,7 +47,7 @@ refused with a named rule (fail-closed, never a weaker silent claim):
   the frontend (`time_ms` 1..3600000, `ops` 1..2e9, `memory_kb`
   256..65536, `output_bytes` 0..16MiB, `seed`, ≤8 unique `host`
   literals). Agent coherence mirrors `gp_agent_validate()`:
-  capabilities required, `native`/`graphics`/`process` refused,
+  capabilities required, `native`/`graphics`/`process`/`thread` refused,
   file access must name roots, `network` requires a host clause.
   Two modes: `agent` (intent + capabilities) and `capped`
   (capabilities only).
@@ -52,9 +56,23 @@ refused with a named rule (fail-closed, never a weaker silent claim):
   Every transitively imported module is scanned and pinned in the
   proof by resolved path + SHA-256 + size; editing an import
   invalidates the proof. Declarations inside imports are refused.
-- **Effects.** Every call site of an effect builtin in every scanned
-  file (dead code and lambda bodies included; strings/comments
-  excluded by the lexer) must have its category declared. The
+- **Effects.** Every *reachable* call site of an effect builtin
+  must have its category declared. Reachability (subset/2) mirrors
+  the compiler's `gp_d_cap_reachability()`: roots are `main` plus
+  top-level statements of every scanned file (imported top-level
+  code executes), closed over name references — a fn named as a
+  value or inside a lambda counts; with no `main` and no root
+  script every fn is reachable (library). Effects, loops and
+  recursion in unreachable fns are not claimed: the compiler
+  renames dead capability calls (`__capdead_*`) and they cannot
+  execute, so counting them was a false refusal on real programs
+  (an unused `std/json` write helper demanded `file_write` from a
+  read-only data program). The claim lists `reachable_functions`.
+  A builtin name shadowed by a local/param/for binding in scope
+  is that binding, not the builtin (the compiler's `local_call`
+  rule); a use before the binding, after its block, or in another
+  fn still counts as the builtin, and aliasing the builtin in an
+  initializer (`let f = try_read_text;`) is refused. The
   category table mirrors `gp_cap_required()` in
   `src/nod3_capabilities.h` exactly, including the two-category
   cases (`try_sqlite_open` = file_read+file_write,
@@ -80,7 +98,7 @@ refused with a named rule (fail-closed, never a weaker silent claim):
   recorded as `dynamic_path`/`dynamic_host` and counted: the proof
   claims only that the runtime root/allowlist check wraps them,
   never their value.
-- **Termination.** Every `while`/`for` in every scanned file is
+- **Termination.** Every reachable `while`/`for` is
   either *bounded* by a declared syntactic pattern or *budget*
   (covered by the intent ops budget: hard `budget_exceeded` exit,
   not successful completion). Bounded `while` pattern:
@@ -90,19 +108,26 @@ refused with a named rule (fail-closed, never a weaker silent claim):
   `i += LIT` with `LIT > 0` in the closing direction; RHS names are
   unassigned in the body; if RHS uses `len(...)` the body contains
   no `push(` (grows a list) and no `set(` (grows a map); the body
-  contains no callable call at all — user function, variable
-  holding a lambda/fn alias, index/member/parenthesised callee —
-  because a callee can grow the bound collection through an alias
-  the name checks cannot see (`ys = xs; grow(ys)`, the alias hole
-  closed 2026-12-12: previously only passing the bound *name* to a
-  user function declassed the loop, so the alias form was wrongly
-  `statically-bounded`) or move the counter/RHS through a captured
-  cell; builtin and record-constructor calls stay allowed. A
+  contains no dangerous callable call — variable holding a
+  lambda/fn alias, index/member/parenthesised callee, or a named
+  user fn that could reach the bound (bound collection or an
+  alias passed to it, counter/bound as top-level globals, a
+  lambda created in the body); a named fn called with elements
+  or unrelated values cannot capture caller locals and stays
+  allowed, as do unshadowed builtin calls (`push(out, ...)`
+  under a `len(xs)` bound grows a different list; `push(xs)` or
+  `push(alias)` declasses). A trailing `and REST` condition and
+  an `i + 1 < RHS` counter form are recognised —
+  because a variable callee can grow the bound collection through
+  an alias the name checks cannot see (`ys = xs; grow(ys)`, the
+  alias hole closed 2026-12-12) or move the counter/RHS through a
+  captured cell; record-constructor calls stay allowed. A
   member bound (`len(b.xs)`, `i < b.n`) also declasses if the body
   reassigns that field. If the body contains `continue`, the step
   must be its first statement.
-  Bounded `for x in xs`: the body contains no `push(`, no callable
-  call, and does not assign `xs` (`set(` stays allowed for a plain
+  Bounded `for x in xs`: the body contains no `push(` growing
+  `xs`/an alias, no dangerous callable call, and does not assign
+  `xs` (`set(` stays allowed for a plain
   iterable: it cannot grow a list; for a non-plain iterable such
   as `b.xs`/`m["xs"]`, `set(` or field reassignment declasses,
   since either can replace the collection being iterated; the
@@ -113,7 +138,14 @@ refused with a named rule (fail-closed, never a weaker silent claim):
   Named-function recursion (call-graph
   cycles) and anonymous lambdas calling variables likewise require
   the ops budget. No budget + unbounded loop/recursion = no proof.
-  Overall verdict: `statically-bounded` or `ops-budget`.
+  Overall verdict: `statically-bounded` or `ops-budget`. A capped
+  program whose termination is not provable (server/game/cursor
+  loops) is refused by default; with
+  `--allow-unproven-termination` the certificate instead states
+  `termination: "unproven"` with per-loop `unbounded` verdicts —
+  permissions and budget are still proven exactly, termination
+  is explicitly not, an unproven claim can never verify as
+  bounded/budget, and `verify --require-termination` refuses it.
 
 ## Proof format and independence
 
@@ -134,36 +166,27 @@ source pin and digest. A forged claim with a correctly recomputed
 digest is still refused (tested). The integration test also asserts
 the verifier section references no emitter function.
 
-## Measured (2026-12-12, this VM; `bench/leve/proof_bench.py`)
+## Measured (subset/2, 2026-12-14, this VM)
 
-Corpus: 92 programs (`examples/general`, three LLM candidate sets,
-`bench/tesi`). 18 declare capabilities/intent; **4 proofs emitted
-and verified** — all 3 agent-mode programs in the corpus
-(`agent_report.n3`, `s20_agent_budget`, `t16_agent_budget`) plus 1
-capped (`bench/tesi/glue.n3`). The 14 declaring rejections are
-conservative, not unsound: 6 capped programs with unbounded loops
-and no budget (games/embedded/web/http demos — termination is
-genuinely unprovable for them), 5 literal paths outside roots
-(denied-read demos, traversal, and `std/sqlite.n3`'s
-`try_sqlite_open(":memory:")` under rooted capabilities, which the
-runtime root check would also deny), 2 `native` programs, 1 hostile
-undeclared-network program (also rejected by `nod3c --check`).
-Hostile examples in `bench/leve/examples/`: 6/6 refused. Rechecked
-after the 2026-12-12 alias fix: corpus verdicts unchanged (same 4
-proofs, same rejections); inside the flagship, 7 loops moved from
-`bounded` to `budget` (9→2 bounded of 37), termination unchanged.
-False acceptance is the failure this design refuses to trade for
-coverage.
-
-Cost (process time, median of 5; shared-CPU wall clock is noisy):
-not sub-millisecond in general — emit 0.65 ms and verify 0.49 ms
-are median-of-medians over only the n=4 small accepted programs;
-the flagship `agent_report.n3` (3,135 B root + 4 pinned
-std imports) emits in 28.1 ms, verifies in 19.9 ms in-process,
-proof 5,254 B compact (1.7× root source; median ratio 4.6× across
-accepted programs, dominated by small sources with fixed claim
-overhead). CLI `check` on the flagship: ~875 ms wall including
-interpreter startup on this throttled VM.
+Real corpus: 52 programs (`examples/public`, `examples/general`,
+`examples/app`). Strict tier: **6 proofs emitted and verified**
+(3 agent/`ops-budget` — `04_agent`, `agent_report`,
+`numeric_agent`; 3 capped/`statically-bounded` — `01_cli`,
+`embedded_control`, `embedded_sensor`), 10 capped programs
+refused only on termination (server/game/cursor/dashboard/ledger
+loops), 26 legacy (no capabilities declaration), 8 native, 2
+graph-profile lex. With `--allow-unproven-termination` those 10
+also certify: **16 verified** (10 capped/`unproven` incl.
+`02_data`, `03_web`, `dashboard`, `ledger`), permissions proven,
+termination explicitly not. Before subset/2 the same corpus
+yielded 4 strict proofs and false refusals on effects in
+unreachable std helpers (`std/json`/`std/cli`/`std/bytes`),
+`std/sqlite`'s `:memory:` in an unused fn, and `||`/`!` lexing.
+Hostile examples in `bench/leve/examples/`: 6/6 refused in the
+strict tier. False acceptance is the failure this design refuses
+to trade for coverage: every widening above (reachability,
+shadowing, named-call bounded loops, unproven tier) ships with
+its hostile counterpart in the tests.
 
 ## Examples and tests
 
@@ -171,19 +194,23 @@ interpreter startup on this throttled VM.
   emit and verify; both also pass `nod3c --check`.
 - `bench/leve/examples/hostile_*.n3` — network/traversal/host/
   process/unbounded/legacy, all refused with named rules.
-- `tests/leve_proof_integration.py` — 62 checks: honest programs,
+- `tests/leve_proof_integration.py` — 63 checks: honest programs,
   hostile programs (incl. the alias-growth regressions), tampered
   and forged proofs, swapped proofs, edited source,
   emitter/verifier separation, CLI, compiler check.
-- `bench/leve/proof_results.json` — full corpus rows from the bench run.
+- `tests/repair_proof_real_integration.py` — 69 checks: repair
+  loop multi-error chains to green plus proof on real programs,
+  reachability/shadow hostile counterparts, unproven tier.
+- `bench/leve/proof_results.json` — subset/1 corpus rows (historical).
 
 ## Recommendation
 
 **Keep**, as an external tool only. It costs no language surface,
-the agent-mode corpus passes 3/3, and the verifier is small enough
-to audit. Do not widen the subset to chase capped-mode coverage
-(games with unbounded loops, denied-read demos, native) — those
-rejections are the honesty of the claim. Natural next steps if
-wanted later, in order: a `--check-compiler` pairing flag, proof
-emission from `tools/nod3_agent.py` snapshots, and a `:memory:`
-special case only if the runtime root check grows one first.
+the agent-mode real corpus passes 3/3 strict, capped real
+programs certify permissions with termination bounded or
+explicitly unproven, and the verifier is small enough to audit.
+Do not widen further to chase termination of server/game loops —
+`unproven` stated in the claim is the honesty of the certificate.
+Natural next steps if wanted later, in order: a
+`--check-compiler` pairing flag and proof emission from
+`tools/nod3_agent.py` snapshots.

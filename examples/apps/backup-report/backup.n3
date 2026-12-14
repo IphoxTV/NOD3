@@ -14,9 +14,22 @@
 # under out/. No process, environment, network or stdin access, so
 # --source must stay under data/ and --dest under out/; anything
 # else is refused before any file is touched.
+#
+# It is also a declared agent: hard budgets bound time, ops,
+# memory and stdout, and agent mode resolves symlinks, so a link
+# inside data/ pointing outside it is denied instead of copied.
+# The walk below records that denial as a defined error before
+# anything is written: a backup that silently skipped a file
+# would report success on an incomplete copy. Filenames with
+# control bytes are refused for the same reason (they would
+# inject fake lines into the plan and the manifest). Under the
+# supervising runner (tools/nod3_agent.py) every effect lands in
+# the audit log and the run replays byte for byte.
 import "std/cli.n3";
 import "std/fs.n3";
 import "std/hash.n3";
+import "std/sort.n3";
+intent agent, time_ms 60000, ops 100000000, memory_kb 65536, output_bytes 1048576, seed 1;
 capabilities file_read "data", file_read "out", file_write "out";
 fn spec() -> list {
     return list(list("source", "str", "data", "directory to back up (under data/)"), list("dest", "str", "out/backup", "backup directory (under out/)"), list("retries", "int", 3, "attempts per file, manifest included", 1), list("dry-run", "flag", false, "print the plan, write nothing"));
@@ -35,6 +48,53 @@ fn spec() -> list {
             return false;
         } i = i + 1;
     } return true;
+}
+# A relative path is printable in the plan/manifest only when it
+# carries no control bytes; anything else is refused up front.
+fn name_ok(rel: str) -> bool {
+    var i: int = 0;
+    while(i < len(rel)) {
+        if(slice(rel, i, i + 1) < " ") {
+            return false;
+        } i = i + 1;
+    } return true;
+}
+# Recursive walk collecting relative file paths, sorted by the
+# caller. Unlike std/fs fs_walk, an entry that cannot be stat'ed
+# (a symlink escaping the read root is capability_denied in agent
+# mode) is a defined error, never a silent skip. state bounds
+# the entries visited; depth is capped at 32.
+fn walk_into(dir: str, prefix: str, depth: int, out: list, state: list) -> str {
+    if(depth > 32) {
+        return "walk_too_deep";
+    } let listed: map = try_list_dir(dir);
+    if(listed["ok"] == false) {
+        return listed["error"];
+    } let names: list = sort_str(listed["value"]);
+    var i: int = 0;
+    while(i < len(names)) {
+        state[0] = state[0] - 1;
+        if(state[0] < 0) {
+            return "walk_too_large";
+        } let name: str = names[i];
+        var rel: str = name;
+        if(len(prefix) > 0) {
+            rel = prefix + "/" + name;
+        } if(name_ok(rel) == false) {
+            return "unsafe_filename";
+        } let full: str = path_join(dir, name);
+        let st: map = try_stat(full);
+        if(st["ok"] == false) {
+            return st["error"];
+        } if(st["value"]["is_dir"]) {
+            let err: str = walk_into(full, rel, depth + 1, out, state);
+            if(err != "") {
+                return err;
+            }
+        } else {
+            push(out, rel);
+        } i = i + 1;
+    } return "";
 }
 # One verified copy attempt. Returns "" on success, else the error
 # code of the step that failed.
@@ -83,11 +143,13 @@ fn copy_once(dst: str, content: str, digest: str) -> str {
     } if(under(dest, "out") == false or dest == "out") {
         print("error: dest_outside_out:" + dest);
         return 2;
-    } let walked: map = fs_walk(source);
-    if(walked["ok"] == false) {
-        print("error: walk:" + walked["error"]);
+    } var found: list = list();
+    var walk_state: list = list(1000000);
+    let walk_err: str = walk_into(source, "", 0, found, walk_state);
+    if(walk_err != "") {
+        print("error: walk:" + walk_err);
         return 1;
-    } let files: list = walked["value"];
+    } let files: list = sort_str(found);
     if(dry_run == false) {
         let made_out: map = fs_mkdir_p("out");
         if(made_out["ok"] == false) {

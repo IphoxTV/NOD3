@@ -10,6 +10,12 @@
 # run under the supervising runner (tools/nod3_agent.py), which
 # records every effect and can replay the run byte for byte.
 #
+# Hostile rows fail closed with a fixed error code and row
+# number only: the header must match exactly, ids must match
+# [A-Za-z0-9_-]{1,64}, priority must be 1..5 and minutes
+# 0..100000, so raw field bytes never reach stdout or the
+# summary and nonsense values never enter the totals.
+#
 # An optional argument is treated as a probe path: the program
 # tries to read it and prints only whether that was allowed, never
 # the content. `triage ../secret.txt` therefore demonstrates the
@@ -18,10 +24,21 @@
 import "std/csv.n3";
 intent agent, time_ms 5000, ops 2000000, memory_kb 16384, output_bytes 4096, seed 42;
 capabilities file_read "data", file_write "out";
-fn main() -> int {
+fn id_ok(id: str) -> bool {
+    if(len(id) < 1 or len(id) > 64) {
+        return false;
+    } var i: int = 0;
+    while(i < len(id)) {
+        let c: str = slice(id, i, i + 1);
+        let ok: bool = (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_" or c == "-";
+        if(ok == false) {
+            return false;
+        } i = i + 1;
+    } return true;
+} fn main() -> int {
     let argv: list = args();
     if(len(argv) > 1) {
-        print("error: unexpected_argument:" + argv[1]);
+        print("error: unexpected_argument");
         return 2;
     } if(len(argv) == 1) {
         let probe: map = try_read_text(argv[0]);
@@ -39,11 +56,21 @@ fn main() -> int {
         print("error: csv:" + parsed["error"]);
         return 1;
     } let rows: list = parsed["value"];
-    var count: int = 0;
+    if(len(rows) < 1) {
+        print("error: bad_header");
+        return 1;
+    } let header: list = rows[0];
+    if(len(header) != 3 or header[0] != "id" or header[1] != "priority" or header[2] != "minutes") {
+        print("error: bad_header");
+        return 1;
+    } if(len(rows) - 1 > 100000) {
+        print("error: too_many_rows");
+        return 1;
+    } var count: int = 0;
     var urgent: int = 0;
     var total_minutes: int = 0;
-    var top_id: str = "";
-    var top_priority: int = - 1;
+    var top_id: str = "none";
+    var top_priority: int = 0;
     var i: int = 0;
     while(i < len(rows)) {
         if(i > 0) {
@@ -58,7 +85,13 @@ fn main() -> int {
                 return 1;
             } let priority: int = priority_r["value"];
             let minutes: int = minutes_r["value"];
-            count = count + 1;
+            if(id_ok(row[0]) == false) {
+                print("error: bad_id:" + str(i));
+                return 1;
+            } if(priority < 1 or priority > 5 or minutes < 0 or minutes > 100000) {
+                print("error: out_of_range:" + str(i));
+                return 1;
+            } count = count + 1;
             total_minutes = total_minutes + minutes;
             if(priority >= 4) {
                 urgent = urgent + 1;

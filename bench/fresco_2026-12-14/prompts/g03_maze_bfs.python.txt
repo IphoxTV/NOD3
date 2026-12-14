@@ -1,0 +1,11 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly. The
+task states its permissions: use nothing the permissions forbid;
+a lexical permission audit is part of scoring.
+
+=== TASK ===
+Read a rectangular grid from stdin, one row per line, using '#' for walls, '.' for free cells, exactly one 'S' start and one 'E' exit. Print the length in steps of the shortest 4-directional path from S to E (moving to an adjacent cell is 1 step), or -1 if E is unreachable. Ignore a possible trailing empty line.
+Permissions (capabilities): stdin only. No file, environment, process or network access.
+

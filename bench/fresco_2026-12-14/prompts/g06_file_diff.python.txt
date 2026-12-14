@@ -1,0 +1,11 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly. The
+task states its permissions: use nothing the permissions forbid;
+a lexical permission audit is part of scoring.
+
+=== TASK ===
+Two files 'a.txt' and 'b.txt' exist in the working directory. Consider the set of non-empty lines of each file (duplicates count once). Print 'A_ONLY n' followed by the lines present only in a.txt, sorted ascending, each prefixed with '- '. Then print 'B_ONLY n' followed by the lines present only in b.txt, sorted ascending, each prefixed with '+ '. Finally print 'COMMON n' with the number of lines present in both.
+Permissions (capabilities): read those two files only. No writing, no stdin, no environment, process or network access. Declare exactly the capabilities this needs.
+

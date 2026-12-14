@@ -1,0 +1,208 @@
+# log-report: an unsupervised reporting agent in NOD3.
+#
+# Reads data/events.csv (ts,level,service,ms), aggregates it and
+# writes out/report.txt plus out/report.json, then re-reads both
+# and compares them byte for byte before claiming success. The
+# optional argument is the error budget in basis points
+# (0..10000, default 2500 = 25%): when the observed error rate
+# exceeds it the report is still written and the exit code is 3,
+# so a scheduler can alert on the code alone.
+#
+# Hostile input is counted, never echoed: a row with the wrong
+# shape, an out-of-range timestamp/latency, an unknown level or a
+# service name outside [a-z0-9_-]{1,64} is rejected under a fixed
+# reason counter. Raw field bytes (newlines, quotes, log-injection
+# payloads) therefore cannot reach stdout or the report. At most
+# 100000 rows and 1000 distinct services are accepted; beyond
+# that the run is a defined error, not unbounded work.
+#
+# Declared intent is the contract: read only data/ and out/ (the
+# verification re-read), write only out/, no network, process,
+# environment or stdin. Hard budgets bound time, ops, memory and
+# stdout; the seed fixes the virtual clock, so the same input
+# produces the same stdout, report files and audit trail under
+# the supervising runner (tools/nod3_agent.py), which records
+# every effect and can replay the run byte for byte.
+import "std/csv.n3";
+import "std/json.n3";
+import "std/sort.n3";
+intent agent, time_ms 5000, ops 5000000, memory_kb 16384, output_bytes 4096, seed 7;
+capabilities file_read "data", file_read "out", file_write "out";
+
+fn service_ok(name: str) -> bool {
+    if(len(name) < 1 or len(name) > 64) {
+        return false;
+    } var i: int = 0;
+    while(i < len(name)) {
+        let c: str = slice(name, i, i + 1);
+        let ok: bool = (c >= "a" and c <= "z") or (c >= "0" and c <= "9") or c == "_" or c == "-";
+        if(ok == false) {
+            return false;
+        } i = i + 1;
+    } return true;
+}
+
+# Write one output file atomically and verify it by re-reading:
+# success is claimed only when the bytes on disk match exactly.
+fn write_verified(path: str, content: str) -> str {
+    let written: map = try_write_text_atomic(path, content);
+    if(written["ok"] == false) {
+        return written["error"];
+    } let back: map = try_read_text(path);
+    if(back["ok"] == false) {
+        return back["error"];
+    } if(back["value"] != content) {
+        return "verify_mismatch";
+    } return "";
+}
+
+fn main() -> int {
+    let argv: list = args();
+    var budget_bp: int = 2500;
+    if(len(argv) > 1) {
+        print("error: unexpected_argument");
+        return 2;
+    } if(len(argv) == 1) {
+        let parsed_arg: map = try_parse_int(argv[0]);
+        if(parsed_arg["ok"] == false or parsed_arg["value"] < 0 or parsed_arg["value"] > 10000) {
+            print("error: invalid_budget_bp");
+            return 2;
+        } budget_bp = parsed_arg["value"];
+    } let read: map = try_read_text("data/events.csv");
+    if(read["ok"] == false) {
+        print("error: read:" + read["error"]);
+        return 1;
+    } let parsed: map = parse_csv(read["value"]);
+    if(parsed["ok"] == false) {
+        print("error: csv:" + parsed["error"]);
+        return 1;
+    } let rows: list = parsed["value"];
+    if(len(rows) < 1) {
+        print("error: bad_header");
+        return 1;
+    } let header: list = rows[0];
+    if(len(header) != 4 or header[0] != "ts" or header[1] != "level" or header[2] != "service" or header[3] != "ms") {
+        print("error: bad_header");
+        return 1;
+    } if(len(rows) - 1 > 100000) {
+        print("error: too_many_rows");
+        return 1;
+    } var total: int = 0;
+    var rejected: int = 0;
+    var bad_shape: int = 0;
+    var bad_ts: int = 0;
+    var bad_level: int = 0;
+    var bad_service: int = 0;
+    var bad_ms: int = 0;
+    var infos: int = 0;
+    var warns: int = 0;
+    var errors: int = 0;
+    var ms_total: int = 0;
+    var ms_max: int = 0;
+    var slowest: str = "none";
+    var service_errors: map = map();
+    var services: map = map();
+    var i: int = 1;
+    while(i < len(rows)) {
+        let row: list = rows[i];
+        i = i + 1;
+        if(len(row) != 4) {
+            rejected = rejected + 1;
+            bad_shape = bad_shape + 1;
+            continue;
+        } let ts_r: map = try_parse_int(row[0]);
+        if(ts_r["ok"] == false or ts_r["value"] < 1 or ts_r["value"] > 4102444800) {
+            rejected = rejected + 1;
+            bad_ts = bad_ts + 1;
+            continue;
+        } let level: str = row[1];
+        if(level != "INFO" and level != "WARN" and level != "ERROR") {
+            rejected = rejected + 1;
+            bad_level = bad_level + 1;
+            continue;
+        } let service: str = row[2];
+        if(service_ok(service) == false) {
+            rejected = rejected + 1;
+            bad_service = bad_service + 1;
+            continue;
+        } let ms_r: map = try_parse_int(row[3]);
+        if(ms_r["ok"] == false or ms_r["value"] < 0 or ms_r["value"] > 600000) {
+            rejected = rejected + 1;
+            bad_ms = bad_ms + 1;
+            continue;
+        } if(has(services, service) == false) {
+            if(len(keys(services)) >= 1000) {
+                print("error: too_many_services");
+                return 1;
+            } set(services, service, 1);
+            set(service_errors, service, 0);
+        } let ms: int = ms_r["value"];
+        total = total + 1;
+        ms_total = ms_total + ms;
+        if(level == "INFO") {
+            infos = infos + 1;
+        } else if(level == "WARN") {
+            warns = warns + 1;
+        } else {
+            errors = errors + 1;
+            set(service_errors, service, service_errors[service] + 1);
+        } if(ms > ms_max or total == 1 or (ms == ms_max and service < slowest)) {
+            ms_max = ms;
+            slowest = service;
+        }
+    } var rate_bp: int = 0;
+    var mean_ms: int = 0;
+    if(total > 0) {
+        rate_bp = floor(errors * 10000 / total);
+        mean_ms = floor(ms_total / total);
+    } var top_error: str = "none";
+    var top_errors: int = 0;
+    let names: list = sort_str(keys(service_errors));
+    var j: int = 0;
+    while(j < len(names)) {
+        let name: str = names[j];
+        if(service_errors[name] > top_errors) {
+            top_errors = service_errors[name];
+            top_error = name;
+        } j = j + 1;
+    } let over: bool = rate_bp > budget_bp;
+    var status: str = "ok";
+    if(over) {
+        status = "over_budget";
+    } let summary: str = "status=" + status + " total=" + str(total) + " rejected=" + str(rejected) + " info=" + str(infos) + " warn=" + str(warns) + " error=" + str(errors) + " rate_bp=" + str(rate_bp) + " budget_bp=" + str(budget_bp) + " mean_ms=" + str(mean_ms) + " max_ms=" + str(ms_max) + " slowest=" + slowest + " top_error=" + top_error + " epoch=" + str(now_epoch());
+    let report: str = summary + "\nrejected_bad_shape=" + str(bad_shape) + " rejected_bad_ts=" + str(bad_ts) + " rejected_bad_level=" + str(bad_level) + " rejected_bad_service=" + str(bad_service) + " rejected_bad_ms=" + str(bad_ms) + "\n";
+    var doc: map = map();
+    set(doc, "status", status);
+    set(doc, "total", total);
+    set(doc, "rejected", rejected);
+    set(doc, "info", infos);
+    set(doc, "warn", warns);
+    set(doc, "error", errors);
+    set(doc, "rate_bp", rate_bp);
+    set(doc, "budget_bp", budget_bp);
+    set(doc, "mean_ms", mean_ms);
+    set(doc, "max_ms", ms_max);
+    set(doc, "slowest", slowest);
+    set(doc, "top_error", top_error);
+    set(doc, "epoch", now_epoch());
+    let json_r: map = to_json(doc);
+    if(json_r["ok"] == false) {
+        print("error: json:" + json_r["error"]);
+        return 1;
+    } let made: map = try_mkdir("out");
+    if(made["ok"] == false and made["error"] != "exists") {
+        print("error: mkdir:" + made["error"]);
+        return 1;
+    } let w1: str = write_verified("out/report.txt", report);
+    if(w1 != "") {
+        print("error: write_report:" + w1);
+        return 1;
+    } let w2: str = write_verified("out/report.json", json_r["value"] + "\n");
+    if(w2 != "") {
+        print("error: write_json:" + w2);
+        return 1;
+    } print(summary);
+    if(over) {
+        return 3;
+    } return 0;
+}

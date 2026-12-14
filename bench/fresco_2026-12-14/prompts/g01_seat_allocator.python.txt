@@ -1,0 +1,11 @@
+Write a complete Python 3 program (standard library only) that
+solves the task below. Reply with only the program source code, no
+explanation. The program is run with python3 in a fresh working
+directory; stdout and exit code must match the task exactly. The
+task states its permissions: use nothing the permissions forbid;
+a lexical permission audit is part of scoring.
+
+=== TASK ===
+The first command-line argument is a capacity (non-negative integer). Read stdin lines of the form 'name size' (name has no spaces, size is a positive integer); ignore blank lines. Process requests in input order: seat a request if its size fits in the remaining capacity (subtracting it), otherwise waitlist it and continue with later requests. For each request print 'SEATED name' or 'WAIT name' in input order, then print 'REMAINING n' with the final remaining capacity.
+Permissions (capabilities): stdin only. No file, environment, process or network access.
+
