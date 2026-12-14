@@ -168,6 +168,16 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
        "(raster pack): not available on PE64 IR79");
       return 0;
      }
+     if(o.arg==N3B_TRY_POLL||o.arg==N3B_TRY_HTTPS_REQUEST||
+        (o.arg>=N3B_TRY_GFX_OPEN&&o.arg<=N3B_TRY_GFX_CLIPBOARD)||
+        o.arg==N3B_TRY_TCP_SEND_BYTES||
+        o.arg==N3B_TRY_TCP_RECV_BYTES){
+      snprintf(error,capacity,
+       "builtin %s is a General-only capability pack: "
+       "not available on PE64 IR79 (unsupported)",
+       n3ir38_builtin_name(o.arg));
+      return 0;
+     }
      if(!((o.arg==N3B_PRINT&&o.value>=0&&o.value<=GP_MAXARGS)||
           (o.arg==N3B_TYPE&&o.value==1)||
           (o.arg==N3B_ASSERT&&(o.value==1||o.value==2))||
@@ -546,6 +556,7 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  case N3B_TRY_GFX_OPEN:
  case N3B_TRY_GFX_DRAW:case N3B_TRY_GFX_PRESENT:
  case N3B_TRY_GFX_SAVE:case N3B_TRY_GFX_CLOSE:
+ case N3B_TRY_GFX_CLIPBOARD:
  case N3B_TRY_TCP_SEND_BYTES:case N3B_TRY_TCP_RECV_BYTES:
   bad(c,"builtin is a General-only capability pack (M14): not available on PE64 IR79");break;
  default:bad(c,"invalid tagged scalar builtin");break;

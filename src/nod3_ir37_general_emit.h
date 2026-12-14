@@ -279,7 +279,7 @@ static int n3ir37_emit_general(const N3IR31Module*m,const char*destination){
        fprintf(f,"s[sp-1]=n3g_hash(s[sp-1],%d);\n",(int)o.value);
        break;
       }
-      if(o.arg>=N3B_FN_NEW){
+      if(o.arg>=N3B_FN_NEW&&o.arg<=N3B_FN_ENV){
        const int argc=(int)o.value;
        const char*fn=o.arg==N3B_FN_NEW?"n3g_fn_new":
          o.arg==N3B_FN_ID?"n3g_fn_id":"n3g_fn_env";

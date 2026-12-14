@@ -105,7 +105,7 @@ def check_builtins() -> None:
         ("General arity rules", arity, "src/nod3_general_frontend.h (arity table)"),
     ):
         if len(names) != 100:
-            errors.append(f"{where}: {label} has {len(names)} names, expected 84")
+            errors.append(f"{where}: {label} has {len(names)} names, expected 100")
     for label, names, where in (
         ("IR37", ir37, f"src/nod3_ir37_control_core.h:{i_line}"),
         ("LLM_SPEC", spec, f"LLM_SPEC.md:{s_line}"),
@@ -123,10 +123,76 @@ def check_builtins() -> None:
         errors.append(
             f"grammar/nod3_general.gbnf: builtin-name != General builtins; "
             f"missing={sorted(general - grammar)} extra={sorted(grammar - general)}")
+    check_enum_name_order()
     print(f"builtins: General={len(general)} IR37={len(ir37)} "
           f"LLM_SPEC={len(spec)} arity={len(arity)} grammar={len(grammar)} "
           f"(expected 100 each, identical sets)")
 
+
+# Internal primitives: enum entries with no public name. Their slots in
+# the names table are "" placeholders (or past its end, for the last
+# two), and n3ir38_builtin_name maps them explicitly.
+IR37_INTERNAL = {
+    "N3B_FN_NEW": "__fn_new", "N3B_FN_ID": "__fn_id",
+    "N3B_FN_ENV": "__fn_env", "N3B_CHECK": "__check",
+    "N3B_CAP_CHECK": "__cap_check", "N3B_JSON_PARSE": "__json_parse",
+    "N3B_HASH": "__hash", "N3B_JSON_WRITE": "__json_write",
+    "N3B_UPPER": "__upper", "N3B_PARSE_INT_OR": "__parse_int_or",
+    "N3B_CSV_NEXT": "__csv_next", "N3B_RASTER_SHADED": "__raster_shaded",
+}
+
+
+def check_enum_name_order() -> None:
+    """Enum order must match the names table position for position.
+
+    The table is indexed by enum id (N3B_LIST=1 -> names[1]); a name
+    inserted in the table without its enum entry (try_gfx_clipboard,
+    2026-12-14) shifts every later id by one, so arr/thread builtins
+    silently resolve to the wrong name on PE64. Set equality cannot
+    see that; order can.
+    """
+    src = read("src/nod3_ir37_control_core.h")
+    enum_m = re.search(r"enum \{N3B_LIST=1,(.*?)N3B_RASTER_SHADED\};",
+                       src, re.S)
+    names_m = re.search(r"n3ir38_builtin_name.*?names\[\]=\{(.*?)\};",
+                        src, re.S)
+    if not enum_m or not names_m:
+        errors.append("src/nod3_ir37_control_core.h:1: builtin enum or "
+                      "names table not found for order check")
+        return
+    enum = ["N3B_LIST"] + re.findall(r"N3B_[A-Z0-9_]+", enum_m.group(1)) \
+        + ["N3B_RASTER_SHADED"]
+    # Strip comments first: they contain quoted words that are not names.
+    table_src = re.sub(r"/\*.*?\*/", "", names_m.group(1), flags=re.S)
+    names = re.findall(r'"([a-z_][a-z0-9_]*)"', table_src)
+    # names[0] is the "" placeholder for id 0; re-derive with empties.
+    names = re.findall(r'"([a-z_][a-z0-9_]*)?"', table_src)
+    if len(enum) != len(set(enum)):
+        errors.append("src/nod3_ir37_control_core.h: duplicate enum entry "
+                      "in builtin id enum")
+    for idx, entry in enumerate(enum):
+        bid = idx + 1  # N3B_LIST = 1
+        internal = IR37_INTERNAL.get(entry)
+        expected = internal or entry[len("N3B_"):].lower()
+        if bid < len(names):
+            slot = names[bid]
+            want = "" if internal else expected
+            if slot != want:
+                errors.append(
+                    f"src/nod3_ir37_control_core.h: builtin id {bid} "
+                    f"({entry}) maps to names[{bid}]={slot!r}, expected "
+                    f"{want!r}: enum/names order drift (missing enum "
+                    f"entry shifts every later id)")
+        elif not internal:
+            errors.append(
+                f"src/nod3_ir37_control_core.h: public builtin {entry} "
+                f"(id {bid}) is past the names table ({len(names)} slots)")
+    public = [e for e in enum if e not in IR37_INTERNAL]
+    if len(public) != 100:
+        errors.append(f"src/nod3_ir37_control_core.h: {len(public)} public "
+                      f"builtin enum entries, expected 100")
+    print(f"enum/names order: {len(enum)} enum entries vs {len(names)} "
+          f"names slots, position-for-position")
 
 # ------------------------------------------------------------------- limits
 def define_int(rel: str, name: str) -> int | None:

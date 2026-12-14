@@ -5004,11 +5004,19 @@ static inline N3GValue n3g_b_split(N3GValue a,N3GValue b){
     const char* src=n3g_string(a);const char* sep=n3g_string(b);
     size_t n=n3g_str_len_c(sep);
     if(!n)n3g_error("empty split delimiter");
-    N3GValue l=n3g_list_cap(8);const char* p=src;const char* q;
+    /* Exact capacity up front (count pass), then direct fill: no
+     * push growth copies on many-field splits. The count pass is a
+     * second strstr scan; it is cheaper than realloc+memcpy of the
+     * growing result list and the per-push capacity checks. */
+    size_t count=1;const char* p=src;const char* q;
+    while((q=strstr(p,sep))!=NULL){count++;p=q+n;}
+    N3GValue l=n3g_list_cap(count);p=src;size_t at=0;
     while((q=strstr(p,sep))!=NULL){size_t k=(size_t)(q-p);
-        n3g_push(l,n3g_str_wrap(n3g_copy_len_interned(p,k)));p=q+n;}
-    n3g_push(l,n3g_str_wrap(n3g_copy_len_interned(p,
-        n3g_str_len_c(src)-(size_t)(p-src))));return l;
+        l.as.list->data[at++]=n3g_str_wrap(n3g_copy_len_interned(p,k));
+        p=q+n;}
+    l.as.list->data[at++]=n3g_str_wrap(n3g_copy_len_interned(p,
+        n3g_str_len_c(src)-(size_t)(p-src)));
+    l.as.list->len=at;return l;
 }
 static inline N3GValue n3g_b_join(N3GValue a,N3GValue b){
     if(a.kind!=N3G_LIST)n3g_error("join requires list,separator");
@@ -5060,9 +5068,10 @@ static inline N3GValue n3g_b_slice(N3GValue a,N3GValue b,N3GValue c){
 }
 static inline N3GValue n3g_b_keys(N3GValue a){
     if(a.kind!=N3G_MAP)n3g_error("keys requires map");
-    N3GValue l=n3g_list_cap(a.as.map->len);N3GMap* m=a.as.map;
-    for(size_t i=0;i<m->len;++i)n3g_push(l,n3g_str_wrap(m->keys[i]));
-    return l;
+    N3GMap* m=a.as.map;N3GValue l=n3g_list_cap(m->len);
+    for(size_t i=0;i<m->len;++i)
+        l.as.list->data[i]=n3g_str_wrap(m->keys[i]);
+    l.as.list->len=m->len;return l;
 }
 static inline N3GValue n3g_b_range(N3GValue a,N3GValue b){
     double raw_from=n3g_number(a),raw_to=n3g_number(b);
@@ -5073,8 +5082,9 @@ static inline N3GValue n3g_b_range(N3GValue a,N3GValue b){
     int64_t from=(int64_t)raw_from,to=(int64_t)raw_to;
     if(to<from||to-from>100000)n3g_error("range bounds error");
     N3GValue l=n3g_list_cap((size_t)(to-from));
-    for(int64_t i=from;i<to;++i)n3g_push(l,n3g_num((double)i));
-    return l;
+    for(int64_t i=from;i<to;++i)
+        l.as.list->data[i-from]=n3g_num((double)i);
+    l.as.list->len=(size_t)(to-from);return l;
 }
 static inline N3GValue n3g_b_str(N3GValue a){
     return n3g_str_wrap(n3g_text(a));
@@ -5140,9 +5150,10 @@ N3G_COLD N3GValue n3g_b_print(int argc,...){
     return n3g_nil();
 }
 N3G_COLD N3GValue n3g_b_list(int argc,...){
-    N3GValue l=n3g_list();va_list va;va_start(va,argc);
-    for(int i=0;i<argc;++i)n3g_push(l,va_arg(va,N3GValue));
-    va_end(va);return l;
+    N3GValue l=n3g_list_cap(argc>0?(size_t)argc:0);va_list va;
+    va_start(va,argc);
+    for(int i=0;i<argc;++i)l.as.list->data[i]=va_arg(va,N3GValue);
+    va_end(va);l.as.list->len=argc>0?(size_t)argc:0;return l;
 }
 N3G_COLD N3GValue n3g_builtin_inner(const char* name,int argc,...) {
     if(argc<0||argc>128)n3g_error("invalid builtin arity");

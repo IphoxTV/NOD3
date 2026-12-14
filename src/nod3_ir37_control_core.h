@@ -80,7 +80,7 @@ enum {N3B_LIST=1,N3B_MAP,N3B_PUSH,N3B_GET,N3B_SET,
  N3B_TRY_SQLITE_OPEN,N3B_TRY_SQLITE_EXEC,N3B_TRY_SQLITE_QUERY,
  N3B_TRY_SQLITE_CLOSE,
  N3B_TRY_GFX_OPEN,N3B_TRY_GFX_DRAW,N3B_TRY_GFX_PRESENT,
- N3B_TRY_GFX_SAVE,N3B_TRY_GFX_CLOSE,
+ N3B_TRY_GFX_SAVE,N3B_TRY_GFX_CLOSE,N3B_TRY_GFX_CLIPBOARD,
  N3B_TRY_ARR_CREATE,N3B_TRY_ARR_OP,N3B_TRY_ARR_STATS,
  N3B_TRY_ARR_SHAPE,N3B_TRY_ARR_GET,N3B_TRY_ARR_CLOSE,
  /* SUPERARE blocco 5: binary TCP, General-only (PE64 rejects). */
@@ -444,6 +444,12 @@ static void n3ir40_builtin_validate(GPParser*p,int id,int argc,const int*types){
  if(id==N3B_TRY_TCP_CLOSE){
   if(!N3B_NUMBERLIKE(types[0]))gp_fail(p,"try_tcp_close expects handle number");
  }
+ if(id==N3B_TRY_GFX_CLIPBOARD){
+  if(!N3B_NUMBERLIKE(types[0]))
+   gp_fail(p,"try_gfx_clipboard expects handle number");
+  if(!N3B_STRLIKE(types[1])||!N3B_STRLIKE(types[2]))
+   gp_fail(p,"try_gfx_clipboard requires op/text str");
+ }
  if(id==N3B_TRY_READ_BYTES){
   if(!N3B_STRLIKE(types[0]))gp_fail(p,"try_read_bytes requires path str");
  }
@@ -484,7 +490,7 @@ static int n3ir40_builtin_result(int id,int argc,const int*types){
  case N3B_TRY_SQLITE_QUERY:case N3B_TRY_SQLITE_CLOSE:
  case N3B_TRY_GFX_OPEN:case N3B_TRY_GFX_DRAW:
  case N3B_TRY_GFX_PRESENT:case N3B_TRY_GFX_SAVE:
- case N3B_TRY_GFX_CLOSE:
+ case N3B_TRY_GFX_CLOSE:case N3B_TRY_GFX_CLIPBOARD:
  case N3B_TRY_ARR_CREATE:case N3B_TRY_ARR_OP:case N3B_TRY_ARR_STATS:
  case N3B_TRY_ARR_SHAPE:case N3B_TRY_ARR_GET:
  case N3B_TRY_ARR_CLOSE:case N3B_TRY_TCP_SEND_BYTES:

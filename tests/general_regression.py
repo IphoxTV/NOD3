@@ -143,6 +143,11 @@ def main():
             ('math_builtins','fn r12(x:num)->num{return floor(x*1000000000000+0.5)/1000000000000;}fn main(){print(r12(sin(1.5707963267948966)),r12(cos(3.141592653589793)),r12(asin(0.5)),r12(atan2(1,-1)));print(r12(sinh(1)),r12(tanh(100)),r12(log(2.718281828459045)),r12(log10(1000)),r12(exp(1)));print(pow(2,10),pow(-2,3),pow(0,0),r12(pow(9,0.5)),exp(-1000));}', '1 -1 0.523598775598 2.356194490192\n1.175201193644 1 1 3 2.718281828459\n1024 -8 1 3 0\n'),
             ('sort_merge','import "std/sort.n3";fn main(){let xs=list(7,3,9,3,1,8,-2,0);let s=sort_num(xs);print(s[0],s[3],s[7],xs[0],is_sorted_num(s));let d=sort_num_desc(xs);print(d[0],d[7]);let w=sort_str(list("pear","apple","kiwi","apple"));print(w[0],w[3],is_sorted_str(w));var big=list();var state=123456789;var i=0;while(i<5000){state=(state*48271)%2147483647;push(big,state%1000);i=i+1;}let bs=sort_num(big);var checksum=0;i=0;while(i<len(bs)){let v:int=bs[i];checksum=(checksum+v*(i+1))%1000000007;i=i+1;}print(len(bs),is_sorted_num(bs),checksum);}', '-2 3 9 7 true\n9 -2\napple pear true\n5000 true 281616686\n'),
             ('test_framework','import "std/test.n3";fn main(){let t:map=test_suite("demo");test_assert(t,"one plus one",1+1==2);test_assert_eq(t,"greeting","hi","hi");test_assert_near(t,"sqrt2",sqrt(2),1.414213562373,0.000000001);print("failures",test_summary(t));}', 'ok one plus one\nok greeting\nok sqrt2\ndemo: 3 passed, 0 failed\nfailures 0\n'),
+            # Clipboard builtin (100th): result map on General, arity
+            # checked; PE64 rejection is covered by the parity/emu
+            # gates. try_arr_create after it in enum order guards the
+            # id-shift regression (names table without enum entry).
+            ('gfx_clipboard_result','capabilities graphics;fn main(){let r:map=try_gfx_clipboard(9999,"get","");print(r["ok"],r["error"]);let a:map=try_arr_create(2,2,0);print(a["ok"],type(a));}', 'false invalid_handle\ntrue map\n'),
             ('network_server_errors','capabilities network;fn main(){print(try_tcp_listen("bad host!",0)["error"]);print(try_tcp_listen("127.0.0.1",65536)["error"]);print(try_tcp_accept(999999,1000)["error"]);let l:map=try_tcp_listen("127.0.0.1",0);print(l["ok"],l["value"]["port"]>0);print(try_tcp_accept(l["value"]["handle"],200)["error"]);print(try_tcp_send(l["value"]["handle"],"x",1000)["error"]);print(try_tcp_close(l["value"]["handle"])["ok"]);print(try_tcp_close(l["value"]["handle"])["error"]);}', 'invalid_host\ninvalid_port\ninvalid_handle\ntrue true\ntimeout\ninvalid_handle\ntrue\ninvalid_handle\n'),
         ]
         for name,src,expect in success:
@@ -192,6 +197,7 @@ def main():
             ('cap_bad_root','capabilities file_read "../etc";fn main(){print(1);}', 'capability root'),
             ('cap_abs_root','capabilities file_read "/etc";fn main(){print(1);}', 'capability root'),
             ('cap_mixed_roots','capabilities file_read, file_read "data";fn main(){print(1);}', 'capability'),
+            ('gfx_clipboard_arity','capabilities graphics;fn main(){print(try_gfx_clipboard(1,"get"));}', 'builtin arity: try_gfx_clipboard expects 3..3'),
         ]
         for name,src,msg in negative:
             test_compile(src,d,name,expected_fail=msg);tests+=1
