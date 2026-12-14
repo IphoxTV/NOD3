@@ -2072,7 +2072,11 @@ static int n3g_arr_any_bad(const N3GArrCtx* ctx,size_t nblocks){
 static double n3g_arr_reduce(const double* a,const double* b,size_t n,
                              int mode,double mean){
     size_t nblocks=n3g_arr_block_count(n,N3G_ARR_REDUCE_BLOCK);
-    double partials[N3G_ARR_MAX_ELEMS/N3G_ARR_REDUCE_BLOCK];
+    /* Zero-initialized: every used slot is overwritten by its block
+     * before the fixed-order combine, so bits are unchanged; the
+     * initializer makes that provable to -Wmaybe-uninitialized when
+     * the executor is inlined (CI GCC). */
+    double partials[N3G_ARR_MAX_ELEMS/N3G_ARR_REDUCE_BLOCK]={0};
     N3GArrCtx ctx;
     memset(&ctx,0,sizeof(ctx));
     ctx.job=N3G_ARR_JOB_REDUCE;ctx.a=a;ctx.b=b;ctx.n=n;
@@ -2434,8 +2438,8 @@ N3G_COLD N3GValue n3g_try_arr_op(const char* op,N3GValue a_v,
             rpb*=2;
             nblocks=n3g_arr_block_count((size_t)a->rows,(size_t)rpb);
         }
-        double* partials=(double*)malloc(
-            nblocks*(size_t)ocols*sizeof(double));
+        double* partials=(double*)calloc(
+            nblocks*(size_t)ocols,sizeof(double));
         if(!partials){
             n3g_arr_release(o);
             return n3g_io_result(0,n3g_nil(),"out_of_memory");
@@ -2581,7 +2585,7 @@ N3G_COLD N3GValue n3g_try_arr_stats(const char* op,N3GValue a_v){
         }
     }else if(!strcmp(op,"min")||!strcmp(op,"max")){
         size_t nblocks=n3g_arr_block_count(n,N3G_ARR_ELEM_BLOCK);
-        double partials[2*(N3G_ARR_MAX_ELEMS/N3G_ARR_ELEM_BLOCK)];
+        double partials[2*(N3G_ARR_MAX_ELEMS/N3G_ARR_ELEM_BLOCK)]={0};
         N3GArrCtx ctx;
         memset(&ctx,0,sizeof(ctx));
         ctx.job=N3G_ARR_JOB_MINMAX;ctx.a=a->data;ctx.n=n;
