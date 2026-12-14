@@ -43,8 +43,8 @@ then executes `program.exe` in its own temp dir with the same
 fixtures/stdin/args/env as the General run and compares.
 
 Note: adding this job means editing `.github/workflows/ci.yml`, which
-the Muse GitHub integration cannot write (403 on workflow files); it
-needs a commit from Dario's browser/account, like the initial CI file.
+the automation GitHub integration cannot write (403 on workflow files); it
+needs a commit from the maintainer's browser/account, like the initial CI file.
 
 ## Corpus layout
 

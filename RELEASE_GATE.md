@@ -1,14 +1,14 @@
 # NOD3 1.0 release gate — license decided (Apache-2.0), rest open
 
 Status: prepared 2026-12-11 (M12). This document collects the evidence
-checklist for a 1.0 and the decisions that are Dario's alone. **One
-decision is now taken**: on 2026-12-14 Dario confirmed the Apache
+checklist for a 1.0 and the decisions that are the maintainer's alone. **One
+decision is now taken**: on 2026-12-14 the maintainer confirmed the Apache
 License, Version 2.0 — `LICENSE` (official text) and `NOTICE`
 (copyright Dario Serafini / IphoxTV, third-party font attribution)
 are in the tree and in the installed prefix/bundle. Everything else
 is unchanged: IR80 is not promoted, the repository stays private,
 nothing is published, and the release stays NO-GO / preview until
-Dario takes the remaining decisions in the last section. Historical gate detail
+the maintainer takes the remaining decisions in the last section. Historical gate detail
 is in `NOD3_1_0_RELEASE_GATES.md`; declared semantics, ceilings and
 divergences are in `TARGETS.md`; zone coverage is in `COVERAGE.md`.
 
@@ -24,7 +24,7 @@ workflow (matrix + regression + blocco A/B + Windows parity). The
 local `.github/workflows/ci.yml` adds a `linux-extended` job for
 the pack/registry/agent/tooling/thread/FFI/GUI/ML/web suites, but
 it is **not uploaded** -- the GitHub integration has no `workflows`
-permission and uploading needs Dario via browser -- so those suites
+permission and uploading needs the maintainer via browser -- so those suites
 still have local Linux evidence only. Item 16 (clean-Windows
 acceptance), the contract/visibility decisions, and a
 truly external LLM run remain owed. (The license decision named
@@ -36,7 +36,7 @@ thread pack on both backends -- PE64 emulator-verified, real
 Windows still unverified; Android partial without device/store;
 REPL/formatter/LSP exist as declared minima). No decision below is
 taken at that date: license/visibility/IR80-promotion remained
-Dario's (license since decided, 2026-12-14, Apache-2.0; visibility
+the maintainer's (license since decided, 2026-12-14, Apache-2.0; visibility
 and IR80-promotion still his), and IR80 promotion is no longer
 needed for filenames.
 
@@ -51,7 +51,7 @@ exists but its evidence does not yet: a SKIP is never counted as PASS.
 | 1 | General regression | PASS, 100 checks; green in CI #48 at `e51ef03` (dated 90/90 below is historical) | `tests/general_regression.py` |
 | 2 | Parity corpus, General | PASS locally, 80/80 (integration gate 2026-12-13; dated 69/69 below is historical) | `tests/parity/manifest.json`, `tests/parity/run_parity.py` |
 | 3 | Parity corpus, PE64 IR79 runtime | **Green in CI #48 at `e51ef03`** (Windows MSVC job, 78-case corpus); local Linux native arm remains SKIPPED, not PASS, and emulator evidence is not real-Windows evidence | Windows CI job |
-| 4 | CI matrix (Linux GCC, Linux Clang, macOS, Windows MSVC) | **Green: run #48 at `e51ef03`**; macOS non-blocking by Dario's decision, Linux/Windows blocking. The local `linux-extended` job is not uploaded (no `workflows` permission; Dario/browser) and has no run yet | `.github/workflows/ci.yml` |
+| 4 | CI matrix (Linux GCC, Linux Clang, macOS, Windows MSVC) | **Green: run #48 at `e51ef03`**; macOS non-blocking by the maintainer's decision, Linux/Windows blocking. The local `linux-extended` job is not uploaded (no `workflows` permission; the maintainer/browser) and has no run yet | `.github/workflows/ci.yml` |
 | 5 | Consistency anti-drift | PASS locally and in CI #48 Linux GCC job (99 builtins current; 90 at M14 Blocco C, identical in General/IR37/LLM_SPEC/arity/grammar, limits vs code, cited files) | `tests/check_consistency.py` |
 | 6 | Parser fuzz | PASS locally: base 600 cases + extended 3,000 cases, 0 crash/timeout | `tests/fuzz_parser.py`, `tests/fuzz_extended.py` |
 | 7 | Runtime input fuzz (JSON/CSV/regex/encoding/format/datetime) | PASS locally: 600 deterministic inputs, defined errors only | `tests/fuzz_extended.py` |
@@ -69,7 +69,7 @@ exists but its evidence does not yet: a SKIP is never counted as PASS.
 A 1.0 claim needs, at minimum: items 3, 4 and 16 green, item 12
 either green or explicitly excluded from the 1.0 scope, item 13
 either run independently or the LLM-cost claim softened to what was
-measured, and the decisions below taken by Dario.
+measured, and the decisions below taken by the maintainer.
 
 ## Residual limits and divergences (complete list at M13 blocco 3)
 
@@ -107,7 +107,7 @@ Capability/coverage residuals (detail in `COVERAGE.md`):
   native windows exist (blocco A/sistema), ML/data science is
   partial (dense array pack + matmul, `docs/ml.md`), mobile is
   partial (Android APK/AAB proven, no device run, no iOS, no
-  store/firma -- Dario's decision), embedded/realtime remains not
+  store/firma -- the maintainer's decision), embedded/realtime remains not
   covered with measured boundaries (`docs/embedded.md`).
 - Packages: signed self-hosted read-only HTTP registry exists (no public/central registry, publish local, plain HTTP = trusted LAN); compiler does not re-verify
   hashes at import (`nod3pkg verify --project` does).
@@ -124,7 +124,7 @@ Capability/coverage residuals (detail in `COVERAGE.md`):
   and task step debugger exist as declared minima; no full
   debugger/profiler (`std/test.n3` unit-test framework since M13).
 
-## Decisions reserved to Dario (license decided; no decision taken here on the rest)
+## Decisions reserved to the maintainer (license decided; no decision taken here on the rest)
 
 ### A. Promote IR80 to official native profile?
 - Yes: native Unicode filenames become contract (divergence 1
@@ -137,7 +137,7 @@ Capability/coverage residuals (detail in `COVERAGE.md`):
 - Either way the General backend is unaffected.
 
 ### B. License — DECIDED 2026-12-14: Apache-2.0
-Dario confirmed the Apache License, Version 2.0. `LICENSE` carries
+the maintainer confirmed the Apache License, Version 2.0. `LICENSE` carries
 the official text verbatim and `NOTICE` the copyright line
 (Dario Serafini / IphoxTV) plus the third-party font attribution
 (SIL Open Font License 1.1 data in `include/nod3_font_ptext.h`,
@@ -246,7 +246,7 @@ Still owed before any 1.0 claim on these surfaces:
 - Mobile/embedded scope: mobile is partial since blocchi D/E
   (Android APK/AAB + platform API proven with declared toolchain,
   store-preparable; no device/emulator run, no iOS, release
-  unsigned by design). Remaining decisions are Dario's: device
+  unsigned by design). Remaining decisions are the maintainer's: device
   evidence, signing/store publication, iOS. Embedded remains not
   covered with measured boundaries; commissioning a freestanding
   subset profile or declaring it out of scope is still open.
@@ -269,7 +269,7 @@ Idee batch locale Linux, nessun push: decisioni residue invariate + cookie/auth,
 Agent batch locale Linux, nessun push: intent/budget/audit/replay
 provati in bench/agent + tests/agent_integration.py; divergenza PE64
 budget/audit dichiarata in TARGETS; benchmark LLM indipendente e
-carico GitHub restano decisioni Dario.
+carico GitHub restano decisioni the maintainer.
 
 SUPERARE closure (2026-12-12, local Linux, no push/CI): 10-front
 program closed with measured verdicts (`bench/superare/REPORT.md`

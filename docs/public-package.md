@@ -3,8 +3,11 @@
 Prepared 2026-12-13 at head `e51ef03` (CI run #48 green 4/4,
 maintainer-attested). This document is the checklist of the
 public-facing package. **Nothing here publishes anything**: no
-license chosen, no visibility change, no signing/notarization, no
-release, no push performed by this preparation.
+visibility change, no signing/notarization, no release, no push
+performed by this preparation. Update 2026-12-14: the license
+decision has since been taken — Apache-2.0, `LICENSE` + `NOTICE`
+in the tree and in the installed prefix/bundle (`RELEASE_GATE.md`
+section B); every other decision below is unchanged.
 
 ## In the package
 
@@ -17,6 +20,7 @@ release, no push performed by this preparation.
 | `bench/maturita/gestionale.n3` | Larger management-style workload vs Python equivalent; measured in `bench/maturita*/REPORT.md` with frictions declared — benchmark, not a product |
 | `CHANGELOG.md` | Proposed version state (`2.3.0-rc.7-dev`), no release claimed |
 | `CONTRIBUTING.md` / `SECURITY.md` | Contribution rules, issue contents, private reporting, declared non-goals |
+| `LICENSE` / `NOTICE` | Apache-2.0 (decided 2026-12-14); copyright Dario Serafini / IphoxTV, third-party font attribution |
 | `COVERAGE.md` / `TARGETS.md` | Normative coverage, ceilings, divergences — win over README on any disagreement |
 
 ## Verified in this preparation (executed, not asserted)
@@ -40,16 +44,16 @@ release, no push performed by this preparation.
 
 ## Still the maintainer's decisions (not taken here)
 
-1. **License** — none present; default copyright. Choosing one is
-   Dario's call (`RELEASE_GATE.md`).
+1. **License** — decided 2026-12-14: Apache-2.0 (`LICENSE`,
+   `NOTICE`). No longer an open decision (`RELEASE_GATE.md`).
 2. **Repository visibility / publication** — not changed.
 3. **Version/tag** — `2.3.0-rc.7-dev` is the development string;
-   any 1.0 or public tag is Dario's call.
+   any 1.0 or public tag is the maintainer's call.
 4. **Signing/notarization, binary releases, package-manager
    presence, public package registry** — none exist; each is an
    operator decision with ongoing cost, not a code gap.
 5. **Android store submission** — APK/AAB prepared, on-device run
-   unverified; submission is Dario's call.
+   unverified; submission is the maintainer's call.
 
 ## Known honest limits carried into the package
 

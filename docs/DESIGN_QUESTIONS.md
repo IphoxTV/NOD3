@@ -1,6 +1,6 @@
 # Design questions — modi NOD3-nativi, non copie (2026-12-12)
 
-Ordine Dario: non copiare Lua né altri linguaggi. Per ogni mancanza:
+Ordine del maintainer: non copiare Lua né altri linguaggi. Per ogni mancanza:
 problema vero? soluzione sfruttando ciò che NOD3 ha e gli altri no
 (permessi a capacità, result-map, chiusure, desugaring condiviso,
 pacchetti hash, --check ms, spec compatta, framebuffer proprio, db
@@ -57,7 +57,7 @@ tabellare, task cooperativi)? E se la risposta sta nello strumento?
   deterministici sono già la risposta. Thread veri scartati.
 - **Registro pacchetti**: grafo hash offline-first già presente;
   registro in rete è prodotto sociale (moderazione/nomi), decisione
-  Dario post-dimostrazione.
+  il maintainer post-dimostrazione.
 - **Mobile/embedded**: confini misurati M14 invariati; WASM ponte.
   Nessuna copia di SDK altrui senza decisione investimento.
 - **Capacità come dati verificati da --check**: già realtà

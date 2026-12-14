@@ -9,7 +9,7 @@ GCC/Clang, Windows MSVC + PE64 parity over the 78-case corpus; macOS
 non-blocking). The local `.github/workflows/ci.yml` additionally
 defines a `linux-extended` job that is **not uploaded** (no
 `workflows` permission in the GitHub integration; upload needs
-Dario via browser), so CI #48 is not evidence for the extended
+the maintainer via browser), so CI #48 is not evidence for the extended
 suites. Reproducible current numbers: `bench/numeri/README.md`.
 
 ## Declared targets
@@ -565,7 +565,7 @@ divergences — nothing more is claimed.
 Zone-by-zone coverage against Python (covered / partial / not
 covered / blocked, with evidence and limits) is declared in
 `COVERAGE.md`. The 1.0 evidence checklist, the complete residual
-limit/divergence list, and the decisions reserved to Dario (IR80
+limit/divergence list, and the decisions reserved to the maintainer (IR80
 promotion, license, frozen contract, clean-Windows acceptance,
 WASM residuals, repo visibility) are in
 `RELEASE_GATE.md`. No decision there is taken; the release remains

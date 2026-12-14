@@ -6,11 +6,11 @@ string is `2.3.0-rc.7-dev` (source of truth: `CMakeLists.txt`,
 distribution. The code is licensed under the Apache License,
 Version 2.0 (`LICENSE`/`NOTICE`, copyright Dario Serafini /
 IphoxTV); repository visibility and any 1.0 tag remain the
-maintainer's (Dario's) decisions, recorded in `RELEASE_GATE.md`.
+maintainer's decisions, recorded in `RELEASE_GATE.md`.
 
 ## Unreleased — Apache-2.0 license (2026-12-14)
 
-- License decided by Dario: Apache License, Version 2.0.
+- License decided by the maintainer: Apache License, Version 2.0.
   `LICENSE` (official text) and `NOTICE` (copyright, third-party
   font attribution) added; both ship in the installed prefix and
   the prebuilt bundle. README/INSTALL/CONTRIBUTING/SECURITY/

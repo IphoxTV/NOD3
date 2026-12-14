@@ -1,6 +1,10 @@
+# Build outputs (regenerated; never source)
 build_general/
 build/
+bin/
+obj/
 *.obj
+*.o
 *.exe
 *.zip
 *.tlog
@@ -8,5 +12,11 @@ build/
 *.lastbuildstate
 *.log
 .vs/
-bin/
-obj/
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Test/bench scratch
+.b1tmp/
+parity-report.json

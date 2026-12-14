@@ -97,11 +97,11 @@ not native), which is packaging work, not language work.
 ## Blocco 8 update (2026-12-12): ARM64 runs
 
 Toolchain downloaded **outside the repo**
-(`~/workspace/nod3/toolchains/`, ~290 MB: Ubuntu
+(`~/.local/share/nod3/toolchain/`, ~290 MB: Ubuntu
 `gcc-aarch64-linux-gnu` 13.3 debs extracted with `dpkg-deb -x`,
 no system install, plus `qemu-user-static` 8.2.2; the musl.cc
 cross gcc was tried first and dies with `Bad system call` under
-this VM's seccomp — recorded, not hidden). Generated C11
+the sandbox seccomp profile — recorded, not hidden). Generated C11
 cross-compiles to static ARM64 ELF and runs under
 `qemu-aarch64-static` (`bench/superare/blocco68_bench.py mobile`):
 
@@ -127,11 +127,11 @@ the download alone).
 ## SUPERARE2 blocco 5 update (2026-12-12): NDK, Android exe, signed APK
 
 Toolchain downloaded **outside the repo** into
-`~/workspace/nod3/toolchain/` (disk had 136 GB free; no system
+`~/.local/share/nod3/toolchain/` (no system
 install): Android NDK r27c (2.0 GB extracted), Temurin JDK 17
 (319 MB), SDK build-tools 34.0.0 + platform android-34 (424 MB
-total SDK). `sdkmanager` cannot traverse this VM's authenticated
-proxy (Java `NoSuchElementException` in proxy tunneling), so the
+total SDK). `sdkmanager` could not traverse the authenticated
+proxy in that environment, so the
 SDK zips were fetched directly from dl.google.com and laid out in
 the standard `build-tools/34.0.0` + `platforms/android-34` shape;
 that is the only deviation from the canonical install.
@@ -196,7 +196,7 @@ Toolchain reused outside the repo (NDK r27c, SDK build-tools
 34.0.0/platform 34, Temurin JDK 17, all from blocco 5) plus one
 declared download outside the repo: bundletool 1.17.2 jar
 (32,519,278 B, sha256 2d4ad908...ae) in
-`~/workspace/nod3/toolchain/bundletool/` — the AAB builder/
+`~/.local/share/nod3/toolchain/bundletool/` — the AAB builder/
 validator; no system install, nothing added to the repo.
 
 `python3 tools/nod3_mobile.py build-all` (with

@@ -6,8 +6,8 @@ a **single native executable**: no interpreter, no runtime to install
 next to your program, ~1–2 ms startup. It is built for the
 scripting/data zone (text, JSON/CSV, files, CLI tools, HTTP, an
 embedded store) and for programs written or reviewed by an LLM: the
-whole language fits in a short spec (`LLM_SPEC_CORE.md`, 4,312
-bytes; full spec `LLM_SPEC.md`, 14,262 bytes), errors are values
+whole language fits in a short spec (`LLM_SPEC_CORE.md`, 4,343
+bytes; full spec `LLM_SPEC.md`, 14,671 bytes), errors are values
 with machine-readable repairs, and a program declares in its own
 source what it is allowed to touch — intent, capability roots,
 budgets, audit/replay for unsupervised agent runs. The control is
@@ -33,10 +33,13 @@ fn main() {
   Serafini / IphoxTV). Making the repository public and the
   remaining 1.0 decisions are still the maintainer's, listed in
   `RELEASE_GATE.md`.
-- CI run #53 is green 4/4 at head `446303d` (Linux GCC/Clang,
-  Windows MSVC + PE64 parity incl. native threads, macOS executed).
-  Regression 100/100, General↔PE64 parity 81/81 with no divergences
-  (maintainer-attested state, 2026-12-13; see `COVERAGE.md`).
+- The last fully green CI cited here is run #53 at head `446303d`
+  (Linux GCC/Clang, Windows MSVC + PE64 parity incl. native
+  threads, macOS executed). Later heads are only as green as their
+  own CI run says; local gates are listed under "Verify it
+  yourself" below and the evidence state is in `COVERAGE.md`.
+  The General↔PE64 parity corpus is 82 cases
+  (`tests/parity/manifest.json`), all `identical`.
 - What is covered, partial, or not covered — zone by zone, with
   evidence and limits — is declared in `COVERAGE.md`. Ceilings and
   backend divergences are normative in `TARGETS.md`. If this README
@@ -372,7 +375,7 @@ as external-model performance yet.
 
 - **Language**: functions, closures, lists/maps/records, result-map
   error handling (no exceptions), `graph`/`seek` numerical modules,
-  99 builtins (incl. thread pack). Byte-string semantics (`len`/`slice` are bytes,
+  100 builtins (incl. thread pack and clipboard). Byte-string semantics (`len`/`slice` are bytes,
   `lower` is ASCII-only).
 - **Standard library** in `std/` (written in NOD3): text, JSON, CSV,
   regex subset, datetime, hash/encoding, filesystem, CLI tables,
@@ -432,7 +435,7 @@ python3 tests/check_consistency.py          # anti-drift: builtins, limits, cite
 `make test` and the logvault suite each take minutes of wall clock
 on a throttled VM (they compile many programs); on a normal machine
 they are much faster. The parity corpus (General vs PE64 IR79,
-78 cases in `tests/parity/manifest.json`, all `identical` —
+82 cases in `tests/parity/manifest.json`, all `identical` —
 including the Fronte C unicode/SQLite/ML and Blocco C thread
 cases) runs on Windows CI; locally the General arm runs and
 the native arm is
@@ -452,6 +455,24 @@ bundle carry both at their root (`INSTALL.md`). The license
 grants the rights it states in the code as distributed; it is
 not a 1.0 or stability promise — the status at the top of this
 README still applies.
+
+## Repository layout
+
+| Path | What lives there |
+|---|---|
+| `src/` | Compiler: General frontend, typed IR, C11 and PE64 IR79 emitters (one C11 translation unit, `src/nod3c.c`) |
+| `include/` | Runtime headers compiled into generated programs |
+| `std/` | Standard library, written in NOD3 |
+| `tools/` | Runner, formatter, REPL, LSP, package and mobile tools |
+| `examples/`, `demo/` | Guided examples, Ledger/Studio apps, logvault demo |
+| `tests/` | Regression, integration gates, General↔PE64 parity corpus |
+| `bench/` | Dated benchmark reports with their raw results |
+| `docs/` | Topic guides (graphics, mobile, agent, packages, thesis) |
+| `grammar/` | GBNF grammar for constrained generation |
+
+Historical checkpoint reports (`MACRO_A_*`, `GP3*`, audit files at
+the root) are dated evidence, not current documentation; where
+they disagree with `COVERAGE.md` / `TARGETS.md`, those two win.
 
 ## Documentation map
 

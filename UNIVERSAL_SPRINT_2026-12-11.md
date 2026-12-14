@@ -1,6 +1,6 @@
 # NOD3 — sprint "universale, veloce, economico per LLM" (2026-12-11)
 
-Obiettivo dichiarato da Dario: linguaggio universale per tutti i sistemi
+Obiettivo dichiarato dal maintainer: linguaggio universale per tutti i sistemi
 operativi, più veloce/efficace, meno dispendioso per gli LLM da
 compilare/generare. Questo sprint attacca i tre fronti con modifiche
 verificate, senza cambiare la semantica del linguaggio.

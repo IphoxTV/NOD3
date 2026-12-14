@@ -31,7 +31,7 @@ Boundary of the green run: CI #48 executed the uploaded workflow
 not every pack/integration suite named in the rows. The local
 `.github/workflows/ci.yml` now also defines a `linux-extended` job
 for those suites, but it is **not uploaded** (the GitHub integration
-has no `workflows` permission; upload needs Dario via browser), so
+has no `workflows` permission; upload needs il maintainer via browser), so
 extended-suite evidence remains local Linux only until that upload
 and a green run. M14 pack evidence likewise remains local Linux
 only unless a row says otherwise. Fronte C (2026-12-13) supersedes the rows below
@@ -358,4 +358,4 @@ on Linux is SKIPPED, not PASS.
 Widget/3D software/Win32 window pack, FFI handle/bytes/out+nod3ffi,
 thread veri copy-semantics (builtin 99), registro firmato, install
 relocabile+bundle, matmul FMA packed. Dettagli e confini:
-`bench/sistema/REPORT.md`. Mobile store escluso per ordine Dario.
+`bench/sistema/REPORT.md`. Mobile store escluso per ordine del maintainer.

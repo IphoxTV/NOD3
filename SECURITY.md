@@ -3,7 +3,7 @@
 ## Reporting
 
 Report suspected vulnerabilities privately to the maintainer
-(Dario) through the repository's private reporting channel if
+(the maintainer) through the repository's private reporting channel if
 enabled, or by direct contact — not in a public issue. Include:
 affected version/commit, platform/backend, a minimal `.n3` program
 or command sequence that reproduces it, and the observed vs

@@ -1,28 +1,28 @@
 # NOD3 — roadmap verso l'obiettivo
 
-Obiettivo (Dario, 2026-12-11): linguaggio **universale** per tutti i sistemi
+Obiettivo (il maintainer, 2026-12-11): linguaggio **universale** per tutti i sistemi
 operativi, **più veloce ed efficace**, **meno dispendioso per gli LLM** da
 generare e compilare.
 
 ## Come si lavora
 
-- Muse sviluppa in autonomia nella copia locale; Dario non scarica niente.
+- Sviluppo in autonomia nella copia locale; il maintainer non scarica niente.
 - GitHub (`IphoxTV/NOD3`, privato, già esistente) è l'unico canale di
   consegna: si carica **solo a milestone verificate** (regressione verde,
   benchmark registrati, report della milestone), mai lavoro a metà.
 - Ogni sprint: un obiettivo misurabile, test prima/dopo, niente cambi di
   semantica non dichiarati. Un gate FAIL è lavoro interno da rifare.
-- Niente attività programmata: si procede in sessione, ora (Dario 2026-12-11).
-- A Dario arrivano solo: milestone caricata su GitHub, blocco reale che
+- Niente attività programmata: si procede in sessione, ora (il maintainer 2026-12-11).
+- Al maintainer arrivano solo: milestone caricata su GitHub, blocco reale che
   richiede una sua decisione, o cambio di direzione proposto.
-- **Politica CI (Dario, 2026-12-11):** test GitHub solo dopo modifiche
+- **Politica CI (il maintainer, 2026-12-11):** test GitHub solo dopo modifiche
   grandi, a milestone, in modo intelligente: lavoro batchato in locale
   con regressione, parità locale e diagnostica completa (stderr, exit
   code, caso minimo isolato) prima del push, così ogni run produce
   errori definiti e localizzati. Push solo documentali non attivano la
   CI (`paths-ignore: **.md`); run superate cancellate (concurrency).
   Quota repo privato Free ~2.000 min Linux-eq/mese, macOS ~10x.
-  macOS non bloccante (decisione Dario 2026-12-11): continue-on-error,
+  macOS non bloccante (decisione del maintainer 2026-12-11): continue-on-error,
   la coda runner non deve far fallire la run; Linux/Windows bloccanti.
 
 ## Milestone
@@ -45,7 +45,7 @@ interamente tipizzate.
 CI run #1 verde 4/4: Linux GCC, Linux Clang, macOS Clang (arm64),
 Windows MSVC — stessa revisione, stessi 49 check di regressione.
 Commit: M0+M1 `cdc8be1`, workflow CI `7763f5a` (creato via browser:
-l'integrazione Muse non ha il permesso workflows).
+l'integrazione di automazione non ha il permesso workflows).
 
 ### M3 — Costo LLM misurato (baseline fatta, 2026-12-11)
 Harness `bench/llm/`: 10 task fissi, baseline con sola `LLM_SPEC.md`
@@ -91,7 +91,7 @@ Fatto in locale, in attesa di una sola run CI a milestone (politica CI):
   `file:riga:colonna` + exit 1;
 - gate locali: regressione 49/49, parità General 26/26, consistency
   verde, fuzz senza crash.
-Resta per la 1.0, decisioni di Dario (non prese da Muse): promozione
+Resta per la 1.0, decisioni del maintainer (non prese in autonomia): promozione
 IR80 (filename Unicode), licenza, contratto pubblico congelato,
 accettazione su Windows pulito. Fino ad allora: preview, NO-GO.
 
@@ -102,7 +102,7 @@ accettazione su Windows pulito. Fino ad allora: preview, NO-GO.
   Batch M6 + fix string_order pronti in locale, non caricati:
   prossima è una sola run CI a milestone completa.
 
-## Direzione copertura (Dario, 2026-12-11 sera)
+## Direzione copertura (il maintainer, 2026-12-11 sera)
 
 Obiettivo: coprire le zone utili di Python senza imitarlo, più
 prestazioni, eseguibile autonomo e sandbox a capacità. Linguaggio
@@ -128,7 +128,7 @@ ogni modulo entra solo con parità General/PE64 verificata.
   Test: installazione pacchetto di prova, parità WASM su corpus.
 - **M12 Copertura dichiarata**: matrice zone Python coperte/non
   coperte in TARGETS, benchmark LLM indipendente a contesto fresco
-  con confronto Python, gate 1.0 con decisioni di Dario.
+  con confronto Python, gate 1.0 con decisioni del maintainer.
 
 Stato M7 (2026-12-11 sera, locale, non caricato): limiti General
 alzati con array token dinamici (funzioni 128->1024, token
@@ -136,7 +136,7 @@ alzati con array token dinamici (funzioni 128->1024, token
 import totali 2->32MiB, C generato 2->32MiB); firme native per
 funzioni interamente int/num/bool (n3g_nfn_*, wrapper boxed per
 compatibilità); test tests/large_program.py 801 funzioni PASS.
-Chiusure complete (opzione B, Dario "fai tutto non tralasciare
+Chiusure complete (opzione B, il maintainer "fai tutto non tralasciare
 niente"): lambda con cattura let per valore e var/parametri per
 riferimento (celle condivise, cella fresca per iterazione quando la
 variabile e dichiarata nel corpo del loop), lambda annidate,
@@ -308,7 +308,7 @@ wasi-libc (link probe: cannot open crt1.o, unable to find -lc,
 libclang_rt.builtins.a mancante); nessun download effettuato.
 Branch __wasi__ verificati sintatticamente su host (gcc -D__wasi__
 -fsyntax-only), che non sostituisce wasi-libc. IR80 NON promossa:
-decisione di Dario non presa, residuo dichiarato in TARGETS
+decisione del maintainer non presa, residuo dichiarato in TARGETS
 (filename Unicode nativo resta divergenza dichiarata 1). Gate
 locali: build GCC -Wall -Wextra -Werror pulita, regressione 76/76,
 parita' General 53/53 (1 caso nuovo package_import; nativo SKIPPED
@@ -350,7 +350,7 @@ risposte HTTP casuali 200 da fixture locale (197 errori definiti,
 con owed dichiarati: parita' runtime nativa M8-M12 su Windows, una
 CI milestone, accettazione Windows pulito, WASM SKIP, benchmark
 indipendente), elenco completo limiti/divergenze residue, opzioni
-per Dario senza decisioni prese (promozione IR80 si'/no con
+per il maintainer senza decisioni prese (promozione IR80 si'/no con
 conseguenze, licenza MIT/Apache/proprietaria/nessuna, contratto
 pubblico congelato, procedura Windows pulito, residui
 HTTPS/SQLite/WASM, visibilita' repo; nessuna licenza aggiunta, repo
@@ -368,13 +368,13 @@ assente, nessun sysroot wasi-libc), std_demo deterministico (2 run
 identiche), benchmark fib(25) 0,013s / loop 10M 0,128s sotto carico
 macchina condivisa (Node loop 0,253s stessa sessione; nessun cambio
 codegen in M12). Resta solo carico milestone cumulativo M8-M12 + una
-CI; decisioni 1.0 riservate a Dario in RELEASE_GATE.md.
+CI; decisioni 1.0 riservate al maintainer in RELEASE_GATE.md.
 M8-M12 caricate commit 812762b; CI #18 rossa (macOS flock, 7 crash
 nativi sistema/rete, connect timeout), fix baae369; CI #19 macOS
 verde, resta system_run AV (byte alti garbage slot stack); fix
 dd2d579; CI #20 Success 4/4, macOS partito e passato, parita'
 General 53/53 IR79 52 PASS + 1 divergenza dichiarata, 0 FAIL.
-Scaletta M7-M12 chiusa e verificata. Restano decisioni Dario 1.0
+Scaletta M7-M12 chiusa e verificata. Restano decisioni del maintainer 1.0
 in RELEASE_GATE.md.
 Stato M13 blocco 1 (2026-12-12, locale, non caricata): tetti nativi
 IR79/IR80 alzati oltre i minimi richiesti. Funzioni unwind 32 -> 256,
@@ -517,7 +517,7 @@ Residui con tentativo serio: SQLite amalgamation ufficiale
 3.55.0 ottenuta e verificata fuori repo (SHA3 combacia, build
 standalone OK ~38 s/1,2 MB) ma NON integrata: vendoring +10,5 MB
 e superficie PE64 assente (winsqlite3.dll non provata/undocumented)
-= decisione Dario in RELEASE_GATE E con comandi esatti. WASM:
+= decisione del maintainer in RELEASE_GATE E con comandi esatti. WASM:
 wasi-sdk 25.0 scaricato fuori repo (114 MB, SHA-256 registrato),
 corpus eseguito davvero: 60 PASS / 0 FAIL / 8 SKIPPED dichiarati
 (Node WASI); trovati e corretti 2 bug latenti (runtime escludeva
@@ -542,18 +542,18 @@ nuovi zero opcode (bad); benchmark fib(25) 0,012 s / loop 10M
 provato su Windows vero (solo emulatore, CW reale Windows
 0x027F non esercitata: emit la imposta comunque); build MSVC
 unified non provata in locale; WASM non in CI e toolchain non
-vendorizzata; SQLite/TLS decisioni Dario. Nessun push, nessuna
+vendorizzata; SQLite/TLS decisioni del maintainer. Nessun push, nessuna
 CI in questo blocco.
 M13 caricata 1f3627c; CI21 sort timeout (compilazione MSVC C generato),
 fix 57b8351; CI22 cannot import std/sort.n3 Windows, fix 9903f39;
 CI23 Success 4/4 macOS vero, regressione Windows 90/90, parita'
 General 68/68 IR79 67 PASS + 1 divergenza dichiarata. Residui e
-tetti chiusi; restano decisioni Dario (SQLite/TLS/WASM scope/IR80/
+tetti chiusi; restano decisioni del maintainer (SQLite/TLS/WASM scope/IR80/
 licenza/contratto/clean-Windows/visibilita') per discussione seria.
 
 ## M14 Blocco A — pacchetti di capacita' (2026-12-12, locale Linux)
 
-Ordine Dario: chiudere i NON senza modificare la natura (nucleo
+Ordine del maintainer: chiudere i NON senza modificare la natura (nucleo
 piccolo, tipi dichiarati, permessi, spec compatta) e senza
 dipendenze tristi. Architettura: pacchetti di capacita' isolati
 (`include/nod3_pack_*.h` inclusi solo se usati, mini-spec in
@@ -696,16 +696,16 @@ nucleo fib(25) 0,013 s, loop 10M 0,082 s, --check 0,002 s
 mini-spec `docs/ml.md`, `docs/mobile.md`, `docs/embedded.md`.
 Residui dichiarati: evidenza Windows/macOS di tutti i pack M14
 assente (codice portabile, non provato li'), mobile/embedded
-fuori scope con decisioni Dario in RELEASE_GATE E, WASM non in
-CI. M14 completa in locale; upload/CI decisione Dario.
+fuori scope con decisioni del maintainer in RELEASE_GATE E, WASM non in
+CI. M14 completa in locale; upload/CI decisione del maintainer.
 
-## Dieta spec (2026-12-12, ordine Dario, solo locale)
+## Dieta spec (2026-12-12, ordine del maintainer, solo locale)
 LLM_SPEC.md 33.681 -> 13.862 byte (-59%; token stimati byte/4:
 ~8.420 -> ~3.466). Tagliati prosa/esempi ridondanti/dettagli pacchetti
 (restan docs/*.md 42.761 byte, caricati solo se serve il pacchetto);
 mantenute trappole verificate e firme 90 builtin raggruppate.
 Audit builtin: 90 tutti usati nel corpus repo, nessuna rimozione
-sicura senza rompere compatibilita' (decisione Dario se deprecare:
+sicura senza rompere compatibilita' (decisione del maintainer se deprecare:
 candidati fatal read/write/append vs try_*, gc/memory_used).
 Codice: nessun dead code da -Wunused-function; src 22.333 righe,
 include 4.798, std 7.168 invariati (dieta = superficie LLM, non
@@ -715,18 +715,18 @@ Gate: regressione 90/90, parita' General 69/69, consistency PASS
 90 builtin, fuzz 0 crash, large PASS, integrazioni M14/network/
 package PASS, benchmark fib 0.012 loop 0.082 check 0.002 invariati.
 
-Idee batch (Dario: non copiare Lua, modi propri): 6 prototipi testati, spec +2 righe, nucleo invariato. Vedi docs/DESIGN_QUESTIONS.md.
+Idee batch (il maintainer: non copiare Lua, modi propri): 6 prototipi testati, spec +2 righe, nucleo invariato. Vedi docs/DESIGN_QUESTIONS.md.
 
 ## Tesi comparative (2026-12-12, locale)
 
-Completate in `docs/TESI.md` con prove riproducibili `bench/tesi/`; spec 14.026 byte prima/dopo, nessun push/CI. Prossime decisioni Dario: dimostrazione seria, carico batch, eventuali pacchetti/toolchain per le sconfitte dichiarate.
+Completate in `docs/TESI.md` con prove riproducibili `bench/tesi/`; spec 14.026 byte prima/dopo, nessun push/CI. Prossime decisioni del maintainer: dimostrazione seria, carico batch, eventuali pacchetti/toolchain per le sconfitte dichiarate.
 
 ## Direzione agente senza supervisione (2026-12-12, locale)
 intent agent + default deny + budget duri + audit/replay + repair
 meccanica; demo agent_report vs Python misurata in bench/agent/;
 spec 14.026 -> 14.368 byte, nessun builtin nuovo. Dettagli
 docs/agent.md e docs/TESI.md. Carico GitHub batch accumulato
-(M14+dieta+idee+tesi+agente) decisione Dario.
+(M14+dieta+idee+tesi+agente) decisione del maintainer.
 
 ## Programma SUPERARE chiuso (2026-12-12, locale, no push)
 
@@ -744,7 +744,7 @@ token no), web vs Node (HTTP pari, CPU/WS no), mobile/embedded
 consistency PASS, fuzz 0 crash, large/agent/package/web/idee/
 blocco68/tooling PASS, nucleo `src/`+`include/` invariato nel
 blocco 9-10, spec 14.519 byte, builtin 92. Prossimi passi per
-fronte nella tabella finale; carico GitHub resta decisione Dario.
+fronte nella tabella finale; carico GitHub resta decisione del maintainer.
 
 ## SUPERARE2 blocco 1 prestazioni (2026-12-12, locale, no push)
 
@@ -808,7 +808,7 @@ Dettagli in bench/superare/REPORT.md, docs/agent.md, TARGETS.md.
 ## SUPERARE2 blocco 5 MOBILE/EMBEDDED (2026-12-12, locale, no push)
 
 NDK r27c + JDK 17 + SDK build-tools/platform scaricati fuori repo
-in ~/workspace/nod3/toolchain/ (sdkmanager non attraversa il proxy
+in ~/.local/share/nod3/toolchain/ (sdkmanager non attraversa il proxy
 autenticato VM: zip SDK diretti da dl.google.com, layout standard).
 Programma reale examples/mobile/sensor_app.n3: eseguibile Android
 ARM64 statico bionic API30 498.072 B stripped, output byte-identico
@@ -849,7 +849,7 @@ blocco6 43/43. Sintesi finale SUPERARE2 (tabella 6 blocchi
 target/risultato/superato/prossimo passo + decisioni residue
 carico GitHub, Windows vero, device Android) in
 bench/superare/REPORT.md. SUPERARE2 chiuso in locale: i
-prossimi passi sono decisioni di Dario, non codice pendente.
+prossimi passi sono decisioni del maintainer, non codice pendente.
 
 ## Cinque leve (2026-12-12, locale, no push)
 Parallelismo deterministico, localita' memoria, canonica N3C1,
@@ -857,7 +857,7 @@ prova verificabile sottoinsieme, incertezza come dato: tutte
 TENERE con guadagno misurato, spec 13.356 B invariata, builtin
 92. Numeri in bench/superare/REPORT.md e docs/leve-*.md.
 Prossimi: matmul microkernel/decisione FMA, builtin canon
-nativo, FFI audio handle, carico GitHub decisione Dario.
+nativo, FFI audio handle, carico GitHub decisione del maintainer.
 
 ## Maturita + maturita2 (2026-12-12, locale, no push)
 Audit da utente esterno (gestionale vero multi-modulo) e cure
@@ -1082,7 +1082,7 @@ solo probe dlopen mai linkato), accelerometro ASensorManager,
 AConfiguration/AAssetManager, export storage esterno app-
 specifico, input long-press/DPAD/keys, stato glue v2 retro-
 compatibile. Store preparabile senza pubblicazione/firma
-Dario: `tools/nod3_mobile.py store-check` (14 PASS) +
+il maintainer: `tools/nod3_mobile.py store-check` (14 PASS) +
 `screenshot` 1080x1920 render dichiarato, bozze listing IT/EN
 nei limiti Play, privacy draft non hostata, checklist owner
 in `docs/android-store.md`. Gate
@@ -1188,7 +1188,7 @@ confrontabili con le misure scariche storiche). Spec corrente
 pack M14, web/network, sistema thread/FFI/GUI/ML, fuzz extended,
 large, idee, proof, path SKIP dichiarati WASM/Android): **non
 caricato** -- l'integrazione GitHub non ha il permesso
-`workflows`, serve Dario via browser; CI #48 non e' evidenza per
+`workflows`, serve il maintainer via browser; CI #48 non e' evidenza per
 quel job, le suite estese restano a evidenza locale Linux finche'
 il file non sale e una run non lo esegue verde. Residui noti
 fuori ownership di questo batch: README cita ancora CI #33 e le

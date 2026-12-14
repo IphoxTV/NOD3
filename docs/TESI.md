@@ -218,7 +218,7 @@ pacchetti, codegen, toolchain e dimostrazioni. Spec: 14.026 → 14.026 byte.
 
 ## Direzione: programmi scritti da un modello, eseguiti senza supervisione
 
-Domanda (Dario, 2026-12-12): cosa succede quando il programma non lo
+Domanda (il maintainer, 2026-12-12): cosa succede quando il programma non lo
 scrive piu' un umano ma un modello, e deve girare senza supervisione?
 Risposta implementata (docs/agent.md): `intent agent` dichiarato in
 testa (budget tempo/ops/memoria/output, seed, host), default deny

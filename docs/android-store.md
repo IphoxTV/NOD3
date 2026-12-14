@@ -4,7 +4,7 @@ Status: **preparable, not published.** Nothing in this repo has
 been uploaded to any store, no publication/upload key exists
 here, and the release artifacts are unsigned by design. This
 document is the exact remaining path, split into what is already
-done and machine-checked versus what only the owner (Dario) can
+done and machine-checked versus what only the owner (the maintainer) can
 do. Store policies change; re-verify every policy number in
 Play Console at submission time — the values below are the
 preparation assumptions, not a guarantee of acceptance.
