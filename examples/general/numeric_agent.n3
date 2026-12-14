@@ -1,0 +1,85 @@
+# Serious numeric computation under agent intent: a dense matmul
+# pipeline (256x256 @ 256x128 = 8,388,608 multiply-accumulates),
+# elementwise tanh, reductions, an OLS fit and k-means, writing a
+# deterministic report to the one declared write root, out/.
+# Capabilities are minimal: file_write "out" only -- no file_read,
+# no network, no native/graphics/process (refused in agent mode).
+# The array pack is pure computation and needs no capability
+# (docs/ml.md); its buffers live outside the GC heap and are NOT
+# counted by memory_kb / memory_used() -- they are bounded by the
+# pack's own declared cap (64 MiB live, docs/ml.md), not by this
+# intent. See bench/julia/REPORT.md for the measured boundary.
+# Run supervised:  python3 tools/nod3_agent.py run --workdir DIR \
+#     --snapshot snap.json examples/general/numeric_agent.n3
+import "std/ml.n3";
+import "std/format.n3";
+intent agent, time_ms 5000, ops 2000000, memory_kb 16384, output_bytes 4096, seed 42;
+capabilities file_write "out";
+
+fn h(r) {
+    if (not r["ok"]) { print("numeric_agent error", r["error"]); exit(1); }
+    return r["value"];
+}
+
+fn main() -> int {
+    # Deterministic dense pipeline: pattern data, no input files.
+    let a: int = h(ml_shift(h(ml_scale(h(ml_pattern(256, 256)), 2)), -1));
+    let b: int = h(ml_shift(h(ml_scale(h(ml_pattern(256, 128)), 3)), -1));
+    let c: int = h(ml_matmul(a, b));
+    let d: int = h(ml_tanh(h(ml_scale(c, 0.05))));
+    let shape = h(ml_shape(c));
+
+    # OLS on y = 2.5x - 1 with deterministic Park-Miller noise.
+    let xs = [];
+    let ys = [];
+    var state = 12345;
+    var i: int = 0;
+    while (i < 200) {
+        state = (state * 48271) % 2147483647;
+        let noise = state / 2147483647 - 0.5;
+        let xv = i / 10;
+        push(xs, xv);
+        push(ys, 2.5 * xv - 1 + noise * 0.4);
+        i = i + 1;
+    }
+    let fit = h(ml_linreg(xs, ys));
+
+    # K-means on three deterministic blobs.
+    let rows = [];
+    i = 0;
+    while (i < 90) {
+        state = (state * 48271) % 2147483647;
+        let n1 = state / 2147483647;
+        state = (state * 48271) % 2147483647;
+        let n2 = state / 2147483647;
+        let cx = floor(i / 30) * 10;
+        push(rows, [cx + n1, cx + n2]);
+        i = i + 1;
+    }
+    let blobs: int = h(ml_from(rows));
+    let km = h(ml_kmeans(blobs, 3, 20));
+
+    var report = "numeric_agent report\n";
+    report += "matmul_shape=" + str(shape["rows"]) + "x"
+        + str(shape["cols"]) + "\n";
+    report += "matmul_sum=" + format_num(h(ml_sum(c)), 6) + "\n";
+    report += "matmul_mean=" + format_num(h(ml_mean(c)), 6) + "\n";
+    report += "matmul_std=" + format_num(h(ml_std(c)), 6) + "\n";
+    report += "matmul_norm=" + format_num(h(ml_norm(c)), 6) + "\n";
+    report += "tanh_sum=" + format_num(h(ml_sum(d)), 6) + "\n";
+    report += "linreg_slope=" + format_num(fit["slope"], 6) + "\n";
+    report += "linreg_intercept=" + format_num(fit["intercept"], 6) + "\n";
+    report += "linreg_r2=" + format_num(fit["r2"], 6) + "\n";
+    report += "kmeans_inertia=" + format_num(km["inertia"], 6) + "\n";
+
+    # out/ is the declared root; creating it is itself an audited
+    # effect inside that root. An already-existing out/ is fine.
+    let made = try_mkdir("out");
+    let written = try_write_text_atomic("out/report.txt", report);
+    if (not written["ok"]) {
+        print("write failed", written["error"]);
+        return 1;
+    }
+    print(report);
+    return 0;
+}

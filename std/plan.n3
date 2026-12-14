@@ -1,0 +1,1855 @@
+# std/plan.n3 - declarative fused elementwise plans + shared views.
+# Import: import "std/plan.n3";  Mini-spec: docs/plan.md.
+#
+# A plan is DATA, not a closure and not a dispatch table:
+#
+#   {"kind": "plan", "version": 1,
+#    "inputs": list("x", "y"),
+#    "ops": list({"op": "scale", "a": "x", "k": 2},
+#                {"op": "add", "a": "$0", "b": "y"},
+#                {"op": "tanh", "a": "$1"})}
+#
+# Ops are SSA over one element: "a"/"b" name an input or "$i", the
+# result of an earlier op; the last op is the output. Execution is
+# ONE pass over the elements with a small register file reused for
+# every element: no intermediate array/list/handle is created for
+# any op, however long the chain. The pass runs in the array pack
+# as a native fused kernel over dense f64 buffers (the marked
+# PLAN SECTION at the tail of include/nod3_pack_array.h, reached
+# through the internal try_arr_op op names plan1_ml / plan1_list;
+# no new public builtin): plan_run_ml hands it the input handles
+# directly, plan_run_list hands it the flat lists and it converts
+# the boxed elements in the same single pass. Semantics, named
+# errors and repairs are the boxed executor's; output bits are
+# too, except tanh/sigmoid, which take the pack ml_tanh /
+# ml_sigmoid bits (declared in docs/plan.md). Where the pack has no plan
+# section (PE64 blob, array_unavailable stub, thread worker) the
+# native call is refused with a defined error and execution falls
+# back to the boxed single-pass executor in this file, which is
+# also the scalar-kernel path.
+#
+# Specialization is explicit and happens BEFORE execution:
+# plan_specialize(plan, shape) returns a NEW plan whose "kernel"
+# field declares "scalar" (1x1), "vector" (flat contiguous) or
+# "row_broadcast" (some inputs are one row, broadcast over rows),
+# chosen from the declared shape/dtype/broadcast inputs. The
+# executor follows the declared kernel and refuses mismatched
+# inputs with kernel_mismatch / dimension_mismatch; it never
+# silently picks another kernel. An unspecialized plan does not
+# run: plan_not_specialized, with a repair naming the fix.
+#
+# Every public function returns a result map
+# {ok, value, error, repairs}; repairs is a list of
+# {field, problem, repair} (the std/schema.n3 convention), empty
+# on success. Validation collects every problem it can find, it
+# does not stop at the first. Runtime element errors
+# (domain_error, division_by_zero, non_finite_result,
+# invalid_data) also carry op_index / element_index / row / col
+# and stop at the first failing element in row-major order; no
+# partial output is returned and inputs are never mutated.
+#
+# Views are data over a flat list:
+#   {"kind": "view", "base": flat_list, "offset": int,
+#    "rows": int, "cols": int, "stride": int}
+# A view SHARES its base: view_set writes through to the base
+# list, so every view over that base (and the list itself) sees
+# the change. view_slice shares too. view_copy, view_flat and
+# view_materialize are independent copies. See docs/plan.md.
+#
+# Importing this file also imports std/ml.n3, std/hash.n3 and
+# std/sort.n3 (relative imports, same convention as std/fs.n3).
+# Pure computation, no capability declaration, no dependency.
+# Note: std/canon.n3 is not imported (it currently does not
+# compile standalone: canon_hash_bytes calls hash_k, which the
+# hash-native refactor removed from std/hash.n3). plan_hash is
+# sha256 over plan_canonical, an exact canonical text form
+# defined here, so it needs no canon import.
+
+import "ml.n3";
+import "hash.n3";
+import "sort.n3";
+
+# ----------------------------------------------------------------
+# Result maps and small helpers
+# ----------------------------------------------------------------
+
+fn _plan_ok(value: any) -> map {
+    var r: map = map();
+    set(r, "ok", true);
+    set(r, "value", value);
+    set(r, "error", nil);
+    set(r, "repairs", list());
+    return r;
+}
+
+fn _plan_err(error: str, repairs: list) -> map {
+    var r: map = map();
+    set(r, "ok", false);
+    set(r, "value", nil);
+    set(r, "error", error);
+    set(r, "repairs", repairs);
+    return r;
+}
+
+fn _plan_repair(repairs: list, field: str, problem: str,
+                fix: str) -> list {
+    var r: map = map();
+    set(r, "field", field);
+    set(r, "problem", problem);
+    set(r, "repair", fix);
+    push(repairs, r);
+    return repairs;
+}
+
+fn _plan_one_repair(field: str, problem: str, fix: str) -> list {
+    return _plan_repair(list(), field, problem, fix);
+}
+
+fn _plan_is_int(x: any) -> bool {
+    if (type(x) != "num") { return false; }
+    if (x != x) { return false; }
+    if (abs(x) > 9007199254740991) { return false; }
+    return x == floor(x);
+}
+
+fn _plan_is_num(x: any) -> bool {
+    if (type(x) != "num") { return false; }
+    return x == x;
+}
+
+# Input names: [A-Za-z_][A-Za-z0-9_]*, 1..32 bytes, so a name can
+# never be confused with a "$i" op reference.
+fn _plan_name_ok(name: any) -> bool {
+    if (type(name) != "str") { return false; }
+    if (len(name) < 1 or len(name) > 32) { return false; }
+    let letters: str =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
+    let rest: str = letters + "0123456789";
+    if (not contains(letters, slice(name, 0, 1))) { return false; }
+    var i: int = 1;
+    while (i < len(name)) {
+        if (not contains(rest, slice(name, i, i + 1))) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn _plan_contains_str(xs: list, s: str) -> bool {
+    var i: int = 0;
+    while (i < len(xs)) {
+        if (xs[i] == s) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn _plan_index_str(xs: list, s: str) -> int {
+    var i: int = 0;
+    while (i < len(xs)) {
+        if (xs[i] == s) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+# ----------------------------------------------------------------
+# Op catalog. Codes are the predecoded form the executor loops
+# over; the plan itself always carries the op NAMES.
+#   binary (a, b|k): add sub mul div pow min max
+#   scalar (a, k):   scale shift
+#   unary  (a):      square sqrt exp log log10 tanh sigmoid abs
+#                    neg reciprocal relu
+#   clamp  (a, lo, hi), const (k)
+# ----------------------------------------------------------------
+
+fn plan_catalog() -> map {
+    var c: map = map();
+    set(c, "add", "a + b");
+    set(c, "sub", "a - b");
+    set(c, "mul", "a * b");
+    set(c, "div", "a / b, b != 0");
+    set(c, "pow", "a ^ b, checked domain");
+    set(c, "min", "min(a, b)");
+    set(c, "max", "max(a, b)");
+    set(c, "scale", "a * k");
+    set(c, "shift", "a + k");
+    set(c, "square", "a * a");
+    set(c, "sqrt", "sqrt(a), a >= 0");
+    set(c, "exp", "exp(a), overflow is non_finite_result");
+    set(c, "log", "log(a), a > 0");
+    set(c, "log10", "log10(a), a > 0");
+    set(c, "tanh", "tanh(a), stable branch");
+    set(c, "sigmoid", "1 / (1 + exp(-a)), stable branch");
+    set(c, "abs", "abs(a)");
+    set(c, "neg", "-a");
+    set(c, "reciprocal", "1 / a, a != 0");
+    set(c, "relu", "max(a, 0)");
+    set(c, "clamp", "clamp(a, lo, hi), lo <= hi");
+    set(c, "const", "k, ignores inputs");
+    return c;
+}
+
+fn _plan_op_code(op: str) -> int {
+    if (op == "add") { return 1; }
+    if (op == "sub") { return 2; }
+    if (op == "mul") { return 3; }
+    if (op == "div") { return 4; }
+    if (op == "pow") { return 5; }
+    if (op == "min") { return 6; }
+    if (op == "max") { return 7; }
+    if (op == "scale") { return 10; }
+    if (op == "shift") { return 11; }
+    if (op == "square") { return 20; }
+    if (op == "sqrt") { return 21; }
+    if (op == "exp") { return 22; }
+    if (op == "log") { return 23; }
+    if (op == "log10") { return 24; }
+    if (op == "tanh") { return 25; }
+    if (op == "sigmoid") { return 26; }
+    if (op == "abs") { return 27; }
+    if (op == "neg") { return 28; }
+    if (op == "reciprocal") { return 29; }
+    if (op == "relu") { return 30; }
+    if (op == "clamp") { return 31; }
+    if (op == "const") { return 32; }
+    return 0;
+}
+
+# 1 binary, 2 scalar-k, 3 unary, 4 clamp, 5 const, 0 unknown.
+fn _plan_op_kind(code: int) -> int {
+    if (code >= 1 and code <= 7) { return 1; }
+    if (code == 10 or code == 11) { return 2; }
+    if (code >= 20 and code <= 30) { return 3; }
+    if (code == 31) { return 4; }
+    if (code == 32) { return 5; }
+    return 0;
+}
+
+# ----------------------------------------------------------------
+# Shape validation / kernel choice (shared by validate+specialize)
+# ----------------------------------------------------------------
+
+# The kernel a shape declares. Pure function of the shape data:
+# this is the whole specialization decision, stated in one place.
+fn _plan_kernel_for(rows: int, cols: int, row_inputs: list) -> str {
+    if (rows * cols == 1) { return "scalar"; }
+    if (len(row_inputs) > 0) { return "row_broadcast"; }
+    return "vector";
+}
+
+# Validate a shape map against the declared input names, appending
+# repairs. require_dtype is true inside a finished plan (the
+# normalized form always carries dtype), false for the shape a
+# caller hands to plan_specialize (dtype defaults to "f64").
+# Returns the normalized shape map, or nil if repairs were added
+# for this shape (caller compares repair counts).
+fn _plan_check_shape(shape: any, inputs: list, repairs: list,
+                     require_dtype: bool) -> any {
+    if (type(shape) != "map") {
+        _plan_repair(repairs, "shape", "type:" + type(shape),
+            "pass a shape map {rows, cols, dtype, row_inputs, " +
+            "scalar_inputs}");
+        return nil;
+    }
+    let allowed: list = list("rows", "cols", "dtype",
+                             "row_inputs", "scalar_inputs");
+    let ks: list = keys(shape);
+    var i: int = 0;
+    while (i < len(ks)) {
+        if (not _plan_contains_str(allowed, ks[i])) {
+            _plan_repair(repairs, "shape." + ks[i], "unknown_field",
+                "remove it; shape fields are rows, cols, dtype, " +
+                "row_inputs, scalar_inputs");
+        }
+        i = i + 1;
+    }
+    var rows: int = 0;
+    var cols: int = 0;
+    if (not has(shape, "rows") or not _plan_is_int(shape["rows"]) or
+        shape["rows"] < 1 or shape["rows"] > 4194304) {
+        _plan_repair(repairs, "shape.rows", "missing_or_range",
+            "set rows to an int in 1..4194304");
+    } else {
+        rows = shape["rows"];
+    }
+    if (not has(shape, "cols") or not _plan_is_int(shape["cols"]) or
+        shape["cols"] < 1 or shape["cols"] > 4194304) {
+        _plan_repair(repairs, "shape.cols", "missing_or_range",
+            "set cols to an int in 1..4194304");
+    } else {
+        cols = shape["cols"];
+    }
+    if (rows > 0 and cols > 0 and rows * cols > 4194304) {
+        _plan_repair(repairs, "shape", "array_too_large",
+            "rows*cols must be <= 4194304 (the array pack cap); " +
+            "split the work into tiles");
+    }
+    var dtype: str = "f64";
+    if (has(shape, "dtype")) {
+        if (shape["dtype"] != "f64") {
+            _plan_repair(repairs, "shape.dtype",
+                "unsupported:" + str(shape["dtype"]),
+                "only dtype \"f64\" exists; convert the data to " +
+                "f64 (num) first");
+        }
+    } else if (require_dtype) {
+        _plan_repair(repairs, "shape.dtype", "missing",
+            "run plan_specialize, which writes dtype \"f64\" " +
+            "into the plan");
+    }
+    var row_inputs: list = list();
+    var scalar_inputs: list = list();
+    var which: int = 0;
+    while (which < 2) {
+        var field: str = "row_inputs";
+        if (which == 1) { field = "scalar_inputs"; }
+        if (has(shape, field)) {
+            let xs: any = shape[field];
+            if (type(xs) != "list") {
+                _plan_repair(repairs, "shape." + field,
+                    "type:" + type(xs),
+                    "pass a list of input names");
+            } else {
+                var j: int = 0;
+                while (j < len(xs)) {
+                    let name: any = xs[j];
+                    if (type(name) != "str" or
+                        not _plan_contains_str(inputs, name)) {
+                        _plan_repair(repairs,
+                            "shape." + field + "[" + str(j) + "]",
+                            "unknown_input:" + str(name),
+                            "name only inputs declared in " +
+                            "plan.inputs");
+                    } else if (_plan_contains_str(row_inputs, name) or
+                               _plan_contains_str(scalar_inputs,
+                                                  name)) {
+                        _plan_repair(repairs,
+                            "shape." + field + "[" + str(j) + "]",
+                            "duplicate:" + name,
+                            "list each broadcast input once, in " +
+                            "exactly one of row_inputs/" +
+                            "scalar_inputs");
+                    } else if (which == 0) {
+                        push(row_inputs, name);
+                    } else {
+                        push(scalar_inputs, name);
+                    }
+                    j = j + 1;
+                }
+            }
+        }
+        which = which + 1;
+    }
+    if (rows * cols == 1 and
+        (len(row_inputs) > 0 or len(scalar_inputs) > 0)) {
+        _plan_repair(repairs, "shape", "broadcast_on_scalar",
+            "a 1x1 shape is the scalar kernel; drop row_inputs " +
+            "and scalar_inputs");
+    }
+    var out: map = map();
+    set(out, "rows", rows);
+    set(out, "cols", cols);
+    set(out, "dtype", dtype);
+    set(out, "row_inputs", sort_str(row_inputs));
+    set(out, "scalar_inputs", sort_str(scalar_inputs));
+    return out;
+}
+
+# ----------------------------------------------------------------
+# Plan validation. Returns a result whose value is the NORMALIZED
+# plan: inputs sorted (refs are by name, so declaration order is
+# not semantic), ops copied field by field, kernel filled in
+# ("unspecialized" when absent), shape normalized when present.
+# The caller's maps are never mutated and never aliased.
+# ----------------------------------------------------------------
+
+# Parse a "$i" reference; -1 when the string is not of that form.
+fn _plan_ref_index(ref: str) -> int {
+    if (len(ref) < 2 or slice(ref, 0, 1) != "$") { return -1; }
+    var value: int = 0;
+    var i: int = 1;
+    while (i < len(ref)) {
+        let digit: str = slice(ref, i, i + 1);
+        if (not contains("0123456789", digit)) { return -1; }
+        value = value * 10 + len(split("0123456789", digit)[0]);
+        if (value > 1000000) { return value; }
+        i = i + 1;
+    }
+    return value;
+}
+
+# Check one operand reference, recording use for the dead-code
+# checks. used_inputs / used_ops are lists of bool, mutated.
+fn _plan_check_ref(ref: any, field: str, op_index: int,
+                   inputs: list, used_inputs: list,
+                   used_ops: list, repairs: list) -> nil {
+    if (type(ref) != "str") {
+        _plan_repair(repairs, field, "type:" + type(ref),
+            "name an input or an earlier op result like \"$0\"");
+        return nil;
+    }
+    if (slice(ref, 0, 1) == "$") {
+        let idx: int = _plan_ref_index(ref);
+        if (idx < 0) {
+            _plan_repair(repairs, field, "bad_ref:" + ref,
+                "write op references as \"$<index>\", e.g. \"$0\"");
+        } else if (idx >= op_index) {
+            _plan_repair(repairs, field, "forward_ref:" + ref,
+                "ops may only reference earlier ops; \"" + ref +
+                "\" is not computed yet at ops[" +
+                str(op_index) + "]");
+        } else {
+            set(used_ops, idx, true);
+        }
+        return nil;
+    }
+    let pos: int = _plan_index_str(inputs, ref);
+    if (pos < 0) {
+        _plan_repair(repairs, field, "unknown_input:" + ref,
+            "declare \"" + ref + "\" in plan.inputs or fix " +
+            "the name");
+    } else {
+        set(used_inputs, pos, true);
+    }
+    return nil;
+}
+
+fn plan_validate(plan: any) -> map {
+    var repairs: list = list();
+    if (type(plan) != "map") {
+        _plan_repair(repairs, "plan", "type:" + type(plan),
+            "a plan is a map {kind, version, inputs, ops}; " +
+            "build one with plan_make");
+        return _plan_err("plan_invalid", repairs);
+    }
+    let allowed: list = list("kind", "version", "inputs", "ops",
+                             "kernel", "shape");
+    let ks: list = keys(plan);
+    var i: int = 0;
+    while (i < len(ks)) {
+        if (not _plan_contains_str(allowed, ks[i])) {
+            _plan_repair(repairs, ks[i], "unknown_field",
+                "remove it; plan fields are kind, version, " +
+                "inputs, ops, kernel, shape");
+        }
+        i = i + 1;
+    }
+    if (plan["kind"] != "plan") {
+        _plan_repair(repairs, "kind", "value:" + str(plan["kind"]),
+            "set kind to \"plan\" (plan_make does this)");
+    }
+    if (plan["version"] != 1) {
+        _plan_repair(repairs, "version",
+            "value:" + str(plan["version"]),
+            "only plan version 1 exists; rebuild with plan_make");
+    }
+    # Inputs.
+    var inputs: list = list();
+    if (type(plan["inputs"]) != "list") {
+        _plan_repair(repairs, "inputs",
+            "type:" + type(plan["inputs"]),
+            "pass a list of input names, e.g. list(\"x\", \"y\")");
+    } else {
+        if (len(plan["inputs"]) > 16) {
+            _plan_repair(repairs, "inputs", "too_many",
+                "at most 16 inputs; fold constants into ops " +
+                "with k instead");
+        }
+        i = 0;
+        while (i < len(plan["inputs"])) {
+            let name: any = plan["inputs"][i];
+            if (not _plan_name_ok(name)) {
+                _plan_repair(repairs, "inputs[" + str(i) + "]",
+                    "bad_name:" + str(name),
+                    "input names match [A-Za-z_][A-Za-z0-9_]*, " +
+                    "1..32 bytes");
+            } else if (_plan_contains_str(inputs, name)) {
+                _plan_repair(repairs, "inputs[" + str(i) + "]",
+                    "duplicate:" + name,
+                    "declare each input once");
+            } else {
+                push(inputs, name);
+            }
+            i = i + 1;
+        }
+    }
+    # Ops.
+    var ops: list = list();
+    var used_inputs: list = list();
+    i = 0;
+    while (i < len(inputs)) { push(used_inputs, false); i = i + 1; }
+    var used_ops: list = list();
+    if (type(plan["ops"]) != "list" or len(plan["ops"]) == 0) {
+        _plan_repair(repairs, "ops", "missing_or_empty",
+            "pass a non-empty list of op maps; see " +
+            "plan_catalog()");
+    } else {
+        if (len(plan["ops"]) > 256) {
+            _plan_repair(repairs, "ops", "too_many",
+                "at most 256 ops per plan; split the chain " +
+                "into two plans");
+        }
+        i = 0;
+        while (i < len(plan["ops"])) { push(used_ops, false);
+                                       i = i + 1; }
+        i = 0;
+        while (i < len(plan["ops"])) {
+            let raw: any = plan["ops"][i];
+            let field: str = "ops[" + str(i) + "]";
+            if (type(raw) != "map") {
+                _plan_repair(repairs, field, "type:" + type(raw),
+                    "each op is a map like {\"op\": \"tanh\", " +
+                    "\"a\": \"$0\"}");
+                push(ops, map());
+                i = i + 1;
+                continue;
+            }
+            var code: int = 0;
+            if (type(raw["op"]) == "str") {
+                code = _plan_op_code(raw["op"]);
+            }
+            if (code == 0) {
+                _plan_repair(repairs, field + ".op",
+                    "unknown_op:" + str(raw["op"]),
+                    "use one of the ops in plan_catalog()");
+                push(ops, map());
+                i = i + 1;
+                continue;
+            }
+            let kind: int = _plan_op_kind(code);
+            var fields: list = list("op", "a");
+            if (kind == 1) { fields = list("op", "a", "b", "k"); }
+            if (kind == 2) { fields = list("op", "a", "k"); }
+            if (kind == 4) { fields = list("op", "a", "lo", "hi"); }
+            if (kind == 5) { fields = list("op", "k"); }
+            let oks: list = keys(raw);
+            var j: int = 0;
+            while (j < len(oks)) {
+                if (not _plan_contains_str(fields, oks[j])) {
+                    _plan_repair(repairs, field + "." + oks[j],
+                        "unknown_field",
+                        "op \"" + raw["op"] + "\" takes fields " +
+                        join(fields, ", "));
+                }
+                j = j + 1;
+            }
+            var op: map = map();
+            set(op, "op", raw["op"]);
+            if (kind != 5) {
+                if (not has(raw, "a")) {
+                    _plan_repair(repairs, field + ".a", "missing",
+                        "name the operand: an input or \"$<i>\"");
+                } else {
+                    _plan_check_ref(raw["a"], field + ".a", i,
+                                    inputs, used_inputs, used_ops,
+                                    repairs);
+                    set(op, "a", raw["a"]);
+                }
+            }
+            if (kind == 1) {
+                let has_b: bool = has(raw, "b");
+                let has_k: bool = has(raw, "k");
+                if (has_b == has_k) {
+                    _plan_repair(repairs, field, "operand_count",
+                        "binary op \"" + raw["op"] + "\" takes " +
+                        "exactly one of b (a reference) or k " +
+                        "(a constant)");
+                }
+                if (has_b) {
+                    _plan_check_ref(raw["b"], field + ".b", i,
+                                    inputs, used_inputs, used_ops,
+                                    repairs);
+                    set(op, "b", raw["b"]);
+                }
+                if (has_k) {
+                    if (not _plan_is_num(raw["k"])) {
+                        _plan_repair(repairs, field + ".k",
+                            "type:" + type(raw["k"]),
+                            "k is a finite num constant");
+                    } else {
+                        set(op, "k", raw["k"]);
+                    }
+                }
+            }
+            if (kind == 2 or kind == 5) {
+                if (not _plan_is_num(raw["k"])) {
+                    _plan_repair(repairs, field + ".k",
+                        "missing_or_type:" + type(raw["k"]),
+                        "op \"" + raw["op"] + "\" needs a finite " +
+                        "num constant k");
+                } else {
+                    set(op, "k", raw["k"]);
+                }
+            }
+            if (kind == 4) {
+                if (not _plan_is_num(raw["lo"]) or
+                    not _plan_is_num(raw["hi"])) {
+                    _plan_repair(repairs, field,
+                        "missing_or_type",
+                        "clamp needs finite num lo and hi");
+                } else if (raw["lo"] > raw["hi"]) {
+                    _plan_repair(repairs, field, "lo_above_hi",
+                        "swap lo and hi: clamp requires lo <= hi");
+                } else {
+                    set(op, "lo", raw["lo"]);
+                    set(op, "hi", raw["hi"]);
+                }
+            }
+            push(ops, op);
+            i = i + 1;
+        }
+        # Dead code: an input or intermediate op nobody reads is
+        # almost certainly a wiring mistake, so it is an error
+        # with a repair, not a silent no-op.
+        i = 0;
+        while (i < len(inputs)) {
+            if (not used_inputs[i]) {
+                _plan_repair(repairs, "inputs",
+                    "unused_input:" + inputs[i],
+                    "remove \"" + inputs[i] + "\" from inputs " +
+                    "or reference it in an op");
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < len(ops) - 1) {
+            if (not used_ops[i]) {
+                _plan_repair(repairs, "ops[" + str(i) + "]",
+                    "dead_op",
+                    "reference \"$" + str(i) + "\" in a later " +
+                    "op or remove this op; only the last op is " +
+                    "the output");
+            }
+            i = i + 1;
+        }
+    }
+    # Kernel / shape consistency.
+    var kernel: str = "unspecialized";
+    if (has(plan, "kernel")) {
+        if (plan["kernel"] == "unspecialized" or
+            plan["kernel"] == "scalar" or
+            plan["kernel"] == "vector" or
+            plan["kernel"] == "row_broadcast") {
+            kernel = plan["kernel"];
+        } else {
+            _plan_repair(repairs, "kernel",
+                "unknown_kernel:" + str(plan["kernel"]),
+                "kernel is written by plan_specialize: scalar, " +
+                "vector or row_broadcast");
+        }
+    }
+    var shape: any = nil;
+    if (has(plan, "shape")) {
+        let before: int = len(repairs);
+        shape = _plan_check_shape(plan["shape"], inputs, repairs,
+                                  true);
+        if (len(repairs) > before) { shape = nil; }
+    }
+    if (kernel == "unspecialized" and has(plan, "shape")) {
+        _plan_repair(repairs, "shape", "shape_without_kernel",
+            "a shape only enters a plan through " +
+            "plan_specialize, which also writes the kernel");
+    }
+    if (kernel != "unspecialized" and not has(plan, "shape")) {
+        _plan_repair(repairs, "kernel", "kernel_without_shape",
+            "call plan_specialize(plan, shape); do not write " +
+            "kernel by hand");
+    }
+    if (kernel != "unspecialized" and shape != nil) {
+        let want: str = _plan_kernel_for(shape["rows"],
+                                         shape["cols"],
+                                         shape["row_inputs"]);
+        if (kernel != want) {
+            _plan_repair(repairs, "kernel",
+                "kernel_mismatch:" + kernel,
+                "this shape specializes to \"" + want +
+                "\"; re-run plan_specialize instead of editing " +
+                "kernel");
+        }
+    }
+    if (len(repairs) > 0) {
+        return _plan_err("plan_invalid", repairs);
+    }
+    var out: map = map();
+    set(out, "kind", "plan");
+    set(out, "version", 1);
+    set(out, "inputs", sort_str(inputs));
+    set(out, "ops", ops);
+    set(out, "kernel", kernel);
+    if (shape != nil) { set(out, "shape", shape); }
+    return _plan_ok(out);
+}
+
+# Build + validate a plan from its two declarative parts. The
+# result value is the normalized plan (a copy; later mutation of
+# the caller's op maps does not change it).
+fn plan_make(inputs: any, ops: any) -> map {
+    var plan: map = map();
+    set(plan, "kind", "plan");
+    set(plan, "version", 1);
+    set(plan, "inputs", inputs);
+    set(plan, "ops", ops);
+    return plan_validate(plan);
+}
+
+# Declare the shape/type this plan will run on and get back a NEW
+# plan with kernel + shape written into it. The original plan is
+# unchanged and stays unspecialized. Re-specializing an already
+# specialized plan is allowed and explicit: the new shape wins
+# and is visible in the returned data.
+fn plan_specialize(plan: any, shape: any) -> map {
+    let checked: map = plan_validate(plan);
+    if (not checked["ok"]) { return checked; }
+    let base: map = checked["value"];
+    var repairs: list = list();
+    let norm_shape: any = _plan_check_shape(shape, base["inputs"],
+                                            repairs, false);
+    if (len(repairs) > 0) {
+        return _plan_err("plan_invalid", repairs);
+    }
+    var out: map = map();
+    set(out, "kind", "plan");
+    set(out, "version", 1);
+    set(out, "inputs", base["inputs"]);
+    set(out, "ops", base["ops"]);
+    set(out, "shape", norm_shape);
+    set(out, "kernel", _plan_kernel_for(norm_shape["rows"],
+                                        norm_shape["cols"],
+                                        norm_shape["row_inputs"]));
+    # The constructed plan must pass its own validation; this is
+    # also what returns a fresh copy of every nested map/list.
+    return plan_validate(out);
+}
+
+# ----------------------------------------------------------------
+# Canonical form, describe, hash
+# ----------------------------------------------------------------
+
+# Exact IEEE-754 bits of a finite num as 16 hex digits, by exact
+# power-of-two scaling only (the std/canon.n3 technique, restated
+# here because canon does not compile standalone right now).
+# -0 and 0 share one form: they are == and no op here can tell
+# them apart in a result the caller can observe as different
+# (1/-0 is division_by_zero either way).
+fn _plan_num_bits(x: num) -> str {
+    if (x == 0) { return "0000000000000000"; }
+    var sign: int = 0;
+    if (x < 0) { sign = 1; }
+    var a: num = abs(x);
+    var e: int = 0;
+    while (a >= 2) { a = a / 2; e = e + 1; }
+    while (a < 1) { a = a * 2; e = e - 1; }
+    var biased: int = e + 1023;
+    var frac: num = 0;
+    if (biased >= 1) {
+        frac = (a - 1) * 4503599627370496;
+    } else {
+        # Subnormal: frac = value / 2^-1074 = a * 2^(e+1074),
+        # exact because the value is representable that way.
+        frac = a;
+        var shift: int = e + 1074;
+        while (shift > 0) { frac = frac * 2; shift = shift - 1; }
+        biased = 0;
+    }
+    let hi: num = sign * 2147483648 + biased * 1048576 +
+                  floor(frac / 4294967296);
+    let lo: num = frac % 4294967296;
+    let digits: str = "0123456789abcdef";
+    var out: str = "";
+    var place: num = 268435456;
+    var word: num = hi;
+    var half: int = 0;
+    while (half < 2) {
+        var i: int = 0;
+        while (i < 8) {
+            let d: int = floor(word / place) % 16;
+            out = out + slice(digits, d, d + 1);
+            place = place / 16;
+            i = i + 1;
+        }
+        word = lo;
+        place = 268435456;
+        half = half + 1;
+    }
+    return out;
+}
+
+# Canonical text of the normalized plan: field order, input
+# declaration order and 1 vs 1.0 cannot change it; any semantic
+# change (op, operand, constant bits, kernel, shape) does.
+fn plan_canonical(plan: any) -> map {
+    let checked: map = plan_validate(plan);
+    if (not checked["ok"]) { return checked; }
+    let p: map = checked["value"];
+    var parts: list = list();
+    push(parts, "plan/v1");
+    push(parts, "kernel=" + p["kernel"]);
+    if (has(p, "shape")) {
+        let s: map = p["shape"];
+        push(parts, "shape=" + str(s["rows"]) + "x" +
+             str(s["cols"]) + ":" + s["dtype"] +
+             ":row=" + join(s["row_inputs"], ",") +
+             ":scalar=" + join(s["scalar_inputs"], ","));
+    } else {
+        push(parts, "shape=none");
+    }
+    push(parts, "inputs=" + join(p["inputs"], ","));
+    var op_parts: list = list();
+    var i: int = 0;
+    while (i < len(p["ops"])) {
+        let op: map = p["ops"][i];
+        var text: str = op["op"] + "(";
+        if (has(op, "a")) { text = text + op["a"]; }
+        if (has(op, "b")) { text = text + "," + op["b"]; }
+        if (has(op, "k")) {
+            if (has(op, "a")) { text = text + ","; }
+            text = text + "k=" + _plan_num_bits(op["k"]);
+        }
+        if (has(op, "lo")) {
+            text = text + ",lo=" + _plan_num_bits(op["lo"]) +
+                   ",hi=" + _plan_num_bits(op["hi"]);
+        }
+        push(op_parts, text + ")");
+        i = i + 1;
+    }
+    push(parts, "ops=" + join(op_parts, ";"));
+    return _plan_ok(join(parts, "|"));
+}
+
+# SHA-256 hex of the canonical text. Integrity/audit identity of
+# the declared plan, not a signature.
+fn plan_hash(plan: any) -> map {
+    let canon: map = plan_canonical(plan);
+    if (not canon["ok"]) { return canon; }
+    let digest: map = sha256(canon["value"]);
+    if (not digest["ok"]) { return digest; }
+    return _plan_ok(digest["value"]);
+}
+
+# Human-readable, deterministic rendering of the normalized plan.
+fn plan_describe(plan: any) -> map {
+    let checked: map = plan_validate(plan);
+    if (not checked["ok"]) { return checked; }
+    let p: map = checked["value"];
+    var lines: list = list();
+    var head: str = "plan v1 kernel=" + p["kernel"];
+    if (has(p, "shape")) {
+        let s: map = p["shape"];
+        head = head + " shape=" + str(s["rows"]) + "x" +
+               str(s["cols"]) + " dtype=" + s["dtype"] +
+               " row_inputs=" + join(s["row_inputs"], ",") +
+               " scalar_inputs=" + join(s["scalar_inputs"], ",");
+    }
+    push(lines, head);
+    push(lines, "inputs: " + join(p["inputs"], ", "));
+    var i: int = 0;
+    while (i < len(p["ops"])) {
+        let op: map = p["ops"][i];
+        var text: str = "$" + str(i) + " = " + op["op"] + "(";
+        if (has(op, "a")) { text = text + op["a"]; }
+        if (has(op, "b")) { text = text + ", " + op["b"]; }
+        if (has(op, "k")) {
+            if (has(op, "a")) { text = text + ", "; }
+            text = text + "k=" + str(op["k"]);
+        }
+        if (has(op, "lo")) {
+            text = text + ", lo=" + str(op["lo"]) +
+                   ", hi=" + str(op["hi"]);
+        }
+        push(lines, text + ")");
+        i = i + 1;
+    }
+    push(lines, "output: $" + str(len(p["ops"]) - 1));
+    push(lines, "hash: " + plan_hash(p)["value"]);
+    return _plan_ok(join(lines, "\n"));
+}
+
+# ----------------------------------------------------------------
+# Checked scalar arithmetic, inlined in the executor loop below
+# (a function call per op per element measurably costs more than
+# the arithmetic; bench/plan). Same contract as std/numeric.n3:
+# never inf/nan, division by zero and domain violations are
+# named errors, overflow is checked BEFORE the arithmetic that
+# would overflow. Only pow stays a helper: it is the rare,
+# branchy case. _plan_fail returns 0 with state[0] set.
+# ----------------------------------------------------------------
+
+fn _plan_maxf() -> num { return 1.7976931348623157e308; }
+
+fn _plan_fail(state: list, error: str) -> num {
+    set(state, 0, error);
+    return 0;
+}
+
+fn _plan_pow_c(state: list, x: num, y: num) -> num {
+    if (x == 0) {
+        if (y < 0) { return _plan_fail(state, "division_by_zero"); }
+        if (y == 0) { return 1; }
+        return 0;
+    }
+    if (x < 0 and y != floor(y)) {
+        return _plan_fail(state, "domain_error");
+    }
+    let lx: num = log(abs(x));
+    if (lx > 0) {
+        if (y > 709.782712893384 / lx) {
+            return _plan_fail(state, "non_finite_result");
+        }
+        if (y < -745.2 / lx) { return 0; }
+    }
+    if (lx < 0) {
+        if (y < 709.782712893384 / lx) {
+            return _plan_fail(state, "non_finite_result");
+        }
+        if (y > -745.2 / lx) { return 0; }
+    }
+    return pow(x, y);
+}
+
+fn _plan_error_repair(error: str) -> str {
+    if (error == "domain_error") {
+        return "guard the input range before this op, e.g. " +
+               "clamp or abs earlier in the same plan";
+    }
+    if (error == "division_by_zero") {
+        return "make the divisor non-zero for every element, " +
+               "or clamp it away from 0 earlier in the plan";
+    }
+    if (error == "non_finite_result") {
+        return "scale the inputs down earlier in the plan; " +
+               "the result must stay finite f64";
+    }
+    if (error == "invalid_data") {
+        return "every input element must be a finite num";
+    }
+    return "fix the plan or the inputs and re-run";
+}
+
+# ----------------------------------------------------------------
+# Boxed executor: the scalar-kernel path and the fallback where
+# the pack has no native plan section. datas/kinds are aligned
+# with the normalized plan's sorted inputs: kind 0 = full
+# rows*cols flat list, 1 = one row of cols values broadcast over
+# rows, 2 = one scalar value. One pass, one reused register
+# list, no intermediate arrays, inline checked dispatch per op
+# (a helper call per op per element costs more than the
+# arithmetic: bench/plan). The native kernel replicates this
+# loop's checked arithmetic (scalar rescan at the overflow
+# boundary), so errors are identical on either path and output
+# bits are too except tanh/sigmoid (pack bits, declared). The
+# kernel field of the
+# plan governs the accepted input layout; nothing here
+# re-decides it from the data.
+# ----------------------------------------------------------------
+
+fn _plan_ref_slot(ref: str, inputs: list) -> int {
+    if (slice(ref, 0, 1) == "$") {
+        return len(inputs) + _plan_ref_index(ref);
+    }
+    return _plan_index_str(inputs, ref);
+}
+
+fn _plan_exec(p: map, datas: list, kinds: list) -> map {
+    let inputs: list = p["inputs"];
+    let shape: map = p["shape"];
+    let rows: int = shape["rows"];
+    let cols: int = shape["cols"];
+    let elems: int = rows * cols;
+    let n_in: int = len(inputs);
+    let n_ops: int = len(p["ops"]);
+    # Predecode ops into parallel lists once, before the element
+    # loop: codes, operand slots in the register list, constants.
+    # bslot -1 means "use k as the second operand".
+    var codes: list = list();
+    var aslots: list = list();
+    var bslots: list = list();
+    var consts: list = list();
+    var his: list = list();
+    var i: int = 0;
+    while (i < n_ops) {
+        let op: map = p["ops"][i];
+        push(codes, _plan_op_code(op["op"]));
+        if (has(op, "a")) {
+            push(aslots, _plan_ref_slot(op["a"], inputs));
+        } else {
+            push(aslots, 0);
+        }
+        if (has(op, "b")) {
+            push(bslots, _plan_ref_slot(op["b"], inputs));
+        } else {
+            push(bslots, -1);
+        }
+        if (has(op, "k")) { push(consts, op["k"]); }
+        else if (has(op, "lo")) { push(consts, op["lo"]); }
+        else { push(consts, 0); }
+        if (has(op, "hi")) { push(his, op["hi"]); }
+        else { push(his, 0); }
+        i = i + 1;
+    }
+    var vals: list = list();
+    i = 0;
+    while (i < n_in + n_ops) { push(vals, 0); i = i + 1; }
+    var state: list = list(nil);
+    var out: list = list();
+    let maxf: num = _plan_maxf();
+    var fail: int = 0;
+    var fail_error: str = "";
+    var fail_op: int = -1;
+    var fail_elem: int = -1;
+    var fail_field: str = "";
+    # One loop for every kernel. The declared kernel has already
+    # governed which input lengths were accepted (callers check
+    # them against the shape); here it only decides how a
+    # broadcast input is indexed: kind 0 full flat, kind 1 one
+    # row indexed by col, kind 2 scalar. Row inputs cannot exist
+    # under the vector kernel (validation ties kernel to shape),
+    # so the vector path is the flat loop with no row indexing.
+    var idx: int = 0;
+    var col: int = 0;
+    while (idx < elems and fail == 0) {
+        var j: int = 0;
+        while (j < n_in and fail == 0) {
+            var v: any = nil;
+            if (kinds[j] == 0) { v = datas[j][idx]; }
+            else if (kinds[j] == 1) { v = datas[j][col]; }
+            else { v = datas[j][0]; }
+            if (type(v) != "num") {
+                fail = 1;
+                fail_error = "invalid_data";
+                fail_elem = idx;
+                fail_field = "inputs." + inputs[j];
+            } else {
+                set(vals, j, v);
+            }
+            j = j + 1;
+        }
+        var t: int = 0;
+        while (t < n_ops and fail == 0) {
+            let code: int = codes[t];
+            var x: num = vals[aslots[t]];
+            var y: num = consts[t];
+            if (bslots[t] >= 0) { y = vals[bslots[t]]; }
+            var r: num = 0;
+            # Inline checked dispatch, common ops first. Every
+            # branch either sets r or sets fail + fail_error.
+            if (code == 1 or code == 11) {
+                if ((x > 0 and y > 0 and x > maxf - y) or
+                    (x < 0 and y < 0 and x < (0 - maxf) - y)) {
+                    fail = 1; fail_error = "non_finite_result";
+                } else { r = x + y; }
+            } else if (code == 3 or code == 10) {
+                if (abs(x) > 1 and abs(y) > maxf / abs(x)) {
+                    fail = 1; fail_error = "non_finite_result";
+                } else { r = x * y; }
+            } else if (code == 2) {
+                if ((x > 0 and y < 0 and x > maxf + y) or
+                    (x < 0 and y > 0 and x < (0 - maxf) + y)) {
+                    fail = 1; fail_error = "non_finite_result";
+                } else { r = x - y; }
+            } else if (code == 31) {
+                r = x;
+                if (r < y) { r = y; }
+                if (r > his[t]) { r = his[t]; }
+            } else if (code == 25) {
+                if (x > 20) { r = 1; }
+                else if (x < -20) { r = -1; }
+                else {
+                    let e: num = exp(2 * x);
+                    r = (e - 1) / (e + 1);
+                }
+            } else if (code == 26) {
+                if (x >= 0) { r = 1 / (1 + exp(0 - x)); }
+                else {
+                    let e2: num = exp(x);
+                    r = e2 / (1 + e2);
+                }
+            } else if (code == 20) {
+                if (abs(x) > 1 and abs(x) > maxf / abs(x)) {
+                    fail = 1; fail_error = "non_finite_result";
+                } else { r = x * x; }
+            } else if (code == 30) {
+                if (x > 0) { r = x; } else { r = 0; }
+            } else if (code == 27) {
+                r = abs(x);
+            } else if (code == 28) {
+                r = 0 - x;
+            } else if (code == 6) {
+                if (x < y) { r = x; } else { r = y; }
+            } else if (code == 7) {
+                if (x > y) { r = x; } else { r = y; }
+            } else if (code == 4) {
+                if (y == 0) {
+                    fail = 1; fail_error = "division_by_zero";
+                } else if (abs(y) < 1 and
+                           abs(x) > maxf * abs(y)) {
+                    fail = 1; fail_error = "non_finite_result";
+                } else { r = x / y; }
+            } else if (code == 29) {
+                if (x == 0) {
+                    fail = 1; fail_error = "division_by_zero";
+                } else if (abs(x) < 1 / maxf) {
+                    fail = 1; fail_error = "non_finite_result";
+                } else { r = 1 / x; }
+            } else if (code == 21) {
+                if (x < 0) {
+                    fail = 1; fail_error = "domain_error";
+                } else { r = sqrt(x); }
+            } else if (code == 22) {
+                if (x > 709.782712893384) {
+                    fail = 1; fail_error = "non_finite_result";
+                } else if (x < -745.2) { r = 0; }
+                else { r = exp(x); }
+            } else if (code == 23) {
+                if (x <= 0) {
+                    fail = 1; fail_error = "domain_error";
+                } else { r = log(x); }
+            } else if (code == 24) {
+                if (x <= 0) {
+                    fail = 1; fail_error = "domain_error";
+                } else { r = log10(x); }
+            } else if (code == 5) {
+                r = _plan_pow_c(state, x, y);
+                if (state[0] != nil) {
+                    fail = 1; fail_error = state[0];
+                }
+            } else if (code == 32) {
+                r = y;
+            } else {
+                fail = 1; fail_error = "invalid_argument";
+            }
+            if (fail == 0) {
+                set(vals, n_in + t, r);
+                t = t + 1;
+            }
+        }
+        if (fail == 0) {
+            push(out, vals[n_in + n_ops - 1]);
+            idx = idx + 1;
+            col = col + 1;
+            if (col == cols) { col = 0; }
+        } else if (fail_field == "") {
+            fail_op = t;
+            fail_elem = idx;
+            fail_field = "ops[" + str(t) + "]";
+        }
+    }
+    if (fail != 0) {
+        var repairs: list = _plan_one_repair(fail_field,
+            fail_error, _plan_error_repair(fail_error));
+        var r: map = _plan_err(fail_error, repairs);
+        set(r, "op_index", fail_op);
+        set(r, "element_index", fail_elem);
+        set(r, "row", floor(fail_elem / cols));
+        set(r, "col", fail_elem % cols);
+        return r;
+    }
+    return _plan_ok(out);
+}
+
+# Shared run preparation: validate the plan, require
+# specialization, and check the input map carries exactly the
+# declared inputs. Returns result value = normalized plan.
+fn _plan_prepare(plan: any, inputs: any) -> map {
+    let checked: map = plan_validate(plan);
+    if (not checked["ok"]) { return checked; }
+    let p: map = checked["value"];
+    if (p["kernel"] == "unspecialized") {
+        return _plan_err("plan_not_specialized",
+            _plan_one_repair("kernel", "unspecialized",
+                "call plan_specialize(plan, {rows, cols, ...}) " +
+                "first; the kernel is declared in the plan, " +
+                "never chosen silently at run time"));
+    }
+    if (type(inputs) != "map") {
+        return _plan_err("plan_input_mismatch",
+            _plan_one_repair("inputs", "type:" + type(inputs),
+                "pass a map from input name to value, e.g. " +
+                "{\"x\": ..., \"y\": ...}"));
+    }
+    var repairs: list = list();
+    var i: int = 0;
+    while (i < len(p["inputs"])) {
+        if (not has(inputs, p["inputs"][i])) {
+            _plan_repair(repairs, "inputs." + p["inputs"][i],
+                "missing",
+                "provide a value for input \"" +
+                p["inputs"][i] + "\"");
+        }
+        i = i + 1;
+    }
+    let ks: list = keys(inputs);
+    i = 0;
+    while (i < len(ks)) {
+        if (not _plan_contains_str(p["inputs"], ks[i])) {
+            _plan_repair(repairs, "inputs." + ks[i],
+                "unknown_input",
+                "the plan declares only: " +
+                join(p["inputs"], ", "));
+        }
+        i = i + 1;
+    }
+    if (len(repairs) > 0) {
+        return _plan_err("plan_input_mismatch", repairs);
+    }
+    return _plan_ok(p);
+}
+
+# Kind of each input under the declared shape, aligned with the
+# sorted input names.
+fn _plan_kinds(p: map) -> list {
+    var kinds: list = list();
+    var i: int = 0;
+    while (i < len(p["inputs"])) {
+        let name: str = p["inputs"][i];
+        if (_plan_contains_str(p["shape"]["row_inputs"], name)) {
+            push(kinds, 1);
+        } else if (_plan_contains_str(
+                       p["shape"]["scalar_inputs"], name)) {
+            push(kinds, 2);
+        } else {
+            push(kinds, 0);
+        }
+        i = i + 1;
+    }
+    return kinds;
+}
+
+# ----------------------------------------------------------------
+# Native fused execution (pack PLAN SECTION). The validated plan
+# is encoded once per run as a flat program list for the internal
+# try_arr_op ops plan1_ml / plan1_list:
+#   [rows, cols, n_in, n_ops, kind per input,
+#    per op: code, aslot, bslot, k, hi]
+# (kind 0 full / 1 row / 2 scalar, slots index [inputs, op
+# results], bslot -1 = constant k; same predecode as _plan_exec).
+# The pack re-validates the program before touching an element.
+# _plan_native_try returns nil when the backend has no plan
+# section (invalid_op / invalid_handle from the PE64 blob or an
+# older pack, array_unavailable from the stub,
+# thread_unsafe_builtin inside a thread worker): the caller then
+# runs the boxed executor, same semantics at boxed speed. Any
+# other answer is final and is translated into exactly the result
+# map the boxed path would have produced, repairs and indices
+# included.
+# ----------------------------------------------------------------
+
+fn _plan_program(p: map, kinds: list) -> list {
+    let inputs: list = p["inputs"];
+    let shape: map = p["shape"];
+    var prog: list = list(shape["rows"], shape["cols"],
+                          len(inputs), len(p["ops"]));
+    var i: int = 0;
+    while (i < len(kinds)) { push(prog, kinds[i]); i = i + 1; }
+    i = 0;
+    while (i < len(p["ops"])) {
+        let op: map = p["ops"][i];
+        push(prog, _plan_op_code(op["op"]));
+        if (has(op, "a")) {
+            push(prog, _plan_ref_slot(op["a"], inputs));
+        } else {
+            push(prog, 0);
+        }
+        if (has(op, "b")) {
+            push(prog, _plan_ref_slot(op["b"], inputs));
+        } else {
+            push(prog, -1);
+        }
+        if (has(op, "k")) { push(prog, op["k"]); }
+        else if (has(op, "lo")) { push(prog, op["lo"]); }
+        else { push(prog, 0); }
+        if (has(op, "hi")) { push(prog, op["hi"]); }
+        else { push(prog, 0); }
+        i = i + 1;
+    }
+    return prog;
+}
+
+# Translate a native error-detail map into the identical result
+# map _plan_exec / the handle checks would have returned.
+fn _plan_native_error(detail: map, p: map, opname: str) -> map {
+    let error: str = detail["error"];
+    let op_index: int = detail["op_index"];
+    let elem: int = detail["element_index"];
+    let input_index: int = detail["input_index"];
+    let cols: int = p["shape"]["cols"];
+    var field: str = "result";
+    var problem: str = error;
+    var fix: str = _plan_error_repair(error);
+    if (input_index >= 0 and input_index < len(p["inputs"])) {
+        field = "inputs." + p["inputs"][input_index];
+    }
+    if (error == "dimension_mismatch") {
+        if (opname == "plan1_ml") {
+            problem = "shape:" + str(detail["got_rows"]) + "x" +
+                      str(detail["got_cols"]);
+            fix = "the input handle must match the declared " +
+                  "shape/kernel; re-specialize if the shape " +
+                  "changed";
+        } else {
+            problem = "length:" + str(detail["got_cols"]);
+            fix = "the input list must match the declared " +
+                  "shape/kernel; re-specialize if the shape " +
+                  "changed";
+        }
+    } else if (error == "invalid_handle") {
+        fix = "the handle is closed or forged; create the " +
+              "array again";
+    } else if (op_index >= 0) {
+        field = "ops[" + str(op_index) + "]";
+    }
+    var r: map = _plan_err(error,
+        _plan_one_repair(field, problem, fix));
+    set(r, "op_index", op_index);
+    set(r, "element_index", elem);
+    set(r, "row", floor(elem / cols));
+    set(r, "col", elem % cols);
+    return r;
+}
+
+fn _plan_native_try(opname: str, datas: list, p: map,
+                    kinds: list) -> any {
+    let res: map = try_arr_op(opname, datas,
+                              _plan_program(p, kinds), nil);
+    if (not res["ok"]) {
+        let e: str = res["error"];
+        if (e == "invalid_op" or e == "invalid_handle" or
+            e == "array_unavailable" or
+            e == "thread_unsafe_builtin") {
+            return nil;
+        }
+        # Pack budget errors stay final, as ml_from reported them.
+        return _plan_err(e, _plan_one_repair("result", e,
+            "close array handles you no longer need " +
+            "(64 live arrays, 8M live elements)"));
+    }
+    let value: any = res["value"];
+    if (type(value) == "map" and has(value, "plan_status")) {
+        return _plan_native_error(value, p, opname);
+    }
+    return _plan_ok(value);
+}
+
+# Run on one element. Kernel must be scalar (shape 1x1); inputs
+# map name -> num. Result value is a num.
+fn plan_run_scalar(plan: any, inputs: any) -> map {
+    let prep: map = _plan_prepare(plan, inputs);
+    if (not prep["ok"]) { return prep; }
+    let p: map = prep["value"];
+    if (p["kernel"] != "scalar") {
+        return _plan_err("kernel_mismatch",
+            _plan_one_repair("kernel", p["kernel"],
+                "plan_run_scalar needs the scalar kernel; " +
+                "specialize with shape {rows: 1, cols: 1} or " +
+                "use plan_run_list / plan_run_ml"));
+    }
+    var datas: list = list();
+    var kinds: list = list();
+    var i: int = 0;
+    while (i < len(p["inputs"])) {
+        let v: any = inputs[p["inputs"][i]];
+        if (type(v) != "num") {
+            return _plan_err("invalid_data",
+                _plan_one_repair("inputs." + p["inputs"][i],
+                    "type:" + type(v),
+                    "scalar inputs are finite nums"));
+        }
+        push(datas, list(v));
+        push(kinds, 0);
+        i = i + 1;
+    }
+    let ran: map = _plan_exec(p, datas, kinds);
+    if (not ran["ok"]) { return ran; }
+    return _plan_ok(ran["value"][0]);
+}
+
+# Run on flat row-major lists. Full inputs have rows*cols
+# elements, row_inputs have cols, scalar_inputs have 1. Result
+# value is a new flat list of rows*cols nums. Inputs are read,
+# never mutated. Accepts any specialized kernel.
+fn plan_run_list(plan: any, inputs: any) -> map {
+    let prep: map = _plan_prepare(plan, inputs);
+    if (not prep["ok"]) { return prep; }
+    let p: map = prep["value"];
+    let shape: map = p["shape"];
+    let kinds: list = _plan_kinds(p);
+    var datas: list = list();
+    var repairs: list = list();
+    var i: int = 0;
+    while (i < len(p["inputs"])) {
+        let name: str = p["inputs"][i];
+        let v: any = inputs[name];
+        var want: int = shape["rows"] * shape["cols"];
+        if (kinds[i] == 1) { want = shape["cols"]; }
+        if (kinds[i] == 2) { want = 1; }
+        if (type(v) != "list") {
+            _plan_repair(repairs, "inputs." + name,
+                "type:" + type(v),
+                "pass a flat row-major list of " + str(want) +
+                " nums");
+            push(datas, list());
+        } else if (len(v) != want) {
+            _plan_repair(repairs, "inputs." + name,
+                "length:" + str(len(v)),
+                "input \"" + name + "\" must have " +
+                str(want) + " elements under the declared " +
+                "shape/kernel; re-specialize if the shape " +
+                "changed");
+            push(datas, v);
+        } else {
+            push(datas, v);
+        }
+        i = i + 1;
+    }
+    if (len(repairs) > 0) {
+        return _plan_err("dimension_mismatch", repairs);
+    }
+    # Native fused pass over the boxed lists (elements checked in
+    # the same pass, in boxed precedence). Outputs past the
+    # language list cap stay on the boxed executor so its
+    # behavior there is unchanged; a backend without the plan
+    # section falls back the same way.
+    if (shape["rows"] * shape["cols"] <= 1000000) {
+        let fused: any = _plan_native_try("plan1_list", datas,
+                                           p, kinds);
+        if (fused != nil) { return fused; }
+    }
+    return _plan_exec(p, datas, kinds);
+}
+
+# Run on ml array handles. Full inputs are rows x cols handles,
+# row_inputs are 1 x cols, scalar_inputs are 1 x 1. The native
+# fused kernel reads the dense buffers directly and creates
+# exactly one new handle (the result, caller closes it with
+# ml_close/num_close); on a backend without the plan section each
+# input is extracted exactly once and the boxed executor runs.
+# Inputs are never mutated and never closed. On error no handle
+# is created. Accepts any specialized kernel.
+fn plan_run_ml(plan: any, inputs: any) -> map {
+    let prep: map = _plan_prepare(plan, inputs);
+    if (not prep["ok"]) { return prep; }
+    let p: map = prep["value"];
+    let shape: map = p["shape"];
+    let kinds: list = _plan_kinds(p);
+    var handles: list = list();
+    var i: int = 0;
+    while (i < len(p["inputs"])) {
+        let name: str = p["inputs"][i];
+        let handle: any = inputs[name];
+        if (not _plan_is_int(handle)) {
+            return _plan_err("invalid_handle",
+                _plan_one_repair("inputs." + name,
+                    "type:" + type(handle),
+                    "pass an ml handle (int) from ml_from / " +
+                    "num_from"));
+        }
+        let got_shape: map = ml_shape(handle);
+        if (not got_shape["ok"]) {
+            return _plan_err(got_shape["error"],
+                _plan_one_repair("inputs." + name,
+                    got_shape["error"],
+                    "the handle is closed or forged; create " +
+                    "the array again"));
+        }
+        var want_rows: int = shape["rows"];
+        var want_cols: int = shape["cols"];
+        if (kinds[i] == 1) { want_rows = 1; }
+        if (kinds[i] == 2) { want_rows = 1; want_cols = 1; }
+        if (got_shape["value"]["rows"] != want_rows or
+            got_shape["value"]["cols"] != want_cols) {
+            return _plan_err("dimension_mismatch",
+                _plan_one_repair("inputs." + name,
+                    "shape:" +
+                    str(got_shape["value"]["rows"]) + "x" +
+                    str(got_shape["value"]["cols"]),
+                    "input \"" + name + "\" must be " +
+                    str(want_rows) + "x" + str(want_cols) +
+                    " under the declared shape/kernel; " +
+                    "re-specialize if the shape changed"));
+        }
+        push(handles, handle);
+        i = i + 1;
+    }
+    # Native fused pass directly on the dense buffers: no boxed
+    # extraction, exactly one result handle, none on error.
+    let fused: any = _plan_native_try("plan1_ml", handles,
+                                       p, kinds);
+    if (fused != nil) { return fused; }
+    # Fallback (no plan section in this backend): extract each
+    # input exactly once and run the boxed executor.
+    var datas: list = list();
+    i = 0;
+    while (i < len(p["inputs"])) {
+        let name: str = p["inputs"][i];
+        var want_rows: int = shape["rows"];
+        var want_cols: int = shape["cols"];
+        if (kinds[i] == 1) { want_rows = 1; }
+        if (kinds[i] == 2) { want_rows = 1; want_cols = 1; }
+        let got: map = ml_get(handles[i]);
+        if (not got["ok"]) {
+            return _plan_err(got["error"],
+                _plan_one_repair("inputs." + name, got["error"],
+                    "the handle is closed or forged"));
+        }
+        var flat: list = list();
+        var r: int = 0;
+        while (r < want_rows) {
+            var c: int = 0;
+            while (c < want_cols) {
+                push(flat, got["value"][r][c]);
+                c = c + 1;
+            }
+            r = r + 1;
+        }
+        push(datas, flat);
+        i = i + 1;
+    }
+    let ran: map = _plan_exec(p, datas, kinds);
+    if (not ran["ok"]) { return ran; }
+    var rows_out: list = list();
+    var flat_out: list = ran["value"];
+    var r2: int = 0;
+    while (r2 < shape["rows"]) {
+        var row: list = list();
+        var c2: int = 0;
+        while (c2 < shape["cols"]) {
+            push(row, flat_out[r2 * shape["cols"] + c2]);
+            c2 = c2 + 1;
+        }
+        push(rows_out, row);
+        r2 = r2 + 1;
+    }
+    let created: map = ml_from(rows_out);
+    if (not created["ok"]) {
+        return _plan_err(created["error"],
+            _plan_one_repair("result", created["error"],
+                "close array handles you no longer need " +
+                "(64 live arrays, 8M live elements)"));
+    }
+    return _plan_ok(created["value"]);
+}
+
+# ----------------------------------------------------------------
+# Shared slicing views over a flat list.
+#
+# Ownership rules (the whole contract):
+# - view_make / view_slice SHARE the base list. view_set writes
+#   through: the base list and every view over it see the change.
+# - view_copy / view_flat / view_materialize / view_to_ml copy:
+#   later writes through any view do not touch the copy, and
+#   writes to the copy do not touch the base.
+# - A view owns nothing and closes nothing. Growing the base with
+#   push does not change the window; replacing base elements is
+#   visible through the view (and a non-num replacement is
+#   invalid_data on access, never a crash).
+# - stride >= cols, so rows of one view never overlap each
+#   other. There is no column step: the data model has one
+#   stride, so a strided-column selection is view_materialize
+#   plus a new view, stated plainly instead of faked.
+# Errors: view_invalid (structure, with repairs),
+# invalid_shape (slice window), index_out_of_range (get/set),
+# invalid_data (non-num element or value).
+# ----------------------------------------------------------------
+
+fn _view_check(base: any, offset: any, rows: any, cols: any,
+               stride: any, repairs: list) -> bool {
+    var ok: bool = true;
+    if (type(base) != "list") {
+        _plan_repair(repairs, "base", "type:" + type(base),
+            "base is a flat list of nums");
+        ok = false;
+    }
+    if (not _plan_is_int(offset) or offset < 0 or
+        offset > 1000000000) {
+        _plan_repair(repairs, "offset", "missing_or_range",
+            "offset is an int in 0..1000000000");
+        ok = false;
+    }
+    if (not _plan_is_int(rows) or rows < 1 or rows > 4194304) {
+        _plan_repair(repairs, "rows", "missing_or_range",
+            "rows is an int in 1..4194304");
+        ok = false;
+    }
+    if (not _plan_is_int(cols) or cols < 1 or cols > 4194304) {
+        _plan_repair(repairs, "cols", "missing_or_range",
+            "cols is an int in 1..4194304");
+        ok = false;
+    }
+    if (not _plan_is_int(stride) or stride < 1 or
+        stride > 1000000000) {
+        _plan_repair(repairs, "stride", "missing_or_range",
+            "stride is an int in cols..1000000000");
+        ok = false;
+    }
+    if (not ok) { return false; }
+    if (stride < cols) {
+        _plan_repair(repairs, "stride", "stride_below_cols",
+            "stride must be >= cols so view rows do not " +
+            "overlap; use the parent row length as stride");
+        return false;
+    }
+    # Last addressed element must exist in the base as it is now.
+    let last: num = offset + (rows - 1) * stride + cols - 1;
+    if (last >= len(base)) {
+        _plan_repair(repairs, "window", "out_of_base",
+            "offset + (rows-1)*stride + cols must be <= " +
+            "len(base) = " + str(len(base)));
+        return false;
+    }
+    return true;
+}
+
+fn _view_map(base: list, offset: int, rows: int, cols: int,
+             stride: int) -> map {
+    var v: map = map();
+    set(v, "kind", "view");
+    set(v, "base", base);
+    set(v, "offset", offset);
+    set(v, "rows", rows);
+    set(v, "cols", cols);
+    set(v, "stride", stride);
+    return v;
+}
+
+# A view sharing `base` (no copy). Window element types are
+# checked on access, not here: the base is shared and mutable,
+# so a check here would prove nothing about later reads.
+fn view_make(base: any, offset: any, rows: any, cols: any,
+             stride: any) -> map {
+    var repairs: list = list();
+    if (not _view_check(base, offset, rows, cols, stride,
+                        repairs)) {
+        return _plan_err("view_invalid", repairs);
+    }
+    return _plan_ok(_view_map(base, offset, rows, cols, stride));
+}
+
+# Validate a view map (hand-written or from view_make). The
+# result value is a fresh view map sharing the same base list.
+fn view_validate(view: any) -> map {
+    var repairs: list = list();
+    if (type(view) != "map") {
+        _plan_repair(repairs, "view", "type:" + type(view),
+            "a view is a map {kind, base, offset, rows, cols, " +
+            "stride}; build one with view_make");
+        return _plan_err("view_invalid", repairs);
+    }
+    let allowed: list = list("kind", "base", "offset", "rows",
+                             "cols", "stride");
+    let ks: list = keys(view);
+    var i: int = 0;
+    while (i < len(ks)) {
+        if (not _plan_contains_str(allowed, ks[i])) {
+            _plan_repair(repairs, ks[i], "unknown_field",
+                "remove it; view fields are kind, base, " +
+                "offset, rows, cols, stride");
+        }
+        i = i + 1;
+    }
+    if (view["kind"] != "view") {
+        _plan_repair(repairs, "kind", "value:" + str(view["kind"]),
+            "set kind to \"view\" (view_make does this)");
+    }
+    _view_check(view["base"], view["offset"], view["rows"],
+                view["cols"], view["stride"], repairs);
+    if (len(repairs) > 0) {
+        return _plan_err("view_invalid", repairs);
+    }
+    return _plan_ok(_view_map(view["base"], view["offset"],
+                              view["rows"], view["cols"],
+                              view["stride"]));
+}
+
+# A view over a fresh flat copy of row lists (compact: offset 0,
+# stride = cols). The caller's rows are copied, not aliased;
+# the returned view's base is reachable as view["base"].
+fn view_from_rows(rows_in: any) -> map {
+    if (type(rows_in) != "list" or len(rows_in) == 0 or
+        type(rows_in[0]) != "list" or len(rows_in[0]) == 0) {
+        return _plan_err("view_invalid",
+            _plan_one_repair("rows", "missing_or_empty",
+                "pass a non-empty list of non-empty row lists"));
+    }
+    let cols: int = len(rows_in[0]);
+    var flat: list = list();
+    var r: int = 0;
+    while (r < len(rows_in)) {
+        if (type(rows_in[r]) != "list" or
+            len(rows_in[r]) != cols) {
+            return _plan_err("view_invalid",
+                _plan_one_repair("rows[" + str(r) + "]",
+                    "ragged",
+                    "every row must be a list of " + str(cols) +
+                    " nums"));
+        }
+        var c: int = 0;
+        while (c < cols) {
+            if (type(rows_in[r][c]) != "num") {
+                return _plan_err("invalid_data",
+                    _plan_one_repair(
+                        "rows[" + str(r) + "][" + str(c) + "]",
+                        "type:" + type(rows_in[r][c]),
+                        "view elements are finite nums"));
+            }
+            push(flat, rows_in[r][c]);
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    return _plan_ok(_view_map(flat, 0, len(rows_in), cols, cols));
+}
+
+# Sub-view [r0, r1) x [c0, c1), sharing the same base: writes
+# through the slice are visible in the parent and the base.
+# No clamping, no negative indices.
+fn view_slice(view: any, r0: any, r1: any, c0: any,
+              c1: any) -> map {
+    let checked: map = view_validate(view);
+    if (not checked["ok"]) { return checked; }
+    let v: map = checked["value"];
+    if (not _plan_is_int(r0) or not _plan_is_int(r1) or
+        not _plan_is_int(c0) or not _plan_is_int(c1) or
+        r0 < 0 or c0 < 0 or r1 > v["rows"] or c1 > v["cols"] or
+        r1 <= r0 or c1 <= c0) {
+        return _plan_err("invalid_shape",
+            _plan_one_repair("window", "out_of_range",
+                "slice needs 0 <= r0 < r1 <= " +
+                str(v["rows"]) + " and 0 <= c0 < c1 <= " +
+                str(v["cols"])));
+    }
+    return _plan_ok(_view_map(v["base"],
+                              v["offset"] + r0 * v["stride"] + c0,
+                              r1 - r0, c1 - c0, v["stride"]));
+}
+
+fn _view_index(v: map, r: any, c: any) -> map {
+    if (not _plan_is_int(r) or not _plan_is_int(c) or
+        r < 0 or c < 0 or r >= v["rows"] or c >= v["cols"]) {
+        return _plan_err("index_out_of_range",
+            _plan_one_repair("index",
+                "(" + str(r) + "," + str(c) + ")",
+                "indices are 0-based and must satisfy 0 <= r < " +
+                str(v["rows"]) + ", 0 <= c < " + str(v["cols"])));
+    }
+    return _plan_ok(v["offset"] + r * v["stride"] + c);
+}
+
+fn view_get(view: any, r: any, c: any) -> map {
+    let checked: map = view_validate(view);
+    if (not checked["ok"]) { return checked; }
+    let v: map = checked["value"];
+    let idx: map = _view_index(v, r, c);
+    if (not idx["ok"]) { return idx; }
+    let value: any = v["base"][idx["value"]];
+    if (type(value) != "num") {
+        return _plan_err("invalid_data",
+            _plan_one_repair("base[" + str(idx["value"]) + "]",
+                "type:" + type(value),
+                "the shared base was mutated to a non-num; " +
+                "restore a finite num there"));
+    }
+    return _plan_ok(value);
+}
+
+# Write through to the shared base. Result value is true.
+fn view_set(view: any, r: any, c: any, value: any) -> map {
+    let checked: map = view_validate(view);
+    if (not checked["ok"]) { return checked; }
+    let v: map = checked["value"];
+    let idx: map = _view_index(v, r, c);
+    if (not idx["ok"]) { return idx; }
+    if (type(value) != "num") {
+        return _plan_err("invalid_data",
+            _plan_one_repair("value", "type:" + type(value),
+                "view elements are finite nums"));
+    }
+    set(v["base"], idx["value"], value);
+    return _plan_ok(true);
+}
+
+fn view_shape(view: any) -> map {
+    let checked: map = view_validate(view);
+    if (not checked["ok"]) { return checked; }
+    let v: map = checked["value"];
+    var s: map = map();
+    set(s, "rows", v["rows"]);
+    set(s, "cols", v["cols"]);
+    set(s, "stride", v["stride"]);
+    set(s, "offset", v["offset"]);
+    set(s, "elems", v["rows"] * v["cols"]);
+    return _plan_ok(s);
+}
+
+# Independent flat row-major copy of the window.
+fn view_flat(view: any) -> map {
+    let checked: map = view_validate(view);
+    if (not checked["ok"]) { return checked; }
+    let v: map = checked["value"];
+    var out: list = list();
+    var r: int = 0;
+    while (r < v["rows"]) {
+        var c: int = 0;
+        while (c < v["cols"]) {
+            let at: int = v["offset"] + r * v["stride"] + c;
+            let value: any = v["base"][at];
+            if (type(value) != "num") {
+                var err: map = _plan_err("invalid_data",
+                    _plan_one_repair("base[" + str(at) + "]",
+                        "type:" + type(value),
+                        "the shared base was mutated to a " +
+                        "non-num; restore a finite num there"));
+                set(err, "row", r);
+                set(err, "col", c);
+                return err;
+            }
+            push(out, value);
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    return _plan_ok(out);
+}
+
+# Independent list-of-row-lists copy of the window.
+fn view_materialize(view: any) -> map {
+    let flat: map = view_flat(view);
+    if (not flat["ok"]) { return flat; }
+    let v: map = view_validate(view)["value"];
+    var rows_out: list = list();
+    var r: int = 0;
+    while (r < v["rows"]) {
+        var row: list = list();
+        var c: int = 0;
+        while (c < v["cols"]) {
+            push(row, flat["value"][r * v["cols"] + c]);
+            c = c + 1;
+        }
+        push(rows_out, row);
+        r = r + 1;
+    }
+    return _plan_ok(rows_out);
+}
+
+# Independent compact view over a copy of the window: writes
+# through it do not reach the original base, and vice versa.
+fn view_copy(view: any) -> map {
+    let flat: map = view_flat(view);
+    if (not flat["ok"]) { return flat; }
+    let v: map = view_validate(view)["value"];
+    return _plan_ok(_view_map(flat["value"], 0, v["rows"],
+                              v["cols"], v["cols"]));
+}
+
+# Copy the window into a new ml handle (caller closes it).
+fn view_to_ml(view: any) -> map {
+    let rows_out: map = view_materialize(view);
+    if (not rows_out["ok"]) { return rows_out; }
+    let created: map = ml_from(rows_out["value"]);
+    if (not created["ok"]) {
+        return _plan_err(created["error"],
+            _plan_one_repair("result", created["error"],
+                "close array handles you no longer need"));
+    }
+    return _plan_ok(created["value"]);
+}

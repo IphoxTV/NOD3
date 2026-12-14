@@ -10,5 +10,19 @@ fn main() -> int {
     print(val(to_csv(rows)));
     print(err(parse_csv("\"unterminated")));
     print(err(to_csv(list(list("a", 1)))));
+    # Streaming cursor: same rows one at a time, CRLF + blank line,
+    # then an error cursor (rows before the error are delivered).
+    var cur: list = csv_cursor("a,b\r\n\"x\ny\",\"q\"\"z\"\r\n\r\nlast,");
+    var seen: int = 0;
+    while (true) {
+        let row: any = csv_next(cur);
+        if (row == nil) { break; }
+        seen += 1;
+        print(seen, len(row), row[0] == "", row[0]);
+    }
+    print("failed", csv_failed(cur), csv_next(cur) == nil);
+    var bad: list = csv_cursor("ok,1\n\"unterminated");
+    print(csv_next(bad)[0], csv_next(bad) == nil, csv_failed(bad));
+    print(len(val(parse_csv(""))), csv_next(csv_cursor("")) == nil);
     return 0;
 }

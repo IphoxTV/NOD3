@@ -1,0 +1,13 @@
+# Written from LLM_SPEC_CORE.md + docs/ml.md only (bench/julia).
+import "std/ml.n3";
+
+fn main() -> int {
+    let xs = list(0, 1, 2, 3, 4);
+    let ys = list(1, 3, 5, 7, 9);
+    let fit = ml_linreg(xs, ys)["value"];
+    print(fit["slope"], fit["intercept"], fit["r2"]);
+    let u: int = ml_from(list(list(1, 2, 3)))["value"];
+    let v: int = ml_from(list(list(4, 5, 6)))["value"];
+    print(ml_dot(u, v)["value"]);
+    return 0;
+}

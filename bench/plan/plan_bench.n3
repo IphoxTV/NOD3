@@ -1,0 +1,307 @@
+# bench/plan/plan_bench.n3 - NOD3 contenders for bench/plan/run.py.
+# Usage: plan_bench <mode> <rows> <cols> <reps> <warmup>
+#   mode: plan_list | plan_row | plan_ml | plan_boxed |
+#         num_chain | ml_chain | validate | encode
+# plan_list/plan_row/plan_ml run the native fused kernel;
+# plan_boxed is the previous boxed executor end to end
+# (_plan_prepare + _plan_exec, the old plan_run_list body minus
+# its dimension-check loop); validate/encode isolate the fixed
+# per-run overhead (plan_validate via _plan_prepare, program
+# encoding) that every plan_run_* call pays before the kernel.
+# Workload (same data and math for every contender, and for the
+# numpy contender in py_bench.py):
+#   out = tanh(clamp(2*x + y, -1, 1)) * 3 - 0.5
+#   x[i] = ((i % 97) / 97) * 2 - 1
+#   y[i] = ((i % cols) % 89) / 89 - 0.5   (depends only on col,
+#   so the row_broadcast contender computes identical output)
+# Input construction, plan build/validate/specialize and the
+# checksum run are outside the timed loop; plan build time is
+# printed separately. Prints:
+#   result <mode> <elapsed_ms> <reps> <checksum> <sink> <build_ms>
+
+import "std/plan.n3";
+import "std/numeric.n3";
+
+fn arg_int(i: int) -> int {
+    return try_parse_int(args()[i])["value"];
+}
+
+fn make_plan() -> map {
+    return plan_make(list("x", "y"), list(
+        {"op": "scale", "a": "x", "k": 2},
+        {"op": "add", "a": "$0", "b": "y"},
+        {"op": "clamp", "a": "$1", "lo": -1, "hi": 1},
+        {"op": "tanh", "a": "$2"},
+        {"op": "scale", "a": "$3", "k": 3},
+        {"op": "shift", "a": "$4", "k": -0.5}))["value"];
+}
+
+fn x_value(i: int) -> num {
+    return (i % 97) / 97 * 2 - 1;
+}
+
+fn y_value(col: int) -> num {
+    return (col % 89) / 89 - 0.5;
+}
+
+fn flat_x(n: int) -> list {
+    var xs: list = list();
+    var i: int = 0;
+    while (i < n) { push(xs, x_value(i)); i = i + 1; }
+    return xs;
+}
+
+fn flat_y(rows: int, cols: int) -> list {
+    var ys: list = list();
+    var r: int = 0;
+    while (r < rows) {
+        var c: int = 0;
+        while (c < cols) { push(ys, y_value(c)); c = c + 1; }
+        r = r + 1;
+    }
+    return ys;
+}
+
+fn row_y(cols: int) -> list {
+    var ys: list = list();
+    var c: int = 0;
+    while (c < cols) { push(ys, y_value(c)); c = c + 1; }
+    return ys;
+}
+
+fn handle_x(rows: int, cols: int) -> int {
+    # ml_pattern is ((index % 97) / 97); scale/shift to x_value.
+    let pat: int = ml_pattern(rows, cols)["value"];
+    let scaled: int = ml_scale(pat, 2)["value"];
+    ml_close(pat);
+    let out: int = ml_shift(scaled, -1)["value"];
+    ml_close(scaled);
+    return out;
+}
+
+fn handle_y(rows: int, cols: int) -> int {
+    # Outer product ones(rows x 1) * y_row(1 x cols): building
+    # the row lists and flattening them in ml_from would exceed
+    # the 1,000,000-element list cap at 1024x1024.
+    let ones: int = ml_ones(rows, 1)["value"];
+    let yrow: int = ml_from(list(row_y(cols)))["value"];
+    let out: int = ml_matmul(ones, yrow)["value"];
+    ml_close(ones);
+    ml_close(yrow);
+    return out;
+}
+
+fn sum_list(xs: list) -> num {
+    var total: num = 0;
+    var i: int = 0;
+    while (i < len(xs)) { total = total + xs[i]; i = i + 1; }
+    return total;
+}
+
+# One num_* chain rep. As shipped: num_scale/num_shift/num_tanh
+# delegate to the native pack, num_add (broadcast) and num_clip
+# run over boxed row lists with a result map per element. Five
+# intermediate handles, all closed; returns the output handle.
+fn num_chain_rep(x: int, y: int) -> int {
+    let t1: int = num_scale(x, 2)["value"];
+    let t2: int = num_add(t1, y)["value"];
+    ml_close(t1);
+    let t3: int = num_clip(t2, -1, 1)["value"];
+    ml_close(t2);
+    let t4: int = num_tanh(t3)["value"];
+    ml_close(t3);
+    let t5: int = num_scale(t4, 3)["value"];
+    ml_close(t4);
+    let out: int = num_shift(t5, -0.5)["value"];
+    ml_close(t5);
+    return out;
+}
+
+# One ml_* native chain rep. The pack has no clamp, so clamp is
+# the relu identity clamp(z) = relu(z+1) - relu(relu(z+1)-2) - 1:
+# 11 native passes, 10 intermediate handles, all closed.
+fn ml_chain_rep(x: int, y: int) -> int {
+    let t1: int = ml_scale(x, 2)["value"];
+    let t2: int = ml_add(t1, y)["value"];
+    ml_close(t1);
+    let t3: int = ml_shift(t2, 1)["value"];
+    ml_close(t2);
+    let t4: int = ml_relu(t3)["value"];
+    ml_close(t3);
+    let t5: int = ml_shift(t4, -2)["value"];
+    let t6: int = ml_relu(t5)["value"];
+    ml_close(t5);
+    let t7: int = ml_sub(t4, t6)["value"];
+    ml_close(t4);
+    ml_close(t6);
+    let t8: int = ml_shift(t7, -1)["value"];
+    ml_close(t7);
+    let t9: int = ml_tanh(t8)["value"];
+    ml_close(t8);
+    let t10: int = ml_scale(t9, 3)["value"];
+    ml_close(t9);
+    let out: int = ml_shift(t10, -0.5)["value"];
+    ml_close(t10);
+    return out;
+}
+
+fn main() -> int {
+    let mode: str = args()[0];
+    let rows: int = arg_int(1);
+    let cols: int = arg_int(2);
+    let reps: int = arg_int(3);
+    let warmup: int = arg_int(4);
+    let n: int = rows * cols;
+
+    # Plan build cost, measured once (make+validate+specialize+
+    # describe+hash), excluded from the timed reps: a plan is
+    # built once and run many times, and the report says so.
+    let build_t0: num = now_epoch();
+    var spec: map = map();
+    if (mode == "plan_row") {
+        spec = plan_specialize(make_plan(),
+            {"rows": rows, "cols": cols,
+             "row_inputs": list("y")})["value"];
+    } else {
+        spec = plan_specialize(make_plan(),
+            {"rows": rows, "cols": cols})["value"];
+    }
+    plan_describe(spec);
+    plan_hash(spec);
+    let build_ms: num = (now_epoch() - build_t0) * 1000;
+
+    var checksum: num = 0;
+    var sink: num = 0;
+    var elapsed_ms: num = 0;
+
+    if (mode == "validate" or mode == "encode") {
+        # Fixed per-run overhead attribution: same spec/inputs as
+        # plan_list, timed loop does only validation (prepare) or
+        # only program encoding. Checksum from one real run.
+        let xs0: list = flat_x(n);
+        let ys0: list = flat_y(rows, cols);
+        let inputs0: map = {"x": xs0, "y": ys0};
+        checksum = sum_list(plan_run_list(spec, inputs0)["value"]);
+        let kinds0: list = _plan_kinds(spec);
+        var w0: int = 0;
+        while (w0 < warmup) {
+            if (mode == "validate") {
+                sink = sink + len(_plan_prepare(spec,
+                    inputs0)["value"]["ops"]);
+            } else {
+                sink = sink + len(_plan_program(spec, kinds0));
+            }
+            w0 = w0 + 1;
+        }
+        let t00: num = now_epoch();
+        var i0: int = 0;
+        while (i0 < reps) {
+            if (mode == "validate") {
+                sink = sink + len(_plan_prepare(spec,
+                    inputs0)["value"]["ops"]);
+            } else {
+                sink = sink + len(_plan_program(spec, kinds0));
+            }
+            i0 = i0 + 1;
+        }
+        elapsed_ms = (now_epoch() - t00) * 1000;
+    } else if (mode == "plan_list" or mode == "plan_row" or
+               mode == "plan_boxed") {
+        let xs: list = flat_x(n);
+        var ys: list = flat_y(rows, cols);
+        if (mode == "plan_row") { ys = row_y(cols); }
+        let inputs: map = {"x": xs, "y": ys};
+        let first: map = plan_run_list(spec, inputs);
+        checksum = sum_list(first["value"]);
+        var w: int = 0;
+        while (w < warmup) {
+            var r: map = map();
+            if (mode == "plan_boxed") {
+                let prep: map = _plan_prepare(spec, inputs);
+                r = _plan_exec(prep["value"], list(xs, ys),
+                               _plan_kinds(prep["value"]));
+            } else {
+                r = plan_run_list(spec, inputs);
+            }
+            sink = sink + r["value"][0];
+            w = w + 1;
+        }
+        let t0: num = now_epoch();
+        var i: int = 0;
+        while (i < reps) {
+            var r: map = map();
+            if (mode == "plan_boxed") {
+                let prep: map = _plan_prepare(spec, inputs);
+                r = _plan_exec(prep["value"], list(xs, ys),
+                               _plan_kinds(prep["value"]));
+            } else {
+                r = plan_run_list(spec, inputs);
+            }
+            sink = sink + r["value"][0] + r["value"][n - 1];
+            i = i + 1;
+        }
+        elapsed_ms = (now_epoch() - t0) * 1000;
+    } else {
+        let hx: int = handle_x(rows, cols);
+        let hy: int = handle_y(rows, cols);
+        if (mode == "plan_ml") {
+            let inputs: map = {"x": hx, "y": hy};
+            let first: map = plan_run_ml(spec, inputs);
+            checksum = ml_sum(first["value"])["value"];
+            ml_close(first["value"]);
+            var w: int = 0;
+            while (w < warmup) {
+                let r: map = plan_run_ml(spec, inputs);
+                sink = sink + r["value"];
+                ml_close(r["value"]);
+                w = w + 1;
+            }
+            let t0: num = now_epoch();
+            var i: int = 0;
+            while (i < reps) {
+                let r: map = plan_run_ml(spec, inputs);
+                sink = sink + r["value"];
+                ml_close(r["value"]);
+                i = i + 1;
+            }
+            elapsed_ms = (now_epoch() - t0) * 1000;
+        } else if (mode == "num_chain" or mode == "ml_chain") {
+            var first_h: int = 0;
+            if (mode == "num_chain") {
+                first_h = num_chain_rep(hx, hy);
+            } else {
+                first_h = ml_chain_rep(hx, hy);
+            }
+            checksum = ml_sum(first_h)["value"];
+            ml_close(first_h);
+            var w: int = 0;
+            while (w < warmup) {
+                var h: int = 0;
+                if (mode == "num_chain") { h = num_chain_rep(hx, hy); }
+                else { h = ml_chain_rep(hx, hy); }
+                sink = sink + h;
+                ml_close(h);
+                w = w + 1;
+            }
+            let t0: num = now_epoch();
+            var i: int = 0;
+            while (i < reps) {
+                var h: int = 0;
+                if (mode == "num_chain") { h = num_chain_rep(hx, hy); }
+                else { h = ml_chain_rep(hx, hy); }
+                sink = sink + h;
+                ml_close(h);
+                i = i + 1;
+            }
+            elapsed_ms = (now_epoch() - t0) * 1000;
+        } else {
+            print("error unknown mode", mode);
+            return 2;
+        }
+        ml_close(hx);
+        ml_close(hy);
+    }
+    print("result", mode, elapsed_ms, reps, checksum, sink,
+          build_ms);
+    return 0;
+}

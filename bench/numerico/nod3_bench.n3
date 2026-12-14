@@ -1,0 +1,276 @@
+# bench/numerico/nod3_bench.n3 - NOD3 contender (std/ml.n3 pack).
+# Usage: nod3_bench <task> <reps> <warmup>
+#        nod3_bench probe <task>          (small exact-arithmetic check)
+#        nod3_bench none 0 0              (startup probe)
+# Prints one JSON line: {"task":..., "times_ms":[...],
+# "checksum":[sum,row_weighted,col_weighted]} (scalar tasks: [value]).
+# Data (identical formulas in py_bench.py / c_bench.c):
+#   A[i] = (i % 97) / 97            (ml_pattern)
+#   B[i] = A[i] * 0.5 + 0.25        (ml_scale + ml_shift of pattern)
+#   sigmoid input X[i] = A[i] * 4 - 2
+#   checksum weights w[j] = (j % 97) / 97 (ml_pattern vectors)
+# Probe data (dyadic, exact in f64): A[i]=((i*37)%251)/256,
+# B[i]=((i*91+13)%241)/256 via ml_from; integer weights j+1;
+# checksum printed scaled by 65536 (exact integer) for the exact
+# tasks, raw value for sigmoid/sum/mean/std (tolerance-checked).
+import "std/ml.n3";
+import "std/format.n3";
+import "std/idiom.n3";
+
+fn fmt(v: num) -> str {
+    if (v >= 1000 or v <= -1000) { return format_num(v, 9); }
+    return format_num(v, 12);
+}
+
+fn emit(task: str, times: list, checksum: list) -> nil {
+    var s: str = "{\"task\":\"" + task + "\",\"times_ms\":[";
+    var i: int = 0;
+    while (i < len(times)) {
+        if (i > 0) { s = s + ","; }
+        s = s + format_num(times[i], 6);
+        i = i + 1;
+    }
+    s = s + "],\"checksum\":[";
+    i = 0;
+    while (i < len(checksum)) {
+        if (i > 0) { s = s + ","; }
+        s = s + fmt(checksum[i]);
+        i = i + 1;
+    }
+    s = s + "]}";
+    print(s);
+}
+
+# B = pattern * 0.5 + 0.25, fresh handle.
+fn make_b(rows: int, cols: int) -> int {
+    let p: int = ml_pattern(rows, cols)["value"];
+    let sc: int = ml_scale(p, 0.5)["value"];
+    ml_close(p);
+    let b: int = ml_shift(sc, 0.25)["value"];
+    ml_close(sc);
+    return b;
+}
+
+fn checksum3(out: int, rows: int, cols: int) -> list {
+    let total: num = ml_sum(out)["value"];
+    let rs: int = ml_rowsum(out)["value"];
+    let wr: int = ml_pattern(rows, 1)["value"];
+    let rw: num = ml_dot(rs, wr)["value"];
+    ml_close(rs);
+    ml_close(wr);
+    let cs: int = ml_colsum(out)["value"];
+    let wc: int = ml_pattern(1, cols)["value"];
+    let cw: num = ml_dot(cs, wc)["value"];
+    ml_close(cs);
+    ml_close(wc);
+    let r: list = list();
+    push(r, total);
+    push(r, rw);
+    push(r, cw);
+    return r;
+}
+
+fn run_matrix(task: str, reps: int, warmup: int) -> int {
+    var rows: int = 1000;
+    var cols: int = 1000;
+    if (task == "matmul_256") { rows = 256; cols = 256; }
+    if (task == "matmul_512") { rows = 512; cols = 512; }
+    if (task == "transpose_1024") { rows = 1024; cols = 1024; }
+    var a: int = ml_pattern(rows, cols)["value"];
+    var b: int = -1;
+    if (task == "matmul_256" or task == "matmul_512" or
+        task == "add_1m" or task == "mul_1m") {
+        b = make_b(rows, cols);
+    }
+    if (task == "add_row_1m") { b = make_b(1, cols); }
+    if (task == "sigmoid_1m") {
+        let sc: int = ml_scale(a, 4)["value"];
+        ml_close(a);
+        a = ml_shift(sc, -2)["value"];
+        ml_close(sc);
+    }
+    var out: int = -1;
+    var rep: int = 0;
+    let times: list = list();
+    while (rep < warmup + reps) {
+        let t0: num = monotonic();
+        var fresh: int = -1;
+        if (task == "matmul_256" or task == "matmul_512") {
+            fresh = ml_matmul(a, b)["value"];
+        } else if (task == "add_1m") {
+            fresh = ml_add(a, b)["value"];
+        } else if (task == "mul_1m") {
+            fresh = ml_mul(a, b)["value"];
+        } else if (task == "add_row_1m") {
+            fresh = ml_add_row(a, b)["value"];
+        } else if (task == "sigmoid_1m") {
+            fresh = ml_sigmoid(a)["value"];
+        } else if (task == "transpose_1024") {
+            fresh = ml_transpose(a)["value"];
+        }
+        let t1: num = monotonic();
+        if (rep >= warmup) { push(times, (t1 - t0) * 1000); }
+        if (out >= 0) { ml_close(out); }
+        out = fresh;
+        rep = rep + 1;
+    }
+    let cs: list = checksum3(out, rows, cols);
+    emit(task, times, cs);
+    ml_close(out);
+    ml_close(a);
+    if (b >= 0) { ml_close(b); }
+    return 0;
+}
+
+fn run_scalar(task: str, reps: int, warmup: int) -> int {
+    var rows: int = 2000;
+    var cols: int = 2000;
+    if (task == "mean_1m") { rows = 1000; cols = 1000; }
+    var a: int = ml_pattern(rows, cols)["value"];
+    var value: num = 0;
+    var rep: int = 0;
+    let times: list = list();
+    while (rep < warmup + reps) {
+        let t0: num = monotonic();
+        if (task == "sum_4m") { value = ml_sum(a)["value"]; }
+        if (task == "std_4m") { value = ml_std(a)["value"]; }
+        if (task == "mean_1m") { value = ml_mean(a)["value"]; }
+        let t1: num = monotonic();
+        if (rep >= warmup) { push(times, (t1 - t0) * 1000); }
+        rep = rep + 1;
+    }
+    let cs: list = list();
+    push(cs, value);
+    emit(task, times, cs);
+    ml_close(a);
+    return 0;
+}
+
+# ---- probe: small dyadic data, exact checksum scaled by 65536 ----
+fn probe_matrix(rows: int, cols: int, which: int) -> int {
+    let data: list = list();
+    var i: int = 0;
+    while (i < rows) {
+        let row: list = list();
+        var j: int = 0;
+        while (j < cols) {
+            let idx: int = i * cols + j;
+            var v: num = 0;
+            if (which == 0) { v = ((idx * 37) % 251) / 256; }
+            if (which == 1) { v = ((idx * 91 + 13) % 241) / 256; }
+            push(row, v);
+            j = j + 1;
+        }
+        push(data, row);
+        i = i + 1;
+    }
+    return ml_from(data)["value"];
+}
+
+fn probe_weights(n: int, as_row: bool) -> int {
+    let data: list = list();
+    if (as_row) {
+        let row: list = list();
+        var j: int = 0;
+        while (j < n) { push(row, j + 1); j = j + 1; }
+        push(data, row);
+    } else {
+        var i: int = 0;
+        while (i < n) {
+            let row: list = list();
+            push(row, i + 1);
+            push(data, row);
+            i = i + 1;
+        }
+    }
+    return ml_from(data)["value"];
+}
+
+fn probe_checksum(out: int, rows: int, cols: int,
+                  scale: num) -> list {
+    let total: num = ml_sum(out)["value"] * scale;
+    let rs: int = ml_rowsum(out)["value"];
+    let wr: int = probe_weights(rows, false);
+    let rw: num = ml_dot(rs, wr)["value"] * scale;
+    ml_close(rs);
+    ml_close(wr);
+    let cs: int = ml_colsum(out)["value"];
+    let wc: int = probe_weights(cols, true);
+    let cw: num = ml_dot(cs, wc)["value"] * scale;
+    ml_close(cs);
+    ml_close(wc);
+    let r: list = list();
+    push(r, total);
+    push(r, rw);
+    push(r, cw);
+    return r;
+}
+
+fn run_probe(task: str) -> int {
+    let times: list = list();
+    if (task == "sum" or task == "mean" or task == "std") {
+        let a: int = probe_matrix(37, 53, 0);
+        var v: num = 0;
+        if (task == "sum") { v = ml_sum(a)["value"]; }
+        if (task == "mean") { v = ml_mean(a)["value"]; }
+        if (task == "std") { v = ml_std(a)["value"]; }
+        let cs: list = list();
+        push(cs, v);
+        emit("probe_" + task, times, cs);
+        ml_close(a);
+        return 0;
+    }
+    var rows: int = 37;
+    var cols: int = 53;
+    if (task == "matmul") { rows = 37; cols = 29; }
+    if (task == "transpose") { rows = 37; cols = 53; }
+    let a: int = probe_matrix(rows, 53, 0);
+    var out: int = -1;
+    var orows: int = rows;
+    var ocols: int = cols;
+    if (task == "add" or task == "mul") {
+        let b: int = probe_matrix(37, 53, 1);
+        if (task == "add") { out = ml_add(a, b)["value"]; }
+        if (task == "mul") { out = ml_mul(a, b)["value"]; }
+        ml_close(b);
+    } else if (task == "add_row") {
+        let b: int = probe_matrix(1, 53, 1);
+        out = ml_add_row(a, b)["value"];
+        ml_close(b);
+    } else if (task == "transpose") {
+        out = ml_transpose(a)["value"];
+        orows = 53;
+        ocols = 37;
+    } else if (task == "sigmoid") {
+        out = ml_sigmoid(a)["value"];
+    } else if (task == "matmul") {
+        let b: int = probe_matrix(53, 29, 1);
+        out = ml_matmul(a, b)["value"];
+        ml_close(b);
+    }
+    var scale: num = 65536;
+    if (task == "sigmoid") { scale = 1; }
+    let cs: list = probe_checksum(out, orows, ocols, scale);
+    emit("probe_" + task, times, cs);
+    ml_close(out);
+    ml_close(a);
+    return 0;
+}
+
+fn main() -> int {
+    let argv = args();
+    if (len(argv) < 1) { return 2; }
+    let task: str = argv[0];
+    if (task == "none") {
+        emit("none", list(), list());
+        return 0;
+    }
+    if (task == "probe") { return run_probe(argv[1]); }
+    let reps: int = parse_int_or(argv[1], 1);
+    let warmup: int = parse_int_or(argv[2], 0);
+    if (task == "sum_4m" or task == "std_4m" or
+        task == "mean_1m") {
+        return run_scalar(task, reps, warmup);
+    }
+    return run_matrix(task, reps, warmup);
+}

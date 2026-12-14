@@ -295,7 +295,14 @@
   {
    "id": "std_csv",
    "file": "std/parity_csv_case.n3",
-   "expected_stdout": "3 name a,b q\"z true\nname,note\n\"a,b\",\"q\"\"z\"\nplain,\ninvalid_csv\nunsupported_value\n",
+   "expected_stdout": "3 name a,b q\"z true\nname,note\n\"a,b\",\"q\"\"z\"\nplain,\ninvalid_csv\nunsupported_value\n1 2 false a\n2 2 false x\ny\n3 1 true \n4 2 false last\nfailed false true\nok true true\n0 true\n",
+   "expected_exit": 0,
+   "parity": "identical"
+  },
+  {
+   "id": "csv_stream_diff",
+   "file": "tests/parity/cases/csv_stream_diff.n3",
+   "expected_stdout": "csv-diff 781 0\n1 3 \" a\"b plain\n",
    "expected_exit": 0,
    "parity": "identical"
   },

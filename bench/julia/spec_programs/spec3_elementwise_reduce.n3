@@ -1,0 +1,16 @@
+# Written from LLM_SPEC_CORE.md + docs/ml.md only (bench/julia).
+import "std/ml.n3";
+
+fn main() -> int {
+    let a: int = ml_fill(2, 3, 2)["value"];
+    let b: int = ml_shift(ml_scale(a, 3)["value"], -1)["value"];
+    let c: int = ml_relu(b)["value"];
+    let col: int = ml_colsum(c)["value"];
+    let row: int = ml_rowsum(c)["value"];
+    let col_rows = ml_get(col)["value"];
+    let row_rows = ml_get(row)["value"];
+    print(col_rows[0][0], col_rows[0][1], col_rows[0][2]);
+    print(row_rows[0][0], row_rows[1][0]);
+    print(ml_sum(c)["value"], ml_norm(c)["value"]);
+    return 0;
+}

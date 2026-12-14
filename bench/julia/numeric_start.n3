@@ -1,0 +1,19 @@
+# Startup+numeric-work probe (bench/julia): same shape/work as the
+# python+numpy contender in run.py (256x256 @ 256x128 pattern
+# matmul, then sum). Printed with %.15g; last ulps may differ from
+# numpy/BLAS accumulation -- this measures time to first result,
+# not bit identity (that is determinism.n3).
+import "std/ml.n3";
+
+fn h(r) {
+    if (not r["ok"]) { print("ERR", r["error"]); exit(1); }
+    return r["value"];
+}
+
+fn main() -> int {
+    let a: int = h(ml_shift(h(ml_scale(h(ml_pattern(256, 256)), 2)), -1));
+    let b: int = h(ml_shift(h(ml_scale(h(ml_pattern(256, 128)), 3)), -1));
+    let c: int = h(ml_matmul(a, b));
+    print(h(ml_sum(c)));
+    return 0;
+}

@@ -1,0 +1,2413 @@
+# std/numeric.n3 - serious dense numeric package over std/ml.n3.
+# Import: import "std/numeric.n3";  Mini-spec: docs/numeric.md.
+#
+# Arrays are the ml.n3 handles (dense row-major f64, 2D only).
+# Every num_* function returns a result map {ok, value, error};
+# array results are NEW handles, inputs are never mutated and are
+# never closed by this module. Internal temporaries are boxed row
+# lists (ml_get copies), so an operation creates at most the handle
+# (or handles, for lu/qr/eig/histogram) it returns: no handle leak
+# in loops, the 64-live-array budget is spent only on results the
+# caller keeps. Close results with num_close / ml_close.
+#
+# Determinism: no randomness anywhere. Every reduction sums in a
+# fixed declared order (ascending index along the axis, row-major
+# for axis=2); variance/covariance are two-pass (mean first, then
+# central moments ascending). Same input, same bits, every run.
+#
+# Errors are defined names, never inf/nan and never a runtime
+# crash for the cases in docs/numeric.md: invalid_shape,
+# invalid_data, invalid_handle, dimension_mismatch,
+# invalid_argument, domain_error, division_by_zero,
+# singular_matrix, not_positive_definite, degenerate_input,
+# non_finite_result, array_too_large, array_memory_budget.
+# Division by zero is division_by_zero, not inf. Overflow that
+# would produce a non-finite f64 is non_finite_result, checked
+# before the arithmetic that would overflow.
+#
+# Importing this file also imports std/ml.n3 and std/sort.n3
+# (relative imports, same convention as std/fs.n3): ml_* and
+# sort_num are available to the importer too.
+
+import "ml.n3";
+import "sort.n3";
+
+# ----------------------------------------------------------------
+# Internal helpers
+# ----------------------------------------------------------------
+
+fn _num_err(error: str) -> map { return ml_err(error); }
+fn _num_ok(value: any) -> map { return ml_ok(value); }
+
+fn _num_maxf() -> num { return 1.7976931348623157e308; }
+fn _num_pi() -> num { return 3.141592653589793; }
+fn _num_eps() -> num { return 2.220446049250313e-16; }
+
+# Element cap of the array pack (4M f64 per array).
+fn _num_elems_ok(rows: int, cols: int) -> bool {
+    if (rows < 1 or cols < 1) { return false; }
+    if (rows > 4194304 or cols > 4194304) { return false; }
+    return rows * cols <= 4194304;
+}
+
+fn _num_copy_rows(rows: list) -> list {
+    var out: list = list();
+    var r: int = 0;
+    while (r < len(rows)) {
+        var row: list = list();
+        var c: int = 0;
+        while (c < len(rows[r])) {
+            push(row, rows[r][c]);
+            c = c + 1;
+        }
+        push(out, row);
+        r = r + 1;
+    }
+    return out;
+}
+
+fn _num_zeros_rows(rows: int, cols: int) -> list {
+    var out: list = list();
+    var r: int = 0;
+    while (r < rows) {
+        var row: list = list();
+        var c: int = 0;
+        while (c < cols) { push(row, 0); c = c + 1; }
+        push(out, row);
+        r = r + 1;
+    }
+    return out;
+}
+
+fn _num_eye_rows(n: int) -> list {
+    var out: list = _num_zeros_rows(n, n);
+    var i: int = 0;
+    while (i < n) { set(out[i], i, 1); i = i + 1; }
+    return out;
+}
+
+fn _num_is_int(x: num) -> bool { return x == floor(x); }
+
+# Checked scalar arithmetic: result map, non_finite_result instead
+# of the runtime non-finite error, division_by_zero instead of inf.
+fn _num_add_c(x: num, y: num) -> map {
+    let m: num = _num_maxf();
+    if (x > 0 and y > 0 and x > m - y) {
+        return _num_err("non_finite_result");
+    }
+    if (x < 0 and y < 0 and x < (0 - m) - y) {
+        return _num_err("non_finite_result");
+    }
+    return _num_ok(x + y);
+}
+
+fn _num_sub_c(x: num, y: num) -> map {
+    let m: num = _num_maxf();
+    if (x > 0 and y < 0 and x > m + y) {
+        return _num_err("non_finite_result");
+    }
+    if (x < 0 and y > 0 and x < (0 - m) + y) {
+        return _num_err("non_finite_result");
+    }
+    return _num_ok(x - y);
+}
+
+fn _num_mul_c(x: num, y: num) -> map {
+    # |x| <= 1 cannot overflow; the division form is only safe
+    # (and only needed) for |x| > 1.
+    if (abs(x) > 1 and abs(y) > _num_maxf() / abs(x)) {
+        return _num_err("non_finite_result");
+    }
+    return _num_ok(x * y);
+}
+
+fn _num_div_c(x: num, y: num) -> map {
+    if (y == 0) { return _num_err("division_by_zero"); }
+    if (abs(y) < 1 and abs(x) > _num_maxf() * abs(y)) {
+        return _num_err("non_finite_result");
+    }
+    return _num_ok(x / y);
+}
+
+fn _num_pow_c(x: num, y: num) -> map {
+    if (x == 0) {
+        if (y < 0) { return _num_err("division_by_zero"); }
+        if (y == 0) { return _num_ok(1); }
+        return _num_ok(0);
+    }
+    if (x < 0 and not _num_is_int(y)) {
+        return _num_err("domain_error");
+    }
+    # Overflow pre-check in log space (division form, so the
+    # check itself cannot overflow); underflow to 0 is fine.
+    let lx: num = log(abs(x));
+    if (lx > 0) {
+        if (y > 709.782712893384 / lx) {
+            return _num_err("non_finite_result");
+        }
+        if (y < -745.2 / lx) { return _num_ok(0); }
+    }
+    if (lx < 0) {
+        if (y < 709.782712893384 / lx) {
+            return _num_err("non_finite_result");
+        }
+        if (y > -745.2 / lx) { return _num_ok(0); }
+    }
+    return _num_ok(pow(x, y));
+}
+
+fn _num_binop(op: str, x: num, y: num) -> map {
+    if (op == "add") { return _num_add_c(x, y); }
+    if (op == "sub") { return _num_sub_c(x, y); }
+    if (op == "mul") { return _num_mul_c(x, y); }
+    if (op == "div") { return _num_div_c(x, y); }
+    if (op == "pow") { return _num_pow_c(x, y); }
+    return _num_err("invalid_argument");
+}
+
+# ----------------------------------------------------------------
+# Scalar special functions (cores; public *_scalar wrappers and
+# array versions below). All return result maps.
+# ----------------------------------------------------------------
+
+fn _num_sigmoid(x: num) -> map {
+    # Stable branch: exp argument is never positive.
+    if (x >= 0) { return _num_ok(1 / (1 + exp(0 - x))); }
+    let e: num = exp(x);
+    return _num_ok(e / (1 + e));
+}
+
+fn _num_tanh(x: num) -> map {
+    if (x > 20) { return _num_ok(1); }
+    if (x < -20) { return _num_ok(-1); }
+    let e: num = exp(2 * x);
+    return _num_ok((e - 1) / (e + 1));
+}
+
+fn _num_log1p(x: num) -> map {
+    if (x <= -1) { return _num_err("domain_error"); }
+    if (x > 1e15) { return _num_ok(log(x)); }
+    if (abs(x) <= 0.5) {
+        # log1p(x) = 2*atanh(x/(2+x)), |t| <= 1/3 here.
+        let t: num = x / (2 + x);
+        let t2: num = t * t;
+        var term: num = t;
+        var sum: num = t;
+        var k: int = 1;
+        while (k < 60) {
+            term = term * t2;
+            let add: num = term / (2 * k + 1);
+            sum = sum + add;
+            if (abs(add) < 1e-19) { k = 60; }
+            k = k + 1;
+        }
+        return _num_ok(2 * sum);
+    }
+    return _num_ok(log(1 + x));
+}
+
+fn _num_expm1(x: num) -> map {
+    if (x > 709.782712893384) {
+        return _num_err("non_finite_result");
+    }
+    if (x < -745.2) { return _num_ok(-1); }
+    if (abs(x) <= 0.5) {
+        var term: num = x;
+        var sum: num = x;
+        var k: int = 2;
+        while (k < 60) {
+            term = term * x / k;
+            sum = sum + term;
+            if (abs(term) < 1e-19) { k = 60; }
+            k = k + 1;
+        }
+        return _num_ok(sum);
+    }
+    return _num_ok(exp(x) - 1);
+}
+
+fn _num_softplus(x: num) -> map {
+    if (x > 20) { return _num_ok(x); }
+    if (x < -30) { return _num_ok(exp(x)); }
+    let r: map = _num_log1p(exp(x));
+    return r;
+}
+
+fn _num_gelu(x: num) -> map {
+    # tanh approximation (declared): max abs error vs the exact
+    # erf form is about 1.5e-3. Saturates outside [-10, 10] where
+    # both forms agree to far below f64 resolution at the tails.
+    if (x > 10) { return _num_ok(x); }
+    if (x < -10) { return _num_ok(0); }
+    let inner: num = 0.7978845608028654 * (x + 0.044715 * x * x * x);
+    let t: map = _num_tanh(inner);
+    return _num_ok(0.5 * x * (1 + t["value"]));
+}
+
+fn _num_erf(x: num) -> map {
+    if (x == 0) { return _num_ok(0); }
+    let ax: num = abs(x);
+    if (ax >= 6) {
+        if (x > 0) { return _num_ok(1); }
+        return _num_ok(-1);
+    }
+    var mag: num = 0;
+    if (ax <= 2.2) {
+        # Maclaurin series, terms decrease once n > x^2.
+        var term: num = ax;
+        var sum: num = ax;
+        var n: int = 1;
+        while (n < 100) {
+            term = term * (0 - ax * ax) * (2 * n - 1) /
+                   (n * (2 * n + 1));
+            sum = sum + term;
+            if (abs(term) < 1e-18) { n = 100; }
+            n = n + 1;
+        }
+        mag = 1.1283791670955126 * sum;
+    } else {
+        # erfc via the continued fraction for Q(1/2, x^2)
+        # (modified Lentz), then erf = 1 - erfc.
+        let tiny: num = 1e-300;
+        var b: num = ax * ax + 0.5;
+        var c: num = 1 / tiny;
+        var d: num = 1 / b;
+        var h: num = d;
+        var i: int = 1;
+        while (i <= 200) {
+            let an: num = 0 - i * (i - 0.5);
+            b = b + 2;
+            d = an * d + b;
+            if (d == 0) { d = tiny; }
+            c = b + an / c;
+            if (c == 0) { c = tiny; }
+            d = 1 / d;
+            let del: num = d * c;
+            h = h * del;
+            if (abs(del - 1) < 1e-15) { i = 200; }
+            i = i + 1;
+        }
+        let erfc: num = exp(0 - ax * ax) * ax /
+                         1.772453850905516 * h;
+        mag = 1 - erfc;
+    }
+    if (x < 0) { mag = 0 - mag; }
+    return _num_ok(mag);
+}
+
+# Lanczos coefficients, g = 7, n = 9 (standard published set).
+fn _num_lanczos_p(i: int) -> num {
+    if (i == 0) { return 0.99999999999980993; }
+    if (i == 1) { return 676.5203681218851; }
+    if (i == 2) { return -1259.1392167224028; }
+    if (i == 3) { return 771.32342877765313; }
+    if (i == 4) { return -176.61502916214059; }
+    if (i == 5) { return 12.507343278686905; }
+    if (i == 6) { return -0.13857109526572012; }
+    if (i == 7) { return 9.9843695780195716e-6; }
+    return 1.5056327351493116e-7;
+}
+
+# log Gamma(x) for x >= 0.5, Lanczos. Caller guards range.
+fn _num_lgamma_pos(x: num) -> num {
+    let z: num = x - 1;
+    var acc: num = _num_lanczos_p(0);
+    var i: int = 1;
+    while (i < 9) {
+        acc = acc + _num_lanczos_p(i) / (z + i);
+        i = i + 1;
+    }
+    let t: num = z + 7.5;
+    return 0.9189385332046727 + (z + 0.5) * log(t) - t + log(acc);
+}
+
+fn _num_lgamma(x: num) -> map {
+    if (x == 0 or (x < 0 and _num_is_int(x))) {
+        return _num_err("domain_error");
+    }
+    if (x > 1e305) { return _num_err("non_finite_result"); }
+    if (x < 0) {
+        # Reflection: Gamma(x) Gamma(1-x) = pi / sin(pi x).
+        # |x| huge makes sin(pi x) meaningless in f64; declared.
+        if (x < -1e6) { return _num_err("domain_error"); }
+        let s: num = sin(_num_pi() * x);
+        if (s == 0) { return _num_err("domain_error"); }
+        let rest: map = _num_lgamma(1 - x);
+        if (not rest["ok"]) { return rest; }
+        return _num_ok(log(_num_pi()) - log(abs(s)) - rest["value"]);
+    }
+    if (x < 0.5) {
+        let rest: map = _num_lgamma(1 - x);
+        if (not rest["ok"]) { return rest; }
+        let s: num = sin(_num_pi() * x);
+        return _num_ok(log(_num_pi()) - log(s) - rest["value"]);
+    }
+    return _num_ok(_num_lgamma_pos(x));
+}
+
+fn _num_gamma(x: num) -> map {
+    if (x == 0 or (x < 0 and _num_is_int(x))) {
+        return _num_err("domain_error");
+    }
+    if (x > 171.63) { return _num_err("non_finite_result"); }
+    if (x < 0.5) {
+        if (x < -1e6) { return _num_err("domain_error"); }
+        let s: num = sin(_num_pi() * x);
+        if (s == 0) { return _num_err("domain_error"); }
+        let rest: map = _num_lgamma(1 - x);
+        if (not rest["ok"]) { return rest; }
+        let lg: num = log(_num_pi()) - log(abs(s)) - rest["value"];
+        if (lg > 709.782712893384) {
+            return _num_err("non_finite_result");
+        }
+        if (lg < -745.2) { return _num_ok(0); }
+        var mag: num = exp(lg);
+        if (s < 0) { mag = 0 - mag; }
+        return _num_ok(mag);
+    }
+    let lg: num = _num_lgamma_pos(x);
+    if (lg > 709.782712893384) {
+        return _num_err("non_finite_result");
+    }
+    return _num_ok(exp(lg));
+}
+
+fn _num_beta(x: num, y: num) -> map {
+    if (x <= 0 or y <= 0) { return _num_err("domain_error"); }
+    let a: map = _num_lgamma(x);
+    if (not a["ok"]) { return a; }
+    let b: map = _num_lgamma(y);
+    if (not b["ok"]) { return b; }
+    let s: map = _num_add_c(x, y);
+    if (not s["ok"]) { return s; }
+    let c: map = _num_lgamma(s["value"]);
+    if (not c["ok"]) { return c; }
+    let ab: map = _num_add_c(a["value"], b["value"]);
+    if (not ab["ok"]) { return ab; }
+    let lg_r: map = _num_sub_c(ab["value"], c["value"]);
+    if (not lg_r["ok"]) { return lg_r; }
+    let lg: num = lg_r["value"];
+    if (lg > 709.782712893384) {
+        return _num_err("non_finite_result");
+    }
+    if (lg < -745.2) { return _num_ok(0); }
+    return _num_ok(exp(lg));
+}
+
+# Bessel J0 / J1. Power series for |x| <= 12, Hankel asymptotic
+# expansion with 15 terms beyond. Declared abs accuracy: below
+# ~1e-11 everywhere (worst near the crossover; measured against
+# tabulated values in tests/numeric_integration.py). J0 even,
+# J1 odd.
+fn _num_bessel(x: num, nu: int) -> map {
+    let ax: num = abs(x);
+    var mag: num = 0;
+    if (ax <= 12) {
+        let q: num = ax * ax / 4;
+        var term: num = 1;
+        if (nu == 1) { term = ax / 2; }
+        var sum: num = term;
+        var k: int = 1;
+        while (k < 300) {
+            if (nu == 0) {
+                term = term * (0 - q) / (k * k);
+            } else {
+                term = term * (0 - q) / (k * (k + 1));
+            }
+            sum = sum + term;
+            if (abs(term) < 1e-18) { k = 300; }
+            k = k + 1;
+        }
+        mag = sum;
+    } else {
+        # a_k(nu) built iteratively; P uses even k, Q odd k.
+        var p: num = 1;
+        var qq: num = 0;
+        var ak: num = 1;
+        var p_sign: num = 1;
+        var q_sign: num = 1;
+        var k: int = 1;
+        while (k <= 15) {
+            let odd: num = 2 * k - 1;
+            ak = ak * (4 * nu * nu - odd * odd) / (k * 8);
+            var term: num = ak;
+            var e: int = 0;
+            while (e < k) { term = term / ax; e = e + 1; }
+            if (k % 2 == 0) {
+                p_sign = 0 - p_sign;
+                p = p + p_sign * term;
+            } else {
+                qq = qq + q_sign * term;
+                q_sign = 0 - q_sign;
+            }
+            k = k + 1;
+        }
+        let w: num = ax - (nu / 2 + 0.25) * _num_pi();
+        mag = sqrt(2 / (_num_pi() * ax)) *
+              (p * cos(w) - qq * sin(w));
+    }
+    if (nu == 1 and x < 0) { mag = 0 - mag; }
+    return _num_ok(mag);
+}
+
+fn _num_unary(op: str, x: num) -> map {
+    if (op == "neg") { return _num_ok(0 - x); }
+    if (op == "abs") { return _num_ok(abs(x)); }
+    if (op == "square") { return _num_mul_c(x, x); }
+    if (op == "reciprocal") { return _num_div_c(1, x); }
+    if (op == "sqrt") {
+        if (x < 0) { return _num_err("domain_error"); }
+        return _num_ok(sqrt(x));
+    }
+    if (op == "exp") {
+        if (x > 709.782712893384) {
+            return _num_err("non_finite_result");
+        }
+        if (x < -745.2) { return _num_ok(0); }
+        return _num_ok(exp(x));
+    }
+    if (op == "log") {
+        if (x <= 0) { return _num_err("domain_error"); }
+        return _num_ok(log(x));
+    }
+    if (op == "log10") {
+        if (x <= 0) { return _num_err("domain_error"); }
+        return _num_ok(log10(x));
+    }
+    if (op == "sigmoid") { return _num_sigmoid(x); }
+    if (op == "softplus") { return _num_softplus(x); }
+    if (op == "gelu") { return _num_gelu(x); }
+    if (op == "tanh") { return _num_tanh(x); }
+    if (op == "erf") { return _num_erf(x); }
+    if (op == "gamma") { return _num_gamma(x); }
+    if (op == "lgamma") { return _num_lgamma(x); }
+    if (op == "bessel_j0") { return _num_bessel(x, 0); }
+    if (op == "bessel_j1") { return _num_bessel(x, 1); }
+    return _num_err("invalid_argument");
+}
+
+# ----------------------------------------------------------------
+# Creation / inspection (delegates to ml where it already exists)
+# ----------------------------------------------------------------
+
+fn num_from(rows: list) -> map { return ml_from(rows); }
+fn num_get(a: int) -> map { return ml_get(a); }
+fn num_shape(a: int) -> map { return ml_shape(a); }
+fn num_close(a: int) -> map { return ml_close(a); }
+fn num_zeros(rows: int, cols: int) -> map {
+    return ml_zeros(rows, cols);
+}
+fn num_ones(rows: int, cols: int) -> map { return ml_ones(rows, cols); }
+fn num_fill(rows: int, cols: int, value: num) -> map {
+    return ml_fill(rows, cols, value);
+}
+fn num_transpose(a: int) -> map { return ml_transpose(a); }
+fn num_matmul(a: int, b: int) -> map { return ml_matmul(a, b); }
+fn num_dot(a: int, b: int) -> map { return ml_dot(a, b); }
+fn num_scale(a: int, s: num) -> map { return ml_scale(a, s); }
+fn num_shift(a: int, s: num) -> map { return ml_shift(a, s); }
+fn num_tanh(a: int) -> map { return ml_tanh(a); }
+
+fn num_eye(n: int) -> map {
+    if (n < 1) { return _num_err("invalid_shape"); }
+    if (not _num_elems_ok(n, n)) {
+        return _num_err("array_too_large");
+    }
+    return ml_from(_num_eye_rows(n));
+}
+
+# Vector (n x 1 or 1 x n) -> n x n diagonal matrix.
+# Matrix -> column vector of its diagonal, length min(rows, cols).
+fn num_diag(a: int) -> map {
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    let r: int = len(rows);
+    let c: int = len(rows[0]);
+    if (r == 1 or c == 1) {
+        var n: int = r;
+        if (c > n) { n = c; }
+        if (not _num_elems_ok(n, n)) {
+            return _num_err("array_too_large");
+        }
+        var out: list = _num_zeros_rows(n, n);
+        var i: int = 0;
+        while (i < n) {
+            if (r == 1) { set(out[i], i, rows[0][i]); }
+            else { set(out[i], i, rows[i][0]); }
+            i = i + 1;
+        }
+        return ml_from(out);
+    }
+    var n: int = r;
+    if (c < n) { n = c; }
+    var out: list = list();
+    var i: int = 0;
+    while (i < n) {
+        push(out, list(rows[i][i]));
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+# Column vector, n points, both endpoints included; the last
+# point is exactly stop. n = 1 gives [[start]].
+fn num_linspace(start: num, stop: num, n: int) -> map {
+    if (n < 1) { return _num_err("invalid_shape"); }
+    if (not _num_elems_ok(n, 1)) {
+        return _num_err("array_too_large");
+    }
+    var out: list = list();
+    if (n == 1) {
+        push(out, list(start));
+        return ml_from(out);
+    }
+    let diff: map = _num_sub_c(stop, start);
+    if (not diff["ok"]) { return diff; }
+    let step: num = diff["value"] / (n - 1);
+    var i: int = 0;
+    while (i < n) {
+        if (i == n - 1) {
+            push(out, list(stop));
+        } else {
+            let prod: map = _num_mul_c(i, step);
+            if (not prod["ok"]) { return prod; }
+            let v: map = _num_add_c(start, prod["value"]);
+            if (not v["ok"]) { return v; }
+            push(out, list(v["value"]));
+        }
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+# Column vector, half-open [start, stop) by step (numpy arange
+# semantics; count = ceil((stop-start)/step - 1e-9) so a ratio
+# that is an integer up to f64 noise does not add a point).
+# Empty range is invalid_shape: arrays here are at least 1 x 1.
+fn num_arange(start: num, stop: num, step: num) -> map {
+    if (step == 0) { return _num_err("invalid_argument"); }
+    let diff: map = _num_sub_c(stop, start);
+    if (not diff["ok"]) { return diff; }
+    let ratio: num = diff["value"] / step;
+    if (ratio <= 0) { return _num_err("invalid_shape"); }
+    if (ratio > 4194304) { return _num_err("array_too_large"); }
+    var count: int = ceil(ratio - 1e-9);
+    if (count < 1) { count = 1; }
+    var out: list = list();
+    var i: int = 0;
+    while (i < count) {
+        let prod: map = _num_mul_c(i, step);
+        if (not prod["ok"]) { return prod; }
+        let v: map = _num_add_c(start, prod["value"]);
+        if (not v["ok"]) { return v; }
+        push(out, list(v["value"]));
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+# ----------------------------------------------------------------
+# Broadcasting elementwise binary ops and unary elementwise ops
+# ----------------------------------------------------------------
+
+# General 2D broadcasting: each dimension must match or be 1
+# (1 x N, N x 1, 1 x 1 scalar array all broadcast). op is one of
+# "add", "sub", "mul", "div", "pow". Division by a zero element
+# is division_by_zero, never inf.
+fn num_broadcast(op: str, a: int, b: int) -> map {
+    if (op != "add" and op != "sub" and op != "mul" and
+        op != "div" and op != "pow") {
+        return _num_err("invalid_argument");
+    }
+    let ga: map = ml_get(a);
+    if (not ga["ok"]) { return ga; }
+    let gb: map = ml_get(b);
+    if (not gb["ok"]) { return gb; }
+    let ra: list = ga["value"];
+    let rb: list = gb["value"];
+    let ar: int = len(ra);
+    let ac: int = len(ra[0]);
+    let br: int = len(rb);
+    let bc: int = len(rb[0]);
+    if ((ar != br and ar != 1 and br != 1) or
+        (ac != bc and ac != 1 and bc != 1)) {
+        return _num_err("dimension_mismatch");
+    }
+    var rows_n: int = ar;
+    if (br > rows_n) { rows_n = br; }
+    var cols_n: int = ac;
+    if (bc > cols_n) { cols_n = bc; }
+    if (not _num_elems_ok(rows_n, cols_n)) {
+        return _num_err("array_too_large");
+    }
+    var out: list = list();
+    var i: int = 0;
+    while (i < rows_n) {
+        var ia: int = i;
+        if (ar == 1) { ia = 0; }
+        var ib: int = i;
+        if (br == 1) { ib = 0; }
+        var row: list = list();
+        var j: int = 0;
+        while (j < cols_n) {
+            var ja: int = j;
+            if (ac == 1) { ja = 0; }
+            var jb: int = j;
+            if (bc == 1) { jb = 0; }
+            let res: map = _num_binop(op, ra[ia][ja], rb[ib][jb]);
+            if (not res["ok"]) { return res; }
+            push(row, res["value"]);
+            j = j + 1;
+        }
+        push(out, row);
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+fn num_add(a: int, b: int) -> map {
+    return num_broadcast("add", a, b);
+}
+fn num_sub(a: int, b: int) -> map {
+    return num_broadcast("sub", a, b);
+}
+fn num_mul(a: int, b: int) -> map {
+    return num_broadcast("mul", a, b);
+}
+fn num_div(a: int, b: int) -> map {
+    return num_broadcast("div", a, b);
+}
+fn num_pow(a: int, b: int) -> map {
+    return num_broadcast("pow", a, b);
+}
+
+fn _num_apply1(op: str, a: int) -> map {
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    var out: list = list();
+    var i: int = 0;
+    while (i < len(rows)) {
+        var row: list = list();
+        var j: int = 0;
+        while (j < len(rows[i])) {
+            let res: map = _num_unary(op, rows[i][j]);
+            if (not res["ok"]) { return res; }
+            push(row, res["value"]);
+            j = j + 1;
+        }
+        push(out, row);
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+fn num_neg(a: int) -> map { return _num_apply1("neg", a); }
+fn num_abs(a: int) -> map { return _num_apply1("abs", a); }
+fn num_square(a: int) -> map { return _num_apply1("square", a); }
+fn num_reciprocal(a: int) -> map {
+    return _num_apply1("reciprocal", a);
+}
+fn num_sqrt(a: int) -> map { return _num_apply1("sqrt", a); }
+fn num_exp(a: int) -> map { return _num_apply1("exp", a); }
+fn num_log(a: int) -> map { return _num_apply1("log", a); }
+fn num_log10(a: int) -> map { return _num_apply1("log10", a); }
+fn num_sigmoid(a: int) -> map { return _num_apply1("sigmoid", a); }
+fn num_softplus(a: int) -> map {
+    return _num_apply1("softplus", a);
+}
+fn num_gelu(a: int) -> map { return _num_apply1("gelu", a); }
+fn num_erf(a: int) -> map { return _num_apply1("erf", a); }
+fn num_gamma(a: int) -> map { return _num_apply1("gamma", a); }
+fn num_lgamma(a: int) -> map { return _num_apply1("lgamma", a); }
+fn num_bessel_j0(a: int) -> map {
+    return _num_apply1("bessel_j0", a);
+}
+fn num_bessel_j1(a: int) -> map {
+    return _num_apply1("bessel_j1", a);
+}
+
+# Elementwise a^p for a scalar exponent p (checked pow rules).
+fn num_pow_scalar(a: int, p: num) -> map {
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    var out: list = list();
+    var i: int = 0;
+    while (i < len(rows)) {
+        var row: list = list();
+        var j: int = 0;
+        while (j < len(rows[i])) {
+            let res: map = _num_pow_c(rows[i][j], p);
+            if (not res["ok"]) { return res; }
+            push(row, res["value"]);
+            j = j + 1;
+        }
+        push(out, row);
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+fn num_clip(a: int, lo: num, hi: num) -> map {
+    if (lo > hi) { return _num_err("invalid_argument"); }
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    var out: list = list();
+    var i: int = 0;
+    while (i < len(rows)) {
+        var row: list = list();
+        var j: int = 0;
+        while (j < len(rows[i])) {
+            var v: num = rows[i][j];
+            if (v < lo) { v = lo; }
+            if (v > hi) { v = hi; }
+            push(row, v);
+            j = j + 1;
+        }
+        push(out, row);
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+# Result bool: same shape and |a-b| <= atol everywhere.
+fn num_allclose(a: int, b: int, atol: num) -> map {
+    if (atol < 0) { return _num_err("invalid_argument"); }
+    let ga: map = ml_get(a);
+    if (not ga["ok"]) { return ga; }
+    let gb: map = ml_get(b);
+    if (not gb["ok"]) { return gb; }
+    let ra: list = ga["value"];
+    let rb: list = gb["value"];
+    if (len(ra) != len(rb) or len(ra[0]) != len(rb[0])) {
+        return _num_err("dimension_mismatch");
+    }
+    var i: int = 0;
+    while (i < len(ra)) {
+        var j: int = 0;
+        while (j < len(ra[0])) {
+            let d: map = _num_sub_c(ra[i][j], rb[i][j]);
+            if (not d["ok"]) { return _num_ok(false); }
+            if (abs(d["value"]) > atol) { return _num_ok(false); }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return _num_ok(true);
+}
+
+# ----------------------------------------------------------------
+# Slicing / reshaping / joining
+# ----------------------------------------------------------------
+
+# Half-open block [r0, r1) x [c0, c1) with positive steps.
+# No negative indices, no clamping: out-of-range is invalid_shape,
+# step < 1 is invalid_argument, empty result is invalid_shape.
+fn num_slice(a: int, r0: int, r1: int, c0: int, c1: int,
+             rstep: int, cstep: int) -> map {
+    if (rstep < 1 or cstep < 1) {
+        return _num_err("invalid_argument");
+    }
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    if (r0 < 0 or c0 < 0 or r1 > len(rows) or
+        c1 > len(rows[0]) or r1 <= r0 or c1 <= c0) {
+        return _num_err("invalid_shape");
+    }
+    var out: list = list();
+    var i: int = r0;
+    while (i < r1) {
+        var row: list = list();
+        var j: int = c0;
+        while (j < c1) {
+            push(row, rows[i][j]);
+            j = j + cstep;
+        }
+        push(out, row);
+        i = i + rstep;
+    }
+    return ml_from(out);
+}
+
+fn num_rows(a: int, r0: int, r1: int) -> map {
+    let shape: map = ml_shape(a);
+    if (not shape["ok"]) { return shape; }
+    return num_slice(a, r0, r1, 0, shape["value"]["cols"], 1, 1);
+}
+
+fn num_cols(a: int, c0: int, c1: int) -> map {
+    let shape: map = ml_shape(a);
+    if (not shape["ok"]) { return shape; }
+    return num_slice(a, 0, shape["value"]["rows"], c0, c1, 1, 1);
+}
+
+fn num_row(a: int, i: int) -> map { return num_rows(a, i, i + 1); }
+fn num_col(a: int, j: int) -> map { return num_cols(a, j, j + 1); }
+
+# Row-major reshape; element count must match exactly.
+fn num_reshape(a: int, rows_n: int, cols_n: int) -> map {
+    if (rows_n < 1 or cols_n < 1) {
+        return _num_err("invalid_shape");
+    }
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    if (not _num_elems_ok(rows_n, cols_n)) {
+        return _num_err("array_too_large");
+    }
+    if (rows_n * cols_n != len(rows) * len(rows[0])) {
+        return _num_err("dimension_mismatch");
+    }
+    var out: list = _num_zeros_rows(rows_n, cols_n);
+    var k: int = 0;
+    var i: int = 0;
+    while (i < len(rows)) {
+        var j: int = 0;
+        while (j < len(rows[0])) {
+            set(out[floor(k / cols_n)], k % cols_n, rows[i][j]);
+            k = k + 1;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+# Column vector, row-major order.
+fn num_flatten(a: int) -> map {
+    let shape: map = ml_shape(a);
+    if (not shape["ok"]) { return shape; }
+    return num_reshape(a, shape["value"]["elems"], 1);
+}
+
+fn num_concat_h(a: int, b: int) -> map {
+    let ga: map = ml_get(a);
+    if (not ga["ok"]) { return ga; }
+    let gb: map = ml_get(b);
+    if (not gb["ok"]) { return gb; }
+    let ra: list = ga["value"];
+    let rb: list = gb["value"];
+    if (len(ra) != len(rb)) {
+        return _num_err("dimension_mismatch");
+    }
+    if (not _num_elems_ok(len(ra), len(ra[0]) + len(rb[0]))) {
+        return _num_err("array_too_large");
+    }
+    var out: list = list();
+    var i: int = 0;
+    while (i < len(ra)) {
+        var row: list = list();
+        var j: int = 0;
+        while (j < len(ra[0])) { push(row, ra[i][j]); j = j + 1; }
+        j = 0;
+        while (j < len(rb[0])) { push(row, rb[i][j]); j = j + 1; }
+        push(out, row);
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+fn num_concat_v(a: int, b: int) -> map {
+    let ga: map = ml_get(a);
+    if (not ga["ok"]) { return ga; }
+    let gb: map = ml_get(b);
+    if (not gb["ok"]) { return gb; }
+    let ra: list = ga["value"];
+    let rb: list = gb["value"];
+    if (len(ra[0]) != len(rb[0])) {
+        return _num_err("dimension_mismatch");
+    }
+    if (not _num_elems_ok(len(ra) + len(rb), len(ra[0]))) {
+        return _num_err("array_too_large");
+    }
+    var out: list = _num_copy_rows(ra);
+    var i: int = 0;
+    while (i < len(rb)) {
+        var row: list = list();
+        var j: int = 0;
+        while (j < len(rb[0])) { push(row, rb[i][j]); j = j + 1; }
+        push(out, row);
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+fn num_tile(a: int, reps_r: int, reps_c: int) -> map {
+    if (reps_r < 1 or reps_c < 1) {
+        return _num_err("invalid_argument");
+    }
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    let r: int = len(rows);
+    let c: int = len(rows[0]);
+    if (reps_r > 4194304 or reps_c > 4194304 or
+        not _num_elems_ok(r * reps_r, c * reps_c)) {
+        return _num_err("array_too_large");
+    }
+    var out: list = list();
+    var i: int = 0;
+    while (i < r * reps_r) {
+        var row: list = list();
+        var j: int = 0;
+        while (j < c * reps_c) {
+            push(row, rows[i % r][j % c]);
+            j = j + 1;
+        }
+        push(out, row);
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+# ----------------------------------------------------------------
+# Reductions and statistics.
+# axis: 0 = reduce over rows, one result per column (1 x cols);
+#       1 = reduce over columns, one result per row (rows x 1);
+#       2 = all elements, row-major order (1 x 1).
+# Any other axis is invalid_argument. Results are handles even
+# for axis=2, so the shape rule has no exception.
+# ----------------------------------------------------------------
+
+fn _num_vecs(rows: list, axis: int) -> list {
+    var vecs: list = list();
+    if (axis == 0) {
+        var c: int = 0;
+        while (c < len(rows[0])) {
+            var vec: list = list();
+            var r: int = 0;
+            while (r < len(rows)) {
+                push(vec, rows[r][c]);
+                r = r + 1;
+            }
+            push(vecs, vec);
+            c = c + 1;
+        }
+    } else if (axis == 1) {
+        var r: int = 0;
+        while (r < len(rows)) {
+            var vec: list = list();
+            var c: int = 0;
+            while (c < len(rows[0])) {
+                push(vec, rows[r][c]);
+                c = c + 1;
+            }
+            push(vecs, vec);
+            r = r + 1;
+        }
+    } else {
+        var vec: list = list();
+        var r: int = 0;
+        while (r < len(rows)) {
+            var c: int = 0;
+            while (c < len(rows[0])) {
+                push(vec, rows[r][c]);
+                c = c + 1;
+            }
+            r = r + 1;
+        }
+        push(vecs, vec);
+    }
+    return vecs;
+}
+
+fn _num_vec_sum(vec: list) -> map {
+    var sum: num = 0;
+    var i: int = 0;
+    while (i < len(vec)) {
+        let res: map = _num_add_c(sum, vec[i]);
+        if (not res["ok"]) { return res; }
+        sum = res["value"];
+        i = i + 1;
+    }
+    return _num_ok(sum);
+}
+
+fn _num_vec_mean(vec: list) -> map {
+    let sum: map = _num_vec_sum(vec);
+    if (not sum["ok"]) { return sum; }
+    return _num_ok(sum["value"] / len(vec));
+}
+
+# Central moment m_k = mean((x-mean)^k), two-pass, ascending.
+fn _num_vec_moment(vec: list, k: int) -> map {
+    let mean_r: map = _num_vec_mean(vec);
+    if (not mean_r["ok"]) { return mean_r; }
+    let mean: num = mean_r["value"];
+    var sum: num = 0;
+    var i: int = 0;
+    while (i < len(vec)) {
+        let d: num = vec[i] - mean;
+        var p: num = d;
+        var e: int = 1;
+        while (e < k) {
+            let res: map = _num_mul_c(p, d);
+            if (not res["ok"]) { return res; }
+            p = res["value"];
+            e = e + 1;
+        }
+        let res: map = _num_add_c(sum, p);
+        if (not res["ok"]) { return res; }
+        sum = res["value"];
+        i = i + 1;
+    }
+    return _num_ok(sum / len(vec));
+}
+
+fn _num_quantile_sorted(sorted: list, q: num) -> num {
+    # Linear interpolation, "type 7" (numpy default).
+    let n: int = len(sorted);
+    if (n == 1) { return sorted[0]; }
+    let h: num = (n - 1) * q;
+    let lo: int = floor(h);
+    if (lo >= n - 1) { return sorted[n - 1]; }
+    let frac: num = h - lo;
+    let a: num = sorted[lo];
+    let b: num = sorted[lo + 1];
+    return a * (1 - frac) + b * frac;
+}
+
+fn _num_reduce_vec(op: str, vec: list, ddof: int,
+                   q: num) -> map {
+    let n: int = len(vec);
+    if (op == "sum") { return _num_vec_sum(vec); }
+    if (op == "mean") { return _num_vec_mean(vec); }
+    if (op == "prod") {
+        var prod: num = 1;
+        var i: int = 0;
+        while (i < n) {
+            let res: map = _num_mul_c(prod, vec[i]);
+            if (not res["ok"]) { return res; }
+            prod = res["value"];
+            i = i + 1;
+        }
+        return _num_ok(prod);
+    }
+    if (op == "min" or op == "max" or
+        op == "argmin" or op == "argmax") {
+        var best: int = 0;
+        var i: int = 1;
+        while (i < n) {
+            # Strict comparison: first occurrence wins ties.
+            if ((op == "min" or op == "argmin") and
+                vec[i] < vec[best]) { best = i; }
+            if ((op == "max" or op == "argmax") and
+                vec[i] > vec[best]) { best = i; }
+            i = i + 1;
+        }
+        if (op == "argmin" or op == "argmax") {
+            return _num_ok(best);
+        }
+        return _num_ok(vec[best]);
+    }
+    if (op == "var" or op == "std") {
+        if (ddof < 0) { return _num_err("invalid_argument"); }
+        if (n - ddof <= 0) {
+            return _num_err("degenerate_input");
+        }
+        let m2: map = _num_vec_moment(vec, 2);
+        if (not m2["ok"]) { return m2; }
+        let var_r: map = _num_mul_c(m2["value"],
+                                    n / (n - ddof));
+        if (not var_r["ok"]) { return var_r; }
+        let var_v: num = var_r["value"];
+        if (op == "var") { return _num_ok(var_v); }
+        return _num_ok(sqrt(var_v));
+    }
+    if (op == "median" or op == "quantile") {
+        if (q < 0 or q > 1) {
+            return _num_err("invalid_argument");
+        }
+        let sorted: list = sort_num(vec);
+        return _num_ok(_num_quantile_sorted(sorted, q));
+    }
+    if (op == "skewness" or op == "kurtosis") {
+        # Population moment ratios; kurtosis is excess (-3).
+        # Computed on vec / max|vec|: the ratios are scale
+        # invariant and the moments cannot overflow.
+        var mx: num = 0;
+        var si: int = 0;
+        while (si < n) {
+            if (abs(vec[si]) > mx) { mx = abs(vec[si]); }
+            si = si + 1;
+        }
+        if (mx == 0) { return _num_err("degenerate_input"); }
+        var scaled: list = list();
+        si = 0;
+        while (si < n) { push(scaled, vec[si] / mx); si = si + 1; }
+        let m2: map = _num_vec_moment(scaled, 2);
+        if (not m2["ok"]) { return m2; }
+        if (m2["value"] == 0) {
+            return _num_err("degenerate_input");
+        }
+        if (op == "skewness") {
+            let m3: map = _num_vec_moment(scaled, 3);
+            if (not m3["ok"]) { return m3; }
+            return _num_ok(m3["value"] /
+                           pow(m2["value"], 1.5));
+        }
+        let m4: map = _num_vec_moment(scaled, 4);
+        if (not m4["ok"]) { return m4; }
+        return _num_ok(m4["value"] /
+                       (m2["value"] * m2["value"]) - 3);
+    }
+    return _num_err("invalid_argument");
+}
+
+fn _num_axis_op(op: str, a: int, axis: int, ddof: int,
+                q: num) -> map {
+    if (axis < 0 or axis > 2) {
+        return _num_err("invalid_argument");
+    }
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    let vecs: list = _num_vecs(rows, axis);
+    var vals: list = list();
+    var i: int = 0;
+    while (i < len(vecs)) {
+        let res: map = _num_reduce_vec(op, vecs[i], ddof, q);
+        if (not res["ok"]) { return res; }
+        push(vals, res["value"]);
+        i = i + 1;
+    }
+    if (axis == 1) {
+        var out: list = list();
+        i = 0;
+        while (i < len(vals)) {
+            push(out, list(vals[i]));
+            i = i + 1;
+        }
+        return ml_from(out);
+    }
+    return ml_from(list(vals));
+}
+
+fn num_sum_axis(a: int, axis: int) -> map {
+    return _num_axis_op("sum", a, axis, 0, 0);
+}
+fn num_mean_axis(a: int, axis: int) -> map {
+    return _num_axis_op("mean", a, axis, 0, 0);
+}
+fn num_prod_axis(a: int, axis: int) -> map {
+    return _num_axis_op("prod", a, axis, 0, 0);
+}
+fn num_min_axis(a: int, axis: int) -> map {
+    return _num_axis_op("min", a, axis, 0, 0);
+}
+fn num_max_axis(a: int, axis: int) -> map {
+    return _num_axis_op("max", a, axis, 0, 0);
+}
+fn num_argmin_axis(a: int, axis: int) -> map {
+    return _num_axis_op("argmin", a, axis, 0, 0);
+}
+fn num_argmax_axis(a: int, axis: int) -> map {
+    return _num_axis_op("argmax", a, axis, 0, 0);
+}
+# ddof: 0 = population, 1 = sample. n - ddof must be positive.
+fn num_var_axis(a: int, axis: int, ddof: int) -> map {
+    return _num_axis_op("var", a, axis, ddof, 0);
+}
+fn num_std_axis(a: int, axis: int, ddof: int) -> map {
+    return _num_axis_op("std", a, axis, ddof, 0);
+}
+fn num_median_axis(a: int, axis: int) -> map {
+    return _num_axis_op("median", a, axis, 0, 0.5);
+}
+fn num_quantile_axis(a: int, axis: int, q: num) -> map {
+    return _num_axis_op("quantile", a, axis, 0, q);
+}
+fn num_skewness_axis(a: int, axis: int) -> map {
+    return _num_axis_op("skewness", a, axis, 0, 0);
+}
+fn num_kurtosis_axis(a: int, axis: int) -> map {
+    return _num_axis_op("kurtosis", a, axis, 0, 0);
+}
+
+# Inclusive cumulative sum along axis 0 or 1, ascending order.
+fn num_cumsum_axis(a: int, axis: int) -> map {
+    if (axis != 0 and axis != 1) {
+        return _num_err("invalid_argument");
+    }
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    var out: list = _num_copy_rows(rows);
+    if (axis == 0) {
+        var c: int = 0;
+        while (c < len(rows[0])) {
+            var i: int = 1;
+            while (i < len(rows)) {
+                let res: map = _num_add_c(out[i - 1][c],
+                                          rows[i][c]);
+                if (not res["ok"]) { return res; }
+                set(out[i], c, res["value"]);
+                i = i + 1;
+            }
+            c = c + 1;
+        }
+    } else {
+        var i: int = 0;
+        while (i < len(rows)) {
+            var j: int = 1;
+            while (j < len(rows[0])) {
+                let res: map = _num_add_c(out[i][j - 1],
+                                          rows[i][j]);
+                if (not res["ok"]) { return res; }
+                set(out[i], j, res["value"]);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+    }
+    return ml_from(out);
+}
+
+# First differences along axis 0 or 1; that dimension shrinks by
+# one and must start at >= 2.
+fn num_diff_axis(a: int, axis: int) -> map {
+    if (axis != 0 and axis != 1) {
+        return _num_err("invalid_argument");
+    }
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    var out: list = list();
+    if (axis == 0) {
+        if (len(rows) < 2) { return _num_err("invalid_shape"); }
+        var i: int = 1;
+        while (i < len(rows)) {
+            var row: list = list();
+            var j: int = 0;
+            while (j < len(rows[0])) {
+                let res: map = _num_sub_c(rows[i][j],
+                                          rows[i - 1][j]);
+                if (not res["ok"]) { return res; }
+                push(row, res["value"]);
+                j = j + 1;
+            }
+            push(out, row);
+            i = i + 1;
+        }
+    } else {
+        if (len(rows[0]) < 2) {
+            return _num_err("invalid_shape");
+        }
+        var i: int = 0;
+        while (i < len(rows)) {
+            var row: list = list();
+            var j: int = 1;
+            while (j < len(rows[0])) {
+                let res: map = _num_sub_c(rows[i][j],
+                                          rows[i][j - 1]);
+                if (not res["ok"]) { return res; }
+                push(row, res["value"]);
+                j = j + 1;
+            }
+            push(out, row);
+            i = i + 1;
+        }
+    }
+    return ml_from(out);
+}
+
+# Covariance between columns; rows are observations.
+# ddof: 0 = population, 1 = sample (numpy cov default is 1,
+# here it is explicit because the language has no defaults).
+fn num_cov(a: int, ddof: int) -> map {
+    if (ddof < 0) { return _num_err("invalid_argument"); }
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    let n: int = len(rows);
+    let d: int = len(rows[0]);
+    if (n - ddof <= 0) { return _num_err("degenerate_input"); }
+    if (not _num_elems_ok(d, d)) {
+        return _num_err("array_too_large");
+    }
+    let cols: list = _num_vecs(rows, 0);
+    var means: list = list();
+    var c: int = 0;
+    while (c < d) {
+        let m: map = _num_vec_mean(cols[c]);
+        if (not m["ok"]) { return m; }
+        push(means, m["value"]);
+        c = c + 1;
+    }
+    var out: list = _num_zeros_rows(d, d);
+    var i: int = 0;
+    while (i < d) {
+        var j: int = 0;
+        while (j < d) {
+            var sum: num = 0;
+            var r: int = 0;
+            while (r < n) {
+                let prod: map = _num_mul_c(rows[r][i] - means[i],
+                                           rows[r][j] - means[j]);
+                if (not prod["ok"]) { return prod; }
+                let res: map = _num_add_c(sum, prod["value"]);
+                if (not res["ok"]) { return res; }
+                sum = res["value"];
+                r = r + 1;
+            }
+            set(out[i], j, sum / (n - ddof));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+# Pearson correlation between columns (rows are observations).
+# A constant column is degenerate_input, not nan.
+fn num_corr(a: int) -> map {
+    let cov_r: map = num_cov(a, 0);
+    if (not cov_r["ok"]) { return cov_r; }
+    let cov_h: int = cov_r["value"];
+    let cov: list = ml_get(cov_h)["value"];
+    ml_close(cov_h);
+    let d: int = len(cov);
+    var i: int = 0;
+    while (i < d) {
+        if (cov[i][i] <= 0) {
+            return _num_err("degenerate_input");
+        }
+        i = i + 1;
+    }
+    var out: list = _num_zeros_rows(d, d);
+    i = 0;
+    while (i < d) {
+        var j: int = 0;
+        while (j < d) {
+            if (i == j) {
+                set(out[i], j, 1);
+            } else {
+                let denom: num = sqrt(cov[i][i]) * sqrt(cov[j][j]);
+                var v: num = cov[i][j] / denom;
+                if (v > 1) { v = 1; }
+                if (v < -1) { v = -1; }
+                set(out[i], j, v);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+# Equal-width histogram over [min, max]; bins are half-open
+# except the last, which includes max. Constant data expands the
+# range to [v-0.5, v+0.5] (numpy behaviour). Value is a map
+# {counts: 1 x bins handle, edges: 1 x (bins+1) handle}; the
+# caller closes both.
+fn num_histogram(a: int, bins: int) -> map {
+    if (bins < 1) { return _num_err("invalid_argument"); }
+    if (bins > 4194303) { return _num_err("array_too_large"); }
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let flat: list = _num_vecs(got["value"], 2)[0];
+    var lo: num = flat[0];
+    var hi: num = flat[0];
+    var i: int = 1;
+    while (i < len(flat)) {
+        if (flat[i] < lo) { lo = flat[i]; }
+        if (flat[i] > hi) { hi = flat[i]; }
+        i = i + 1;
+    }
+    if (lo == hi) { lo = lo - 0.5; hi = hi + 0.5; }
+    let width_r: map = _num_sub_c(hi, lo);
+    if (not width_r["ok"]) { return width_r; }
+    let width: num = width_r["value"] / bins;
+    var counts: list = list();
+    i = 0;
+    while (i < bins) { push(counts, 0); i = i + 1; }
+    i = 0;
+    while (i < len(flat)) {
+        var idx: int = floor((flat[i] - lo) / width);
+        if (idx >= bins) { idx = bins - 1; }
+        if (idx < 0) { idx = 0; }
+        set(counts, idx, counts[idx] + 1);
+        i = i + 1;
+    }
+    var edges: list = list();
+    i = 0;
+    while (i <= bins) {
+        if (i == bins) { push(edges, hi); }
+        else {
+            let prod: map = _num_mul_c(i, width);
+            if (not prod["ok"]) { return prod; }
+            let edge: map = _num_add_c(lo, prod["value"]);
+            if (not edge["ok"]) { return edge; }
+            push(edges, edge["value"]);
+        }
+        i = i + 1;
+    }
+    let counts_r: map = ml_from(list(counts));
+    if (not counts_r["ok"]) { return counts_r; }
+    let edges_r: map = ml_from(list(edges));
+    if (not edges_r["ok"]) {
+        ml_close(counts_r["value"]);
+        return edges_r;
+    }
+    var value: map = map();
+    set(value, "counts", counts_r["value"]);
+    set(value, "edges", edges_r["value"]);
+    return _num_ok(value);
+}
+
+# ----------------------------------------------------------------
+# Linear algebra. Dense f64, partial pivoting / Householder /
+# Jacobi as declared per function. Singularity tolerance, where
+# used: pivot <= scale * n * eps with scale = max |a_ij| and
+# eps = 2.22e-16, unless stated otherwise. Boxed-row algorithms:
+# right for small/medium matrices; num_matmul is the fast path.
+# ----------------------------------------------------------------
+
+fn _num_max_abs(rows: list) -> num {
+    var m: num = 0;
+    var i: int = 0;
+    while (i < len(rows)) {
+        var j: int = 0;
+        while (j < len(rows[0])) {
+            if (abs(rows[i][j]) > m) { m = abs(rows[i][j]); }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return m;
+}
+
+# Scaled Euclidean norm: no overflow from squaring.
+fn _num_vec_norm2(vec: list) -> map {
+    var m: num = 0;
+    var i: int = 0;
+    while (i < len(vec)) {
+        if (abs(vec[i]) > m) { m = abs(vec[i]); }
+        i = i + 1;
+    }
+    if (m == 0) { return _num_ok(0); }
+    var sum: num = 0;
+    i = 0;
+    while (i < len(vec)) {
+        let t: num = vec[i] / m;
+        sum = sum + t * t;
+        i = i + 1;
+    }
+    return _num_mul_c(m, sqrt(sum));
+}
+
+# LU with partial pivoting. Value {lu, perm, sign, singular}:
+# lu packs unit L below the diagonal and U on/above it, perm is
+# the row permutation (row i of PA is row perm[i] of A), sign is
+# the permutation sign. singular=true when a pivot falls at or
+# below the declared tolerance; factorization stops there.
+fn _num_lu_factor(rows: list) -> map {
+    let n: int = len(rows);
+    var lu: list = _num_copy_rows(rows);
+    var perm: list = list();
+    var i: int = 0;
+    while (i < n) { push(perm, i); i = i + 1; }
+    var sign: num = 1;
+    let scale: num = _num_max_abs(rows);
+    let tol: num = scale * n * _num_eps();
+    var singular: bool = false;
+    var k: int = 0;
+    while (k < n and not singular) {
+        var piv: int = k;
+        i = k + 1;
+        while (i < n) {
+            if (abs(lu[i][k]) > abs(lu[piv][k])) { piv = i; }
+            i = i + 1;
+        }
+        if (abs(lu[piv][k]) <= tol) {
+            singular = true;
+        } else {
+            if (piv != k) {
+                let tmp_row: list = lu[k];
+                set(lu, k, lu[piv]);
+                set(lu, piv, tmp_row);
+                let tmp_p: int = perm[k];
+                set(perm, k, perm[piv]);
+                set(perm, piv, tmp_p);
+                sign = 0 - sign;
+            }
+            i = k + 1;
+            while (i < n) {
+                let factor: num = lu[i][k] / lu[k][k];
+                set(lu[i], k, factor);
+                var j: int = k + 1;
+                while (j < n) {
+                    let prod: map = _num_mul_c(factor, lu[k][j]);
+                    if (not prod["ok"]) { return prod; }
+                    let res: map = _num_sub_c(lu[i][j],
+                                              prod["value"]);
+                    if (not res["ok"]) { return res; }
+                    set(lu[i], j, res["value"]);
+                    j = j + 1;
+                }
+                i = i + 1;
+            }
+        }
+        k = k + 1;
+    }
+    var value: map = map();
+    set(value, "lu", lu);
+    set(value, "perm", perm);
+    set(value, "sign", sign);
+    set(value, "singular", singular);
+    return _num_ok(value);
+}
+
+# Solve with a nonsingular LU factor; b is n x k rows.
+fn _num_lu_solve(factor: map, b: list) -> map {
+    let lu: list = factor["lu"];
+    let perm: list = factor["perm"];
+    let n: int = len(lu);
+    let k_cols: int = len(b[0]);
+    var x: list = _num_zeros_rows(n, k_cols);
+    var i: int = 0;
+    while (i < n) {
+        var j: int = 0;
+        while (j < k_cols) {
+            set(x[i], j, b[perm[i]][j]);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    # Forward substitution, unit L.
+    i = 0;
+    while (i < n) {
+        var t: int = 0;
+        while (t < i) {
+            var j: int = 0;
+            while (j < k_cols) {
+                let prod: map = _num_mul_c(lu[i][t], x[t][j]);
+                if (not prod["ok"]) { return prod; }
+                let res: map = _num_sub_c(x[i][j], prod["value"]);
+                if (not res["ok"]) { return res; }
+                set(x[i], j, res["value"]);
+                j = j + 1;
+            }
+            t = t + 1;
+        }
+        i = i + 1;
+    }
+    # Back substitution, U.
+    i = n - 1;
+    while (i >= 0) {
+        var t: int = i + 1;
+        while (t < n) {
+            var j: int = 0;
+            while (j < k_cols) {
+                let prod: map = _num_mul_c(lu[i][t], x[t][j]);
+                if (not prod["ok"]) { return prod; }
+                let res: map = _num_sub_c(x[i][j], prod["value"]);
+                if (not res["ok"]) { return res; }
+                set(x[i], j, res["value"]);
+                j = j + 1;
+            }
+            t = t + 1;
+        }
+        var j: int = 0;
+        while (j < k_cols) {
+            let res: map = _num_div_c(x[i][j], lu[i][i]);
+            if (not res["ok"]) { return res; }
+            set(x[i], j, res["value"]);
+            j = j + 1;
+        }
+        i = i - 1;
+    }
+    return _num_ok(x);
+}
+
+fn _num_square_rows(a: int) -> map {
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    if (len(rows) != len(rows[0])) {
+        return _num_err("invalid_shape");
+    }
+    return got;
+}
+
+# Solve A x = b (A square nonsingular, b n x k), Gauss
+# elimination with partial pivoting.
+fn num_solve(a: int, b: int) -> map {
+    let ga: map = _num_square_rows(a);
+    if (not ga["ok"]) { return ga; }
+    let gb: map = ml_get(b);
+    if (not gb["ok"]) { return gb; }
+    let rows: list = ga["value"];
+    if (len(gb["value"]) != len(rows)) {
+        return _num_err("dimension_mismatch");
+    }
+    let fr: map = _num_lu_factor(rows);
+    if (not fr["ok"]) { return fr; }
+    if (fr["value"]["singular"]) {
+        return _num_err("singular_matrix");
+    }
+    let xr: map = _num_lu_solve(fr["value"], gb["value"]);
+    if (not xr["ok"]) { return xr; }
+    return ml_from(xr["value"]);
+}
+
+fn num_inv(a: int) -> map {
+    let ga: map = _num_square_rows(a);
+    if (not ga["ok"]) { return ga; }
+    let rows: list = ga["value"];
+    let fr: map = _num_lu_factor(rows);
+    if (not fr["ok"]) { return fr; }
+    if (fr["value"]["singular"]) {
+        return _num_err("singular_matrix");
+    }
+    let xr: map = _num_lu_solve(fr["value"],
+                                _num_eye_rows(len(rows)));
+    if (not xr["ok"]) { return xr; }
+    return ml_from(xr["value"]);
+}
+
+# Determinant (result num). A matrix singular within the
+# declared pivot tolerance has determinant exactly 0 here.
+fn num_det(a: int) -> map {
+    let ga: map = _num_square_rows(a);
+    if (not ga["ok"]) { return ga; }
+    let rows: list = ga["value"];
+    let fr: map = _num_lu_factor(rows);
+    if (not fr["ok"]) { return fr; }
+    if (fr["value"]["singular"]) { return _num_ok(0); }
+    let lu: list = fr["value"]["lu"];
+    var det: num = fr["value"]["sign"];
+    var i: int = 0;
+    while (i < len(rows)) {
+        let res: map = _num_mul_c(det, lu[i][i]);
+        if (not res["ok"]) { return res; }
+        det = res["value"];
+        i = i + 1;
+    }
+    return _num_ok(det);
+}
+
+# PA = LU with partial pivoting. Value {l, u, p} handles;
+# caller closes all three. Singular A is singular_matrix
+# (declared: this factorization does not complete on singular
+# input, unlike LAPACK getrf).
+fn num_lu(a: int) -> map {
+    let ga: map = _num_square_rows(a);
+    if (not ga["ok"]) { return ga; }
+    let rows: list = ga["value"];
+    let n: int = len(rows);
+    let fr: map = _num_lu_factor(rows);
+    if (not fr["ok"]) { return fr; }
+    if (fr["value"]["singular"]) {
+        return _num_err("singular_matrix");
+    }
+    let lu: list = fr["value"]["lu"];
+    let perm: list = fr["value"]["perm"];
+    var l_rows: list = _num_eye_rows(n);
+    var u_rows: list = _num_zeros_rows(n, n);
+    var p_rows: list = _num_zeros_rows(n, n);
+    var i: int = 0;
+    while (i < n) {
+        set(p_rows[i], perm[i], 1);
+        var j: int = 0;
+        while (j < n) {
+            if (j < i) { set(l_rows[i], j, lu[i][j]); }
+            if (j >= i) { set(u_rows[i], j, lu[i][j]); }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    let l_r: map = ml_from(l_rows);
+    if (not l_r["ok"]) { return l_r; }
+    let u_r: map = ml_from(u_rows);
+    if (not u_r["ok"]) { ml_close(l_r["value"]); return u_r; }
+    let p_r: map = ml_from(p_rows);
+    if (not p_r["ok"]) {
+        ml_close(l_r["value"]);
+        ml_close(u_r["value"]);
+        return p_r;
+    }
+    var value: map = map();
+    set(value, "l", l_r["value"]);
+    set(value, "u", u_r["value"]);
+    set(value, "p", p_r["value"]);
+    return _num_ok(value);
+}
+
+# Thin QR by Householder reflections, m >= n. Value {q, r}
+# handles (q m x n orthonormal columns, r n x n upper
+# triangular); caller closes both. Rank-deficient A still
+# factorizes, with a zero (within rounding) R diagonal.
+fn _num_qr_rows(rows: list) -> map {
+    let m: int = len(rows);
+    let n: int = len(rows[0]);
+    var a: list = _num_copy_rows(rows);
+    var q: list = _num_eye_rows(m);
+    var k: int = 0;
+    while (k < n) {
+        var col: list = list();
+        var i: int = k;
+        while (i < m) { push(col, a[i][k]); i = i + 1; }
+        let norm_r: map = _num_vec_norm2(col);
+        if (not norm_r["ok"]) { return norm_r; }
+        let norm_x: num = norm_r["value"];
+        if (norm_x > 0) {
+            var alpha: num = 0 - norm_x;
+            if (a[k][k] < 0) { alpha = norm_x; }
+            var v: list = list();
+            i = k;
+            while (i < m) {
+                if (i == k) {
+                    let d: map = _num_sub_c(a[i][k], alpha);
+                    if (not d["ok"]) { return d; }
+                    push(v, d["value"]);
+                } else { push(v, a[i][k]); }
+                i = i + 1;
+            }
+            let vnorm: num = _num_vec_norm2(v)["value"];
+            i = 0;
+            while (i < len(v)) {
+                set(v, i, v[i] / vnorm);
+                i = i + 1;
+            }
+            # A[k..][k..] := (I - 2 v v^T) A[k..][k..]
+            var j: int = k;
+            while (j < n) {
+                var dot: num = 0;
+                i = k;
+                while (i < m) {
+                    let prod: map = _num_mul_c(v[i - k], a[i][j]);
+                    if (not prod["ok"]) { return prod; }
+                    let res: map = _num_add_c(dot, prod["value"]);
+                    if (not res["ok"]) { return res; }
+                    dot = res["value"];
+                    i = i + 1;
+                }
+                i = k;
+                while (i < m) {
+                    let prod: map = _num_mul_c(2 * v[i - k], dot);
+                    if (not prod["ok"]) { return prod; }
+                    let res: map = _num_sub_c(a[i][j],
+                                              prod["value"]);
+                    if (not res["ok"]) { return res; }
+                    set(a[i], j, res["value"]);
+                    i = i + 1;
+                }
+                j = j + 1;
+            }
+            set(a[k], k, alpha);
+            i = k + 1;
+            while (i < m) { set(a[i], k, 0); i = i + 1; }
+            # Q := Q (I - 2 v v^T) on columns k..
+            i = 0;
+            while (i < m) {
+                var dot: num = 0;
+                var t: int = k;
+                while (t < m) {
+                    dot = dot + q[i][t] * v[t - k];
+                    t = t + 1;
+                }
+                t = k;
+                while (t < m) {
+                    set(q[i], t, q[i][t] - 2 * dot * v[t - k]);
+                    t = t + 1;
+                }
+                i = i + 1;
+            }
+        }
+        k = k + 1;
+    }
+    var q_thin: list = list();
+    var i: int = 0;
+    while (i < m) {
+        var row: list = list();
+        var j: int = 0;
+        while (j < n) { push(row, q[i][j]); j = j + 1; }
+        push(q_thin, row);
+        i = i + 1;
+    }
+    var r_rows: list = list();
+    i = 0;
+    while (i < n) {
+        var row: list = list();
+        var j: int = 0;
+        while (j < n) {
+            if (j < i) { push(row, 0); }
+            else { push(row, a[i][j]); }
+            j = j + 1;
+        }
+        push(r_rows, row);
+        i = i + 1;
+    }
+    var value: map = map();
+    set(value, "q", q_thin);
+    set(value, "r", r_rows);
+    return _num_ok(value);
+}
+
+fn num_qr(a: int) -> map {
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let rows: list = got["value"];
+    if (len(rows) < len(rows[0])) {
+        return _num_err("invalid_shape");
+    }
+    let qr: map = _num_qr_rows(rows);
+    if (not qr["ok"]) { return qr; }
+    let q_r: map = ml_from(qr["value"]["q"]);
+    if (not q_r["ok"]) { return q_r; }
+    let r_r: map = ml_from(qr["value"]["r"]);
+    if (not r_r["ok"]) { ml_close(q_r["value"]); return r_r; }
+    var value: map = map();
+    set(value, "q", q_r["value"]);
+    set(value, "r", r_r["value"]);
+    return _num_ok(value);
+}
+
+# Least squares min ||A x - b||, A m x n with m >= n, b m x k,
+# via Householder QR (not normal equations). Rank-deficient A
+# (R diagonal at/below scale * max(m,n) * eps) is
+# singular_matrix; there is no minimum-norm fallback.
+fn num_lstsq(a: int, b: int) -> map {
+    let ga: map = ml_get(a);
+    if (not ga["ok"]) { return ga; }
+    let gb: map = ml_get(b);
+    if (not gb["ok"]) { return gb; }
+    let rows: list = ga["value"];
+    let brows: list = gb["value"];
+    let m: int = len(rows);
+    let n: int = len(rows[0]);
+    if (m < n) { return _num_err("invalid_shape"); }
+    if (len(brows) != m) {
+        return _num_err("dimension_mismatch");
+    }
+    let qr: map = _num_qr_rows(rows);
+    if (not qr["ok"]) { return qr; }
+    let q: list = qr["value"]["q"];
+    let r: list = qr["value"]["r"];
+    var scale: num = 0;
+    var i: int = 0;
+    while (i < n) {
+        if (abs(r[i][i]) > scale) { scale = abs(r[i][i]); }
+        i = i + 1;
+    }
+    var big: int = m;
+    if (n > big) { big = n; }
+    let tol: num = scale * big * _num_eps();
+    i = 0;
+    while (i < n) {
+        if (abs(r[i][i]) <= tol) {
+            return _num_err("singular_matrix");
+        }
+        i = i + 1;
+    }
+    let k_cols: int = len(brows[0]);
+    # y = Q^T b, then back substitution R x = y.
+    var x: list = _num_zeros_rows(n, k_cols);
+    i = 0;
+    while (i < n) {
+        var j: int = 0;
+        while (j < k_cols) {
+            var dot: num = 0;
+            var t: int = 0;
+            while (t < m) {
+                let prod: map = _num_mul_c(q[t][i], brows[t][j]);
+                if (not prod["ok"]) { return prod; }
+                let res: map = _num_add_c(dot, prod["value"]);
+                if (not res["ok"]) { return res; }
+                dot = res["value"];
+                t = t + 1;
+            }
+            set(x[i], j, dot);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    i = n - 1;
+    while (i >= 0) {
+        var t: int = i + 1;
+        while (t < n) {
+            var j: int = 0;
+            while (j < k_cols) {
+                let prod: map = _num_mul_c(r[i][t], x[t][j]);
+                if (not prod["ok"]) { return prod; }
+                let res: map = _num_sub_c(x[i][j], prod["value"]);
+                if (not res["ok"]) { return res; }
+                set(x[i], j, res["value"]);
+                j = j + 1;
+            }
+            t = t + 1;
+        }
+        var j: int = 0;
+        while (j < k_cols) {
+            let res: map = _num_div_c(x[i][j], r[i][i]);
+            if (not res["ok"]) { return res; }
+            set(x[i], j, res["value"]);
+            j = j + 1;
+        }
+        i = i - 1;
+    }
+    return ml_from(x);
+}
+
+fn _num_is_symmetric(rows: list) -> bool {
+    let scale: num = _num_max_abs(rows);
+    let tol: num = 1e-9 * scale;
+    var i: int = 0;
+    while (i < len(rows)) {
+        var j: int = i + 1;
+        while (j < len(rows)) {
+            if (abs(rows[i][j] - rows[j][i]) > tol) {
+                return false;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+# Cholesky A = L L^T, L lower triangular. A must be symmetric
+# (relative tolerance 1e-9) and positive definite; a pivot at or
+# below scale * n * eps is not_positive_definite.
+fn num_cholesky(a: int) -> map {
+    let ga: map = _num_square_rows(a);
+    if (not ga["ok"]) { return ga; }
+    let rows: list = ga["value"];
+    if (not _num_is_symmetric(rows)) {
+        return _num_err("invalid_argument");
+    }
+    let n: int = len(rows);
+    let tol: num = _num_max_abs(rows) * n * _num_eps();
+    var l_rows: list = _num_zeros_rows(n, n);
+    var i: int = 0;
+    while (i < n) {
+        var j: int = 0;
+        while (j <= i) {
+            var sum: num = 0;
+            var t: int = 0;
+            while (t < j) {
+                let prod: map = _num_mul_c(l_rows[i][t],
+                                           l_rows[j][t]);
+                if (not prod["ok"]) { return prod; }
+                let res: map = _num_add_c(sum, prod["value"]);
+                if (not res["ok"]) { return res; }
+                sum = res["value"];
+                t = t + 1;
+            }
+            if (i == j) {
+                let d_r: map = _num_sub_c(rows[i][i], sum);
+                if (not d_r["ok"]) { return d_r; }
+                let d: num = d_r["value"];
+                if (d <= tol) {
+                    return _num_err("not_positive_definite");
+                }
+                set(l_rows[i], i, sqrt(d));
+            } else {
+                let num_r: map = _num_sub_c(rows[i][j], sum);
+                if (not num_r["ok"]) { return num_r; }
+                let res: map = _num_div_c(num_r["value"],
+                                          l_rows[j][j]);
+                if (not res["ok"]) { return res; }
+                set(l_rows[i], j, res["value"]);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return ml_from(l_rows);
+}
+
+# Eigendecomposition of a real symmetric matrix by cyclic Jacobi
+# rotations (max 100 sweeps, off-diagonal Frobenius <= 1e-15 on
+# the matrix scaled by max |a_ij|). Value {values: n x 1 handle
+# in descending order, vectors: n x n handle whose columns are
+# the matching unit eigenvectors, sign-fixed so the largest
+# absolute component of each column is positive}. Caller closes
+# both. Non-symmetric input (rel. tol 1e-9) is invalid_argument.
+fn num_eig_sym(a: int) -> map {
+    let ga: map = _num_square_rows(a);
+    if (not ga["ok"]) { return ga; }
+    let rows: list = ga["value"];
+    if (not _num_is_symmetric(rows)) {
+        return _num_err("invalid_argument");
+    }
+    let n: int = len(rows);
+    let scale: num = _num_max_abs(rows);
+    var m: list = _num_zeros_rows(n, n);
+    var i: int = 0;
+    while (i < n) {
+        var j: int = 0;
+        while (j < n) {
+            if (scale > 0) {
+                set(m[i], j,
+                    (rows[i][j] / 2 + rows[j][i] / 2) / scale);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    var v: list = _num_eye_rows(n);
+    var sweep: int = 0;
+    var done: bool = false;
+    while (sweep < 100 and not done) {
+        var off: num = 0;
+        i = 0;
+        while (i < n) {
+            var j: int = i + 1;
+            while (j < n) {
+                off = off + m[i][j] * m[i][j];
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        if (sqrt(off) <= 1e-15) {
+            done = true;
+        } else {
+            var p: int = 0;
+            while (p < n) {
+                var qq: int = p + 1;
+                while (qq < n) {
+                    if (abs(m[p][qq]) > 1e-18) {
+                        let theta: num = (m[qq][qq] - m[p][p]) /
+                                         (2 * m[p][qq]);
+                        var t: num = 0;
+                        if (abs(theta) > 1e150) {
+                            t = 0.5 / theta;
+                        } else if (theta >= 0) {
+                            t = 1 / (theta + sqrt(theta * theta + 1));
+                        } else {
+                            t = -1 / (0 - theta +
+                                      sqrt(theta * theta + 1));
+                        }
+                        let c: num = 1 / sqrt(t * t + 1);
+                        let s: num = t * c;
+                        var r: int = 0;
+                        while (r < n) {
+                            let arp: num = m[r][p];
+                            let arq: num = m[r][qq];
+                            set(m[r], p, c * arp - s * arq);
+                            set(m[r], qq, s * arp + c * arq);
+                            r = r + 1;
+                        }
+                        r = 0;
+                        while (r < n) {
+                            let apr: num = m[p][r];
+                            let aqr: num = m[qq][r];
+                            set(m[p], r, c * apr - s * aqr);
+                            set(m[qq], r, s * apr + c * aqr);
+                            r = r + 1;
+                        }
+                        r = 0;
+                        while (r < n) {
+                            let vrp: num = v[r][p];
+                            let vrq: num = v[r][qq];
+                            set(v[r], p, c * vrp - s * vrq);
+                            set(v[r], qq, s * vrp + c * vrq);
+                            r = r + 1;
+                        }
+                    }
+                    qq = qq + 1;
+                }
+                p = p + 1;
+            }
+        }
+        sweep = sweep + 1;
+    }
+    # Sort eigenvalues descending (selection sort on indices,
+    # first maximum wins: deterministic for repeated values).
+    var order: list = list();
+    i = 0;
+    while (i < n) { push(order, i); i = i + 1; }
+    i = 0;
+    while (i < n) {
+        var best: int = i;
+        var j: int = i + 1;
+        while (j < n) {
+            if (m[order[j]][order[j]] > m[order[best]][order[best]]) {
+                best = j;
+            }
+            j = j + 1;
+        }
+        let tmp: int = order[i];
+        set(order, i, order[best]);
+        set(order, best, tmp);
+        i = i + 1;
+    }
+    var values: list = list();
+    var vectors: list = _num_zeros_rows(n, n);
+    var col: int = 0;
+    while (col < n) {
+        let src: int = order[col];
+        let val: map = _num_mul_c(m[src][src], scale);
+        if (not val["ok"]) { return val; }
+        push(values, list(val["value"]));
+        var flip: num = 1;
+        var big_row: int = 0;
+        i = 1;
+        while (i < n) {
+            if (abs(v[i][src]) > abs(v[big_row][src])) {
+                big_row = i;
+            }
+            i = i + 1;
+        }
+        if (v[big_row][src] < 0) { flip = -1; }
+        i = 0;
+        while (i < n) {
+            set(vectors[i], col, flip * v[i][src]);
+            i = i + 1;
+        }
+        col = col + 1;
+    }
+    let values_r: map = ml_from(values);
+    if (not values_r["ok"]) { return values_r; }
+    let vectors_r: map = ml_from(vectors);
+    if (not vectors_r["ok"]) {
+        ml_close(values_r["value"]);
+        return vectors_r;
+    }
+    var value: map = map();
+    set(value, "values", values_r["value"]);
+    set(value, "vectors", vectors_r["value"]);
+    return _num_ok(value);
+}
+
+# Numerical rank by Gaussian elimination with partial pivoting,
+# tolerance scale * max(rows, cols) * eps. Result num (int).
+fn num_rank(a: int) -> map {
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    var m: list = _num_copy_rows(got["value"]);
+    let rows_n: int = len(m);
+    let cols_n: int = len(m[0]);
+    var big: int = rows_n;
+    if (cols_n > big) { big = cols_n; }
+    let tol: num = _num_max_abs(m) * big * _num_eps();
+    var rank: int = 0;
+    var r: int = 0;
+    var c: int = 0;
+    while (r < rows_n and c < cols_n) {
+        var piv: int = r;
+        var i: int = r + 1;
+        while (i < rows_n) {
+            if (abs(m[i][c]) > abs(m[piv][c])) { piv = i; }
+            i = i + 1;
+        }
+        if (abs(m[piv][c]) <= tol) {
+            c = c + 1;
+        } else {
+            if (piv != r) {
+                let tmp: list = m[r];
+                set(m, r, m[piv]);
+                set(m, piv, tmp);
+            }
+            i = r + 1;
+            while (i < rows_n) {
+                let factor: num = m[i][c] / m[r][c];
+                var j: int = c;
+                while (j < cols_n) {
+                    let prod: map = _num_mul_c(factor, m[r][j]);
+                    if (not prod["ok"]) { return prod; }
+                    let res: map = _num_sub_c(m[i][j],
+                                              prod["value"]);
+                    if (not res["ok"]) { return res; }
+                    set(m[i], j, res["value"]);
+                    j = j + 1;
+                }
+                i = i + 1;
+            }
+            rank = rank + 1;
+            r = r + 1;
+            c = c + 1;
+        }
+    }
+    return _num_ok(rank);
+}
+
+fn num_trace(a: int) -> map {
+    let ga: map = _num_square_rows(a);
+    if (not ga["ok"]) { return ga; }
+    let rows: list = ga["value"];
+    var sum: num = 0;
+    var i: int = 0;
+    while (i < len(rows)) {
+        let res: map = _num_add_c(sum, rows[i][i]);
+        if (not res["ok"]) { return res; }
+        sum = res["value"];
+        i = i + 1;
+    }
+    return _num_ok(sum);
+}
+
+fn _num_flat_vec(rows: list) -> list {
+    var vec: list = list();
+    var i: int = 0;
+    while (i < len(rows)) {
+        var j: int = 0;
+        while (j < len(rows[0])) {
+            push(vec, rows[i][j]);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return vec;
+}
+
+# p-norm of all elements treated as one vector (declared: this
+# is not an induced matrix norm), p >= 1. Scaled by max |x| so
+# large entries do not overflow. Result num.
+fn num_norm_p(a: int, p: num) -> map {
+    if (p < 1) { return _num_err("invalid_argument"); }
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    let vec: list = _num_flat_vec(got["value"]);
+    var mx: num = 0;
+    var i: int = 0;
+    while (i < len(vec)) {
+        if (abs(vec[i]) > mx) { mx = abs(vec[i]); }
+        i = i + 1;
+    }
+    if (mx == 0) { return _num_ok(0); }
+    var sum: num = 0;
+    i = 0;
+    while (i < len(vec)) {
+        let t: map = _num_pow_c(abs(vec[i]) / mx, p);
+        if (not t["ok"]) { return t; }
+        let res: map = _num_add_c(sum, t["value"]);
+        if (not res["ok"]) { return res; }
+        sum = res["value"];
+        i = i + 1;
+    }
+    let root: map = _num_pow_c(sum, 1 / p);
+    if (not root["ok"]) { return root; }
+    return _num_mul_c(mx, root["value"]);
+}
+
+# Max absolute element. Result num.
+fn num_norm_inf(a: int) -> map {
+    let got: map = ml_get(a);
+    if (not got["ok"]) { return got; }
+    return _num_ok(_num_max_abs(got["value"]));
+}
+
+# Frobenius norm (ml_norm). Result num.
+fn num_norm_fro(a: int) -> map { return ml_norm(a); }
+
+fn _num_as_vec(rows: list) -> list {
+    # Vector rows -> flat list, or nil marker via empty list is
+    # impossible (arrays are >= 1x1), so empty means not a vector.
+    if (len(rows) != 1 and len(rows[0]) != 1) { return list(); }
+    return _num_flat_vec(rows);
+}
+
+# Outer product of two vectors (either orientation).
+fn num_outer(a: int, b: int) -> map {
+    let ga: map = ml_get(a);
+    if (not ga["ok"]) { return ga; }
+    let gb: map = ml_get(b);
+    if (not gb["ok"]) { return gb; }
+    let va: list = _num_as_vec(ga["value"]);
+    let vb: list = _num_as_vec(gb["value"]);
+    if (len(va) == 0 or len(vb) == 0) {
+        return _num_err("invalid_shape");
+    }
+    if (not _num_elems_ok(len(va), len(vb))) {
+        return _num_err("array_too_large");
+    }
+    var out: list = list();
+    var i: int = 0;
+    while (i < len(va)) {
+        var row: list = list();
+        var j: int = 0;
+        while (j < len(vb)) {
+            let res: map = _num_mul_c(va[i], vb[j]);
+            if (not res["ok"]) { return res; }
+            push(row, res["value"]);
+            j = j + 1;
+        }
+        push(out, row);
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+# Cross product of two length-3 vectors, result 3 x 1.
+fn num_cross(a: int, b: int) -> map {
+    let ga: map = ml_get(a);
+    if (not ga["ok"]) { return ga; }
+    let gb: map = ml_get(b);
+    if (not gb["ok"]) { return gb; }
+    let va: list = _num_as_vec(ga["value"]);
+    let vb: list = _num_as_vec(gb["value"]);
+    if (len(va) != 3 or len(vb) != 3) {
+        return _num_err("invalid_shape");
+    }
+    var out: list = list();
+    var i: int = 0;
+    while (i < 3) {
+        let i1: int = (i + 1) % 3;
+        let i2: int = (i + 2) % 3;
+        let p1: map = _num_mul_c(va[i1], vb[i2]);
+        if (not p1["ok"]) { return p1; }
+        let p2: map = _num_mul_c(va[i2], vb[i1]);
+        if (not p2["ok"]) { return p2; }
+        let res: map = _num_sub_c(p1["value"], p2["value"]);
+        if (not res["ok"]) { return res; }
+        push(out, list(res["value"]));
+        i = i + 1;
+    }
+    return ml_from(out);
+}
+
+# ----------------------------------------------------------------
+# Public scalar special functions (result map of num)
+# ----------------------------------------------------------------
+
+fn num_sigmoid_scalar(x: num) -> map { return _num_sigmoid(x); }
+fn num_softplus_scalar(x: num) -> map { return _num_softplus(x); }
+fn num_gelu_scalar(x: num) -> map { return _num_gelu(x); }
+fn num_tanh_scalar(x: num) -> map { return _num_tanh(x); }
+fn num_erf_scalar(x: num) -> map { return _num_erf(x); }
+fn num_gamma_scalar(x: num) -> map { return _num_gamma(x); }
+fn num_lgamma_scalar(x: num) -> map { return _num_lgamma(x); }
+fn num_beta_scalar(x: num, y: num) -> map {
+    return _num_beta(x, y);
+}
+fn num_bessel_j0_scalar(x: num) -> map { return _num_bessel(x, 0); }
+fn num_bessel_j1_scalar(x: num) -> map { return _num_bessel(x, 1); }
+fn num_log1p_scalar(x: num) -> map { return _num_log1p(x); }
+fn num_expm1_scalar(x: num) -> map { return _num_expm1(x); }
+
+fn num_atan_scalar(x: num) -> map { return _num_ok(atan2(x, 1)); }
+
+fn num_asin_scalar(x: num) -> map {
+    if (x < -1 or x > 1) { return _num_err("domain_error"); }
+    return _num_ok(atan2(x, sqrt(1 - x * x)));
+}
+
+fn num_acos_scalar(x: num) -> map {
+    if (x < -1 or x > 1) { return _num_err("domain_error"); }
+    return _num_ok(atan2(sqrt(1 - x * x), x));
+}
+
+fn num_sinh_scalar(x: num) -> map {
+    if (abs(x) > 710.475860073944) {
+        return _num_err("non_finite_result");
+    }
+    let a: map = _num_expm1(x);
+    let b: map = _num_expm1(0 - x);
+    return _num_ok((a["value"] - b["value"]) / 2);
+}
+
+fn num_cosh_scalar(x: num) -> map {
+    if (abs(x) > 710.475860073944) {
+        return _num_err("non_finite_result");
+    }
+    let a: map = _num_expm1(x);
+    let b: map = _num_expm1(0 - x);
+    return _num_ok((2 + a["value"] + b["value"]) / 2);
+}

@@ -250,7 +250,10 @@ budget; the memory budget still charges every allocation.
 
 | Function | Signature | Notes |
 |---|---|---|
-| `parse_csv` | `(str) -> map` | value: list of rows of str |
+| `parse_csv` | `(str) -> map` | value: list of rows of str (whole table) |
+| `csv_cursor` | `(str) -> list` | opaque streaming cursor over the text |
+| `csv_next` | `(list) -> any` | next row (list of str) or nil at end/error |
+| `csv_failed` | `(list) -> bool` | true when csv_next stopped on invalid_csv |
 | `to_csv` | `(list) -> map` | value: CSV text, LF-joined, no trailing LF |
 
 Quoted fields with `""` escapes, commas/newlines inside quotes, row
@@ -261,6 +264,12 @@ field, junk after a closing quote, or an unterminated quote is
 `"invalid_csv"`. `to_csv` quotes fields containing `,"` CR LF; cells
 must be str (`"unsupported_value"` otherwise); an empty row writes an
 empty line, which parses back as one empty field (declared ambiguity).
+The row parser is native on both backends (internal primitive, no new
+public builtin). For large input prefer the streaming cursor
+(`csv_cursor`/`csv_next`/`csv_failed`): it materializes one row at a
+time instead of the whole table; rows before an `invalid_csv` error
+are delivered, and `csv_failed` reports it after the nil row.
+`parse_csv` is the same cursor collected, all-or-nothing.
 
 ### `datetime.n3` — civil date/time <-> epoch (15 functions)
 
@@ -614,6 +623,30 @@ drops), textures (`g3_texture`, nearest/bilinear, repeat/clamp,
 perspective-correct uv, `g3_cube_textured`); blocco B: whole-polygon cull area, forged-texture refusal at render, copied validated values.
 Mini-spec: `docs/graphics.md`.
 
+### `scene3d.n3` — scene as data over `gfx3d.n3`
+
+`import "std/scene3d.n3";` adds `s3_*`: a scene is a plain map
+(camera, ambient/directional/point lights, nodes with standard
+materials — albedo/roughness/metallic/emissive, GGX per face —
+background, fog, exposure), validated with repairs, rendered
+merged into one z-buffer (per-pixel occlusion between nodes).
+Compile-once path (`s3_compile`/`s3_render_compiled`/
+`s3_compiled_set_transform`, General-only via the native
+`__raster_shaded` CPU rasterizer, bit-identical hash) for
+animation; classic `s3_render` stays pure and PE64-safe.
+Demo: `examples/app/island.n3` (`examples/app/ISLAND.md`).
+Mini-spec: `docs/scene3d.md`.
+
+### `scene_backend.n3` + `asset3d.n3` — GPU selection, assets
+
+`scene_backend_*` selects software vs OpenGL as pure data
+(auto falls back to deterministic software unless the renderer
+is hardware; llvmpipe is CPU and declared as such; probe:
+`examples/general/gpu_probe.n3`). `a3_gltf_parse` reads the
+glTF 2.x triangle/PBR-base-color subset and `a3_png_info` /
+`a3_png_decode` a PNG subset, defined errors throughout.
+Mini-spec: `docs/gpu3d.md`.
+
 ### `web.n3` — web backend (M14 Blocco B)
 
 `web_app()`, `web_route`, `web_static`, `web_secret`,
@@ -642,6 +675,30 @@ dependency, both backends (PE64 via the Fronte C freestanding
 pack blob, emulator-verified, real Windows unverified).
 Mini-spec: `docs/ml.md`. Example:
 `examples/general/ml_demo.n3`.
+
+### `numeric.n3` — serious numeric package over `ml.n3`
+
+`import "std/numeric.n3";` adds 102 `num_*` functions (result maps,
+inputs never mutated): general broadcasting add/sub/mul/div/pow,
+elementwise exp/log/erf/gamma/Bessel/softplus/gelu, slicing with
+step, reshape/concat/tile/diag/eye/linspace/arange, axis reductions
+sum/mean/var/std/median/quantile/argmin/argmax/cumsum, covariance/
+correlation/histogram, and linear algebra solve/inv/det/LU/QR/
+lstsq/Cholesky/symmetric eig/rank/norms. Fixed summation order,
+defined errors, no inf/nan. Boxed-list operations suit small/medium
+matrices; `num_matmul` is the fast dense path. Mini-spec:
+`docs/numeric.md`. Agent example:
+`examples/general/numeric_agent.n3`.
+
+### `plan.n3` — fused elementwise plan-as-data + shared views
+
+`import "std/plan.n3";` adds `plan_*`/`view_*`: a declarative
+SSA plan (22 ops) validated with repairs, specialized by declared
+shape/kernel, executed in one pass with zero intermediates,
+describable and SHA-256 hashable; views share a flat base with
+declared ownership rules. Mini-spec: `docs/plan.md`.
+
+### `desktop.n3` — complex desktop interface as data over `ui.n3` (`dk_theme`/`dk_menubar`/`dk_toolbar`/`dk_tree`/`dk_table`/`dk_split`/`dk_dialog`/`dk_statusbar`/`dk_textarea`/`dk_groupbox`, `dk_render`, `dk_state_new`, `dk_event`, `dk_a11y_tree`/`dk_a11y_validate`, `dk_dpi_scale`; clipboard is app state, not the OS clipboard, no IME)
 
 ## Tests
 

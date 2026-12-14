@@ -6,14 +6,30 @@ zero language surface, no compiler change.
     python3 tools/nod3proof.py emit   prog.n3 [-o proof.json]
     python3 tools/nod3proof.py verify prog.n3 proof.json
     python3 tools/nod3proof.py check  prog.n3     # emit+verify, summary
+    # capped program whose termination is not provable: certify
+    # permissions/budget with termination="unproven" stated in
+    # the claim (default emit/check refuse instead):
+    python3 tools/nod3proof.py check --allow-unproven-termination prog.n3
+    python3 tools/nod3proof.py verify --require-termination prog.n3 proof.json
 
-WHAT IS PROVEN (subset "nod3proof-subset/1", see docs/leve-proof.md):
+WHAT IS PROVEN (subset "nod3proof-subset/2", see docs/leve-proof.md):
 static analysis of the root source plus every transitively imported
 module (each pinned by SHA-256 in the proof):
   * a capabilities declaration is present (legacy full access is
-    OUTSIDE the subset and gets no proof); every effect builtin call
-    site in every scanned file needs a declared category, mirroring
-    gp_cap_required() in src/nod3_capabilities.h exactly;
+    OUTSIDE the subset and gets no proof); every REACHABLE effect
+    builtin call site needs a declared category, mirroring
+    gp_cap_required() in src/nod3_capabilities.h exactly.
+    Reachability mirrors the compiler's gp_d_cap_reachability():
+    roots are main plus top-level statements of every scanned file
+    (imported top-level code runs), closed over name references
+    (a fn named as a value counts); with no main and no root
+    script every fn is reachable (library). Effects, loops and
+    recursion in unreachable fns are not claimed -- the compiler
+    renames dead capability calls and they cannot execute. A
+    builtin name shadowed by a local/param/for binding in scope
+    is that binding, not the builtin (the compiler's local_call
+    rule), so it is not an effect; a use before the binding, after
+    its block, or in another fn still is;
   * intent agent, when present, is well-formed (clauses, ranges,
     defaults, host allowlist) and coherent: capabilities required,
     native/graphics/process/thread refused, rooted file access, network
@@ -23,11 +39,11 @@ module (each pinned by SHA-256 in the proof):
     allowlist (agent mode). Dynamic paths/hosts are recorded as
     "dynamic": the proof claims only that the runtime root/allowlist
     check wraps them, never their value;
-  * every loop is either statically bounded by a declared syntactic
-    pattern (counter while / for over a list the body cannot grow)
-    or covered by the intent ops budget (hard exit, not successful
-    completion); named-fn recursion likewise. No budget + unbounded
-    loop/recursion = no proof.
+  * every reachable loop is either statically bounded by a declared
+    syntactic pattern (counter while / for over a list the body
+    cannot grow) or covered by the intent ops budget (hard exit,
+    not successful completion); reachable named-fn recursion
+    likewise. No budget + unbounded loop/recursion = no proof.
 
 WHAT IS NOT PROVEN: this is not general formal verification. It does
 not prove the program compiles (pair with `nod3c --check`), computes
@@ -57,13 +73,14 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCHEMA = "nod3proof/1"
-SUBSET = "nod3proof-subset/1"
+SUBSET = "nod3proof-subset/2"
 RULES = [
     "capabilities-declared", "effect-categories-declared",
     "intent-wellformed", "agent-coherence", "literal-paths-under-roots",
     "literal-hosts-allowlisted", "dynamic-targets-named",
     "loops-bounded-or-budgeted", "recursion-bounded-or-budgeted",
     "imports-pinned-by-hash", "no-native-graph-escape",
+    "reachable-effects-loops-recursion",
 ]
 
 
@@ -113,7 +130,7 @@ for _n in ("try_tcp_connect", "try_tcp_send", "try_tcp_recv",
            "try_https_request"):
     E_EFFECTS[_n] = ("network",)
 for _n in ("try_gfx_open", "try_gfx_draw", "try_gfx_present",
-           "try_gfx_close"):
+           "try_gfx_close", "try_gfx_clipboard"):
     E_EFFECTS[_n] = ("graphics",)
 for _n in ("try_thread_spawn", "try_thread_join", "try_thread_cancel",
            "try_thread_channel", "try_thread_send", "try_thread_recv",
@@ -136,7 +153,7 @@ E_BUILTINS = frozenset(
     "print str type list map push get set len has assert read_text "
     "write_text try_read_text try_write_text split join lower contains "
     "slice keys range sqrt abs floor ceil args file_exists env "
-    "append_text read_stdin gc memory_used try_parse_int __json_parse __json_write __upper __parse_int_or __hash "
+    "append_text read_stdin gc memory_used try_parse_int __json_parse __json_write __upper __parse_int_or __csv_next __raster_shaded __hash "
     "try_write_text_atomic try_claim_file_lock try_list_dir try_mkdir "
     "try_remove_dir try_remove_file try_rename try_stat try_set_env "
     "try_cwd now_epoch monotonic sleep_ms getpid try_run exit "
@@ -146,6 +163,7 @@ E_BUILTINS = frozenset(
     "try_poll try_https_request try_sqlite_available try_sqlite_open "
     "try_sqlite_exec try_sqlite_query try_sqlite_close try_gfx_open "
     "try_gfx_draw try_gfx_present try_gfx_save try_gfx_close "
+    "try_gfx_clipboard "
     "try_arr_create try_arr_op try_arr_stats try_arr_shape try_arr_get "
     "try_arr_close try_tcp_send_bytes try_tcp_recv_bytes "
     "try_thread_spawn try_thread_join try_thread_cancel "
@@ -249,7 +267,8 @@ def e_lex(text: str, label: str) -> list:
     if text.startswith("\ufeff"):
         text = text[1:]
     toks, i, line, n = [], 0, 1, len(text)
-    two = ("->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=")
+    two = ("->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=",
+           "&&", "||")
     while i < n:
         c = text[i]
         if c == "\n":
@@ -305,7 +324,7 @@ def e_lex(text: str, label: str) -> list:
             toks.append(ETok("num", text[i:j], line)); i = j; continue
         if text[i:i + 2] in two:
             toks.append(ETok("pun", text[i:i + 2], line)); i += 2; continue
-        if c in "(){}[];,.:=<>+-*/%":
+        if c in "(){}[];,.:=<>+-*/%!":
             toks.append(ETok("pun", c, line)); i += 1; continue
         raise Reject("lex", f"{label}:{line}: character {c!r} outside subset")
     return toks
@@ -661,8 +680,8 @@ def e_parse_caps(toks, i, label):
 def e_collect_defs(files):
     """Named fn + record type names, variable names, fn bodies."""
     fns, types, variables, bodies = set(), set(), set(), {}
-    lambdas = []  # (label, body_a, body_b, toks)
-    for label, _path, _data, toks in files:
+    lambdas = []  # (label, body_a, body_b, toks, decl_a, file_idx)
+    for file_idx, (label, _path, _data, toks) in enumerate(files):
         for i, t in enumerate(toks):
             if t.kind != "id":
                 continue
@@ -676,7 +695,8 @@ def e_collect_defs(files):
                     k += 1
                 if k < len(toks) and toks[k].kind == "pun" and toks[k].val == "{":
                     bodies.setdefault(name, []).append(
-                        (label, k + 1, e_match(toks, k, label), toks))
+                        (label, k + 1, e_match(toks, k, label), toks,
+                         i, file_idx))
             elif t.val == "fn" and i + 1 < len(toks) and \
                     toks[i + 1].kind == "pun" and toks[i + 1].val == "(":
                 k = e_match(toks, i + 1, label) + 1
@@ -684,7 +704,8 @@ def e_collect_defs(files):
                     k += 1
                 if k < len(toks) and toks[k].kind == "pun" and toks[k].val == "{":
                     lambdas.append((label, k + 1,
-                                    e_match(toks, k, label), toks))
+                                    e_match(toks, k, label), toks,
+                                    i, file_idx))
             elif t.val == "type" and i + 1 < len(toks) and \
                     toks[i + 1].kind == "id":
                 types.add(toks[i + 1].val)
@@ -709,10 +730,193 @@ def e_collect_defs(files):
     return fns, types, variables, bodies, lambdas
 
 
-def e_effects(files, caps, intent, fns, types, variables):
+def e_reachable(files, bodies):
+    """Reachable token regions + reachable fn names.
+
+    Roots: top-level tokens of every file (outside named-fn and
+    type declarations; imported top-level code executes) plus
+    main's body. Closure: any identifier in a reachable region
+    naming a fn marks every same-named body reachable (fn-as-value
+    included; namespace/field coincidences over-approximate, which
+    is the safe direction). No main and no root script = library:
+    every fn reachable, as in the compiler."""
+    regions = []
+    for file_idx, (label, _path, _data, toks) in enumerate(files):
+        inside = set()
+        for spans in bodies.values():
+            for _l, a, b, _t, decl_a, fi in spans:
+                if fi == file_idx:
+                    inside.update(range(decl_a, b + 1))
+        for i, t in enumerate(toks):
+            if t.kind == "id" and t.val == "type" and \
+                    i + 2 < len(toks) and toks[i + 2].val == "{":
+                inside.update(range(i, e_match(toks, i + 2, label) + 1))
+        regions.append(set(range(len(toks))) - inside)
+    # root script: a top-level root token outside import/intent/
+    # capabilities statements
+    script = False
+    toks = files[0][3]
+    i = 0
+    while i < len(toks):
+        if i not in regions[0] or toks[i].val == ";":
+            i += 1
+            continue
+        if toks[i].kind == "id" and toks[i].val in (
+                "import", "intent", "capabilities"):
+            while i < len(toks) and toks[i].val != ";":
+                i += 1
+            i += 1
+            continue
+        script = True
+        break
+    reachable = set()
+    if "main" in bodies:
+        reachable.add("main")
+    elif not script:
+        reachable = set(bodies)
+    changed = True
+    while changed:
+        changed = False
+        for name in list(reachable):
+            for _l, a, b, _t, _d, fi in bodies.get(name, ()):
+                before = len(regions[fi])
+                regions[fi].update(range(a, b))
+                changed = changed or len(regions[fi]) != before
+        for fi, (_l, _p, _d, toks) in enumerate(files):
+            for i in regions[fi]:
+                t = toks[i]
+                if t.kind == "id" and t.val in bodies and \
+                        t.val not in reachable and \
+                        (i == 0 or toks[i - 1].val != "fn"):
+                    reachable.add(t.val)
+                    changed = True
+    return regions, reachable
+
+
+def e_shadowed(files):
+    """Per file, indexes of identifier tokens that denote a local
+    binding shadowing a builtin name (binding name itself plus
+    uses in its scope), mirroring the compiler: builtin names are
+    shadowable by locals/params/for only. A use before the
+    declaration statement ends, after the enclosing block, or in
+    another fn is NOT shadowed. Inside the initializer only a
+    nested lambda body sees the binding (it runs later); a direct
+    initializer use (`let f = try_read_text;`) is the builtin."""
+    out = []
+    for label, _path, _data, toks in files:
+        # enclosing brace block (open, close) per token
+        block = [(0, len(toks))] * len(toks)
+        stack = []
+        for i, t in enumerate(toks):
+            if t.kind == "pun" and t.val == "{":
+                stack.append(i)
+            elif t.kind == "pun" and t.val == "}" and stack:
+                open_i = stack.pop()
+                for j in range(open_i, i + 1):
+                    if block[j] == (0, len(toks)) or \
+                            block[j][0] < open_i:
+                        block[j] = (open_i, i)
+        bindings = {}  # name -> [(scope_a, scope_b, eff, init_a, init_b)]
+        shadowed = set()
+        lambda_bodies = []
+        for i, t in enumerate(toks):
+            if t.kind != "id":
+                continue
+            if t.val == "fn":
+                k = i + 1
+                if k < len(toks) and toks[k].kind == "id":
+                    k += 1
+                if k < len(toks) and toks[k].val == "(":
+                    close = e_match(toks, k, label)
+                    params, expect = [], True
+                    for j in range(k + 1, close):
+                        if expect and toks[j].kind == "id":
+                            params.append(j); expect = False
+                        elif toks[j].val == ",":
+                            expect = True
+                    body = close + 1
+                    while body < len(toks) and \
+                            toks[body].val not in ("{", ";"):
+                        body += 1
+                    if body < len(toks) and toks[body].val == "{":
+                        body_b = e_match(toks, body, label)
+                        if toks[i + 1].val == "(":
+                            lambda_bodies.append((body + 1, body_b))
+                        for j in params:
+                            shadowed.add(j)
+                            bindings.setdefault(toks[j].val, []).append(
+                                (body + 1, body_b, body + 1, -1, -1))
+            elif t.val in ("let", "var") and i + 1 < len(toks) and \
+                    toks[i + 1].kind == "id":
+                depth, end = 0, len(toks)
+                for j in range(i + 2, len(toks)):
+                    if toks[j].kind == "pun" and toks[j].val in "([{":
+                        depth += 1
+                    elif toks[j].kind == "pun" and toks[j].val in ")]}":
+                        if depth == 0:
+                            end = j; break
+                        depth -= 1
+                    elif toks[j].val == ";" and depth == 0:
+                        end = j; break
+                open_i, close_i = block[i]
+                scope = (open_i + 1, close_i) if open_i or \
+                    (toks and toks[0].val == "{") else (0, len(toks))
+                if block[i] == (0, len(toks)):
+                    scope = (0, len(toks))
+                shadowed.add(i + 1)
+                bindings.setdefault(toks[i + 1].val, []).append(
+                    (scope[0], scope[1], i + 2, i + 2, end))
+            elif t.val == "for" and i + 1 < len(toks) and \
+                    toks[i + 1].kind == "id":
+                names = [i + 1]
+                if i + 3 < len(toks) and toks[i + 2].val == "," and \
+                        toks[i + 3].kind == "id":
+                    names.append(i + 3)
+                depth, body = 0, -1
+                for j in range(i + 2, len(toks)):
+                    if toks[j].kind == "pun" and toks[j].val in "([":
+                        depth += 1
+                    elif toks[j].kind == "pun" and toks[j].val in ")]":
+                        depth -= 1
+                    elif toks[j].val == "{" and depth == 0:
+                        body = j; break
+                    elif toks[j].val == ";" and depth == 0:
+                        break
+                if body >= 0:
+                    body_b = e_match(toks, body, label)
+                    for j in names:
+                        shadowed.add(j)
+                        bindings.setdefault(toks[j].val, []).append(
+                            (body + 1, body_b, body + 1, -1, -1))
+        for i, t in enumerate(toks):
+            if t.kind != "id" or i in shadowed:
+                continue
+            for scope_a, scope_b, eff, init_a, init_b in \
+                    bindings.get(t.val, ()):
+                if not (scope_a <= i < scope_b and i >= eff):
+                    continue
+                if init_a <= i < init_b and not any(
+                        a <= i < b for a, b in lambda_bodies):
+                    continue
+                # declaration statement must have ended, unless the
+                # use sits in a lambda body inside the initializer
+                if init_b >= 0 and i < init_b and not any(
+                        a <= i < b for a, b in lambda_bodies):
+                    continue
+                if init_b >= 0 and init_a <= i and i <= init_b and \
+                        not any(a <= i < b for a, b in lambda_bodies):
+                    continue
+                shadowed.add(i)
+                break
+        out.append(shadowed)
+    return out
+
+
+def e_effects(files, caps, intent, fns, types, variables, regions,
+              shadowed):
     declared = set(caps["declared"])
     effects = []
-    for label, _path, _data, toks in files:
+    for file_idx, (label, _path, _data, toks) in enumerate(files):
         for i, t in enumerate(toks):
             if t.kind != "id":
                 continue
@@ -723,6 +927,8 @@ def e_effects(files, caps, intent, fns, types, variables):
                 raise Reject("no-native-graph-escape",
                              f"{label}:{t.line}: native declaration "
                              "outside subset (escape surface)")
+            if i not in regions[file_idx] or i in shadowed[file_idx]:
+                continue  # unreachable fn body / shadowed builtin
             prev = toks[i - 1].val if i else ""
             nxt = toks[i + 1].val if i + 1 < len(toks) else ""
             if prev == ".":
@@ -796,8 +1002,7 @@ def e_effects(files, caps, intent, fns, types, variables):
                                 "targets": targets})
             elif nxt == "(" and prev != "fn" and \
                     t.val not in E_BUILTINS and t.val not in E_KEYWORDS \
-                    and t.val not in fns and t.val not in types and \
-                    t.val not in variables:
+                    and t.val not in fns and t.val not in types:
                 raise Reject("effect-categories-declared",
                              f"{label}:{t.line}: unknown callee "
                              f"{t.val!r} (outside subset: cannot "
@@ -832,10 +1037,13 @@ def e_top_statements(toks, a, b):
             depth += 1
         elif toks[j].kind == "pun" and v in ")]}":
             depth -= 1
-            if depth == 0 and v == "}" and start < j + 1:
-                # block statement may continue with else; keep simple:
-                # only ';' ends a statement here
-                pass
+            if depth == 0 and v == "}" and start < j + 1 and \
+                    (j + 1 >= b or toks[j + 1].val not in
+                     ("else", ";", ")", "]", ",", ".")):
+                # block statement ends here (if/for/while body);
+                # without this the counter step after an if block
+                # merged into the if statement and was not seen
+                stmts.append((start, j + 1)); start = j + 1
         elif toks[j].kind == "pun" and v == ";" and depth == 0:
             stmts.append((start, j)); start = j + 1
     if start < b:
@@ -843,48 +1051,166 @@ def e_top_statements(toks, a, b):
     return [(s, e) for s, e in stmts if s < e]
 
 
-def e_callable_call(toks, a, b, fns, variables):
-    """Any call in toks[a:b] through a user fn, a variable (lambda
-    or fn alias), an index/member value, or a parenthesised value.
-    The callee may mutate anything it can reach -- the bound list
-    through an alias argument, a captured counter/RHS cell -- so a
-    bounded-pattern body must contain none. Builtin and record
-    constructor calls are not callable calls here."""
+def e_aliases(toks, names):
+    """Names that may alias a bound collection: direct assignments
+    x = y / let x = y anywhere in the file (over-approximate
+    across scopes, the safe direction), closed transitively."""
+    alias = set(names)
+    changed = True
+    while changed:
+        changed = False
+        for j in range(len(toks) - 2):
+            # x = y, and typed declarations var x: list = y
+            rhs = None
+            if toks[j].kind == "id" and toks[j + 1].val == "=":
+                rhs = j + 2
+            elif toks[j].val in ("let", "var") and \
+                    toks[j + 1].kind == "id":
+                for k in range(j + 2, min(j + 6, len(toks) - 1)):
+                    if toks[k].val == "=":
+                        rhs = k + 1
+                        break
+                    if toks[k].val == ";":
+                        break
+                if rhs is not None:
+                    if toks[rhs].kind == "id" and \
+                            toks[rhs].val in alias and \
+                            toks[j + 1].val not in alias:
+                        alias.add(toks[j + 1].val)
+                        changed = True
+                    continue
+            if rhs is not None and toks[rhs].kind == "id" and \
+                    toks[rhs].val in alias and \
+                    toks[j].val not in alias:
+                alias.add(toks[j].val)
+                changed = True
+    return alias
+
+
+def e_callable_call(toks, a, b, fns, variables, shadowed=(),
+                    pass_names=(), global_names=()):
+    """A call in toks[a:b] that could move a loop counter/bound.
+
+    Variable/lambda/index/member/parenthesised callees may capture
+    the counter or bound collection through an alias, so any such
+    call declasses. A named user fn cannot capture caller locals:
+    it declasses only if the bound collection (or an alias) is
+    passed to it, if counter/bound names are top-level globals it
+    could assign/grow, or if the body creates a lambda (which
+    could capture and be handed over). Unshadowed builtin calls
+    are not callable calls -- a local named `len` in some other
+    fn must not declass every len() in the program; a builtin
+    shadowed at the call site is a variable callee."""
+    alias = e_aliases(toks, pass_names) if pass_names else set()
+    has_lambda = any(toks[j].val == "fn" and j + 1 < b and
+                     toks[j + 1].val == "(" for j in range(a, b))
     for j in range(a, b):
         t = toks[j]
         nxt = toks[j + 1].val if j + 1 < b else ""
         prev = toks[j - 1].val if j else ""
-        if t.kind == "id" and t.val in fns | variables and \
-                nxt == "(" and prev not in (".", "fn"):
-            return True
         if t.val in ("]", ")") and nxt == "(":
             return True
         if t.val == "." and j + 2 < b and toks[j + 1].kind == "id" \
                 and toks[j + 2].val == "(":
             return True
+        if t.kind != "id" or nxt != "(" or prev in (".", "fn"):
+            continue
+        if j in shadowed:
+            return True  # variable/lambda callee: may capture
+        if t.val in fns:
+            if has_lambda or global_names:
+                return True
+            if alias:
+                # passing the collection (or b.xs / m["xs"]) can
+                # grow it; passing an element xs[i] cannot
+                args, _c = e_split_args(toks, j + 1, "")
+                for x, y in args:
+                    if x < y and toks[x].kind == "id" and \
+                            toks[x].val in alias and \
+                            (y - x == 1 or toks[x + 1].val == "." or
+                             (toks[x + 1].val == "[" and any(
+                                 toks[k].kind == "str"
+                                 for k in range(x, y)))):
+                        return True
+            continue
+        if t.val in E_BUILTINS:
+            continue
+        if t.val in variables:
+            return True
+    return False
+
+
+def e_grows_bound(toks, a, b, names, shadowed=(),
+                  kinds=("push", "set")):
+    """push/set in toks[a:b] whose first argument is the bound
+    collection, an alias, or a member/index chain rooted at one
+    (push(b.xs)). Growing a different list (push(out)) cannot
+    extend a len(xs) bound or a for over xs."""
+    if not names:
+        return False
+    alias = e_aliases(toks, names)
+    for j in range(a, b - 1):
+        if toks[j].val in kinds and \
+                toks[j + 1].val == "(" and j not in shadowed:
+            args, _close = e_split_args(toks, j + 1, "")
+            if not args:
+                return True
+            x, y = args[0]
+            if x < y and toks[x].kind == "id" and \
+                    toks[x].val in alias and \
+                    (y - x == 1 or toks[x + 1].val == "." or
+                     (toks[x + 1].val == "[" and any(
+                         toks[k].kind == "str"
+                         for k in range(x, y)))):
+                return True
     return False
 
 
 def e_while_bounded(toks, cond_a, cond_b, body_a, body_b, fns,
-                    variables):
-    """Declared pattern: while (i < RHS) / (i <= RHS) with i stepped
-    by a positive literal at top level (first statement, or no
-    continue anywhere), i assigned nowhere else, RHS names (and the
-    len() list) unmodified in the body, and no callable call in the
-    body (alias growth / captured-cell mutation). Mirror >/>=."""
+                    variables, shadowed=(), globals_=()):
+    """Declared pattern: while (i < RHS [and REST]) / (i <= RHS)
+    with i stepped by a positive literal at top level (first
+    statement, or no continue anywhere), i assigned nowhere else,
+    RHS names (and the len() list) unmodified in the body, and no
+    dangerous callable call in body or REST (variable callee =
+    captured-cell mutation; named fn only when it could reach the
+    bound collection/global). Mirror >/>=."""
     if cond_b - cond_a < 3:
         return False
     counter, op = toks[cond_a], toks[cond_a + 1]
+    rhs_a = cond_a + 2
+    if counter.kind == "id" and cond_b - cond_a >= 5 and \
+            toks[cond_a + 1].val in ("+", "-") and \
+            toks[cond_a + 2].kind == "num" and \
+            toks[cond_a + 3].val in ("<", "<=", ">", ">="):
+        op, rhs_a = toks[cond_a + 3], cond_a + 4  # while (i + 1 < n)
     if counter.kind != "id" or op.val not in ("<", "<=", ">", ">="):
         return False
-    rhs = toks[cond_a + 2:cond_b]
-    if any(t.val in ("and", "or") or t.val == counter.val for t in rhs):
+    rhs = toks[rhs_a:cond_b]
+    # optional trailing `and REST`: REST may read the counter and
+    # call named fns, but no dangerous call may move the bound
+    rest_a = None
+    depth = 0
+    for k, t in enumerate(rhs):
+        if t.kind == "pun" and t.val in "([{":
+            depth += 1
+        elif t.kind == "pun" and t.val in ")]}":
+            depth -= 1
+        elif depth == 0 and t.val in ("and", "&&"):
+            rest_a = rhs_a + k + 1
+            rhs = rhs[:k]
+            break
+        elif depth == 0 and t.val in ("or", "||"):
+            return False
+    if not rhs or any(t.val == counter.val for t in rhs):
         return False
     rhs_names, has_len = set(), False
     for k, t in enumerate(rhs):
         if t.kind == "id":
             if t.val == "len" and k + 1 < len(rhs) and \
                     rhs[k + 1].val == "(":
+                if rhs_a + k in shadowed:
+                    return False  # shadowed len is a user callable
                 has_len = True
             elif t.val in ("true", "false", "nil"):
                 return False
@@ -896,15 +1222,18 @@ def e_while_bounded(toks, cond_a, cond_b, body_a, body_b, fns,
     if rhs_names & assigned:
         return False
     # push grows a list, set grows a map: either can extend a
-    # len(...) bound, through any alias name in this body
-    if has_len and any(toks[j].val in ("push", "set") and
-                       toks[j + 1].val == "("
-                       for j in range(body_a, body_b - 1)):
+    # len(...) bound when it grows that collection or an alias
+    if has_len and e_grows_bound(toks, body_a, body_b, rhs_names,
+                                 shadowed):
         return False
-    # any callable call could grow the bound collection through an
-    # alias the name checks cannot see (ys = xs; grow(ys)), or move
-    # the counter/RHS through a captured cell
-    if e_callable_call(toks, body_a, body_b, fns, variables):
+    pass_names = rhs_names if has_len else set()
+    global_names = ({counter.val} | rhs_names) & set(globals_)
+    if e_callable_call(toks, body_a, body_b, fns, variables,
+                       shadowed, pass_names, global_names):
+        return False
+    if rest_a is not None and e_callable_call(
+            toks, rest_a, cond_b, fns, variables, shadowed,
+            pass_names, global_names):
         return False
     # member bound (len(b.xs), i < b.n): reassigning that field
     # in the body replaces/grows what the bound reads
@@ -956,15 +1285,22 @@ def e_while_bounded(toks, cond_a, cond_b, body_a, body_b, fns,
 
 
 def e_for_bounded(toks, iter_a, iter_b, body_a, body_b, fns,
-                  variables):
+                  variables, shadowed=(), globals_=()):
     """for x in xs: bounded if the body cannot grow the iterated
     list: no push( anywhere in the body (set cannot grow a list),
     no callable call (alias growth), and the iterable name (when a
     plain variable) is not assigned in the body."""
-    if any(toks[j].val == "push" and toks[j + 1].val == "("
-           for j in range(body_a, body_b - 1)):
+    plain = iter_b - iter_a == 1 and toks[iter_a].kind == "id"
+    if e_grows_bound(toks, body_a, body_b,
+                     {toks[j].val for j in range(iter_a, iter_b)
+                      if toks[j].kind == "id"}, shadowed,
+                     ("push",) if plain else ("push", "set")):
         return False
-    if e_callable_call(toks, body_a, body_b, fns, variables):
+    iter_names_all = {toks[j].val for j in range(iter_a, iter_b)
+                      if toks[j].kind == "id"}
+    if e_callable_call(toks, body_a, body_b, fns, variables,
+                       shadowed, iter_names_all,
+                       iter_names_all & set(globals_)):
         return False
     if iter_b - iter_a == 1 and toks[iter_a].kind == "id":
         if toks[iter_a].val in e_assigned_in(toks, body_a, body_b):
@@ -972,8 +1308,9 @@ def e_for_bounded(toks, iter_a, iter_b, body_a, body_b, fns,
     else:
         # non-plain iterable (b.xs, m["xs"]): set/member-assign in
         # the body can replace the collection being iterated
-        if any(toks[j].val == "set" and toks[j + 1].val == "("
-               for j in range(body_a, body_b - 1)):
+        if e_grows_bound(toks, body_a, body_b,
+                         {toks[j].val for j in range(iter_a, iter_b)
+                          if toks[j].kind == "id"}, shadowed):
             return False
         iter_names = {toks[j].val for j in range(iter_a, iter_b)
                       if toks[j].kind == "id"}
@@ -989,12 +1326,24 @@ def e_for_bounded(toks, iter_a, iter_b, body_a, body_b, fns,
     return True
 
 
-def e_loops(files, fns, variables, has_budget):
+def e_loops(files, fns, variables, has_budget, regions, shadowed,
+            allow_unproven=False):
     loops = []
-    for label, _path, _data, toks in files:
+    for file_idx, (label, _path, _data, toks) in enumerate(files):
+        globals_, depth = set(), 0
+        for j, t in enumerate(toks):
+            if t.kind == "pun" and t.val == "{":
+                depth += 1
+            elif t.kind == "pun" and t.val == "}":
+                depth -= 1
+            elif depth == 0 and t.val in ("let", "var") and \
+                    j + 1 < len(toks) and toks[j + 1].kind == "id":
+                globals_.add(toks[j + 1].val)
         i = 0
         while i < len(toks):
             t = toks[i]
+            if i not in regions[file_idx]:
+                i += 1; continue
             prev = toks[i - 1].val if i else ""
             if t.kind == "id" and t.val == "while" and prev != "." and \
                     i + 1 < len(toks) and toks[i + 1].val == "(":
@@ -1007,7 +1356,8 @@ def e_loops(files, fns, variables, has_budget):
                 body_close = e_match(toks, cond_close + 1, label)
                 bounded = e_while_bounded(toks, i + 2, cond_close,
                                           cond_close + 2, body_close,
-                                          fns, variables)
+                                          fns, variables,
+                                          shadowed[file_idx], globals_)
                 loops.append((label, t.line, "while", bounded))
                 i += 1; continue
             if t.kind == "id" and t.val == "for" and prev != "." and \
@@ -1029,7 +1379,8 @@ def e_loops(files, fns, variables, has_budget):
                                  "{{ }} body (outside subset)")
                 body_close = e_match(toks, body, label)
                 bounded = e_for_bounded(toks, i + 3, body, body + 1,
-                                        body_close, fns, variables)
+                                        body_close, fns, variables,
+                                        shadowed[file_idx], globals_)
                 loops.append((label, t.line, "for", bounded))
                 i += 1; continue
             i += 1
@@ -1039,6 +1390,8 @@ def e_loops(files, fns, variables, has_budget):
             verdict = "bounded"
         elif has_budget:
             verdict = "budget"
+        elif allow_unproven:
+            verdict = "unbounded"
         else:
             raise Reject("loops-bounded-or-budgeted",
                          f"{label}:{line}: {kind} loop not provably "
@@ -1049,10 +1402,14 @@ def e_loops(files, fns, variables, has_budget):
     return out
 
 
-def e_recursion(bodies, lambdas, variables, fns, has_budget):
-    edges = {name: set() for name in bodies}
+def e_recursion(bodies, lambdas, variables, fns, has_budget,
+                reachable, regions, shadowed=(),
+                allow_unproven=False):
+    edges = {name: set() for name in bodies if name in reachable}
     for name, spans in bodies.items():
-        for _label, a, b, toks in spans:
+        if name not in reachable:
+            continue
+        for _label, a, b, toks, _decl, _fi in spans:
             for j in range(a, b):
                 if toks[j].kind == "id" and toks[j].val in fns and \
                         j + 1 < b and toks[j + 1].val == "(" and \
@@ -1072,23 +1429,30 @@ def e_recursion(bodies, lambdas, variables, fns, has_budget):
     # anonymous lambda calling a variable: possible self-recursion
     # through a captured binding -- outside the bounded pattern
     lambda_var_call = False
-    for _label, a, b, toks in lambdas:
+    for _label, a, b, toks, _decl, fi in lambdas:
+        if a not in regions[fi]:
+            continue
         for j in range(a, b):
-            if toks[j].kind == "id" and toks[j].val in variables and \
-                    j + 1 < b and toks[j + 1].val == "(" and \
-                    toks[j - 1].val != ".":
+            if toks[j].kind == "id" and j + 1 < b and \
+                    toks[j + 1].val == "(" and \
+                    toks[j - 1].val != "." and \
+                    (j in shadowed[fi] or
+                     (toks[j].val in variables and
+                      toks[j].val not in E_BUILTINS)):
                 lambda_var_call = True
-    if (recursive or lambda_var_call) and not has_budget:
+    if (recursive or lambda_var_call) and not has_budget and \
+            not allow_unproven:
         raise Reject("recursion-bounded-or-budgeted",
                      f"recursion {recursive or ['<lambda>']} without "
                      "intent ops budget")
     verdict = "none" if not recursive and not lambda_var_call \
-        else "budget"
+        else ("budget" if has_budget else "unproven")
     return {"recursive_functions": recursive,
             "lambda_variable_call": lambda_var_call, "verdict": verdict}
 
 
-def e_claim(source: pathlib.Path, std_root: pathlib.Path):
+def e_claim(source: pathlib.Path, std_root: pathlib.Path,
+            allow_unproven=False):
     files, import_records = e_load(source, std_root)
     root_label, _p, root_data, root_toks = files[0]
     # declarations only in the root file
@@ -1125,21 +1489,33 @@ def e_claim(source: pathlib.Path, std_root: pathlib.Path):
             raise Reject("agent-coherence",
                          "network capability requires a host clause")
     fns, types, variables, bodies, lambdas = e_collect_defs(files)
-    effects = e_effects(files, caps, intent, fns, types, variables)
+    regions, reachable = e_reachable(files, bodies)
+    shadowed = e_shadowed(files)
+    effects = e_effects(files, caps, intent, fns, types, variables,
+                        regions, shadowed)
     has_budget = intent is not None
-    loops = e_loops(files, fns, variables, has_budget)
-    recursion = e_recursion(bodies, lambdas, variables, fns, has_budget)
+    loops = e_loops(files, fns, variables, has_budget, regions,
+                    shadowed, allow_unproven)
+    recursion = e_recursion(bodies, lambdas, variables, fns,
+                            has_budget, reachable, regions, shadowed,
+                            allow_unproven)
     if all(l["verdict"] == "bounded" for l in loops) and \
             recursion["verdict"] == "none":
         termination = "statically-bounded"
-    else:
+    elif has_budget:
         termination = "ops-budget"
+    else:
+        # Only reachable with allow_unproven: the certificate
+        # proves permissions/budget and states termination is
+        # NOT proven, instead of refusing to certify anything.
+        termination = "unproven"
     claim = {
         "subset": SUBSET,
         "mode": "agent" if intent is not None else "capped",
         "capabilities": caps,
         "intent": intent,
         "imports": import_records,
+        "reachable_functions": sorted(reachable),
         "effects": effects,
         "loops": loops,
         "recursion": recursion,
@@ -1155,10 +1531,10 @@ def e_claim(source: pathlib.Path, std_root: pathlib.Path):
             "claim": claim, "digest": _digest(source_sha, claim)}
 
 
-def emit(source, std_root=None):
+def emit(source, std_root=None, allow_unproven=False):
     return e_claim(pathlib.Path(source),
                    pathlib.Path(std_root) if std_root
-                   else ROOT / "std")
+                   else ROOT / "std", allow_unproven)
 
 
 # =====================================================================
@@ -1187,6 +1563,7 @@ V_CATEGORIES = {
     "try_sqlite_open": ["file_read", "file_write"],
     "try_gfx_open": ["graphics"], "try_gfx_draw": ["graphics"],
     "try_gfx_present": ["graphics"], "try_gfx_close": ["graphics"],
+    "try_gfx_clipboard": ["graphics"],
     "try_gfx_save": ["file_write", "graphics"],
     "try_thread_spawn": ["thread"], "try_thread_join": ["thread"],
     "try_thread_cancel": ["thread"], "try_thread_channel": ["thread"],
@@ -1209,7 +1586,7 @@ V_HOST = {"try_tcp_connect": 0, "try_tcp_listen": 0,
 V_KNOWN = set(V_CATEGORIES) | set(
     "print str type list map push get set len has assert split join "
     "lower contains slice keys range sqrt abs floor ceil args gc "
-    "memory_used try_parse_int __json_parse __json_write __upper __parse_int_or __hash now_epoch monotonic sleep_ms exit sin "
+    "memory_used try_parse_int __json_parse __json_write __upper __parse_int_or __csv_next __raster_shaded __hash now_epoch monotonic sleep_ms exit sin "
     "cos tan asin acos atan atan2 sinh cosh tanh log log10 exp pow "
     "try_sqlite_available try_sqlite_exec try_sqlite_query "
     "try_sqlite_close try_arr_create try_arr_op try_arr_stats "
@@ -1221,7 +1598,7 @@ V_TOKEN_RE = re.compile(r"""
     | (?P<str>"(?:\\.|[^"\\\n])*")
     | (?P<num>0[xX][0-9A-Fa-f]+|[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?)
     | (?P<id>[A-Za-z_][A-Za-z0-9_]*)
-    | (?P<pun>->|==|!=|<=|>=|\+=|-=|\*=|/=|%=|[(){}[\];,.:=<>+\-*/%])
+    | (?P<pun>->|==|!=|<=|>=|&&|\|\||\+=|-=|\*=|/=|%=|[(){}[\];,.:=<>+\-*/%!])
     """, re.VERBOSE)
 
 
@@ -1604,11 +1981,12 @@ def v_caps(toks, i, label):
 
 def v_defs(files):
     fns, types, variables, bodies, lambdas = set(), set(), set(), {}, []
-    for label, _p, _d, toks in files:
+    for fi, (label, _p, _d, toks) in enumerate(files):
         for i, (kind, val, _line) in enumerate(toks):
             if kind != "id":
                 continue
-            if val == "fn":
+            if val == "fn" and i + 1 < len(toks) and \
+                    (toks[i + 1][0] == "id" or toks[i + 1][1] == "("):
                 k = i + 1
                 name = None
                 if k < len(toks) and toks[k][0] == "id":
@@ -1625,7 +2003,8 @@ def v_defs(files):
                 while k < len(toks) and not (toks[k][0] == "pun" and toks[k][1] in ("{", ";")):
                     k += 1
                 if k < len(toks) and toks[k][0] == "pun" and toks[k][1] == "{":
-                    span = (label, k + 1, v_close(toks, k, label), toks)
+                    span = (label, k + 1, v_close(toks, k, label),
+                            toks, i, fi)
                     if name:
                         bodies.setdefault(name, []).append(span)
                     else:
@@ -1639,14 +2018,171 @@ def v_defs(files):
     return fns, types, variables, bodies, lambdas
 
 
-def v_effects(files, caps, intent, fns, types, variables):
+def v_reachable(files, bodies):
+    # Roots: top-level tokens of every file plus main; closure
+    # over identifier references to fn names (value references
+    # count, same-named bodies all count). No main and no root
+    # script: library, everything reachable.
+    regions = []
+    for fi, (label, _p, _d, toks) in enumerate(files):
+        hidden = set()
+        for spans in bodies.values():
+            for _l, a, b, _t, decl, sfi in spans:
+                if sfi == fi:
+                    hidden.update(range(decl, b + 1))
+        for i, (kind, val, _line) in enumerate(toks):
+            if kind == "id" and val == "type" and \
+                    i + 2 < len(toks) and toks[i + 2][1] == "{":
+                hidden.update(range(i, v_close(toks, i + 2, label) + 1))
+        regions.append(set(range(len(toks))) - hidden)
+    toks = files[0][3]
+    script, i = False, 0
+    while i < len(toks):
+        if i not in regions[0] or toks[i][1] == ";":
+            i += 1
+        elif toks[i][0] == "id" and toks[i][1] in (
+                "import", "intent", "capabilities"):
+            while i < len(toks) and toks[i][1] != ";":
+                i += 1
+            i += 1
+        else:
+            script = True
+            break
+    reach = {"main"} if "main" in bodies else \
+        (set() if script else set(bodies))
+    grew = True
+    while grew:
+        grew = False
+        for name in reach:
+            for _l, a, b, _t, _decl, fi in bodies.get(name, ()):
+                if not set(range(a, b)) <= regions[fi]:
+                    regions[fi].update(range(a, b))
+                    grew = True
+        for fi, (_l, _p, _d, toks) in enumerate(files):
+            for i in list(regions[fi]):
+                kind, val, _line = toks[i]
+                if kind == "id" and val in bodies and val not in reach \
+                        and (not i or toks[i - 1][1] != "fn"):
+                    reach.add(val)
+                    grew = True
+    return regions, reach
+
+
+def v_shadowed(files):
+    # Indexes denoting a local/param/for binding rather than the
+    # builtin of the same name. Scope = enclosing block (params:
+    # fn body; for: loop body); a let/var binding counts only
+    # after its declaration statement, except inside a lambda
+    # body in the initializer, which executes later.
+    result = []
+    for label, _p, _d, toks in files:
+        parent = {}
+        stack = []
+        for i, (kind, val, _line) in enumerate(toks):
+            if kind == "pun" and val == "{":
+                stack.append(i)
+            elif kind == "pun" and val == "}" and stack:
+                parent[stack.pop()] = i
+        def enclosing(i):
+            best = None
+            for open_i, close_i in parent.items():
+                if open_i < i < close_i and (best is None or
+                                             open_i > best[0]):
+                    best = (open_i, close_i)
+            return best
+        binds = {}
+        marked = set()
+        lambda_spans = []
+        for i, (kind, val, _line) in enumerate(toks):
+            if kind != "id":
+                continue
+            if val == "fn":
+                k = i + 1 + (1 if i + 1 < len(toks) and
+                             toks[i + 1][0] == "id" else 0)
+                if k < len(toks) and toks[k][1] == "(":
+                    close = v_close(toks, k, label)
+                    body = close + 1
+                    while body < len(toks) and \
+                            toks[body][1] not in ("{", ";"):
+                        body += 1
+                    if body < len(toks) and toks[body][1] == "{":
+                        body_b = v_close(toks, body, label)
+                        if toks[i + 1][1] == "(":
+                            lambda_spans.append((body, body_b))
+                        expect = True
+                        for j in range(k + 1, close):
+                            if expect and toks[j][0] == "id":
+                                marked.add(j)
+                                binds.setdefault(toks[j][1], []).append(
+                                    (body, body_b, body, -1, -1))
+                                expect = False
+                            elif toks[j][1] == ",":
+                                expect = True
+            elif val in ("let", "var") and i + 1 < len(toks) and \
+                    toks[i + 1][0] == "id":
+                depth, end = 0, len(toks)
+                for j in range(i + 2, len(toks)):
+                    if toks[j][0] == "pun" and toks[j][1] in "([{":
+                        depth += 1
+                    elif toks[j][0] == "pun" and toks[j][1] in ")]}":
+                        if not depth:
+                            end = j
+                            break
+                        depth -= 1
+                    elif toks[j][1] == ";" and not depth:
+                        end = j
+                        break
+                enc = enclosing(i)
+                scope = enc if enc else (-1, len(toks))
+                marked.add(i + 1)
+                binds.setdefault(toks[i + 1][1], []).append(
+                    (scope[0], scope[1], end, i + 2, end))
+            elif val == "for" and i + 1 < len(toks) and \
+                    toks[i + 1][0] == "id":
+                names = [i + 1]
+                if i + 3 < len(toks) and toks[i + 2][1] == "," and \
+                        toks[i + 3][0] == "id":
+                    names.append(i + 3)
+                depth, body = 0, -1
+                for j in range(i + 2, len(toks)):
+                    if toks[j][1] in "([":
+                        depth += 1
+                    elif toks[j][1] in ")]":
+                        depth -= 1
+                    elif toks[j][1] == "{" and not depth:
+                        body = j
+                        break
+                    elif toks[j][1] == ";" and not depth:
+                        break
+                if body >= 0:
+                    body_b = v_close(toks, body, label)
+                    for j in names:
+                        marked.add(j)
+                        binds.setdefault(toks[j][1], []).append(
+                            (body, body_b, body, -1, -1))
+        for i, (kind, val, _line) in enumerate(toks):
+            if kind != "id" or i in marked:
+                continue
+            for scope_a, scope_b, eff, init_a, init_b in \
+                    binds.get(val, ()):
+                in_lambda = any(a < i < b for a, b in lambda_spans)
+                if scope_a < i < scope_b and (i > eff or
+                        (init_a <= i < init_b and in_lambda)):
+                    marked.add(i)
+                    break
+        result.append(marked)
+    return result
+
+
+def v_effects(files, caps, intent, fns, types, variables,
+              regions, shadowed):
     declared = set(caps["declared"])
     keywords = {"fn", "let", "var", "if", "else", "while", "return",
                 "true", "false", "nil", "and", "or", "not", "break",
                 "continue", "for", "type", "in", "capabilities",
                 "native", "intent", "import", "as"}
     out = []
-    for label, _p, _d, toks in files:
+    for fi, (label, _p, _d, toks) in enumerate(files):
         for i, (kind, val, line) in enumerate(toks):
             if kind != "id":
                 continue
@@ -1657,6 +2193,8 @@ def v_effects(files, caps, intent, fns, types, variables):
             prev = toks[i - 1][1] if i else ""
             nxt = toks[i + 1][1] if i + 1 < len(toks) else ""
             if prev == ".":
+                continue
+            if i not in regions[fi] or i in shadowed[fi]:
                 continue
             if val in V_CATEGORIES:
                 if prev == "fn" or nxt != "(":
@@ -1713,7 +2251,7 @@ def v_effects(files, caps, intent, fns, types, variables):
                             "targets": targets})
             elif nxt == "(" and prev != "fn" and val not in V_KNOWN and \
                     val not in keywords and val not in fns and \
-                    val not in types and val not in variables:
+                    val not in types:
                 raise Reject("verify-effects",
                              f"{label}:{line}: unknown callee {val!r}")
     out.sort(key=lambda e: (e["file"], e["line"], e["builtin"],
@@ -1743,6 +2281,10 @@ def v_statements(toks, a, b):
             depth += 1
         elif toks[j][0] == "pun" and v in ")]}":
             depth -= 1
+            if not depth and v == "}" and start < j + 1 and \
+                    (j + 1 >= b or toks[j + 1][1] not in
+                     ("else", ";", ")", "]", ",", ".")):
+                stmts.append((start, j + 1)); start = j + 1
         elif toks[j][0] == "pun" and v == ";" and not depth:
             stmts.append((start, j)); start = j + 1
     if start < b:
@@ -1750,38 +2292,144 @@ def v_statements(toks, a, b):
     return [(s, e) for s, e in stmts if s < e]
 
 
-def v_callable_call(toks, a, b, fns, variables):
-    # user-fn / variable / index / member / parenthesised call:
-    # the callee may grow the bound collection through an alias
-    # or move a captured counter/RHS cell
+def v_callable_call(toks, a, b, fns, variables, shadowed=(),
+                    pass_names=(), global_names=()):
+    # Dangerous call for a bounded pattern: variable/index/member/
+    # parenthesised callee (may capture), or a named fn that could
+    # reach the bound collection (passed it or an alias), a global
+    # counter/bound, or a lambda created in the body. Unshadowed
+    # builtins are safe; shadowed builtin names are variables.
+    alias = set(pass_names)
+    grew = True
+    while grew:
+        grew = False
+        for j in range(len(toks) - 2):
+            if toks[j][0] == "id" and toks[j + 1][1] == "=" and \
+                    toks[j + 2][0] == "id" and \
+                    toks[j + 2][1] in alias and \
+                    toks[j][1] not in alias:
+                alias.add(toks[j][1])
+                grew = True
+            elif toks[j][1] in ("let", "var") and \
+                    toks[j + 1][0] == "id":
+                for k in range(j + 2, min(j + 6, len(toks) - 1)):
+                    if toks[k][1] == ";":
+                        break
+                    if toks[k][1] == "=" and toks[k + 1][0] == "id" \
+                            and toks[k + 1][1] in alias and \
+                            toks[j + 1][1] not in alias:
+                        alias.add(toks[j + 1][1])
+                        grew = True
+                        break
+    has_lambda = any(toks[j][1] == "fn" and j + 1 < b and
+                     toks[j + 1][1] == "(" for j in range(a, b))
     for j in range(a, b):
         kind, val, _line = toks[j]
         nxt = toks[j + 1][1] if j + 1 < b else ""
         prev = toks[j - 1][1] if j else ""
-        if kind == "id" and val in fns | variables and \
-                nxt == "(" and prev not in (".", "fn"):
-            return True
         if val in ("]", ")") and nxt == "(":
             return True
         if val == "." and j + 2 < b and toks[j + 1][0] == "id" \
                 and toks[j + 2][1] == "(":
             return True
+        if kind != "id" or nxt != "(" or prev in (".", "fn"):
+            continue
+        if j in shadowed:
+            return True
+        if val in fns:
+            if has_lambda or global_names:
+                return True
+            if alias:
+                for x, y in v_args(toks, j + 1, ""):
+                    if x < y and toks[x][0] == "id" and \
+                            toks[x][1] in alias and \
+                            (y - x == 1 or toks[x + 1][1] == "." or
+                             (toks[x + 1][1] == "[" and any(
+                                 toks[k][0] == "str"
+                                 for k in range(x, y)))):
+                        return True
+            continue
+        if val in V_KNOWN:
+            continue
+        if val in variables:
+            return True
     return False
 
 
-def v_while_bounded(toks, ca, cb, ba, bb, fns, variables):
-    if cb - ca < 3 or toks[ca][0] != "id" or \
-            toks[ca + 1][1] not in ("<", "<=", ">", ">="):
+def v_grows_bound(toks, a, b, names, shadowed=(),
+                  kinds=("push", "set")):
+    if not names:
+        return False
+    alias = set(names)
+    grew = True
+    while grew:
+        grew = False
+        for j in range(len(toks) - 2):
+            if toks[j][0] == "id" and toks[j + 1][1] == "=" and \
+                    toks[j + 2][0] == "id" and \
+                    toks[j + 2][1] in alias and \
+                    toks[j][1] not in alias:
+                alias.add(toks[j][1]); grew = True
+            elif toks[j][1] in ("let", "var") and \
+                    toks[j + 1][0] == "id":
+                for k in range(j + 2, min(j + 6, len(toks) - 1)):
+                    if toks[k][1] == ";":
+                        break
+                    if toks[k][1] == "=" and toks[k + 1][0] == "id" \
+                            and toks[k + 1][1] in alias and \
+                            toks[j + 1][1] not in alias:
+                        alias.add(toks[j + 1][1]); grew = True
+                        break
+    for j in range(a, b - 1):
+        if toks[j][1] in kinds and toks[j + 1][1] == "(" \
+                and j not in shadowed:
+            args = v_args(toks, j + 1, "")
+            if not args:
+                return True
+            x, y = args[0]
+            if x < y and toks[x][0] == "id" and \
+                    toks[x][1] in alias and \
+                    (y - x == 1 or toks[x + 1][1] == "." or
+                     (toks[x + 1][1] == "[" and any(
+                         toks[k][0] == "str"
+                         for k in range(x, y)))):
+                return True
+    return False
+
+
+def v_while_bounded(toks, ca, cb, ba, bb, fns, variables,
+                    shadowed=(), globals_=()):
+    if cb - ca < 3 or toks[ca][0] != "id":
         return False
     counter, op = toks[ca][1], toks[ca + 1][1]
-    rhs = toks[ca + 2:cb]
-    if any(t[1] in ("and", "or") or t[1] == counter for t in rhs):
+    rhs_a = ca + 2
+    if cb - ca >= 5 and toks[ca + 1][1] in ("+", "-") and \
+            toks[ca + 2][0] == "num" and \
+            toks[ca + 3][1] in ("<", "<=", ">", ">="):
+        op, rhs_a = toks[ca + 3][1], ca + 4
+    rhs = toks[rhs_a:cb]
+    rest_a, depth = None, 0
+    for k, t in enumerate(rhs):
+        if t[0] == "pun" and t[1] in "([{":
+            depth += 1
+        elif t[0] == "pun" and t[1] in ")]}":
+            depth -= 1
+        elif not depth and t[1] in ("and", "&&"):
+            rest_a = rhs_a + k + 1
+            rhs = rhs[:k]
+            break
+        elif not depth and t[1] in ("or", "||"):
+            return False
+    if op not in ("<", "<=", ">", ">=") or not rhs or \
+            any(t[1] == counter for t in rhs):
         return False
     names, has_len = set(), False
     for k, t in enumerate(rhs):
         if t[0] == "id":
             if t[1] == "len" and k + 1 < len(rhs) and \
                     rhs[k + 1][1] == "(":
+                if rhs_a + k in shadowed:
+                    return False
                 has_len = True
             elif t[1] in ("true", "false", "nil"):
                 return False
@@ -1791,12 +2439,16 @@ def v_while_bounded(toks, ca, cb, ba, bb, fns, variables):
             return False
     if names & v_assigned(toks, ba, bb):
         return False
-    # push grows a list, set grows a map: either extends len(...)
-    if has_len and any(toks[j][1] in ("push", "set") and
-                       toks[j + 1][1] == "("
-                       for j in range(ba, bb - 1)):
+    if has_len and v_grows_bound(toks, ba, bb, names, shadowed):
         return False
-    if v_callable_call(toks, ba, bb, fns, variables):
+    pass_names = names if has_len else set()
+    global_names = ({counter} | names) & set(globals_)
+    if v_callable_call(toks, ba, bb, fns, variables, shadowed,
+                       pass_names, global_names):
+        return False
+    if rest_a is not None and v_callable_call(
+            toks, rest_a, cb, fns, variables, shadowed,
+            pass_names, global_names):
         return False
     # member bound (len(b.xs), i < b.n): field reassignment in
     # the body replaces/grows what the bound reads
@@ -1840,12 +2492,22 @@ def v_while_bounded(toks, ca, cb, ba, bb, fns, variables):
     return True
 
 
-def v_loops(files, fns, variables, has_budget):
+def v_loops(files, fns, variables, has_budget, regions, shadowed,
+            allow_unproven=False):
     out = []
-    for label, _p, _d, toks in files:
+    for fi, (label, _p, _d, toks) in enumerate(files):
+        globals_, depth = set(), 0
+        for j, (kind, val, _line) in enumerate(toks):
+            if kind == "pun" and val == "{":
+                depth += 1
+            elif kind == "pun" and val == "}":
+                depth -= 1
+            elif not depth and val in ("let", "var") and \
+                    j + 1 < len(toks) and toks[j + 1][0] == "id":
+                globals_.add(toks[j + 1][1])
         for i, (kind, val, line) in enumerate(toks):
             prev = toks[i - 1][1] if i else ""
-            if kind != "id" or prev == ".":
+            if kind != "id" or prev == "." or i not in regions[fi]:
                 continue
             if val == "while" and i + 1 < len(toks) and \
                     toks[i + 1][1] == "(":
@@ -1855,7 +2517,8 @@ def v_loops(files, fns, variables, has_budget):
                                  f"{label}:{line}: while body")
                 bc = v_close(toks, cc + 1, label)
                 bounded = v_while_bounded(toks, i + 2, cc, cc + 2, bc,
-                                          fns, variables)
+                                          fns, variables,
+                                          shadowed[fi], globals_)
                 out.append((label, line, "while", bounded))
             elif val == "for" and i + 2 < len(toks) and \
                     toks[i + 1][0] == "id" and toks[i + 2][1] == "in":
@@ -1877,20 +2540,24 @@ def v_loops(files, fns, variables, has_budget):
                 # growth), iterable name unassigned; set cannot
                 # grow a list, so it stays allowed for a plain
                 # iterable, but can replace a non-plain one
-                bounded = not any(
-                    toks[j][1] == "push" and toks[j + 1][1] == "("
-                    for j in range(body + 1, bc - 1)) and \
+                iter_all = {toks[j][1] for j in range(i + 3, body)
+                            if toks[j][0] == "id"}
+                bounded = not v_grows_bound(
+                    toks, body + 1, bc, iter_all, shadowed[fi],
+                    ("push",) if body - (i + 3) == 1 and
+                    toks[i + 3][0] == "id" else ("push", "set")) and \
                     not v_callable_call(toks, body + 1, bc, fns,
-                                        variables)
+                                        variables, shadowed[fi],
+                                        iter_all,
+                                        iter_all & globals_)
                 if bounded and body - (i + 3) == 1 and \
                         toks[i + 3][0] == "id":
                     if toks[i + 3][1] in v_assigned(toks, body + 1,
                                                      bc):
                         bounded = False
                 elif bounded:
-                    if any(toks[j][1] == "set" and
-                           toks[j + 1][1] == "("
-                           for j in range(body + 1, bc - 1)):
+                    if v_grows_bound(toks, body + 1, bc, iter_all,
+                                     shadowed[fi]):
                         bounded = False
                     iter_names = {toks[j][1]
                                   for j in range(i + 3, body)
@@ -1911,6 +2578,8 @@ def v_loops(files, fns, variables, has_budget):
             verdict = "bounded"
         elif has_budget:
             verdict = "budget"
+        elif allow_unproven:
+            verdict = "unbounded"
         else:
             raise Reject("verify-loops",
                          f"{label}:{line}: {kind} unbounded, no budget")
@@ -1920,10 +2589,13 @@ def v_loops(files, fns, variables, has_budget):
     return result
 
 
-def v_recursion(bodies, lambdas, variables, fns, has_budget):
-    edges = {name: set() for name in bodies}
+def v_recursion(bodies, lambdas, variables, fns, has_budget,
+                reach, regions, shadowed=(), allow_unproven=False):
+    edges = {name: set() for name in bodies if name in reach}
     for name, spans in bodies.items():
-        for _label, a, b, toks in spans:
+        if name not in reach:
+            continue
+        for _label, a, b, toks, _decl, _fi in spans:
             for j in range(a, b):
                 if toks[j][0] == "id" and toks[j][1] in fns and \
                         j + 1 < b and toks[j + 1][1] == "(" and \
@@ -1939,19 +2611,23 @@ def v_recursion(bodies, lambdas, variables, fns, has_budget):
             if cur not in seen:
                 seen.add(cur); stack.extend(edges.get(cur, ()))
     lambda_call = any(
-        toks[j][0] == "id" and toks[j][1] in variables and
-        j + 1 < b and toks[j + 1][1] == "(" and toks[j - 1][1] != "."
-        for _label, a, b, toks in lambdas for j in range(a, b))
-    if (recursive or lambda_call) and not has_budget:
+        toks[j][0] == "id" and j + 1 < b and toks[j + 1][1] == "("
+        and toks[j - 1][1] != "." and
+        (j in shadowed[fi] or
+         (toks[j][1] in variables and toks[j][1] not in V_KNOWN))
+        for _label, a, b, toks, _decl, fi in lambdas
+        if a in regions[fi] for j in range(a, b))
+    if (recursive or lambda_call) and not has_budget and \
+            not allow_unproven:
         raise Reject("verify-recursion",
                      "recursion without ops budget")
     return {"recursive_functions": recursive,
             "lambda_variable_call": lambda_call,
             "verdict": "none" if not recursive and not lambda_call
-                       else "budget"}
+                       else ("budget" if has_budget else "unproven")}
 
 
-def v_claim(source, std_root):
+def v_claim(source, std_root, allow_unproven=False):
     files, records = v_load(source, std_root)
     label, _p, data, toks = files[0]
     for flabel, _fp, _fd, ftoks in files[1:]:
@@ -1980,17 +2656,28 @@ def v_claim(source, std_root):
         if "network" in caps["declared"] and not intent["hosts"]:
             raise Reject("verify-decls", "network without host clause")
     fns, types, variables, bodies, lambdas = v_defs(files)
-    effects = v_effects(files, caps, intent, fns, types, variables)
-    loops = v_loops(files, fns, variables, intent is not None)
+    regions, reach = v_reachable(files, bodies)
+    shadowed = v_shadowed(files)
+    effects = v_effects(files, caps, intent, fns, types, variables,
+                        regions, shadowed)
+    loops = v_loops(files, fns, variables, intent is not None,
+                    regions, shadowed, allow_unproven)
     recursion = v_recursion(bodies, lambdas, variables, fns,
-                            intent is not None)
-    termination = "statically-bounded" if (
-        all(l["verdict"] == "bounded" for l in loops)
-        and recursion["verdict"] == "none") else "ops-budget"
+                            intent is not None, reach, regions,
+                            shadowed, allow_unproven)
+    if all(l["verdict"] == "bounded" for l in loops) and \
+            recursion["verdict"] == "none":
+        termination = "statically-bounded"
+    elif intent is not None:
+        termination = "ops-budget"
+    else:
+        termination = "unproven"
     claim = {"subset": SUBSET,
              "mode": "agent" if intent is not None else "capped",
              "capabilities": caps, "intent": intent,
-             "imports": records, "effects": effects, "loops": loops,
+             "imports": records,
+             "reachable_functions": sorted(reach),
+             "effects": effects, "loops": loops,
              "recursion": recursion, "termination": termination,
              "dynamic_targets": sum(
                  1 for e in effects for tg in e["targets"]
@@ -1998,7 +2685,7 @@ def v_claim(source, std_root):
     return label, data, claim
 
 
-def verify(source, proof, std_root=None):
+def verify(source, proof, std_root=None, require_termination=False):
     """Recompute everything; trust nothing in `proof`. Returns the
     recomputed claim on success, raises Reject otherwise."""
     source = pathlib.Path(source)
@@ -2007,7 +2694,13 @@ def verify(source, proof, std_root=None):
         raise Reject("verify-schema", "not a nod3proof/1 proof")
     if proof.get("rules") != RULES:
         raise Reject("verify-schema", "rule list mismatch")
-    label, data, claim = v_claim(source, std)
+    # Recompute in the widest mode: a claim stating
+    # termination="unproven" verifies as exactly that (never as
+    # bounded/budget), unless the caller requires termination.
+    label, data, claim = v_claim(source, std, allow_unproven=True)
+    if require_termination and claim["termination"] == "unproven":
+        raise Reject("verify-termination",
+                     "termination is unproven in this claim")
     sha = hashlib.sha256(data).hexdigest()
     expect_source = {"name": label, "sha256": sha, "bytes": len(data)}
     if proof.get("source") != expect_source:
@@ -2038,7 +2731,8 @@ def _summary(claim):
             f"effects={len(eff)} dynamic_targets={claim['dynamic_targets']} "
             f"loops={len(claim['loops'])}"
             f"(bounded={sum(1 for l in claim['loops'] if l['verdict'] == 'bounded')},"
-            f"budget={sum(1 for l in claim['loops'] if l['verdict'] == 'budget')}) "
+            f"budget={sum(1 for l in claim['loops'] if l['verdict'] == 'budget')},"
+            f"unbounded={sum(1 for l in claim['loops'] if l['verdict'] == 'unbounded')}) "
             f"imports={len(claim['imports'])}")
 
 
@@ -2049,18 +2743,25 @@ def main(argv=None):
     p_emit.add_argument("source")
     p_emit.add_argument("-o", "--out")
     p_emit.add_argument("--std-root")
+    p_emit.add_argument("--allow-unproven-termination",
+                        action="store_true")
     p_verify = sub.add_parser("verify",
                               help="independently verify a proof")
     p_verify.add_argument("source")
     p_verify.add_argument("proof")
     p_verify.add_argument("--std-root")
+    p_verify.add_argument("--require-termination",
+                          action="store_true")
     p_check = sub.add_parser("check", help="emit + verify, print summary")
     p_check.add_argument("source")
     p_check.add_argument("--std-root")
+    p_check.add_argument("--allow-unproven-termination",
+                         action="store_true")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "emit":
-            proof = emit(args.source, args.std_root)
+            proof = emit(args.source, args.std_root,
+                         args.allow_unproven_termination)
             text = json.dumps(proof, indent=1, sort_keys=True,
                               ensure_ascii=False) + "\n"
             if args.out:
@@ -2073,10 +2774,12 @@ def main(argv=None):
         if args.cmd == "verify":
             proof = json.loads(pathlib.Path(args.proof).read_text(
                 encoding="utf-8"))
-            claim = verify(args.source, proof, args.std_root)
+            claim = verify(args.source, proof, args.std_root,
+                           args.require_termination)
             print(f"VERIFIED {args.source}: {_summary(claim)}")
             return 0
-        proof = emit(args.source, args.std_root)
+        proof = emit(args.source, args.std_root,
+                     args.allow_unproven_termination)
         claim = verify(args.source, proof, args.std_root)
         print(f"OK {args.source}: {_summary(claim)}")
         return 0

@@ -2,33 +2,62 @@
 # Import: import "std/csv.n3";
 #
 # Result maps {"ok", "value", "error"} like the try_* builtins.
-# parse_csv: value is a list of rows, each row a list of str.
+# Grammar (parse_csv and the streaming cursor share it exactly):
 #   - fields separated by ",", rows by LF, CRLF or CR;
 #   - a field starting with '"' is quoted: inside, '""' is one quote,
 #     commas and newlines are data; after the closing quote only ",",
 #     a row terminator or end of input may follow;
 #   - a '"' anywhere else (inside an unquoted field) is an error;
 #   - spaces are data, never trimmed; empty fields are kept;
-#   - empty input gives an empty list; a trailing row terminator does
+#   - empty input gives no rows; a trailing row terminator does
 #     not add a row; a blank line is a row with one empty field;
 #   - rows may have different lengths (not checked).
 # Errors: "invalid_csv" (unterminated quote, stray quote, junk after a
 # closing quote).
+#
+# parse_csv(s): value is a list of rows, each row a list of str,
+# all-or-nothing: on invalid_csv no partial rows are returned.
+# It materializes the whole table; for large input prefer the
+# streaming cursor, which materializes one row at a time:
+#
+#   var cur: list = csv_cursor(text);
+#   while (true) {
+#       let row: any = csv_next(cur);   # list of str, or nil
+#       if (row == nil) { break; }
+#       # ... aggregate row, then drop it ...
+#   }
+#   if (csv_failed(cur)) { # invalid_csv somewhere in the input;
+#       ...                  # rows before it were already delivered
+#   }
+#
+# csv_cursor(s) returns an opaque cursor list holding the text;
+# csv_next(cur) returns the next row or nil at end of input or on
+# error (csv_failed(cur) tells the two apart; calling csv_next
+# again after nil keeps returning nil). This is the idiomatic way
+# to read a big CSV: peak parsed memory is one row, not the table
+# (bench/confronto: 80k rows retained ~66 MiB as a table).
+#
 # to_csv: inverse. Rows joined by LF, no trailing newline; a field is
 # quoted when it contains ",", '"', CR or LF, with quotes doubled.
 # Every cell must be str: anything else is "unsupported_value" (format
 # numbers first with std/format.n3). An empty row writes an empty line,
 # which parses back as one empty field (declared ambiguity).
 #
-# Performance (maturita2): strings carry their length in the
-# runtime, so len/slice are O(1)/O(k) and the scan runs directly
-# on the whole input with one cursor (the <=1024-byte chunking of
-# maturita b1, needed when len/slice were O(len(source)), is
-# gone): pos/cur in locals, one 1-char slice per input byte,
-# field contents one slice when quote-free, run slices joined
-# once, to_csv pieces joined once. Semantics and error codes are
-# unchanged (differential-tested against the chunked parser and
-# Python csv).
+# Performance (csv streaming): the row parser is the native runtime
+# primitive __csv_next (internal, no new public builtin) in both
+# backends -- General C, freestanding C and PE64 IR79 emit the same
+# algorithm with the semantics above. It replaces the interpreted
+# byte-at-a-time parser (and its quote-free split fast path), which
+# retained every row and field: on the 80k-row confronto task that
+# cost 3.3-4.1x Python's time and ~77 MiB RSS against Python's
+# streaming csv.reader at ~11 MiB. Limits are the existing defined
+# ones: row list cap 1,000,000 entries, managed-memory/agent/arena
+# budgets charge every allocation; parse_csv additionally retains
+# the table, so its row-count cap and budget behaviour are as
+# before. The old slice() index cap (10,000,000) no longer bounds
+# a quoted field's position on General/freestanding (declared
+# widening); PE64 keeps its 4 MiB native text capacity, which
+# already bounds the whole input there.
 
 import "bytes.n3";
 
@@ -38,155 +67,36 @@ fn csv_err(code: int) -> map {
     return result_err(names[code]);
 }
 
-# Quote-free, CR-free input: split rows/fields in C. Caller has
-# established both properties; semantics match parse_csv exactly
-# on this subset (see the fast-path comment there).
-fn csv_parse_plain(t: str) -> map {
-    let lines: list = split(t, "\n");
-    var count: int = len(lines);
-    if (count > 0 and lines[count - 1] == "") { count = count - 1; }
-    var rows: list = list();
-    var i: int = 0;
-    while (i < count) {
-        push(rows, split(lines[i], ","));
-        i = i + 1;
-    }
-    return result_ok(rows);
+# Opaque streaming cursor: [text, next_pos, status] where status
+# is 0 while rows remain, 1 at end of input, 2 on invalid_csv.
+fn csv_cursor(s: str) -> list {
+    return list(s, 0, 0);
+}
+
+# Next row as a list of str, or nil at end of input / on error.
+fn csv_next(cur: list) -> any {
+    if (cur[2] != 0) { return nil; }
+    let step: any = __csv_next(cur[0], cur[1]);
+    cur[1] = step[1];
+    cur[2] = step[2];
+    return step[0];
+}
+
+# True when csv_next stopped on invalid_csv, not end of input.
+fn csv_failed(cur: list) -> bool {
+    return cur[2] == 2;
 }
 
 fn parse_csv(s: str) -> map {
     var rows: list = list();
-    let n: int = len(s);
-    if (n == 0) { return result_ok(rows); }
-    # Fast path (audit2): with no quote byte anywhere, the grammar
-    # reduces to rows split by terminators and fields by commas,
-    # which split() does in C instead of one slice per input byte.
-    # CRLF is normalised first; a bare CR (terminator on its own)
-    # or any quote falls back to the full parser below. A single
-    # trailing terminator adds no row, a blank line is one empty
-    # field: popping exactly one final empty piece preserves both.
-    if (not contains(s, "\"")) {
-        var t: str = s;
-        if (contains(t, "\r")) {
-            t = join(split(t, "\r\n"), "\n");
-            if (contains(t, "\r")) {
-                # bare CR: full parser
-            } else {
-                return csv_parse_plain(t);
-            }
-        } else {
-            return csv_parse_plain(t);
-        }
-    }
-    var pos: int = 0;
-    var c: str = slice(s, 0, 1);
-    var row: list = list();
-    # Cursor invariant: c is the 1-char string at pos, or "" with
-    # pos == n at end of input. Field content is one slice when
-    # quote-free; escaped quotes collect run slices joined once.
+    var cur: list = csv_cursor(s);
     while (true) {
-        var parts: any = nil;
-        var run: int = pos;
-        var field: str = empty_str();
-        if (c == "\"") {
-            # Quoted field: step past the opening quote.
-            pos = pos + 1;
-            if (pos >= n) { return csv_err(0); }
-            c = slice(s, pos, pos + 1);
-            run = pos;
-            var closed: bool = false;
-            while (not closed) {
-                if (c != "\"") {
-                    pos = pos + 1;
-                    if (pos >= n) { return csv_err(0); }
-                    c = slice(s, pos, pos + 1);
-                    continue;
-                }
-                # Quote: escaped pair if another quote follows,
-                # closing quote otherwise.
-                let qpos: int = pos;
-                pos = pos + 1;
-                if (pos < n) { c = slice(s, pos, pos + 1); }
-                else { c = empty_str(); }
-                if (c == "\"") {
-                    if (parts == nil) { parts = list(); }
-                    if (qpos > run) {
-                        push(parts, slice(s, run, qpos));
-                    }
-                    push(parts, "\"");
-                    pos = pos + 1;
-                    if (pos >= n) { return csv_err(0); }
-                    c = slice(s, pos, pos + 1);
-                    run = pos;
-                } else {
-                    if (parts == nil) {
-                        field = slice(s, run, qpos);
-                    } else {
-                        if (qpos > run) {
-                            push(parts, slice(s, run, qpos));
-                        }
-                        field = join(parts, empty_str());
-                    }
-                    closed = true;
-                }
-            }
-        } else {
-            # Unquoted field: runs to ",", CR, LF or end of input;
-            # a quote anywhere inside is an error. Fast path:
-            # every byte above "," is field data (digits, letters,
-            # high bytes).
-            while (true) {
-                if (c > ",") {
-                    pos = pos + 1;
-                    if (pos < n) { c = slice(s, pos, pos + 1); }
-                    else { c = empty_str(); }
-                } else if (c == "," or c == "\n" or c == "\r" or
-                           c == "") {
-                    break;
-                } else if (c == "\"") {
-                    return csv_err(0);
-                } else {
-                    pos = pos + 1;
-                    if (pos < n) { c = slice(s, pos, pos + 1); }
-                    else { c = empty_str(); }
-                }
-            }
-            field = slice(s, run, pos);
-        }
-        push(row, field);
-        if (c == "") {
-            push(rows, row);
-            return result_ok(rows);
-        }
-        if (c == ",") {
-            pos = pos + 1;
-            if (pos < n) { c = slice(s, pos, pos + 1); }
-            else { c = empty_str(); }
-            if (c == "") {
-                push(row, empty_str());
-                push(rows, row);
-                return result_ok(rows);
-            }
-            continue;
-        }
-        if (c == "\n" or c == "\r") {
-            let was_cr: bool = c == "\r";
-            pos = pos + 1;
-            if (pos < n) { c = slice(s, pos, pos + 1); }
-            else { c = empty_str(); }
-            if (was_cr and c == "\n") {
-                pos = pos + 1;
-                if (pos < n) { c = slice(s, pos, pos + 1); }
-                else { c = empty_str(); }
-            }
-            push(rows, row);
-            row = list();
-            if (c == "") { return result_ok(rows); }
-            continue;
-        }
-        # Junk after a closing quote.
-        return csv_err(0);
+        let row: any = csv_next(cur);
+        if (row == nil) { break; }
+        push(rows, row);
     }
+    if (csv_failed(cur)) { return csv_err(0); }
+    return result_ok(rows);
 }
 
 fn to_csv(rows: list) -> map {

@@ -1,0 +1,97 @@
+# Determinism probe (bench/julia): matmul + elementwise + reductions
+# on deterministic pattern data, printing an EXACT bit encoding of
+# every matmul/elementwise output element and of the reduction
+# scalars. print/str are %.15g (LLM_SPEC_CORE.md), which can hide
+# last-ulp differences, so this program does not rely on them for
+# the values under test: bits(x) decomposes a finite normal double
+# into sign, binary exponent and the 52-bit mantissa split into two
+# 26-bit halves, using only exact power-of-two scaling. Two runs
+# print the same text iff the doubles are bit-identical (the only
+# exception is -0.0 vs +0.0, which bits() maps to the same code;
+# no -0.0 arises from these inputs: pattern/shift/scale/matmul of
+# the shapes below, and tanh/add/mul of them).
+import "std/ml.n3";
+import "std/hash.n3";
+
+fn h(r) {
+    if (not r["ok"]) { print("ERR", r["error"]); exit(1); }
+    return r["value"];
+}
+
+fn bits(x) {
+    if (x == 0) { return "0,0,0,0"; }
+    var sign = 1;
+    if (x < 0) { sign = -1; }
+    var a = abs(x);
+    var e = 0;
+    while (a >= 2) { a = a / 2; e = e + 1; }
+    while (a < 1) { a = a * 2; e = e - 1; }
+    # a in [1,2): (a-1)*2^52 is the exact integer mantissa.
+    let mant = (a - 1) * 4503599627370496;
+    let hi = floor(mant / 67108864);
+    let lo = mant - hi * 67108864;
+    return str(sign) + "," + str(e) + "," + str(hi) + "," + str(lo);
+}
+
+fn encode_row(row) {
+    var s = "";
+    var j = 0;
+    while (j < len(row)) {
+        s = s + bits(row[j]) + ";";
+        j = j + 1;
+    }
+    return s;
+}
+
+fn main() -> int {
+    # Matmul 160x160 @ 160x128 = 3,276,800 MACs: above the parallel
+    # threshold (2M flops, include/nod3_pack_array.h); packed path
+    # is forced/auto per NOD3_MATMUL, simple per knob.
+    let a: int = h(ml_shift(h(ml_scale(h(ml_pattern(160, 160)), 2)), -1));
+    let b: int = h(ml_shift(h(ml_scale(h(ml_pattern(160, 128)), 3)), -1));
+    let c: int = h(ml_matmul(a, b));
+    let c_rows = h(ml_get(c));
+    print("matmul", len(c_rows), len(c_rows[0]));
+    for i, row in c_rows { print(encode_row(row)); }
+
+    # Elementwise chain on the matmul result (SIMD clones apply).
+    let d: int = h(ml_scale(c, 0.05));
+    let e: int = h(ml_tanh(h(ml_add(h(ml_mul(d, d)), d))));
+    let e_rows = h(ml_get(e));
+    print("elementwise", len(e_rows), len(e_rows[0]));
+    for i, row in e_rows { print(encode_row(row)); }
+
+    # Big elementwise + reductions: 512x256 = 131072 elements, at
+    # the parallel-reduction threshold and above the elementwise
+    # one; reduction blocks are 16384 (fixed decomposition).
+    let p: int = h(ml_pattern(512, 256));
+    let q: int = h(ml_mul(p, p));
+    let r: int = h(ml_add(q, p));
+    let s: int = h(ml_tanh(r));
+    let col = h(ml_get(h(ml_colsum(s))));
+    print("colsum", len(col[0]));
+    print(encode_row(col[0]));
+    let rowsum = h(ml_get(h(ml_rowsum(s))));
+    print("rowsum", len(rowsum));
+    for i, row in rowsum { print(bits(row[0])); }
+
+    # Dot product reduction over 131072 elements.
+    let u: int = h(ml_shift(h(ml_scale(h(ml_pattern(1, 131072)), 2)), -1));
+    let v: int = h(ml_pattern(1, 131072));
+
+    var summary = "";
+    summary = summary + "c_sum=" + bits(h(ml_sum(c))) + "\n";
+    summary = summary + "c_mean=" + bits(h(ml_mean(c))) + "\n";
+    summary = summary + "c_std=" + bits(h(ml_std(c))) + "\n";
+    summary = summary + "c_norm=" + bits(h(ml_norm(c))) + "\n";
+    summary = summary + "c_min=" + bits(h(ml_min(c))) + "\n";
+    summary = summary + "c_max=" + bits(h(ml_max(c))) + "\n";
+    summary = summary + "s_sum=" + bits(h(ml_sum(s))) + "\n";
+    summary = summary + "s_mean=" + bits(h(ml_mean(s))) + "\n";
+    summary = summary + "s_std=" + bits(h(ml_std(s))) + "\n";
+    summary = summary + "s_norm=" + bits(h(ml_norm(s))) + "\n";
+    summary = summary + "dot=" + bits(h(ml_dot(u, v))) + "\n";
+    print(summary);
+    print("summary_sha256", h(sha256(summary)));
+    return 0;
+}

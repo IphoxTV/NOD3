@@ -39,6 +39,7 @@
 #include "nod3_ir88_native_pack.h"
 #include "nod3_ir89_native_json_write.h"
 #include "nod3_ir90_native_thread.h"
+#include "nod3_ir91_native_csv.h"
 
 static int n43_supported_value_type(int t){
  return t==T_INT||t==T_BOOL||t==T_STR||t==N3T_NUM||
@@ -161,6 +162,12 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
     case I39_RECORD_NEW:case I39_RECORD_GET:case I39_RECORD_SET:
     case I85_TICK:break;
     case I38_BUILTIN:
+     if(o.arg==N3B_RASTER_SHADED){
+      snprintf(error,capacity,
+       "internal primitive __raster_shaded is General-only "
+       "(raster pack): not available on PE64 IR79");
+      return 0;
+     }
      if(!((o.arg==N3B_PRINT&&o.value>=0&&o.value<=GP_MAXARGS)||
           (o.arg==N3B_TYPE&&o.value==1)||
           (o.arg==N3B_ASSERT&&(o.value==1||o.value==2))||
@@ -185,7 +192,7 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
              o.arg==N3B_TRY_READ_TEXT||o.arg==N3B_TRY_PARSE_INT||
              o.arg==N3B_JSON_PARSE||o.arg==N3B_JSON_WRITE||
              o.arg==N3B_UPPER)&&o.value==1)||
-          (o.arg==N3B_PARSE_INT_OR&&o.value==2)||
+          ((o.arg==N3B_PARSE_INT_OR||o.arg==N3B_CSV_NEXT)&&o.value==2)||
           (o.arg==N3B_HASH&&o.value>=0&&o.value<=4)||
           ((o.arg==N3B_WRITE_TEXT||o.arg==N3B_APPEND_TEXT||
              o.arg==N3B_TRY_WRITE_TEXT||
@@ -447,6 +454,7 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  }
  case N3B_UPPER:n61_emit_upper(c);break;
  case N3B_PARSE_INT_OR:n66_emit_parse_int_or(c);break;
+ case N3B_CSV_NEXT:n91_emit_csv_next(c,m);break;
  case N3B_HASH:n87_emit_hash(c,m,(int)o.value);break;
  case N3B_READ_STDIN:n67_emit_stdin(c);break;
  case N3B_ENV:n68_emit_env(c);break;
@@ -531,6 +539,9 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
                   dispatch_calls,dispatch_count,
                   worker_calls,worker_count,
                   alloc_calls,alloc_count);break;
+ case N3B_RASTER_SHADED:
+  bad(c,"internal primitive __raster_shaded is General-only "
+        "(raster pack): not available on PE64 IR79");break;
  case N3B_TRY_POLL:case N3B_TRY_HTTPS_REQUEST:
  case N3B_TRY_GFX_OPEN:
  case N3B_TRY_GFX_DRAW:case N3B_TRY_GFX_PRESENT:

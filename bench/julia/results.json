@@ -1,0 +1,502 @@
+{
+ "machine": {
+  "platform": "Linux-7.0.0-56-generic-x86_64-with-glibc2.39",
+  "cpu": "AMD EPYC 9D25 126-Core Processor",
+  "cpus": 4,
+  "loadavg_start": [
+   3.6103515625,
+   1.4296875,
+   0.541015625
+  ],
+  "julia": null,
+  "python": "3.12.3",
+  "gcc": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "numpy": "1.26.4",
+  "numpy_dir": "/usr/lib/python3/dist-packages/numpy"
+ },
+ "determinism": {
+  "program": "bench/julia/determinism.n3",
+  "shapes": "matmul 160x160@160x128 (all 20480 outputs bit-encoded), tanh(add(mul(d,d),d)) elementwise (all outputs), 512x256 elementwise + colsum/rowsum + sum/mean/std/norm, dot over 131072",
+  "configs": [
+   {
+    "threads": 1,
+    "simd": "off",
+    "matmul": "simple",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 1,
+    "simd": "off",
+    "matmul": "packed",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 1,
+    "simd": "avx2",
+    "matmul": "simple",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 1,
+    "simd": "avx2",
+    "matmul": "packed",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 1,
+    "simd": "on",
+    "matmul": "simple",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 1,
+    "simd": "on",
+    "matmul": "packed",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 2,
+    "simd": "off",
+    "matmul": "simple",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 2,
+    "simd": "off",
+    "matmul": "packed",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 2,
+    "simd": "avx2",
+    "matmul": "simple",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 2,
+    "simd": "avx2",
+    "matmul": "packed",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 2,
+    "simd": "on",
+    "matmul": "simple",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 2,
+    "simd": "on",
+    "matmul": "packed",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 4,
+    "simd": "off",
+    "matmul": "simple",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 4,
+    "simd": "off",
+    "matmul": "packed",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 4,
+    "simd": "avx2",
+    "matmul": "simple",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 4,
+    "simd": "avx2",
+    "matmul": "packed",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 4,
+    "simd": "on",
+    "matmul": "simple",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   },
+   {
+    "threads": 4,
+    "simd": "on",
+    "matmul": "packed",
+    "exit": 0,
+    "stdout_bytes": 947813,
+    "stdout_sha256": "ff284c7e0e2dcf4527ebffcc424ad21e51237bc87b56bf49f8eb13475c824d91",
+    "summary_sha256_line": "summary_sha256 91c49cb64eb314a575e91cca6b15780feaae8a8580d97bd3eabbf7304ae0c1b9"
+   }
+  ],
+  "distinct_stdout_hashes": 1,
+  "all_identical": true,
+  "note_packed_simd_off": "NOD3_SIMD=off + NOD3_MATMUL=packed falls back to the simple kernel (packed microkernel requires SIMD+FMA, include/nod3_pack_array.h), so that cell does not exercise the packed path; packed is exercised in the avx2/on cells."
+ },
+ "startup": {
+  "rounds": 21,
+  "warmup_rounds": 2,
+  "rss_helper_floor_true": {
+   "median_kib": 1256,
+   "runs_kib": [
+    1228,
+    1324,
+    1220,
+    1340,
+    1256
+   ]
+  },
+  "interleaved_rotating_order": true,
+  "contenders": {
+   "nod3_hello": {
+    "argv": [
+     "/tmp/nod3-julia-bench-mxd9jw96/hello"
+    ],
+    "output": "hello",
+    "min_ms": 1.3303500000176882,
+    "median_ms": 2.56554699998901,
+    "p90_ms": 3.8772979999919244,
+    "rounds": 21,
+    "rss": {
+     "median_kib": 1496,
+     "runs_kib": [
+      1452,
+      1340,
+      1496,
+      1504,
+      1496
+     ]
+    }
+   },
+   "nod3_numeric": {
+    "argv": [
+     "/tmp/nod3-julia-bench-mxd9jw96/numeric_start"
+    ],
+    "output": "-43240.9482410459",
+    "min_ms": 4.220884999995178,
+    "median_ms": 5.864776999999322,
+    "p90_ms": 56.8096209999851,
+    "rounds": 21,
+    "rss": {
+     "median_kib": 5432,
+     "runs_kib": [
+      5560,
+      5464,
+      5348,
+      5432,
+      5172
+     ]
+    }
+   },
+   "c_hello_gcc_o2": {
+    "argv": [
+     "/tmp/nod3-julia-bench-mxd9jw96/c_hello"
+    ],
+    "output": "hello",
+    "min_ms": 0.9527520000176537,
+    "median_ms": 1.5948379999883855,
+    "p90_ms": 2.9354130000172063,
+    "rounds": 21,
+    "rss": {
+     "median_kib": 1376,
+     "runs_kib": [
+      1376,
+      1380,
+      1356,
+      1332,
+      1400
+     ]
+    }
+   },
+   "python3_c_hello": {
+    "argv": [
+     "/usr/bin/python3",
+     "-c",
+     "print('hello')"
+    ],
+    "output": "hello",
+    "min_ms": 25.726845000008325,
+    "median_ms": 80.30116599999815,
+    "p90_ms": 87.64691899997956,
+    "rounds": 21,
+    "rss": {
+     "median_kib": 10236,
+     "runs_kib": [
+      10196,
+      10180,
+      10288,
+      10236,
+      10280
+     ]
+    }
+   },
+   "python3_c_pass": {
+    "argv": [
+     "/usr/bin/python3",
+     "-c",
+     "pass"
+    ],
+    "output": "",
+    "min_ms": 25.78056499999093,
+    "median_ms": 78.65186700001914,
+    "p90_ms": 99.89574299999049,
+    "rounds": 21,
+    "rss": {
+     "median_kib": 10220,
+     "runs_kib": [
+      10224,
+      10236,
+      10220,
+      10164,
+      10160
+     ]
+    }
+   },
+   "python_numpy_numeric": {
+    "argv": [
+     "/usr/bin/python3",
+     "-c",
+     "import numpy as np;a=((np.arange(256*256)%97)/97).reshape(256,256)*2-1;b=((np.arange(256*128)%97)/97).reshape(256,128)*3-1;print((a@b).sum())"
+    ],
+    "output": "-43240.94824104588",
+    "min_ms": 313.1887939999842,
+    "median_ms": 402.30379000001903,
+    "p90_ms": 499.93233399999326,
+    "rounds": 21,
+    "rss": {
+     "median_kib": 33920,
+     "runs_kib": [
+      34032,
+      34164,
+      33920,
+      33644,
+      33804
+     ]
+    }
+   }
+  },
+  "sizes_bytes": {
+   "nod3_hello_exe": 26184,
+   "nod3_numeric_exe": 138888,
+   "c_hello_exe": 15960,
+   "python_binary_realpath": 8020928,
+   "numpy_package": {
+    "bytes": 34374538,
+    "files": 1191
+   }
+  },
+  "ldd": {
+   "nod3_numeric": [
+    "linux-vdso.so.1 (0x000078171e437000)",
+    "libm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x000078171e2f7000)",
+    "libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x000078171e0e4000)",
+    "/lib64/ld-linux-x86-64.so.2 (0x000078171e439000)"
+   ],
+   "c_hello": [
+    "linux-vdso.so.1 (0x00007b75529d0000)",
+    "libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007b75527a5000)",
+    "/lib64/ld-linux-x86-64.so.2 (0x00007b75529d2000)"
+   ]
+  },
+  "numeric_work": "256x256 @ 256x128 pattern matmul + sum (8,388,608 MACs), same shape both sides"
+ },
+ "agent": {
+  "run_exit": 0,
+  "run_stdout": "numeric_agent report\nmatmul_shape=256x128\nmatmul_sum=-43240.948241\nmatmul_mean=-1.319609\nmatmul_std=8.903433\nmatmul_norm=1629.299561\ntanh_sum=-1765.033715\nlinreg_slope=2.499461\nlinreg_intercept=-0.990749\nlinreg_r2=0.999937\nkmeans_inertia=12.159249\n\n",
+  "run_stderr_tail": [
+   "agent run: exit=0 audit_events=3 snapshot=/tmp/nod3-julia-bench-mxd9jw96/snap.json"
+  ],
+  "audit": [
+   {
+    "seq": 0,
+    "op": "agent_init",
+    "time_ms": 5000,
+    "ops": 2000000,
+    "memory_kb": 16384,
+    "output_bytes": 4096,
+    "seed": 42
+   },
+   {
+    "seq": 1,
+    "op": "try_mkdir",
+    "target": "out",
+    "ok": true
+   },
+   {
+    "seq": 2,
+    "op": "try_write_text_atomic",
+    "target": "out/report.txt",
+    "ok": true
+   }
+  ],
+  "quotas": {
+   "cpu_seconds": 6,
+   "memory_mb": 144,
+   "file_mb": 16,
+   "wall_seconds": 15.0
+  },
+  "final_files": {
+   "out/report.txt": {
+    "sha256": "658ce0ffe5bf42378daffc556942d726a15fdd9888c312b13a7a3e6fb1347032",
+    "bytes": 248
+   }
+  },
+  "report_txt": "numeric_agent report\nmatmul_shape=256x128\nmatmul_sum=-43240.948241\nmatmul_mean=-1.319609\nmatmul_std=8.903433\nmatmul_norm=1629.299561\ntanh_sum=-1765.033715\nlinreg_slope=2.499461\nlinreg_intercept=-0.990749\nlinreg_r2=0.999937\nkmeans_inertia=12.159249\n",
+  "replay_exit": 0,
+  "replay_stdout": "{\"replay\": \"identical\", \"exit\": 0, \"audit_events\": 3}",
+  "replay_stderr": "",
+  "hostile_literal": {
+   "check_exit": 1,
+   "error": [
+    "[NOD3 General] ERROR /tmp/nod3-julia-bench-mxd9jw96/hostile_literal.n3:3:55: intent violation: literal path ../escape.txt is outside declared file_write roots repair:{\"action\":\"move_path_under_root\",\"kind\":\"file_write\"} near '\"../escape.txt\"'"
+   ]
+  },
+  "hostile_dynamic": {
+   "exit": 0,
+   "stdout": [
+    "false capability_denied"
+   ],
+   "escape_created": false
+  },
+  "budget_ops": {
+   "exit": 2,
+   "error": [
+    "[NOD3 runtime] budget_exceeded:ops repair:{\"action\":\"raise_budget\",\"budget\":\"ops\"}"
+   ]
+  },
+  "budget_time": {
+   "exit": 2,
+   "error": [
+    "[NOD3 runtime] budget_exceeded:time_ms repair:{\"action\":\"raise_budget\",\"budget\":\"time_ms\"}"
+   ]
+  },
+  "memory_pack_probe": {
+   "exit": 0,
+   "stdout": [
+    "pack_sum 518880.154639175",
+    "memory_used 698"
+   ],
+   "stderr_tail": [],
+   "pack_bytes": 8388608,
+   "memory_kb_budget": 256
+  },
+  "pack_cap_probe": {
+   "exit": 0,
+   "stdout": [
+    "too_large false array_too_large",
+    "live_total false array_memory_budget",
+    "sums 2075522.84536082 2075522.84536082"
+   ],
+   "stderr_tail": []
+  }
+ },
+ "spec": {
+  "files_bytes": {
+   "LLM_SPEC_CORE.md": 4343,
+   "docs/ml.md": 8329,
+   "docs/numeric.md": 9579,
+   "LLM_SPEC.md": 14421
+  },
+  "core_plus_ml_bytes": 12672,
+  "core_plus_ml_tokens_est_bytes_div_4": 3168.0,
+  "token_estimate_note": "bytes/4 is a rough estimate, not a tokenizer count",
+  "programs": {
+   "spec1_matmul_stats.n3": {
+    "source_bytes": 460,
+    "check_exit": 0,
+    "run_exit": 0,
+    "stdout": "19 22 43 50\n134 33.5 50\n",
+    "expected": "19 22 43 50\n134 33.5 50\n",
+    "output_correct": true,
+    "first_shot": {
+     "first_check": "pass",
+     "attempts": 1
+    }
+   },
+   "spec2_linreg_dot.n3": {
+    "source_bytes": 431,
+    "check_exit": 0,
+    "run_exit": 0,
+    "stdout": "2 1 1\n32\n",
+    "expected": "2 1 1\n32\n",
+    "output_correct": true,
+    "first_shot": {
+     "first_check": "pass",
+     "attempts": 1
+    }
+   },
+   "spec3_elementwise_reduce.n3": {
+    "source_bytes": 588,
+    "check_exit": 0,
+    "run_exit": 0,
+    "stdout": "10 10 10\n15 15\n30 12.2474487139159\n",
+    "expected": "10 10 10\n15 15\n30 12.2474487139159\n",
+    "output_correct": true,
+    "first_shot": {
+     "first_check": "fail",
+     "attempts": 2,
+     "first_error": "static type mismatch: expected int, got map (nested ml_shift(ml_scale(a, 3), -1) forgot the inner [\"value\"] unwrap)",
+     "fix": "one-token edit: ml_scale(a, 3)[\"value\"]"
+    }
+   }
+  },
+  "author_note": "written by the same Muse session as this bench, restricting the API used to LLM_SPEC_CORE.md + docs/ml.md; not an independent fresh-context generation trial"
+ },
+ "loadavg_end": [
+  2.52978515625,
+  1.4482421875,
+  0.59326171875
+ ]
+}

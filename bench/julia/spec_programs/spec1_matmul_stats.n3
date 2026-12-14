@@ -1,0 +1,12 @@
+# Written from LLM_SPEC_CORE.md + docs/ml.md only (bench/julia).
+import "std/ml.n3";
+
+fn main() -> int {
+    let a: int = ml_from(list(list(1, 2), list(3, 4)))["value"];
+    let b: int = ml_from(list(list(5, 6), list(7, 8)))["value"];
+    let c: int = ml_matmul(a, b)["value"];
+    let rows = ml_get(c)["value"];
+    print(rows[0][0], rows[0][1], rows[1][0], rows[1][1]);
+    print(ml_sum(c)["value"], ml_mean(c)["value"], ml_max(c)["value"]);
+    return 0;
+}
