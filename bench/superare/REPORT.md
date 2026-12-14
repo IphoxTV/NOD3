@@ -1,6 +1,6 @@
 # SUPERARE NOD3 — Blocco 1-2 report (2026-12-12, locale Linux, no push)
 
-Backup pre-blocco: `~/workspace/nod3/backup-superare/blocco1/`.
+Backup pre-blocco: `<local-workdir>/backup-superare/blocco1/`.
 Macchina: AMD EPYC 9D25 (VM condivisa, 4 vCPU), GCC 13.3 `-O2`, Python 3.12.
 Misure: mediana wall time incluso startup processo, N da argv per tutti
 (niente constant folding), 15 run (9 per array/sort nel confronto old/new).
@@ -119,7 +119,7 @@ in 1 giro**, 2 hint riportati. Helper condiviso frontend/desugar
 
 # SUPERARE NOD3 — Blocco 3-5 report (2026-12-12, locale Linux, no push)
 
-Backup pre-blocco: `~/workspace/nod3/backup-superare/blocco2/`
+Backup pre-blocco: `<local-workdir>/backup-superare/blocco2/`
 (702 file, spec 14.446 B). Macchina: VM condivisa 1,5 vCPU
 (cell_shared_cpus) — i confronti multicore sono limitati dalla
 quota, dichiarato dove conta. Spec dopo: 14.445 B. Builtin
@@ -239,7 +239,7 @@ keep-alive, concorrenza fissa, percentili client
 
 # SUPERARE NOD3 — Blocco 6-8 report (2026-12-12, locale Linux, no push)
 
-Backup pre-blocco: `~/workspace/nod3/backup-superare/blocco3/`.
+Backup pre-blocco: `<local-workdir>/backup-superare/blocco3/`.
 Bench: `bench/superare/blocco68_bench.py` (+ `blocco68_results.json`),
 integration: `tests/superare_blocco68_integration.py` 21/21.
 Builtin invariati 92, spec 14.445 -> 14.406 B.
@@ -292,7 +292,7 @@ nativo tipizzato.
 
 Target: toolchain fuori repo, cross-compile ARM64 eseguito via
 qemu; embedded arena senza GC sottoinsieme dichiarato.
-Toolchain scaricata fuori repo (`~/workspace/nod3/toolchains/`
+Toolchain scaricata fuori repo (`~/.local/share/nod3/toolchain/`
 ~290 MB, nessun install di sistema): gcc-aarch64-linux-gnu 13.3
 Ubuntu estratto da .deb + qemu-user-static 8.2.2. musl.cc provato
 prima: `Bad system call` sotto seccomp VM (registrato).
@@ -328,7 +328,7 @@ o NDK+emulatore per evidenza Android reale.
 
 # SUPERARE NOD3 — Blocco 9-10 report + chiusura (2026-12-12, locale Linux, no push)
 
-Backup pre-blocco: `~/workspace/nod3/backup-superare/blocco4/`
+Backup pre-blocco: `<local-workdir>/backup-superare/blocco4/`
 (720 file, spec 14.406 B). Nucleo invariato: `src/` e `include/`
 identici al backup (diff vuoto), builtin 92, spec 14.406 -> 14.519 B
 (+113: riga `task_debug` in LLM_SPEC). Loop10M 14,7 ms, fib25
@@ -437,7 +437,7 @@ long-running, mobile/store: non si chiudono gonfiando la spec
 
 # SUPERARE2 NOD3 — Blocco 1 prestazioni (2026-12-12, locale Linux, no push)
 
-Backup pre-blocco: `~/workspace/nod3/backup-superare2/blocco1/`.
+Backup pre-blocco: `<local-workdir>/backup-superare2/blocco1/`.
 Macchina: VM condivisa (load 3-6 durante le misure, dichiarato),
 GCC 13.3 `-O2`, Python 3.12, Node v24. Misure: mediana wall time
 incluso startup processo (~1,0 ms), N da argv per tutti (niente
@@ -532,7 +532,7 @@ scarica per il target fib 1,2 ms.
 
 # SUPERARE2 NOD3 — Blocco 2 token LLM (2026-12-12, locale Linux, no push)
 
-Backup pre-blocco: `~/workspace/nod3/backup-superare2/blocco2/`
+Backup pre-blocco: `<local-workdir>/backup-superare2/blocco2/`
 (spec 14.519 B). Obiettivo: token contesto+output <= Python su
 benchmark, primo colpo 20/20 su task nuovi, oppure scarto residuo
 dichiarato con causa e prossimo passo. **Esito: output sotto Python,
@@ -651,7 +651,7 @@ non-cached Python resta piu' economico in token totali.
 
 ## SUPERARE2 blocco 3 WEB/WS vs Node (2026-12-12, locale Linux)
 
-Backup pre-blocco: `~/workspace/nod3/backup-superare2/blocco3/`
+Backup pre-blocco: `<local-workdir>/backup-superare2/blocco3/`
 (1.111 file, diff vuoto). Nessun push/CI/GitHub/browser. VM
 condivisa 1,5 vCPU, loadavg ~1,2-1,6 durante le misure: varianza
 alta, soprattutto p99; i confronti sono mediane di 3 ripetizioni
@@ -865,14 +865,14 @@ audit su PE, QPC fallita = nessun budget tempo, pack General-only
 (https/poll/gfx/sqlite/tcp_bytes) rifiutati per nome anche in agent,
 errori runtime non-budget silenziosi exit 2 su PE. Dettagli in
 `docs/agent.md` e `TARGETS.md`. Prossimo passo obbligato: run su
-Windows vero (CI o macchina Dario) degli stessi casi agent.
+Windows vero (CI o macchina the maintainer) degli stessi casi agent.
 
 ## SUPERARE2 blocco 5 MOBILE/EMBEDDED (2026-12-12, locale Linux)
 
-Backup pre-blocco: `~/workspace/nod3/backup-superare2/blocco5/`
+Backup pre-blocco: `<local-workdir>/backup-superare2/blocco5/`
 (851 file, diff vuoto). Nessun push/CI/GitHub/browser. df prima:
 136 GB liberi; rete ok. Toolchain scaricata **fuori repo** in
-`~/workspace/nod3/toolchain/`, niente installazioni sistema: NDK
+`~/.local/share/nod3/toolchain/`, niente installazioni sistema: NDK
 r27c (zip 634 MB, 2,0 GB estratto), Temurin JDK 17 (319 MB), SDK
 build-tools 34.0.0 + platform android-34 (424 MB). sdkmanager non
 attraversa il proxy autenticato della VM (Java
@@ -990,7 +990,7 @@ dai download dichiarati in docs/mobile.md.
 
 ## SUPERARE2 blocco 6 DATI/GUI rifiniture (2026-12-12, locale Linux)
 
-Backup pre-blocco: `~/workspace/nod3/backup-superare2/blocco6/`
+Backup pre-blocco: `<local-workdir>/backup-superare2/blocco6/`
 (799 file). Nessun push/CI/GitHub/browser. Spec invariata full
 13.356 B, core 4.965 B, builtin 92 invariati: tutto il lavoro e'
 kernel pack esistente + std, nessuna superficie core nuova.
@@ -1108,7 +1108,7 @@ identita' solo con `exact` provato; `abs` era gia' sicuro
 Sei blocchi, stesso metodo: target dichiarato prima, misura
 contro il riferimento vero sullo stesso harness, scarto
 dichiarato quando il target non e' raggiunto. Backup per
-blocco in `~/workspace/nod3/backup-superare2/blocco1..6/`.
+blocco in `<local-workdir>/backup-superare2/blocco1..6/`.
 Stato finale: regressione 90/90, parita' General 69/69
 (native IR79 SKIPPED su Linux), consistency PASS builtin 92,
 spec full 13.356 B / core 4.965 B, fuzz 0 crash.
@@ -1118,7 +1118,7 @@ spec full 13.356 B / core 4.965 B, fuzz 0 crash.
 | 1 | Prestazioni: loop10M <=8 ms, fib25 <=1,2 ms vs C | loop **7,16 ms** (C 6,75; checked 8,38), fib **1,77** (C 1,43, startup ~1,0 incluso), LCG 52,1 (C 50,4) | **Loop si', fib no** | Decidere se trace/depth per chiamata nativa valgono il residuo fib (~0,3 ms); ri-misurare su macchina scarica |
 | 2 | Token LLM: totale contesto+output <= Python, primo colpo 20/20 | primo colpo **20/20** vs 19/20, output **3.380 vs 3.797 B (0,89x)**, totale **3.034 vs 2.040 tok** stimati, break-even spec 238 task | **Output si', totale no** su 20 task | Prompt-cache spec, delta output su programmi lunghi, mini-spec per dominio |
 | 3 | Web/WS >= Node (HTTP+WS) | HTTP **8.127 vs 6.245 req/s**, WS batch/conc10 a pari entro varianza, seq e 1KiB **-6/-9%** sotto Node | **HTTP si', WS pari** (non vinto su tutti i bracci) | Ri-misurare multicore quieto con client C/Go; primitiva frame 1KiB |
-| 4 | Agente PE64: budget/audit/intent anche nativo | IR79 applica tutto a runtime, **108 PASS** emulatore Unicorn byte-identico vs General | **Si' in emulatore; Windows vero non verificato** | Run su Windows vero (CI o macchina Dario) degli stessi casi |
+| 4 | Agente PE64: budget/audit/intent anche nativo | IR79 applica tutto a runtime, **108 PASS** emulatore Unicorn byte-identico vs General | **Si' in emulatore; Windows vero non verificato** | Run su Windows vero (CI o macchina the maintainer) degli stessi casi |
 | 5 | Mobile/embedded: app Android + freestanding | APK debug firmato **29.088 B** (apksigner v2+v3 PASS), exe Android ARM64 qemu byte-identico, freestanding 25.888 B gc 0 | **Embedded si'; APK mai eseguito su device** | `adb install` su device/emulatore KVM; port MCU specifico |
 | 6 | Dati/GUI: dict stringhe, agg completi, join/indici vs pandas/sqlite; UI/audio rifiniti | agg **0,85 ms** vs pandas 29,91 / sqlite 152,56; encode 3,49 vs 6,89; join hash 2,94 vs 26,12/125,77; breakout **2.741 vs 611 fps**; dashboard 54,7 ms/192 KB; PCM verificato, ALSA sondato 1.2.11 | **Dati/GUI si' vs Python; playback audio nativo no** (API a puntatori fuori FFI tipizzata) | Handle-opaco+bytes in FFI tipizzata o pack audio; seconda dimensione join densa |
 
@@ -1134,7 +1134,7 @@ viene da un confronto con un riferimento indebolito: C,
 Node, pandas, sqlite3 e Python equivalenti sono gli originali,
 sullo stesso dataset/harness, con oracoli dove serviva.
 
-Decisioni residue per Dario: (1) carico su GitHub di tutto
+Decisioni residue per the maintainer: (1) carico su GitHub di tutto
 SUPERARE2 (mai pushato: locale soltanto, backup per blocco);
 (2) verifica Windows vera (parita' IR79 + casi agente blocco
 4 + build MSVC del C generato); (3) run APK su device o

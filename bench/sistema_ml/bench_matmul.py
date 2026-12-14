@@ -8,7 +8,7 @@ sides alike.
 
 Builds one C harness (runtime + array pack, same TU shape as
 generated code) against the current include/ and, when a baseline
-tree is given (default ~/workspace/nod3/backup-sistema-tutto),
+tree is given (default <local-workdir>/backup-sistema-tutto),
 against its include/. Each round runs every contender back to
 back; reported time is the minimum over reps inside the process
 (contention only ever adds time) and the best round. Hashes are
@@ -138,7 +138,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--baseline",
                     default=str(pathlib.Path.home() /
-                                "workspace/nod3/backup-sistema-tutto"))
+                                os.environ.get("NOD3_OLD_TREE", "backup-sistema-tutto")))
     ap.add_argument("--threads", default="1,4")
     ap.add_argument("--rounds", type=int, default=3)
     args = ap.parse_args()

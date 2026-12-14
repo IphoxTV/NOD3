@@ -1,6 +1,6 @@
 # Audit maturità NOD3 — Parte C: boilerplate e corpus
 
-Data: 2026-12-12. Repo locale `~/workspace/nod3/NOD3-main`, nessun push,
+Data: 2026-12-12. Repo locale `<repo>`, nessun push,
 nessun file esistente modificato. Solo analisi + 10 task di confronto
 eseguiti in `/tmp` (output verificati identici NOD3/Python).
 

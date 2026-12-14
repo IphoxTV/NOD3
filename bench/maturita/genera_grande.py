@@ -12,7 +12,7 @@ CATEGORIE = ["Cancelleria", "Elettronica", "Arredo", "Pulizia",
 FORNITORI = ["Alfa Office", "Beta Tech", "Gamma Arredi", "Delta Clean",
              "Epsilon Tools", "Zeta Sport"]
 PREFISSI = ["CAN", "ELE", "ARR", "PUL", "ALI", "FER", "GIA", "SPO"]
-CITTA = ["Torino", "Milano", "Genova", "Bologna", "Rivoli", "Asti",
+CITTA = ["Torino", "Milano", "Genova", "Bologna", "Biella", "Asti",
          "Novara", "Cuneo"]
 
 

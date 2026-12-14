@@ -1,6 +1,6 @@
 # Sistema tutto (2026-12-13) — sintesi con confini
 
-Ordine Dario: sistemare tutto tranne mobile store; CI GitHub solo
+Ordine del maintainer: sistemare tutto tranne mobile store; CI GitHub solo
 dopo finito tutto (parent). Head partenza 37ce77c, CI42 verde.
 
 - GUI/widget/3D/audio: widget veri come dati (checkbox/radio/slider/
@@ -25,7 +25,7 @@ dopo finito tutto (parent). Head partenza 37ce77c, CI42 verde.
   addressed, install atomico rollback, script mai eseguiti. 84/84.
 - Installazione: layout relocabile unico CMake/Make/build.bat/bundle,
   tools/nod3_release.py bundle deterministico+verify+smoke logvault,
-  CPack zip/tgz/txz, checksum, firma esclusa (decisione Dario).
+  CPack zip/tgz/txz, checksum, firma esclusa (decisione del maintainer).
   Windows/macOS non eseguiti qui: CI parent.
 - Matmul: microkernel packed register-blocked FMA dichiarato,
   512: 30.6->3.54 ms t4 (75.9 GFLOPS), 1024: 506.8->23.5 ms,

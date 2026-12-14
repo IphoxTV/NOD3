@@ -2,9 +2,9 @@
 """SUPERARE2 blocco 5 bench: mobile (NDK/APK) + embedded freestanding.
 
 Reproduce (toolchain outside repo, docs/mobile.md):
-  export ANDROID_NDK_HOME=~/workspace/nod3/toolchain/android-ndk-r27c
-  export ANDROID_SDK_ROOT=~/workspace/nod3/toolchain/sdk
-  export JAVA_HOME=~/workspace/nod3/toolchain/jdk
+  export ANDROID_NDK_HOME=~/.local/share/nod3/toolchain/android-ndk-r27c
+  export ANDROID_SDK_ROOT=~/.local/share/nod3/toolchain/sdk
+  export JAVA_HOME=~/.local/share/nod3/toolchain/jdk
   python3 bench/superare/blocco5_bench.py --write
 
 Writes bench/superare/blocco5_results.json with --write. Medians of
@@ -23,9 +23,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / "build_general"
-QEMU = Path.home() / "workspace/nod3/toolchains/qemu-extract/usr/bin/qemu-aarch64-static"
-AARCH64_GCC = (Path.home() / "workspace/nod3/toolchains/apt-root/usr/bin"
-               / "aarch64-linux-gnu-gcc-13")
+QEMU = Path(os.environ.get("NOD3_QEMU", "qemu-aarch64-static"))
+AARCH64_GCC = (Path(os.environ.get(
+    "NOD3_TOOLCHAIN_HOME",
+    str(Path.home() / ".local/share/nod3/toolchain")))
+    / "apt-root/usr/bin/aarch64-linux-gnu-gcc-13")
 
 
 def run(cmd, **kw):
@@ -190,7 +192,8 @@ def main():
 
     # aarch64 freestanding under qemu (existing cross gcc, blocco 8)
     if AARCH64_GCC.exists() and QEMU.exists():
-        tc = Path.home() / "workspace/nod3/toolchains"
+        tc = Path(os.environ.get("NOD3_TOOLCHAIN_HOME",
+        str(Path.home() / ".local/share/nod3/toolchain")))
         os.environ["LD_LIBRARY_PATH"] = str(
             tc / "apt-root/usr/lib/x86_64-linux-gnu")
         os.environ["PATH"] = (str(tc / "apt-root/usr/bin") + ":" +

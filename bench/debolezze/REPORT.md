@@ -579,12 +579,12 @@ tables twice. Hello's floor drops 13.3 -> 3.3 MiB.
 ## Reproduce
 
 ```sh
-# old binary + sources: ~/workspace/nod3/backup-debolezze-leva4/
+# old binary + sources: <local-workdir>/backup-debolezze-leva4/
 python3 bench/debolezze/run_ab_leva4.py \
-  --old-binary ~/workspace/nod3/backup-debolezze-leva4/nod3c-old --reps 9
+  --old-binary <local-workdir>/backup-debolezze-leva4/nod3c-old --reps 9
 python3 bench/debolezze/test_leva4_intern.py \
-  --old-binary ~/workspace/nod3/backup-debolezze-leva4/nod3c-old \
-  --old-src ~/workspace/nod3/backup-debolezze-leva4/src --pe
+  --old-binary <local-workdir>/backup-debolezze-leva4/nod3c-old \
+  --old-src <local-workdir>/backup-debolezze-leva4/src --pe
 ```
 
 # Debolezze Leva 5 — FFI fidata: known libc/libm signatures checked + adapted
@@ -748,7 +748,7 @@ declaration (max 64), negligible next to the frontend.
 ## Reproduce
 
 ```sh
-# old compiler + headers: ~/workspace/nod3/backup-debolezze-leva5/
+# old compiler + headers: <local-workdir>/backup-debolezze-leva5/
 python3 bench/debolezze/test_leva5_native.py --bench
 python3 tests/m14_packs_integration.py
 ```

@@ -40,7 +40,9 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build_general"
 ANDROID_OUT = BUILD / "android"
 STORE = ROOT / "examples" / "mobile" / "store"
-QEMU = (Path.home() / "workspace/nod3/toolchains/qemu-extract"
+QEMU = (Path(os.environ.get("NOD3_TOOLCHAIN_HOME",
+        str(Path.home() / ".local/share/nod3/toolchain")))
+        / "qemu-extract"
         / "usr/bin/qemu-aarch64-static")
 PASS = 0
 SKIP = 0

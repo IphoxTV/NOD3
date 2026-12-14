@@ -50,8 +50,8 @@ Android with a toolchain that lives OUTSIDE the repo:
 Toolchain discovery: --ndk/$ANDROID_NDK_HOME, --sdk/$ANDROID_SDK_ROOT
 (build-tools + platforms/android-34), --jdk/$JAVA_HOME (keytool,
 apksigner and bundletool runtime), --bundletool/
-$NOD3_BUNDLETOOL_JAR or ~/workspace/nod3/toolchain/bundletool/
-bundletool-all-*.jar when present. Nothing is installed by this
+$NOD3_BUNDLETOOL_JAR or $NOD3_TOOLCHAIN_HOME/bundletool/
+bundletool-all-*.jar (default ~/.local/share/nod3/toolchain) when present. Nothing is installed by this
 tool; when a piece is missing it prints the exact download/unlock
 command (all outside the repo) and exits 2.
 """
@@ -119,8 +119,8 @@ def find_ndk(args: dict) -> Path | None:
     print("mobile: Android NDK not found. Unlock (outside repo):\n"
           "  curl -L -o /tmp/ndk.zip https://dl.google.com/android/"
           "repository/android-ndk-r27c-linux.zip\n"
-          "  unzip /tmp/ndk.zip -d ~/workspace/nod3/toolchain/\n"
-          "  export ANDROID_NDK_HOME=~/workspace/nod3/toolchain/"
+          "  unzip /tmp/ndk.zip -d ~/.local/share/nod3/toolchain/\n"
+          "  export ANDROID_NDK_HOME=~/.local/share/nod3/toolchain/"
           "android-ndk-r27c", file=sys.stderr)
     return None
 
@@ -135,9 +135,9 @@ def find_sdk(args: dict) -> tuple[Path, Path] | None:
     if not build_tools or not android_jar.exists():
         print("mobile: Android SDK build-tools/platform not found. "
               "Unlock (outside repo, needs a JDK):\n"
-              "  sdkmanager --sdk_root=~/workspace/nod3/toolchain/sdk "
+              "  sdkmanager --sdk_root=~/.local/share/nod3/toolchain/sdk "
               "'build-tools;34.0.0' 'platforms;android-34'\n"
-              "  export ANDROID_SDK_ROOT=~/workspace/nod3/toolchain/sdk",
+              "  export ANDROID_SDK_ROOT=~/.local/share/nod3/toolchain/sdk",
               file=sys.stderr)
         return None
     return build_tools[-1], android_jar
@@ -157,14 +157,17 @@ def find_bundletool(args: dict) -> Path | None:
         os.environ.get("NOD3_BUNDLETOOL_JAR")
     if cand and Path(cand).exists():
         return Path(cand)
-    default = sorted((Path.home() / "workspace/nod3/toolchain"
-                      / "bundletool").glob("bundletool-all-*.jar"))
+    toolchain = Path(os.environ.get(
+        "NOD3_TOOLCHAIN_HOME",
+        str(Path.home() / ".local/share/nod3/toolchain")))
+    default = sorted((toolchain / "bundletool")
+                     .glob("bundletool-all-*.jar"))
     if default:
         return default[-1]
     print("mobile: bundletool jar not found (needed for AAB). "
           "Unlock (outside repo, ~32 MB):\n"
-          "  mkdir -p ~/workspace/nod3/toolchain/bundletool\n"
-          "  curl -L -o ~/workspace/nod3/toolchain/bundletool/"
+          "  mkdir -p ~/.local/share/nod3/toolchain/bundletool\n"
+          "  curl -L -o ~/.local/share/nod3/toolchain/bundletool/"
           "bundletool-all-1.17.2.jar https://github.com/google/"
           "bundletool/releases/download/1.17.2/"
           "bundletool-all-1.17.2.jar", file=sys.stderr)

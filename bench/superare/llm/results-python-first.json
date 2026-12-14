@@ -256,14 +256,14 @@
       "source_tokens_est": 60,
       "check_pass": false,
       "check_ms": 53.1,
-      "check_error": "File \"/home/hatch/workspace/nod3/NOD3-main/bench/superare/llm/candidates/python/s16_inventory.py\", line 6\n    print(int(sum(i.price*i.stock for i in items),max(items,key=lambda i:i.price).name)\n         ^\nSyntaxError: '(' was never closed",
+      "check_error": "File \"bench/superare/llm/candidates/python/s16_inventory.py\", line 6\n    print(int(sum(i.price*i.stock for i in items),max(items,key=lambda i:i.price).name)\n         ^\nSyntaxError: '(' was never closed",
       "pass": false,
       "stage": "check",
       "stdout": "",
       "expected_stdout": "61 lamp\n",
       "exit": null,
       "expected_exit": 0,
-      "error": "File \"/home/hatch/workspace/nod3/NOD3-main/bench/superare/llm/candidates/python/s16_inventory.py\", line 6\n    print(int(sum(i.price*i.stock for i in items),max(items,key=lambda i:i.price).name)\n         ^\nSyntaxError: '(' was never closed"
+      "error": "File \"bench/superare/llm/candidates/python/s16_inventory.py\", line 6\n    print(int(sum(i.price*i.stock for i in items),max(items,key=lambda i:i.price).name)\n         ^\nSyntaxError: '(' was never closed"
     },
     {
       "id": "s17_palindrome",

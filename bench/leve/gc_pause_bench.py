@@ -8,7 +8,7 @@ load. Protocol, fixed here so anyone can rerun it:
 
 - Same generated C for both variants; only the runtime header
   differs: current include/ vs the pre-leva2 baseline include dir
-  (default ~/workspace/nod3/backup-leve/leva2/include-baseline,
+  (default <local-workdir>/backup-leve/leva2/include-baseline,
   override with --baseline-include). The workload program is
   gc_pause_dist.n3: byte-identical workload to gc_pause.n3, but it
   records every pause (microseconds, monotonic()) and prints the

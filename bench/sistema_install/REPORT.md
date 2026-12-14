@@ -93,7 +93,7 @@ path-traversal sulle entry zip.
 Firma: **nessuna, dichiarata**. Manifest `signing.status:
 "unsigned"` + istruzioni per piattaforma (signtool / codesign+
 notarytool / GPG distaccato opzionale). Firma, notarizzazione,
-licenza e pubblicazione: decisioni di Dario, fuori scope.
+licenza e pubblicazione: decisioni del maintainer, fuori scope.
 
 ## Misure (2026-12-13, VM sotto carico; `results.json`)
 
@@ -142,7 +142,7 @@ coperto via NOD3_CACHE_HOME), firma/notarizzazione (escluse).
    `tools/nod3_release.py all --json` ai job Windows/macOS
    (workflow non scrivibili da qui; comandi in INSTALL.md).
 2. Firma/notarizzazione + licenza + pubblicazione bundle:
-   decisione Dario; script pronti a riceverle, niente inventato.
+   decisione del maintainer; script pronti a riceverle, niente inventato.
 3. Versione duplicata in CMakeLists (`NOD3_VERSION`): sync
    manuale con `src/nod3c.c` finché il frontend non la espone.
 4. Layout cambiato rispetto al precedente (`std/` -> 

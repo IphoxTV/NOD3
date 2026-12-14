@@ -11,7 +11,7 @@ byte-identical on every rep.
 
 Usage:
   python3 bench/debolezze/run_ab_leva4.py \
-      --old-binary ~/workspace/nod3/backup-debolezze-leva4/nod3c-old \
+      --old-binary <local-workdir>/backup-debolezze-leva4/nod3c-old \
       [--reps 9] [--json results_ab_leva4.json]
 """
 from __future__ import annotations

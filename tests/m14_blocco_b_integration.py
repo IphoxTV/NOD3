@@ -410,7 +410,7 @@ def test_web(tmp: pathlib.Path) -> None:
               status == 200 and b"&lt;script&gt;" in body
               and b"<script>" not in body, f"{status} {body!r}")
         status, headers, _ = request(
-            port, "POST", "/login", body=b"user=Dario+Test",
+            port, "POST", "/login", body=b"user=Mario+Test",
             headers={"Content-Type":
                      "application/x-www-form-urlencoded"})
         cookie = headers.get("set-cookie", "")
@@ -421,7 +421,7 @@ def test_web(tmp: pathlib.Path) -> None:
         status, _, body = request(port, "GET", "/",
                                   headers={"Cookie": session})
         check("session cookie read back",
-              status == 200 and b"Hello Dario Test" in body,
+              status == 200 and b"Hello Mario Test" in body,
               f"{status} {body!r}")
         tampered = session[:-2] + "xx"
         status, _, body = request(port, "GET", "/",

@@ -1,0 +1,10 @@
+[
+  {"id": "C1", "nome": "Bar Centrale", "citta": "Torino", "sconto": 10, "credito_max": 200000, "attivo": true},
+  {"id": "C2", "nome": "Studio Bianchi", "citta": "Milano", "sconto": 5, "credito_max": 150000, "attivo": true},
+  {"id": "C3", "nome": "Hotel Aurora", "citta": "Genova", "sconto": 15, "credito_max": 500000, "attivo": true},
+  {"id": "C4", "nome": "Officina Rossi", "citta": "Biella", "sconto": 0, "credito_max": 30000, "attivo": true},
+  {"id": "C5", "nome": "Libreria Pagina", "citta": "Bologna", "sconto": 8, "credito_max": 80000, "attivo": true},
+  {"id": "C6", "nome": "Palestra FitOne", "citta": "Torino", "sconto": 12, "credito_max": 120000, "attivo": true},
+  {"id": "C7", "nome": "Vecchio Cliente SRL", "citta": "Asti", "sconto": 20, "credito_max": 10000, "attivo": false},
+  {"id": "C8", "nome": "Caffe del Porto", "citta": "Genova", "sconto": 10, "credito_max": 60000, "attivo": true}
+]

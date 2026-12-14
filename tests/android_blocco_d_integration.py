@@ -38,7 +38,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build_general"
 ANDROID_OUT = BUILD / "android"
-QEMU = (Path.home() / "workspace/nod3/toolchains/qemu-extract"
+QEMU = (Path(os.environ.get("NOD3_TOOLCHAIN_HOME",
+        str(Path.home() / ".local/share/nod3/toolchain")))
+        / "qemu-extract"
         / "usr/bin/qemu-aarch64-static")
 PASS = 0
 SKIP = 0
@@ -272,7 +274,9 @@ def main():
     # Release AAB converts to a universal APK (temp debug signing
     # only for this proof; shipped artifacts stay unsigned).
     bundletool = os.environ.get("NOD3_BUNDLETOOL_JAR") or str(
-        sorted((Path.home() / "workspace/nod3/toolchain/bundletool")
+        sorted((Path(os.environ.get("NOD3_TOOLCHAIN_HOME",
+        str(Path.home() / ".local/share/nod3/toolchain")))
+        / "bundletool")
                .glob("bundletool-all-*.jar"))[-1])
     with tempfile.TemporaryDirectory() as tmp:
         apks = Path(tmp) / "universal.apks"

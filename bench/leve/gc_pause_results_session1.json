@@ -2,7 +2,7 @@
  "protocol": {
   "program": "bench/leve/gc_pause_dist.n3 (workload identical to gc_pause.n3: 40k live 2-key maps, 100 rounds x 2000 garbage objects + explicit gc())",
   "variants": "same generated C; current include/ vs pre-leva2 baseline include dir",
-  "baseline_include": "/home/hatch/workspace/nod3/backup-leve/leva2/include-baseline",
+  "baseline_include": "<local-workdir>/backup-leve/leva2/include-baseline",
   "runs_per_variant": 15,
   "warmup_rounds": 2,
   "interleaved": true,

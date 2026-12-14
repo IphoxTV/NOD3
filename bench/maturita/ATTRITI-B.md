@@ -1,6 +1,6 @@
 # Attriti B — errori e strumenti quotidiani (audit maturità NOD3)
 
-Data: 2026-12-12. Repo locale `~/workspace/nod3/NOD3-main`, nessun push,
+Data: 2026-12-12. Repo locale `<repo>`, nessun push,
 nessun file esistente modificato: probe in `/tmp/maturita-b/`
 (`probe.py`, `cases/`, `packs/`, `tools/`, `results.json`), compilazioni
 con `build_general/nod3c --general` verso scratch + `cc` verso scratch

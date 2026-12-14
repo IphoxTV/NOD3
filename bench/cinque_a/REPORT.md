@@ -1,6 +1,6 @@
 # Blocco cinque-a — ridieta spec + boilerplate CLI/automazione (2026-12-12, locale, nessun push)
 
-Backup pre-intervento: `~/workspace/nod3/backup-cinque-a/`
+Backup pre-intervento: `<local-workdir>/backup-cinque-a/`
 (spec, core, std/README+cli/idiom/fs/path/json/task, campioni maturita3_b).
 Regressione: `bench/cinque_a/test_cinque_a.py` (idiom, probe spec,
 scenari rotatore/guardiano vs Python). Token = regex `\w+|[^\w\s]`

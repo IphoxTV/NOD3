@@ -315,7 +315,7 @@
     "pass_first": false,
     "pass_final": true,
     "check_ms": 320.4,
-    "error": "Traceback (most recent call last):\n  File \"/home/hatch/workspace/nod3/NOD3-main/bench/superare/llm2/candidates/python/t15_sandbox.py\", line 7, in <module>\n    print(text.strip())\n          ^^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'strip'\n"
+    "error": "Traceback (most recent call last):\n  File \"bench/superare/llm2/candidates/python/t15_sandbox.py\", line 7, in <module>\n    print(text.strip())\n          ^^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'strip'\n"
    }
   },
   {

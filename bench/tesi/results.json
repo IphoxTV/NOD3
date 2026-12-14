@@ -110,7 +110,7 @@
     },
     "db_injection": {
       "cmd": [
-        "/home/hatch/workspace/nod3/NOD3-main/build_general/db"
+        "build_general/db"
       ],
       "exit": 0,
       "stdout": "injection_rows 1 count 2",
@@ -119,7 +119,7 @@
     },
     "ui_exact": {
       "cmd": [
-        "/home/hatch/workspace/nod3/NOD3-main/build_general/ui_exact"
+        "build_general/ui_exact"
       ],
       "exit": 0,
       "stdout": "hit play exact 0.3",
@@ -128,7 +128,7 @@
     },
     "native_ffi": {
       "cmd": [
-        "/home/hatch/workspace/nod3/NOD3-main/build_general/native"
+        "build_general/native"
       ],
       "exit": 0,
       "stdout": "5",
@@ -137,7 +137,7 @@
     },
     "glue_no_shell": {
       "cmd": [
-        "/home/hatch/workspace/nod3/NOD3-main/build_general/glue"
+        "build_general/glue"
       ],
       "exit": 0,
       "stdout": "glue 0 3",
@@ -146,7 +146,7 @@
     },
     "traversal": {
       "cmd": [
-        "/home/hatch/workspace/nod3/NOD3-main/build_general/traversal"
+        "build_general/traversal"
       ],
       "exit": 0,
       "stdout": "false capability_denied",

@@ -29,7 +29,8 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-OLD = pathlib.Path.home() / "workspace/nod3/backup-debolezze-leva5"
+OLD = pathlib.pathlib.Path(os.environ.get("NOD3_OLD_TREE",
+        "backup-debolezze-leva5"))
 FAILURES: list[str] = []
 CHECKS = 0
 

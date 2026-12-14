@@ -4,7 +4,7 @@
 Verifica che la riscrittura lineare di std/json.n3 e std/csv.n3
 (chunk <=1024B, run-slice + join) abbia semantica ed errori
 identici alla versione precedente (backup in
-~/workspace/nod3/backup-maturita/b1/, o --old-dir) e coerenti con
+<local-workdir>/backup-maturita/b1/, o --old-dir) e coerenti con
 gli oracle Python json/csv dove le semantiche coincidono.
 
 Uso (dalla radice del repo):
@@ -32,7 +32,7 @@ import time
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 TMP = os.path.join(ROOT, "bench", "maturita", ".b1tmp")
 SENTINEL = b"~~B1CASE~~"
-OLD_DIR_DEFAULT = os.path.expanduser("~/workspace/nod3/backup-maturita/b1")
+OLD_DIR_DEFAULT = os.environ.get("NOD3_OLD_DIR", "backup-maturita/b1")
 
 DRIVER = r'''
 import json;

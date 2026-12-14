@@ -62,7 +62,7 @@ def main() -> int:
     ap.add_argument("--cc", default="gcc")
     ap.add_argument("--old", action="store_true",
                     help="measure the former interpreted std parser "
-                         "from ~/workspace/nod3/backup-cinque-b")
+                         "from <local-workdir>/backup-cinque-b")
     a = ap.parse_args()
     with tempfile.TemporaryDirectory(prefix="cinque_b_") as t:
         d = pathlib.Path(t)

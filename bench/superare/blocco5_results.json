@@ -78,10 +78,10 @@
   },
   "embedded_refuses_sin": {
     "exit": 1,
-    "message": "embedded: /home/hatch/workspace/nod3/NOD3-main/build_general/blocco5_bad_sin.n3: forbidden in embedded freestanding profile: sin"
+    "message": "embedded: build_general/blocco5_bad_sin.n3: forbidden in embedded freestanding profile: sin"
   },
   "embedded_refuses_read_text": {
     "exit": 1,
-    "message": "embedded: /home/hatch/workspace/nod3/NOD3-main/build_general/blocco5_bad_read_text.n3: forbidden in embedded freestanding profile: read_text"
+    "message": "embedded: build_general/blocco5_bad_read_text.n3: forbidden in embedded freestanding profile: read_text"
   }
 }

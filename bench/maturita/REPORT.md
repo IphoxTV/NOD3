@@ -3,7 +3,7 @@
 Metodo: gestionale vero multi-modulo scritto da spec/docs come utente
 esterno (2.163 righe, gemello Python, output identico 40/40), 64 probe
 errori, analisi corpus 224 file. Dettagli: ATTRITI-A/B/C.md.
-Nessun push: decisione Dario. Base CI verde e36e0fb.
+Nessun push: decisione del maintainer. Base CI verde e36e0fb.
 
 ## Numeri di partenza
 - Codice: NOD3 2.163 righe / 21.988 token vs Python 1.970 / 18.299
@@ -36,7 +36,7 @@ Nessun push: decisione Dario. Base CI verde e36e0fb.
    firme in README/spec.
 7. Errori runtime senza file:linea (0/25) -> NON curato: design pronto
    (tick_at frontend, +2,8/3,5% tick esistente; forzare nativi +12-16%)
-   decisione Dario sul costo.
+   decisione del maintainer sul costo.
 8. Non curati dichiarati: tetto PE64 256 fn consumato da std (~216/
    353 gestionale), capability transitive/cwd, typo chiave mappa
    silenzioso, niente lint/REPL/debugger generale, propagazione errore

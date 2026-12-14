@@ -42,9 +42,9 @@
     ]
   },
   "mobile_toolchain": {
-    "qemu": "/home/hatch/workspace/nod3/toolchains/qemu-extract/usr/bin/qemu-aarch64-static",
+    "qemu": "<local-workdir>/toolchains/qemu-extract/usr/bin/qemu-aarch64-static",
     "qemu_present": true,
-    "cross_gcc": "/home/hatch/workspace/nod3/toolchains/apt-root/usr/bin/aarch64-linux-gnu-gcc",
+    "cross_gcc": "<local-workdir>/toolchains/apt-root/usr/bin/aarch64-linux-gnu-gcc",
     "cross_present": true
   },
   "arm64_embedded_control": {

@@ -1,6 +1,6 @@
-ORD-101 email=dario@example.it totale=21.00
+ORD-101 email=mario@example.it totale=21.00
 ORD-102 email=anna@example.it totale=5.25
-ORD-103 email=dario@example.it totale=6.00
+ORD-103 email=mario@example.it totale=6.00
 riga rotta
 ORD-104 email=nonvalida totale=9.99
 ORD-105 email=bob@test.org totale=10.5

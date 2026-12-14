@@ -13,8 +13,8 @@ emitted PE64 bytes for a subset.
 
 Usage:
   python3 bench/debolezze/test_leva4_intern.py \
-      --old-binary ~/workspace/nod3/backup-debolezze-leva4/nod3c-old \
-      [--old-src ~/workspace/nod3/backup-debolezze-leva4/src] [--pe]
+      --old-binary <local-workdir>/backup-debolezze-leva4/nod3c-old \
+      [--old-src <local-workdir>/backup-debolezze-leva4/src] [--pe]
 """
 from __future__ import annotations
 
