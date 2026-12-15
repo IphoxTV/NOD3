@@ -134,7 +134,7 @@ fn string_of_bytes(bytes: list) -> any {
 }
 
 # The empty string without spending a string-literal slot (IR79 has
-# only 22 user literal slots by default; see TARGETS.md).
+# only 22 user literal slots by default; see docs/TARGETS.md).
 fn empty_str() -> str {
     return slice(bytes_table(), 0, 0);
 }

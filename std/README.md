@@ -1,7 +1,7 @@
 # NOD3 standard library (`std/`)
 
 Modules written in NOD3 itself, importable with the normal import syntax.
-They stay inside the declared General/IR79 subset (`TARGETS.md`): at most
+They stay inside the declared General/IR79 subset (`docs/TARGETS.md`): at most
 4 parameters per function. Lists are never mutated
 by these functions: sort/reverse return new lists.
 

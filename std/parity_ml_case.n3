@@ -1,6 +1,6 @@
 # M14 Blocco C parity: dense array pack on General; PE64 IR79
 # rejects the try_arr_* builtins at compile time (declared
-# divergence in tests/parity/manifest.json and TARGETS.md).
+# divergence in tests/parity/manifest.json and docs/TARGETS.md).
 import "ml.n3";
 
 fn main() -> int {

@@ -13,7 +13,7 @@
  * copy of its captured environment and argument, result deep-copied
  * back on join, bounded channels with timeouts and close-drain,
  * cooperative cancellation, worker runtime errors as join results.
- * Declared PE64 differences (TARGETS.md): the worker error message
+ * Declared PE64 differences (docs/TARGETS.md): the worker error message
  * is the generic "worker_error: runtime error" (the native failure
  * path carries no message text), and cancellation is checked at
  * function entries and IR labels instead of every statement.

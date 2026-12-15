@@ -5269,10 +5269,10 @@ static void gp_import_module(GPParser* p,GPModules* ctx,const char* path,int dep
                 snprintf(msg,sizeof(msg),rc==-2
                     ?"package hash mismatch: %.100s (installed tree "
                      "differs from manifest/lockfile; reinstall with "
-                     "tools/nod3pkg.py, see PACKAGES.md)"
+                     "tools/nod3pkg.py, see docs/PACKAGES.md)"
                     :rc<0
                     ?"unsafe package import: %.140s"
-                    :"package not installed: %.140s (see PACKAGES.md)",rel);
+                    :"package not installed: %.140s (see docs/PACKAGES.md)",rel);
                 gp_fail(p,msg);
             }
         }else{

@@ -1,6 +1,6 @@
 # M14 parity: real SQLite pack on General; PE64 IR79 rejects the
 # try_sqlite_* builtins at compile time (declared divergence in
-# tests/parity/manifest.json and TARGETS.md). Assumes a system
+# tests/parity/manifest.json and docs/TARGETS.md). Assumes a system
 # libsqlite3, as on Linux/macOS/Windows (System32 winsqlite3.dll);
 # absence is the defined sqlite_unavailable, printed and exited 0,
 # never a crash (CI #25).

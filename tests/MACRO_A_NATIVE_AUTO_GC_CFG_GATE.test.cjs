@@ -68,8 +68,8 @@ test("N3TIR59 independent CFG validation protects nonempty short-circuit joins",
   const clone=path.join(dir,"mutant");fs.mkdirSync(clone,{recursive:true});
   fs.cpSync(path.join(root,"src"),path.join(clone,"src"),{recursive:true});
   fs.cpSync(path.join(root,"include"),path.join(clone,"include"),{recursive:true});
-  fs.copyFileSync(path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat"),
-   path.join(clone,"BUILD_NOD3_UNIFIED_WINDOWS.bat"));
+  fs.copyFileSync(path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"),
+   path.join(clone,"tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"));
   const parser=path.join(clone,"src","nod3_ir37_control_core.h");
   let body=fs.readFileSync(parser,"utf8");
   const needle=[
@@ -90,7 +90,7 @@ test("N3TIR59 independent CFG validation protects nonempty short-circuit joins",
   const boot=path.join(clone,"boot.cmd");
   fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',
    "if errorlevel 1 exit /b 41",
-   'call "'+path.join(clone,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(clone,"tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"].join("\r\n")+"\r\n");
   const built=run("cmd.exe",["/d","/c",boot],clone,29000);
   assert.equal(built.status,0,"mutant compiler bootstrap "+built.stdout+"\n"+built.stderr);

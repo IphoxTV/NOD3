@@ -5,7 +5,7 @@
  * rejected in strict IR79 mode = declared divergence class 1),
  * result maps via n65_emit_map_result. Imports are opt-in per builtin
  * (N82_IMPORT_* bitmask in image_pe). IR80 does not include these
- * ANSI system operations yet (declared in TARGETS.md).
+ * ANSI system operations yet (declared in docs/TARGETS.md).
  *
  * Register contract inside these emitters: RBX/R12/R13 are scratch
  * (RBX/R12 saved by the function prologue, R13 explicitly saved when

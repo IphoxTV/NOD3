@@ -99,7 +99,7 @@ enum {N3B_LIST=1,N3B_MAP,N3B_PUSH,N3B_GET,N3B_SET,
  N3B_JSON_WRITE,N3B_UPPER,N3B_PARSE_INT_OR,
  /* Thread pack: names known to the IR so arity/type checks agree
   * with General; PE64 refuses them by name in validate below
-  * (General-only, declared divergence in TARGETS.md). */
+  * (General-only, declared divergence in docs/TARGETS.md). */
  N3B_TRY_THREAD_SPAWN,N3B_TRY_THREAD_JOIN,N3B_TRY_THREAD_CANCEL,
  N3B_TRY_THREAD_CHANNEL,N3B_TRY_THREAD_SEND,N3B_TRY_THREAD_RECV,
  N3B_TRY_THREAD_CLOSE,
@@ -111,20 +111,20 @@ enum {N3B_LIST=1,N3B_MAP,N3B_PUSH,N3B_GET,N3B_SET,
   * std/scene3d's compiled path. Same append-only rule; value =
   * argument count (10). General/freestanding only: PE64 IR79
   * has no native blob and refuses it by name in the tagged
-  * validator (declared divergence, TARGETS.md); the classic
+  * validator (declared divergence, docs/TARGETS.md); the classic
   * pure-NOD3 s3_render/g3_render_shaded path stays PE64. */
  N3B_RASTER_SHADED,
  /* Keyed sort: internal native stable sort behind std sort_by/
   * sort_desc (keys,xs,desc). Same append-only rule; value =
   * argument count (3). General-only: PE64 IR79 has no native
   * blob and refuses it by name in the tagged validator
-  * (declared divergence, TARGETS.md). */
+  * (declared divergence, docs/TARGETS.md). */
  N3B_SORT_KEYED,
  /* String/list ops: internal native forms behind std/idiom +
   * std/text + std/list (a,b,c,kind literal; value = kind).
   * Same append-only rule. General/freestanding only: PE64 IR79
   * refuses it by name in the tagged validator (declared
-  * divergence, TARGETS.md), the __sort_keyed class. */
+  * divergence, docs/TARGETS.md), the __sort_keyed class. */
  N3B_STRLIST_OP};
 static const char*n3ir38_builtin_name(int id){
  /* Internal closure primitives: not public builtins, not in the

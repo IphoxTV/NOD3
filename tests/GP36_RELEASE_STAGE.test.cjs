@@ -44,7 +44,7 @@ test("GP36 single release stage: deterministic SHA zip, fresh extracted MSVC com
  assert.equal(sha(path.join(extracted,"bin","nod3c_gp36.exe")),second.compiler_sha256);
  const boot=path.join(stage,"rebuild.cmd");
  fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 10",
-  'call "'+path.join(extracted,"BUILD_GP36_WINDOWS.bat")+'"',
+  'call "'+path.join(extracted,"tools/legacy-windows/BUILD_GP36_WINDOWS.bat")+'"',
   "exit /b %errorlevel%"].join("\r\n")+"\r\n");
  const compiled=run("cmd.exe",["/d","/c",boot],extracted,35000);
  assert.equal(compiled.status,0,compiled.stdout+"\n"+compiled.stderr);

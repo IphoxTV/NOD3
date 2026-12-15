@@ -14,7 +14,7 @@ const old=[
  "tests/GP35_RELEASE_STAGE.test.cjs"
 ];
 const live=[
- "BUILD_GP36_WINDOWS.bat","NOD3_GP36_HEAP_STRINGS_WINDOWS.zip",
+ "tools/legacy-windows/BUILD_GP36_WINDOWS.bat","NOD3_GP36_HEAP_STRINGS_WINDOWS.zip",
  "src/nod3c.c","src/nod3c_gp36_entry.c","src/nod3_general_frontend.h",
  "src/nod3_native_pe64_gp29.c","src/nod3_ir30_core.h","src/nod3_ir30_emit.h",
  "src/nod3_ir31_core.h","src/nod3_ir31_emit.h","src/nod3_ir32_opt.h",

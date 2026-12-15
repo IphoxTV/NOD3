@@ -979,7 +979,7 @@ static int n43_emit_pe(const N3IR31Module*m,const char*destination){
        /* sqlite_available returns bool, no result map to carry
         * thread_unsafe_builtin: worker runtime error, like
         * exit/read_stdin (generic worker_error message on PE64,
-        * TARGETS.md divergence 9). */
+        * docs/TARGETS.md divergence 9). */
        n90_guard_worker_error(c,&n90p);
       else if((o.arg>=N3B_TRY_SQLITE_OPEN&&
                o.arg<=N3B_TRY_SQLITE_CLOSE)||

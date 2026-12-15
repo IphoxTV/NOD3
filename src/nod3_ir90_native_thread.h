@@ -5,7 +5,7 @@
  * nod3_ir90_thread_blob.h), emitted once per program that uses a
  * thread builtin, like the Fronte C pack blob. Semantics mirror
  * include/nod3_pack_thread.h; declared differences are in
- * TARGETS.md (generic worker_error message, cancellation at
+ * docs/TARGETS.md (generic worker_error message, cancellation at
  * function entries and marked IR labels).
  *
  * Glue ABI (Win64): n90_entry(state, callbacks, op, a, b, c, d)

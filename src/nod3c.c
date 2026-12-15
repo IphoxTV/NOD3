@@ -1841,7 +1841,7 @@ int main(int argc, char** argv) {
         puts("  nod3c                                   (build bundled numerical examples)");
         puts("  nod3c --help");
         puts("  nod3c --version");
-        puts("Release candidate; consult LLM_SPEC.md and GENERAL_LANGUAGE.md.");
+        puts("Release candidate; consult LLM_SPEC.md and docs/GENERAL_LANGUAGE.md.");
         return 0;
     }
     if (argc >= 2 && strcmp(argv[1], "--check") == 0) {

@@ -1,7 +1,7 @@
 # Parity corpus case (tests/parity/manifest.json: std_sort).
 # Lives in std/ because imports cannot use ../ to reach std/sort.n3
 # from tests/parity/cases/. Imports only sort: few literals, few
-# functions, inside the IR79 ceilings declared in TARGETS.md.
+# functions, inside the IR79 ceilings declared in docs/TARGETS.md.
 import "sort.n3";
 
 fn main() -> int {

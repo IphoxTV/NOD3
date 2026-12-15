@@ -51,7 +51,7 @@ test("GP36 final: isolated compiler rebuild, stable native heap and budget, old 
  const scratch=path.join(root,"build_general","gp36_heap");
  if(fs.existsSync(scratch)){
   assert.deepEqual(fs.readdirSync(scratch),["gp36_bootstrap.cmd"]);
-  assert.ok(fs.readFileSync(path.join(scratch,"gp36_bootstrap.cmd"),"utf8").includes("BUILD_GP36_WINDOWS.bat"));
+  assert.ok(fs.readFileSync(path.join(scratch,"gp36_bootstrap.cmd"),"utf8").includes("tools/legacy-windows/BUILD_GP36_WINDOWS.bat"));
   fs.rmSync(path.join(scratch,"gp36_bootstrap.cmd"));
   fs.rmdirSync(scratch);
  }
@@ -110,7 +110,7 @@ test("GP36 final: isolated compiler rebuild, stable native heap and budget, old 
   assert.ok(!fs.existsSync(path.join(root,rel)),"Retired GP35 file still active "+rel);
  }
  for(const rel of ["README.md","docs/history/PROJECT_CURRENT_STATUS.md","docs/history/GP36_RELEASE_REPORT.md",
-  "BUILD_GP36_WINDOWS.bat","examples/gp36_native/stable_strings.n3",
+  "tools/legacy-windows/BUILD_GP36_WINDOWS.bat","examples/gp36_native/stable_strings.n3",
   "examples/gp36_native/RUN_STABLE_STRINGS_WINDOWS.bat",
   "tests/GP36_HEAP_GATE.test.cjs","tests/GP36_DETACHED_SMOKE.test.cjs",
   "tests/GP36_RELEASE_STAGE.test.cjs","tests/GP36_PACKAGE_ACCEPT.test.cjs",

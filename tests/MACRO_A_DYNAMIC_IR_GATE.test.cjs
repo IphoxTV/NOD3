@@ -36,7 +36,7 @@ test("N3TIR38 dynamic values and collection semantics: shared IR versus General,
   const buildCmd=path.join(work,"build_compiler.cmd");
   fs.writeFileSync(buildCmd,[
    "@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 40",
-   'call "'+path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"
   ].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",buildCmd],root,28000);

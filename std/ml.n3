@@ -9,7 +9,7 @@
 # No capability declaration is needed (pure computation) and there
 # is no dependency: no BLAS, no numpy, nothing loaded at runtime.
 # General C11 only: PE64 IR79 rejects try_arr_* at compile time
-# (declared divergence, TARGETS.md).
+# (declared divergence, docs/TARGETS.md).
 #
 #   ml_from(list of row lists) / ml_fill(r,c,v) / ml_zeros / ml_ones
 #   ml_pattern(r,c) / ml_rand(r,c,seed,scale) -> result handle
