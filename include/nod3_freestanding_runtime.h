@@ -2417,7 +2417,7 @@ static N3GValue n3g_hash(N3GValue input,int kind){
  * pure-NOD3 path charged per statement; same declared shift
  * as __json_parse/__hash). PE64 IR79 has no native blob for
  * this primitive and refuses it at compile time by name
- * (TARGETS.md); the classic pure-NOD3 s3_render path is
+ * (docs/TARGETS.md); the classic pure-NOD3 s3_render path is
  * unaffected and remains PE64. In the freestanding runtime
  * the scratch and result charge the static arena (never
  * freed), so a large viewport can end in the defined

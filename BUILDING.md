@@ -10,7 +10,7 @@ NOD3 has two backends with different portability:
   `BUILD_NOD3_*_WINDOWS.bat` scripts): Windows/MSVC only. It includes
   `windows.h` and does not build on Linux/macOS. It is the official
   native target for the same language, under the lower ceilings and
-  declared divergences in `TARGETS.md` (parity corpus:
+  declared divergences in `docs/TARGETS.md` (parity corpus:
   `tests/parity/manifest.json`).
 
 ## Requirements
@@ -73,7 +73,7 @@ cc -O2 -std=c11 -Iinclude build_general/nod3_program.c -lm -o build_general/nod3
 # red 3 distinct 3
 ```
 
-`bash RUN_GENERAL_LINUX.sh examples/general/mod_main.n3` does the same in
+`bash tools/legacy-windows/RUN_GENERAL_LINUX.sh examples/general/mod_main.n3` does the same in
 one step (GCC).
 
 M14 capability packs (typed `native fn` declarations, `std/https.n3`,
@@ -140,19 +140,19 @@ Or with Emscripten: `emcc -sSTANDALONE_WASM=1 -O2 -std=c11 -Iinclude
 prog.c -o prog.wasm`. Detection order and the probe evidence printed
 when no toolchain is present live in `tools/wasm_target.py`; the
 declared WASI surface limits (no sockets/processes/file lock, defined
-`*_unsupported` errors) are in `TARGETS.md`. The build links an
+`*_unsupported` errors) are in `docs/TARGETS.md`. The build links an
 8 MiB stack (wasi-libc's 64 KiB default traps deep recursion).
 Verified locally at M13 blocco 3 with wasi-sdk 25.0 downloaded
 outside the repo: `WASI_SDK_PATH=<sdk> python3 tests/wasm_parity.py
 --require` → 60 PASS / 0 FAIL / 9 declared SKIPPED of 69 under Node WASI
-(count aligned 2026-12-13 with `COVERAGE.md`/`RELEASE_GATE.md`;
+(count aligned 2026-12-13 with `docs/COVERAGE.md`/`docs/RELEASE_GATE.md`;
 this file previously said 8).
 Without a toolchain installed it is SKIPPED with evidence, not
 PASS; WASM is not a CI job yet.
 
 ## Packages (M11)
 
-Offline, hash-verified packages: see `PACKAGES.md`.
+Offline, hash-verified packages: see `docs/PACKAGES.md`.
 `python tools/nod3pkg.py pack|verify|install|list ...` (also
 `python tools/nod3.py pkg ...`); programs use `import "pkg:name";`.
 
@@ -174,14 +174,14 @@ Offline, hash-verified packages: see `PACKAGES.md`.
   compiler you want validated — e.g. `CC=clang make test`, or `CC=cl` on
   Windows so MSVC is used even if MinGW is also installed.
 - The native PE64 backend is Windows-only, with lower ceilings than
-  General (`TARGETS.md`); coverage by zone is in `COVERAGE.md`, the
-  1.0 evidence checklist in `RELEASE_GATE.md`.
+  General (`docs/TARGETS.md`); coverage by zone is in `docs/COVERAGE.md`, the
+  1.0 evidence checklist in `docs/RELEASE_GATE.md`.
 - General limits include: source ≤ 8 MiB/module, ≤ 1024 functions,
   recursion depth ≤ 256, file reads ≤ 4 MiB, TCP client+server and
   HTTP client + web server (no TLS server; HTTPS is client-only),
   no async/await syntax or generics (cooperative tasks instead),
   offline packages
-  only (no registry, `PACKAGES.md`), and a standard library in
+  only (no registry, `docs/PACKAGES.md`), and a standard library in
   `std/`. General
   programs using sockets need Winsock on Windows (MSVC: runtime
   pragma; MinGW/Clang: `-lws2_32`, wired in tools/harness).
@@ -192,7 +192,7 @@ Offline, hash-verified packages: see `PACKAGES.md`.
   (`tests/parity/manifest.json`); historical local evidence
   (regression now 100 checks — `make test` PASS 2026-12-13 from a clean copy; ASan/UBSan native compile, Unicorn PE
   emulator cases, WASM 60 PASS / 0 FAIL / 9 SKIPPED with a
-  downloaded wasi-sdk) is recorded in `COVERAGE.md` and
-  `RELEASE_GATE.md`. WASM has no CI job yet, ARM is covered by
+  downloaded wasi-sdk) is recorded in `docs/COVERAGE.md` and
+  `docs/RELEASE_GATE.md`. WASM has no CI job yet, ARM is covered by
   CI configuration only, and clean-Windows acceptance is still
-  owed (`RELEASE_GATE.md`).
+  owed (`docs/RELEASE_GATE.md`).

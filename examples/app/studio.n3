@@ -176,7 +176,7 @@ fn st_tree_items() -> list {
     push(rows, list("studio_00.png", "4,1 MB", "Immagine", "09:27"));
     push(rows, list("studio_01.png", "4,1 MB", "Immagine", "09:27"));
     push(rows, list("studio_02.png", "6,3 MB", "Immagine", "09:27"));
-    push(rows, list("COVERAGE.md", "38,9 KB", "Documento", "22:15"));
+    push(rows, list("docs/COVERAGE.md", "38,9 KB", "Documento", "22:15"));
     return rows;
 } fn st_buffer_main() -> str {
     return "// main.n3 — punto di ingresso di NOD3 Studio\n" + "import \"std/desktop.n3\";\n" + "import \"std/graphics.n3\";\n" + "\n" + "capabilities graphics, file_read \".\", file_write \".\";\n" + "\n" + "fn build_window(theme_name: str) -> list {\n" + "    var nodes: list = list();\n" + "    push(nodes, dk_menubar(\"menu\", 0, 0, 1440,\n" + "        list(\"File\", \"Modifica\", \"Vista\", \"Aiuto\")));\n" + "    push(nodes, dk_tree(\"tree\", 0, 0, 300, 420,\n" + "                        project_items()));\n" + "    // L'interfaccia è dati: qui non si aprono finestre.\n" + "    return nodes;\n" + "}\n" + "\n" + "fn main() -> int {\n" + "    let frame: map = dk_render(build_window(\"dark\"),\n" + "                               dk_theme(\"dark\"), \"tree\");\n" + "    if (not frame[\"ok\"]) {\n" + "        print(\"render fallito:\", frame[\"error\"]);\n" + "        return 1;\n" + "    }\n" + "    print(\"comandi di disegno:\", len(frame[\"value\"]));\n" + "    return 0;\n" + "}\n";
@@ -187,7 +187,7 @@ fn st_tree_items() -> list {
 } fn st_output_text() -> str {
     return "$ nod3 run examples/app/studio.n3 headless\n" + "build: 18 file, 0 errori, 0 avvisi\n" + "test desktop: unit e scenari verdi\n" + "accessibilità: 0 errori, contrasto >= 4,5\n" + "pronto — premi Esegui o Ctrl+R\n";
 } fn st_recent_files() -> list {
-    return list("main.n3", "editor.n3", "desktop.n3", "studio.n3", "ledger.n3", "STUDIO.md", "COVERAGE.md", "studio_test.n3", "theme.n3", "desktop.md", "README.md");
+    return list("main.n3", "editor.n3", "desktop.n3", "studio.n3", "ledger.n3", "STUDIO.md", "docs/COVERAGE.md", "studio_test.n3", "theme.n3", "desktop.md", "README.md");
 } fn st_tab_files() -> list {
     return list("main.n3", "editor.n3", "theme.n3");
 } fn st_symbols_for(tab: int) -> list {
@@ -1596,7 +1596,7 @@ fn st_headless(studio: map, prefix: str) -> int {
     res = st_click_at(studio, floor(files_head["x"]) + 280, floor(files_head["y"]) + 13, "table:sort-size");
     st_check(studio, "table sort by size", res["action"] == "sorted:files:1:asc" and st_find(studio, "files")["rows"][0][0] == "STUDIO.md");
     res = st_click_at(studio, floor(files_head["x"]) + 60, floor(files_head["y"]) + 13, "table:sort-name");
-    st_check(studio, "table sort by name", res["action"] == "sorted:files:0:asc" and st_find(studio, "files")["rows"][0][0] == "COVERAGE.md");
+    st_check(studio, "table sort by name", res["action"] == "sorted:files:0:asc" and st_find(studio, "files")["rows"][0][0] == "docs/COVERAGE.md");
     # Split drag widens the sidebar; the centre reflows.
     let center_before: int = floor(st_node_xy(studio, "center")["x"]);
     let split_node: map = st_node_xy(studio, "split_v");

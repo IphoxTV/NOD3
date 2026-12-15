@@ -50,7 +50,7 @@ fn main() -> int {
 
 The HTTP server is read-only transport: the client verifies the
 signed index before downloading any archive and then runs the same
-verification as a local registry (see `PACKAGES.md`). Publishing a
+verification as a local registry (see `docs/PACKAGES.md`). Publishing a
 new version stays local: bump `version` in the package manifest,
 re-run `make_registry.py` (or `registry add`) where the registry
 directory lives; the running server picks it up without a restart.

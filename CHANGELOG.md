@@ -1,12 +1,19 @@
 # Changelog
 
-Version state is **proposed, not released**: the current version
-string is `2.3.0-rc.7-dev` (source of truth: `CMakeLists.txt`,
-`NOD3_VERSION`). There is no public release and no binary
-distribution. The code is licensed under the Apache License,
-Version 2.0 (`LICENSE`/`NOTICE`, copyright Dario Serafini /
-IphoxTV); repository visibility and any 1.0 tag remain the
-maintainer's decisions, recorded in `RELEASE_GATE.md`.
+Current version string is `2.3.0-rc.7-dev` (source of truth:
+`CMakeLists.txt`, `NOD3_VERSION`), published 2026-12-15 as a
+public pre-release preview with tag `2.3.0-rc.7-dev`. It is not
+a 1.0 and there is no binary distribution yet. The code is
+licensed under the Apache License, Version 2.0
+(`LICENSE`/`NOTICE`, copyright Dario Serafini / IphoxTV); any
+1.0 decisions remain the maintainer's, recorded in
+`docs/RELEASE_GATE.md`.
+
+## 2.3.0-rc.7-dev — public preview (2026-12-15)
+
+- Repository made public and pre-release preview published
+  under the existing version string, no renumbering. Source
+  archives only; no binaries attached.
 
 ## Unreleased — lathe winding + selection collapse (2026-12-15)
 
@@ -48,7 +55,7 @@ maintainer's decisions, recorded in `RELEASE_GATE.md`.
   chooses, as `2.3.0-rc.7-dev` (preview proposal, untagged, not
   final); no renumbering, no tag, nothing published
   (`docs/preview-proposal.md`).
-- `STABILITY.md`: public stability contract — intended-stable
+- `docs/STABILITY.md`: public stability contract — intended-stable
   core (candidate, not frozen), preview surface, experimental
   tier, deprecation and not-promised lists.
 - Local ecosystem runnable in one command:
@@ -92,7 +99,7 @@ maintainer's decisions, recorded in `RELEASE_GATE.md`.
 ## 2.3.0-rc.7-dev (current development line)
 
 Release candidate under active development, not a 1.0. Zone-by-zone
-coverage with evidence and limits: `COVERAGE.md`. The chronological
+coverage with evidence and limits: `docs/COVERAGE.md`. The chronological
 checkpoint log that used to be the README is preserved verbatim in
 `docs/history/README_HISTORY.md`; dated measurement reports live under `bench/`
 and the `*_REPORT.md` files. Entries before this file existed are

@@ -4,7 +4,7 @@ for %%I in ("%~dp0..\..") do set "ROOT=%%~fI"
 set "NOD3=%ROOT%\build_general\unified\nod3c_unified.exe"
 set "OUTPUT=%ROOT%\build_general\unified\general_ir_demo"
 if not exist "%NOD3%" (
-  echo [ERROR] Build unified compiler first using BUILD_NOD3_UNIFIED_WINDOWS.bat
+  echo [ERROR] Build unified compiler first using tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat
   exit /b 2
 )
 where cl.exe >NUL 2>&1

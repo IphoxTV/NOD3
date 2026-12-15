@@ -1,6 +1,6 @@
 # Web: two routes, JSON + text. Second arg = max requests (0 = forever),
 # so the guide can run it finitely. No TLS server: put a reverse proxy
-# in front for HTTPS (declared limit, see COVERAGE.md).
+# in front for HTTPS (declared limit, see docs/COVERAGE.md).
 import "std/web.n3";
 capabilities network, file_read ".";
 

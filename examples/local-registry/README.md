@@ -54,12 +54,12 @@ reverse proxy).
   Your own packages use the same format: `nod3-package.json` +
   entry module, strict semver, immutable published versions,
   yank/deprecate, mirror bundle for offline transport — full
-  reference in `PACKAGES.md`.
+  reference in `docs/PACKAGES.md`.
 - One installed version per package name per project; conflicting
   constraints are an error, not a nest. No prerelease semver.
 - Compile-time integrity: `import "pkg:..."` re-verifies module
   SHA-256 against the packed manifest and `nod3.lock.json`
-  (`PACKAGES.md`); `nod3pkg verify --project` re-hashes the whole
+  (`docs/PACKAGES.md`); `nod3pkg verify --project` re-hashes the whole
   installed tree.
 
 Gate: `tests/blocco_b_preview_integration.py` runs this bootstrap

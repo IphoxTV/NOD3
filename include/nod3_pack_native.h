@@ -110,7 +110,7 @@ N3G_COLD void* n3g_native_open(const char* lib){
              * was loaded and called through the pack ABI. SQLite is
              * a declared SYSTEM library: on Windows the only system
              * copy is winsqlite3.dll in System32 (undocumented by
-             * Microsoft; declared divergence in TARGETS.md). Load
+             * Microsoft; declared divergence in docs/TARGETS.md). Load
              * exactly that file, by absolute system-directory path,
              * with the search restricted to System32: no cwd/PATH
              * candidate can shadow it, and absence is the defined

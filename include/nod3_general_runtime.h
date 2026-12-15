@@ -48,7 +48,7 @@
  * Process spawning, sockets and file locking do not exist in WASI
  * preview 1: try_run, the try_tcp builtins and the file lock return
  * defined errors process_unsupported/network_unsupported/
- * lock_unsupported (TARGETS.md), never a hang or a trap. */
+ * lock_unsupported (docs/TARGETS.md), never a hang or a trap. */
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -4140,7 +4140,7 @@ N3G_COLD N3GValue n3g_hash(N3GValue input,int kind){
  * pure-NOD3 path charged per statement; same declared shift
  * as __json_parse/__hash). PE64 IR79 has no native blob for
  * this primitive and refuses it at compile time by name
- * (TARGETS.md); the classic pure-NOD3 s3_render path is
+ * (docs/TARGETS.md); the classic pure-NOD3 s3_render path is
  * unaffected and remains PE64. In the freestanding runtime
  * the scratch and result charge the static arena (never
  * freed), so a large viewport can end in the defined
@@ -6508,7 +6508,7 @@ N3G_COLD N3GValue n3g_builtin_inner(const char* name,int argc,...) {
 #if defined(_WIN32)
         return n3g_num((double)_getpid());
 #elif defined(__wasi__)
-        return n3g_num(1); /* WASI has no pid; declared in TARGETS.md */
+        return n3g_num(1); /* WASI has no pid; declared in docs/TARGETS.md */
 #else
         return n3g_num((double)getpid());
 #endif
@@ -6760,7 +6760,7 @@ size_t cap=1024*1024;char* s=n3g_str_alloc(cap);size_t i=0;int c;
        +-1; pow: 0^0=1, 0^negative and negative^non-integer are
        errors, overflow is an error, underflow is 0. Last-ulp
        results may differ from the native x87 path (declared
-       divergence in TARGETS.md); round before comparing. */
+       divergence in docs/TARGETS.md); round before comparing. */
     if(!strcmp(name,"sin")||!strcmp(name,"cos")||!strcmp(name,"tan")) {
         if(argc!=1)n3g_error("trig arity");
         double x=n3g_number(args[0]);

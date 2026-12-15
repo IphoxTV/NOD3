@@ -90,8 +90,8 @@ endif()
 #   <prefix>/lib/nod3/spec/    docs/spec/*.md + LLM_SPEC*.md
 #   <prefix>/lib/nod3/demo/logvault/, examples/general/, docs/,
 #   grammar/                   (NOD3_INSTALL_EXTRAS=OFF skips these)
-#   <prefix>/README.md INSTALL.md BUILDING.md PACKAGES.md
-#             GENERAL_LANGUAGE.md LICENSE NOTICE
+#   <prefix>/README.md INSTALL.md BUILDING.md docs/PACKAGES.md
+#             docs/GENERAL_LANGUAGE.md LICENSE NOTICE
 # No absolute paths are baked in: the prefix can be moved/renamed
 # after install (spaces included), and DESTDIR staging works as
 # usual. Deliberately not GNUInstallDirs: the lib/nod3 subtree must
@@ -117,8 +117,8 @@ install(DIRECTORY tools/ DESTINATION lib/nod3/tools
 install(DIRECTORY docs/spec/ DESTINATION lib/nod3/spec
         FILES_MATCHING PATTERN "*.md")
 install(FILES LLM_SPEC.md LLM_SPEC_CORE.md DESTINATION lib/nod3/spec)
-install(FILES README.md INSTALL.md BUILDING.md PACKAGES.md
-              GENERAL_LANGUAGE.md LICENSE NOTICE
+install(FILES README.md INSTALL.md BUILDING.md docs/PACKAGES.md
+              docs/GENERAL_LANGUAGE.md LICENSE NOTICE
         DESTINATION .)
 if(NOD3_INSTALL_EXTRAS)
   install(DIRECTORY examples/general/ DESTINATION lib/nod3/examples/general

@@ -7,7 +7,8 @@ Report suspected vulnerabilities privately to the maintainer
 enabled, or by direct contact — not in a public issue. Include:
 affected version/commit, platform/backend, a minimal `.n3` program
 or command sequence that reproduces it, and the observed vs
-expected behavior. There is no public release yet; the code is
+expected behavior. The current public version is a pre-release
+preview (`2.3.0-rc.7-dev`), not a 1.0; the code is
 Apache-2.0 licensed (`LICENSE`/`NOTICE`) and provided "AS IS"
 without warranties, as the license states. Response times are
 best-effort, with no SLA.
@@ -26,16 +27,16 @@ are vulnerabilities, not feature requests:
 - Memory unsafety in generated code or the runtime reachable from
   a valid NOD3 program (buffer overflow, use-after-free, type
   confusion between General and PE64 semantics beyond the
-  divergences declared in `TARGETS.md`).
+  divergences declared in `docs/TARGETS.md`).
 - Signature/registry verification bypass in the package tooling
-  (`PACKAGES.md`).
+  (`docs/PACKAGES.md`).
 
 ## Declared non-goals / boundaries (not vulnerabilities)
 
 - **No capability declaration = legacy full access.** The sandbox
   is opt-in by design; a program that declares nothing runs with
   the user's full permissions, like a C program. This is stated in
-  the README and `TARGETS.md`.
+  the README and `docs/TARGETS.md`.
 - No TLS web server (HTTPS pack is client-only); terminating TLS
   is the reverse proxy's job.
 - The package registry is self-hosted (signed, read-only over

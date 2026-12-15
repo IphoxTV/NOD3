@@ -37,7 +37,7 @@ python3 tools/nod3.py run examples/public/02_data.n3
 Two routes (text + JSON) on `std/web.n3`. The second argument caps
 the number of requests served (`0` = forever), so the guide run
 terminates on its own. Declared limit: no TLS server — put a reverse
-proxy in front for HTTPS (see `COVERAGE.md`).
+proxy in front for HTTPS (see `docs/COVERAGE.md`).
 
 ```sh
 python3 tools/nod3.py run examples/public/03_web.n3 18099 2 &
@@ -73,4 +73,4 @@ agent variant of a real tool: `demo/logvault/logvault_agent.n3`.
 - The whole language in one short spec: `LLM_SPEC_CORE.md`
   (4,343 bytes), full spec `LLM_SPEC.md` (14,700 bytes).
 - What is covered, partial, or not covered, zone by zone:
-  `COVERAGE.md`. Ceilings and backend divergences: `TARGETS.md`.
+  `docs/COVERAGE.md`. Ceilings and backend divergences: `docs/TARGETS.md`.

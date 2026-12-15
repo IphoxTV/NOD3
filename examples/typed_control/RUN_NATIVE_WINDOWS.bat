@@ -4,7 +4,7 @@ for %%I in ("%~dp0..\..") do set "ROOT=%%~fI"
 set "COMPILER=%ROOT%\build_general\unified\nod3c_unified.exe"
 set "DEMO=%ROOT%\build_general\unified\typed_control_demo"
 if not exist "%COMPILER%" (
-  echo [ERROR] Missing typed-control compiler. Run BUILD_NOD3_UNIFIED_WINDOWS.bat from x64 VS Developer Prompt.
+  echo [ERROR] Missing typed-control compiler. Run tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat from x64 VS Developer Prompt.
   exit /b 2
 )
 if not exist "%DEMO%" mkdir "%DEMO%"

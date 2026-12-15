@@ -125,7 +125,7 @@ native code:
 - **Declared capabilities.** Like other NOD3 programs the app
   declares what it may touch (graphics, threads, file access for
   its database/screenshot paths) in its own source; the compiled
-  program enforces it mechanically. See `TARGETS.md` for the
+  program enforces it mechanically. See `docs/TARGETS.md` for the
   capability model and its opt-in boundary.
 
 ## Architecture
@@ -284,7 +284,7 @@ normal machine it is much faster.
   RGB24, fixed-size window: no GPU, no vsync, no text shaping,
   no native look-and-feel widgets, no accessibility tree. The widgets are NOD3-drawn
   controls, not OS controls. See `docs/graphics.md` and the GUI
-  row of `COVERAGE.md`.
+  row of `docs/COVERAGE.md`.
 - **System SQLite.** `libsqlite3` is loaded at runtime from the
   machine (`libsqlite3.so.0` / `libsqlite3.dylib` /
   `sqlite3.dll`); nothing is vendored or reimplemented, so the
@@ -292,7 +292,7 @@ normal machine it is much faster.
   SQLite. Absence is the defined `sqlite_unavailable` error, not
   a crash. The SQLite and graphics packs are General-backend
   (C11) features; the PE64 target's declared divergences are in
-  `TARGETS.md`.
+  `docs/TARGETS.md`.
 - **Copy-semantics threads.** Workers get deep copies; there is
   no shared mutable heap, and the GC pauses while workers are
   alive. That is a deliberate, declared model, not POSIX threads
@@ -303,14 +303,14 @@ normal machine it is much faster.
   (`examples/general/native_audio.n3` shows the ALSA route),
   not a bundled cross-platform audio stack.
 - **Language ceilings apply.** Recursion depth, heap budget and
-  the other limits in `TARGETS.md` bound this app like every
+  the other limits in `docs/TARGETS.md` bound this app like every
   NOD3 program; compile time for a program importing several
   `std/` packs is seconds of C compilation (paid once, cached),
   while the whole standalone headless run measured ~0.05 s CPU
   above.
 - **Not a product release.** Apache-2.0 licensed, no public release,
   no installer, no auto-update: the maintainer's decisions,
-  recorded in the top-level README and `RELEASE_GATE.md`, are
+  recorded in the top-level README and `docs/RELEASE_GATE.md`, are
   unchanged by this example. The claim is only the checkable
   one: one NOD3 source file → one native executable → GUI,
   database, threads, audio and a hash-verifiable headless frame.

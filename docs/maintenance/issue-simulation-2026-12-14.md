@@ -59,7 +59,7 @@ ceiling.
 
 ## Classification against the contract
 
-- `try_read_text` caps a single read at 4 MiB (`TARGETS.md`
+- `try_read_text` caps a single read at 4 MiB (`docs/TARGETS.md`
   ceilings; `docs/confronto.md`, *Declared limits*). The streaming
   CSV cursor (`csv_cursor`/`csv_next`) streams **rows over
   in-memory text**; it does not stream the file itself. Both facts
@@ -91,7 +91,7 @@ ceiling.
 > file and the Python equivalent on the big file both succeed.
 >
 > This is a declared ceiling, not a crash: `try_read_text` caps a
-> single read at 4 MiB (`TARGETS.md`), and the CSV cursor streams
+> single read at 4 MiB (`docs/TARGETS.md`), and the CSV cursor streams
 > rows over the text already in memory — it does not stream the
 > file itself. You're right that "streaming" in the comparison
 > page invites the opposite expectation; that's a docs bug on us,
@@ -114,7 +114,7 @@ ceiling.
   input just past the boundary), before classifying. The small-file
   control and the Python control are what turn "fails" into
   "fails exactly at the declared cap".
-- Quote the ceiling from `TARGETS.md`, not from memory; if the
+- Quote the ceiling from `docs/TARGETS.md`, not from memory; if the
   docs invited the misunderstanding, say so plainly.
 - Never promise a milestone in an issue reply; name the tracked
   document instead. Never close a declared-limit report as

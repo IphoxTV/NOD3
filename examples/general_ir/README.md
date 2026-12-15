@@ -10,7 +10,7 @@
   certificata **non** devono attivare raccolta.
 
 ```bat
-BUILD_NOD3_AUTO_GC_WINDOWS.bat
+tools/legacy-windows/BUILD_NOD3_AUTO_GC_WINDOWS.bat
 build_general\unified\nod3_auto_gc_demo.exe
 ```
 
@@ -61,7 +61,7 @@ stampa di liste/mappe e GC con alias e cicli.
 
 ```bat
 cd /d D:\PROJECTS\NOD3_GP22_WIN
-BUILD_NOD3_TAGGED_PE_WINDOWS.bat
+tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat
 build_general\unified\nod3_tagged_integrated_demo.exe
 ```
 
@@ -90,7 +90,7 @@ senza scansione dei segmenti. La ricerca delle mappe resta
 lineare. Gate PASS con due General C11 indipendenti.
 
 ```bat
-BUILD_NOD3_TAGGED_PE_WINDOWS.bat
+tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat
 build_general\unified\nod3_tagged_cached_demo.exe
 ```
 
@@ -117,7 +117,7 @@ Il limite per segmento resta 128/32, non un
 limite totale. Budget heap 64 MiB.
 
 ```bat
-BUILD_NOD3_TAGGED_PE_WINDOWS.bat
+tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat
 build_general\unified\nod3_tagged_growable_demo.exe
 ```
 
@@ -147,7 +147,7 @@ Verificato anche `records_and_gc.n3` nel PE64.
 Genera e avvia il programma nativo dal progetto:
 
 ```bat
-BUILD_NOD3_TAGGED_PE_WINDOWS.bat
+tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat
 build_general\unified\nod3_tagged_record_demo.exe
 ```
 
@@ -180,7 +180,7 @@ e General storico superato. Le mappe hanno capacità
 Da `D:\PROJECTS\NOD3_GP22_WIN`:
 
 ```bat
-BUILD_NOD3_TAGGED_PE_WINDOWS.bat
+tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat
 build_general\unified\nod3_tagged_map_demo.exe
 ```
 
@@ -211,7 +211,7 @@ ancora non disponibili nel PE64.
 Da `D:\PROJECTS\NOD3_GP22_WIN`:
 
 ```bat
-BUILD_NOD3_TAGGED_PE_WINDOWS.bat
+tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat
 build_general\unified\nod3_tagged_list_demo.exe
 ```
 
@@ -241,7 +241,7 @@ contro General C11.
 Dal progetto, con `nod3c_unified.exe` gia' costruito:
 
 ```bat
-BUILD_NOD3_TAGGED_PE_WINDOWS.bat
+tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat
 build_general\unified\nod3_tagged_gc_demo.exe
 ```
 
@@ -273,7 +273,7 @@ Da `D:\PROJECTS\NOD3_GP22_WIN` (compiler `nod3c_unified.exe`
 gia' creato una volta, **nessun MSVC richiesto per il PE**):
 
 ```bat
-BUILD_NOD3_NUMERIC_PE_WINDOWS.bat
+tools/legacy-windows/BUILD_NOD3_NUMERIC_PE_WINDOWS.bat
 build_general\unified\nod3_numeric_demo.exe
 ```
 

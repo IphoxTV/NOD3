@@ -14,7 +14,7 @@ when you want NOD3 outside the checkout:
 
 There is **no published binary release and no package-manager
 install yet** (publication is still the maintainer's open
-decision, see `RELEASE_GATE.md` and `docs/public-package.md`).
+decision, see `docs/RELEASE_GATE.md` and `docs/public-package.md`).
 The code is licensed under the Apache License, Version 2.0
 (`LICENSE` and `NOTICE` at the repository root, and at the root
 of every installed prefix and prebuilt bundle below). Guided first programs:
@@ -176,7 +176,7 @@ macOS is likewise CI-only proof (same CMake/Make paths, RPATH
   lib/nod3/spec/         docs/spec/*.md + LLM_SPEC.md + LLM_SPEC_CORE.md
   lib/nod3/examples/general/  lib/nod3/demo/logvault/
   lib/nod3/docs/  lib/nod3/grammar/
-  README.md INSTALL.md BUILDING.md PACKAGES.md GENERAL_LANGUAGE.md
+  README.md INSTALL.md BUILDING.md docs/PACKAGES.md docs/GENERAL_LANGUAGE.md
   LICENSE NOTICE
 ```
 

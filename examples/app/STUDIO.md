@@ -401,5 +401,5 @@ values from the run, do not hand-edit them.
   example with real storage (SQLite), threads and audio.
 - **Not a product release.** Apache-2.0 licensed, no public
   release, no installer: the maintainer's decisions, recorded
-  in the top-level README and `RELEASE_GATE.md`, are unchanged
+  in the top-level README and `docs/RELEASE_GATE.md`, are unchanged
   by this example.

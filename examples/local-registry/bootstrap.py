@@ -25,7 +25,7 @@ of starting a server.
 
 This is the whole ecosystem story today: a registry you own,
 signed with your key, served read-only if you choose. There is no
-public/central registry; see PACKAGES.md and STABILITY.md.
+public/central registry; see docs/PACKAGES.md and docs/STABILITY.md.
 """
 from __future__ import annotations
 

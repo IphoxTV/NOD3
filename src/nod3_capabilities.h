@@ -271,7 +271,7 @@ static void gp_mark_local_calls(GPParser* p){
  * apply), native/graphics are refused, literal file paths and hosts
  * are checked against the declaration at compile time, and budgets
  * are enforced at runtime (General backend; PE64 divergence is
- * declared in TARGETS.md). Every refusal carries a machine-readable
+ * declared in docs/TARGETS.md). Every refusal carries a machine-readable
  * repair:{...} suffix an LLM can apply mechanically. */
 static long long gp_intent_number(GPParser* p,int at,long long lo,long long hi,const char* what){
     p->pos=at;
@@ -721,7 +721,7 @@ static void gp_capabilities_process_inner(GPParser* p){
  * boundary, and a missing library/symbol is the defined runtime
  * error native_library_unavailable / native_symbol_unavailable.
  * General C11 only: PE64 IR79 rejects native declarations at
- * compile time (declared divergence, TARGETS.md). */
+ * compile time (declared divergence, docs/TARGETS.md). */
 static void gp_native_string(GPParser* p,int at,char* out,const char* what){
     GPToken* t=&p->ts[at];
     p->pos=at;

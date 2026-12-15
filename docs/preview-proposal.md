@@ -1,9 +1,9 @@
-# Preview proposal — `2.3.0-rc.7-dev`, untagged, not final
+# Preview proposal — `2.3.0-rc.7-dev` (published as pre-release 2026-12-15)
 
-Prepared 2026-12-14 (Blocco B). This is a **proposal to the
-maintainer**, prepared locally. Nothing here tags, publishes,
-signs, or changes repository visibility, and no GitHub action is
-taken by this document.
+Prepared 2026-12-14 (Blocco B) as a proposal to the maintainer;
+approved and published 2026-12-15 as a public pre-release
+preview under the same version string. The text below is kept as
+the original proposal record.
 
 ## The proposal in one paragraph
 

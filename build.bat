@@ -180,7 +180,7 @@ copy /y "docs\*.md" "%LIB%\docs\" >NUL
 if errorlevel 1 goto :copy_failed
 copy /y "grammar\*.gbnf" "%LIB%\grammar\" >NUL
 if errorlevel 1 goto :copy_failed
-for %%F in (README.md INSTALL.md BUILDING.md PACKAGES.md GENERAL_LANGUAGE.md LICENSE NOTICE) do (
+for %%F in (README.md INSTALL.md BUILDING.md docs/PACKAGES.md docs/GENERAL_LANGUAGE.md LICENSE NOTICE) do (
   copy /y "%%F" "%PREFIX%\" >NUL
   if errorlevel 1 goto :copy_failed
 )

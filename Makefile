@@ -51,8 +51,8 @@ clean:
 #                                   resolve exe-relative (../std)
 #   $(PREFIX)/lib/nod3/{std,include,tools,spec,demo,examples,docs,
 #                       grammar}/
-#   $(PREFIX)/README.md INSTALL.md BUILDING.md PACKAGES.md
-#             GENERAL_LANGUAGE.md LICENSE NOTICE
+#   $(PREFIX)/README.md INSTALL.md BUILDING.md docs/PACKAGES.md
+#             docs/GENERAL_LANGUAGE.md LICENSE NOTICE
 # No absolute paths are baked in: the prefix can be moved after
 # install. Paths are quoted so a PREFIX containing spaces works.
 # Install into a clean prefix (or uninstall first): copying over an
@@ -106,8 +106,8 @@ install: $(BIN)
 		"$(LIBDIR)/spec/"
 	$(INSTALL) -m 0644 docs/*.md "$(LIBDIR)/docs/"
 	$(INSTALL) -m 0644 grammar/*.gbnf "$(LIBDIR)/grammar/"
-	$(INSTALL) -m 0644 README.md INSTALL.md BUILDING.md PACKAGES.md \
-		GENERAL_LANGUAGE.md LICENSE NOTICE "$(DEST)/"
+	$(INSTALL) -m 0644 README.md INSTALL.md BUILDING.md docs/PACKAGES.md \
+		docs/GENERAL_LANGUAGE.md LICENSE NOTICE "$(DEST)/"
 	cp -R examples/general "$(LIBDIR)/examples/"
 	cp -R demo/logvault "$(LIBDIR)/demo/"
 	rm -rf "$(LIBDIR)/demo/logvault/__pycache__" \

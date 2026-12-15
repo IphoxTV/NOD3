@@ -130,7 +130,7 @@ doing so. The protocol above remains the way to get that number: a
 model/context that has never seen this repo, spec pasted unchanged,
 one fresh context per task, Python arm with no spec, repair cap 3,
 error text fed back verbatim. That external run is still owed
-(`RELEASE_GATE.md`).
+(`docs/RELEASE_GATE.md`).
 
 First-shot results (before any repair; harness bugs excluded, see
 below):

@@ -1,7 +1,7 @@
 # Registry example
 
 Two packages (`demo-lib`, `demo-app` depending on it) and a consumer
-program. Full walkthrough in `../../PACKAGES.md` ("Offline registry"
+program. Full walkthrough in `../../docs/PACKAGES.md` ("Offline registry"
 section). Short version, from the repo root:
 
 ```sh

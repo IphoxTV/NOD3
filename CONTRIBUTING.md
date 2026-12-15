@@ -2,9 +2,10 @@
 
 Read this first: NOD3 is licensed under the **Apache License,
 Version 2.0** (`LICENSE`, attribution in `NOTICE`; copyright
-Dario Serafini / IphoxTV) and is not yet a public release.
-Repository visibility and the remaining 1.0 decisions are the
-maintainer's (`RELEASE_GATE.md`); treat contributions as
+Dario Serafini / IphoxTV). The current public version is a
+pre-release preview (`2.3.0-rc.7-dev`), not a 1.0; the
+remaining 1.0 decisions are the maintainer's
+(`docs/RELEASE_GATE.md`); treat contributions as
 proposals to the maintainer, who decides what lands.
 
 By submitting a contribution you agree that it is provided
@@ -18,9 +19,9 @@ notices intact where you touch third-party material (see
 
 ## Before you write code
 
-- The contract is `COVERAGE.md` (what is covered/partial/not, with
-  evidence), `TARGETS.md` (ceilings, backend divergences), and
-  `STABILITY.md` (proposed preview tiers; not frozen). If a change
+- The contract is `docs/COVERAGE.md` (what is covered/partial/not, with
+  evidence), `docs/TARGETS.md` (ceilings, backend divergences), and
+  `docs/STABILITY.md` (proposed preview tiers; not frozen). If a change
   contradicts them, the change must update them in the same
   commit — docs never lag code here.
 - The language spec is `LLM_SPEC_CORE.md` / `LLM_SPEC.md`. NOD3 is
@@ -53,9 +54,9 @@ expected, what happened (exact output and exit code), the exact
 version string (`nod3c --version`), platform and compiler/Python
 versions, and the smallest `.n3` program that shows it. For a
 wrong-result bug, state which backend (General C11 or PE64 IR79)
-— divergences between them are declared in `TARGETS.md` and
+— divergences between them are declared in `docs/TARGETS.md` and
 anything beyond the declared list is a bug. Declared ceilings
-(`TARGETS.md`) that bite are still worth reporting as
+(`docs/TARGETS.md`) that bite are still worth reporting as
 `declared-limit`: the workaround and the wording fix are ours to
 provide. How triage is rehearsed:
 `docs/maintenance/issue-simulation-2026-12-14.md`.
