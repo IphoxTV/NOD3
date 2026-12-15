@@ -109,7 +109,7 @@ test("GP36 final: isolated compiler rebuild, stable native heap and budget, old 
   "build_general/gp35_ir","NOD3_GP35_NATIVE_TEXT_WINDOWS.zip"]){
   assert.ok(!fs.existsSync(path.join(root,rel)),"Retired GP35 file still active "+rel);
  }
- for(const rel of ["README.md","PROJECT_CURRENT_STATUS.md","GP36_RELEASE_REPORT.md",
+ for(const rel of ["README.md","docs/history/PROJECT_CURRENT_STATUS.md","docs/history/GP36_RELEASE_REPORT.md",
   "BUILD_GP36_WINDOWS.bat","examples/gp36_native/stable_strings.n3",
   "examples/gp36_native/RUN_STABLE_STRINGS_WINDOWS.bat",
   "tests/GP36_HEAP_GATE.test.cjs","tests/GP36_DETACHED_SMOKE.test.cjs",

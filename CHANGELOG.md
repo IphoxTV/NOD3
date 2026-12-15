@@ -94,6 +94,6 @@ maintainer's decisions, recorded in `RELEASE_GATE.md`.
 Release candidate under active development, not a 1.0. Zone-by-zone
 coverage with evidence and limits: `COVERAGE.md`. The chronological
 checkpoint log that used to be the README is preserved verbatim in
-`README_HISTORY.md`; dated measurement reports live under `bench/`
+`docs/history/README_HISTORY.md`; dated measurement reports live under `bench/`
 and the `*_REPORT.md` files. Entries before this file existed are
 not reconstructed here — the reports are the record.

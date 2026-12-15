@@ -584,7 +584,7 @@ freestanding subset was faked.
 Passing this corpus does not qualify: GC root completeness, ABI/SEH
 unwind on all paths, ASLR/PE hardening, clean-Windows acceptance, or the
 1.0 release. Those remain separate NO-GO gates
-(`NOD3_1_0_RELEASE_GATES.md`, `PROJECT_CURRENT_STATUS.md`). M4 closes
+(`docs/history/NOD3_1_0_RELEASE_GATES.md`, `docs/history/PROJECT_CURRENT_STATUS.md`). M4 closes
 when the corpus runs green on both backends in CI with only declared
 divergences — nothing more is claimed.
 

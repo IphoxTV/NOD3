@@ -31,7 +31,7 @@ generare e compilare.
 Codegen numerico unboxed (loop 10M 3,1→0,74 s), `nod3c --check` ~3 ms,
 `LLM_SPEC.md` ~2.400 token, GBNF General, runner universale, CMake/Makefile/
 build.bat, CI Linux GCC+Clang / macOS / Windows MSVC, regressione 49/49.
-Dettagli: `UNIVERSAL_SPRINT_2026-12-11.md`.
+Dettagli: `docs/history/UNIVERSAL_SPRINT_2026-12-11.md`.
 Caricata insieme a M1 il 2026-12-11 per attivare la CI.
 
 ### M1 — Velocità: locali native (fatto in locale, 2026-12-11)

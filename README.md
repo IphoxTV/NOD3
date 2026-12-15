@@ -36,13 +36,14 @@ fn main() {
   final), the stability contract, and the ranked weak points are
   in `docs/preview-proposal.md`, `STABILITY.md`, and
   `docs/product-audit-2026-12-14.md`.
-- The most recent CI run known here is #64 at head `bec5590`,
-  green 4/4 on 2026-12-14 (Linux GCC/Clang, Windows MSVC +
-  PE64 parity incl. native threads, macOS executed; parity
-  82/82). Work done locally after that head has **not** been
-  uploaded and is not CI-verified; it is only as green as the
-  local gates listed under "Verify it yourself" below, and
-  the evidence state is in `COVERAGE.md`.
+- The most recent CI run is #70 at head `4f377c9`, green 4/4
+  on 2026-12-15 (Linux GCC, Linux Clang, macOS Clang executed
+  for real, Windows MSVC + PE64 parity incl. native threads;
+  parity 82/82). Work done locally after that head (repository
+  tidy-up, README screenshots) has **not** been uploaded yet
+  and is only as green as the local gates listed under
+  "Verify it yourself" below; the evidence state is in
+  `COVERAGE.md`.
   The General↔PE64 parity corpus is 82 cases
   (`tests/parity/manifest.json`), all `identical`.
 - What is covered, partial, or not covered — zone by zone, with
@@ -50,7 +51,7 @@ fn main() {
   backend divergences are normative in `TARGETS.md`. If this README
   and those files disagree, they win.
 - The previous README was a chronological checkpoint log; it is
-  preserved verbatim in `README_HISTORY.md`.
+  preserved verbatim in `docs/history/README_HISTORY.md`.
 
 ## Start here — a real app in 60 seconds
 
@@ -308,6 +309,44 @@ errors), not OS screen-reader exposure. Full guide:
 python3 tests/studio_integration.py
 ```
 
+## A 3D scene as data: NOD3 Island
+
+![NOD3 Island, deterministic headless frame at 960x600](examples/app/island.png)
+
+![NOD3 Island in motion: orbiting camera over the island](examples/app/island.gif)
+
+`examples/app/island.n3` is a low-poly 3D scene written as plain
+data (`std/scene3d.n3`): camera, ambient + directional + point
+lights, 45 nodes with standard materials (matte, glossy, metal,
+emissive), procedural textures evaluated per face, directional
+shadows ray-cast once when the scene is compiled, linear fog and
+one software z-buffer for the whole scene, so occlusion is
+per-pixel. The frame above is not a screen recording: the app
+renders it headlessly and deterministically (frame hash
+`0383056f8d3bdbe6`, 1,803 triangles, 892 drawn after culling),
+and the GIF is assembled from 12 orbit frames the app itself
+saved. In a native window the same scene orbits live; a separate
+GPU path (`examples/app/island_gpu_wgl.n3`, Windows/WGL) was
+measured on a GeForce GTX 1080 at ~140 fps for 600 frames.
+
+```sh
+# Headless: one deterministic 960x600 frame, no display needed
+python3 tools/nod3.py run examples/app/island.n3 headless examples/app/island.png
+
+# Window: orbit in a native window until key press or close
+python3 tools/nod3.py run examples/app/island.n3 window
+
+# Bench: 60 orbit frames, draw + present, ms/frame and fps
+python3 tools/nod3.py run examples/app/island.n3 bench
+```
+
+Honest boundaries: the default renderer is software (per-face
+shading, no shadow maps, no per-vertex normals or alpha
+blending); the GPU path is immediate-mode OpenGL through typed
+native declarations, not a shader pipeline. Full guide:
+`examples/app/ISLAND.md`. Integration test:
+`python3 tests/island_integration.py`.
+
 ## Try it in 60 seconds — and where we lose
 
 ```sh
@@ -521,9 +560,14 @@ README still applies.
 | `docs/` | Topic guides (graphics, mobile, agent, packages, thesis) |
 | `grammar/` | GBNF grammar for constrained generation |
 
-Historical checkpoint reports (`MACRO_A_*`, `GP3*`, audit files at
-the root) are dated evidence, not current documentation; where
-they disagree with `COVERAGE.md` / `TARGETS.md`, those two win.
+Historical checkpoint reports (`MACRO_A_*`, `GP3*`, dated audits)
+live in `docs/history/` with their own index: dated evidence, not
+current documentation; where they disagree with `COVERAGE.md` /
+`TARGETS.md`, those two win. The root keeps only current
+documentation, build entry points and `std_demo.n3` (it must stay
+at the root: its `std/...` imports resolve from there). The
+`BUILD_*_WINDOWS.bat` / `RUN_*` scripts also stay at the root:
+99 historical gate files call them by that exact path.
 
 ## Documentation map
 
@@ -538,6 +582,8 @@ they disagree with `COVERAGE.md` / `TARGETS.md`, those two win.
 | `examples/public/README.md` | Four guided examples (CLI/data/web/agent), verified output |
 | `examples/app/README.md` | NOD3 Ledger: native GUI app (widgets, SQLite, threads, audio, headless screenshot) |
 | `examples/app/STUDIO.md` | NOD3 Studio: IDE-shaped desktop demo (nested containers, ptext, modal dialog, OS clipboard in window) |
+| `examples/app/ISLAND.md` | NOD3 Island: 3D scene as data (materials, procedural textures, baked shadows, software z-buffer, GPU/WGL path) |
+| `docs/history/` | 47 dated checkpoint reports and audits, preserved verbatim with an index; not current documentation |
 | `demo/logvault/README.md` | Guided demo + measured comparison vs Python |
 | `CHANGELOG.md` / `CONTRIBUTING.md` / `SECURITY.md` | Version state, how to contribute, how to report |
 | `STABILITY.md` / `docs/preview-proposal.md` | Proposed preview contract (untagged, not frozen) and the preview proposal |
@@ -547,7 +593,7 @@ they disagree with `COVERAGE.md` / `TARGETS.md`, those two win.
 | `docs/public-package.md` | What this public package contains and what is still the maintainer's call |
 | `docs/TESI.md` | Comparative thesis vs other language families (Italian, dated measurements) |
 | `RELEASE_GATE.md` | 1.0 evidence checklist and the decisions still open |
-| `README_HISTORY.md` | Archived checkpoint log (pre-2026-12-13 README) |
+| `docs/history/README_HISTORY.md` | Archived checkpoint log (pre-2026-12-13 README) |
 
 Some documents are in Italian; the spec, coverage matrix and build
 docs are in English.

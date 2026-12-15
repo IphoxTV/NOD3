@@ -58,7 +58,7 @@ test("R4 native preview ZIP: deterministic file manifest, unpacked no-toolchain 
    "MANIFEST.json lists SHA-256 of every payload file.",
    "ZIP contents are sorted and timestamps normalized for reproducible builds.",
    "GP36 stable checkpoint is intentionally NOT included or modified.",
-   "See repository NOD3_1_0_RELEASE_GATES.md for promotion requirements.",
+   "See repository docs/history/NOD3_1_0_RELEASE_GATES.md for promotion requirements.",
    ""
   ].join("\r\n");
   fs.writeFileSync(path.join(stage,"README_PREVIEW.txt"),readme);

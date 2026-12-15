@@ -1,4 +1,4 @@
-**Avviso GP34 (16 novembre 2026):** documento storico; non prova compatibilita o release GP34. Consultare README.md e PROJECT_CURRENT_STATUS.md per il percorso nativo corrente.
+**Avviso GP34 (16 novembre 2026):** documento storico; non prova compatibilita o release GP34. Consultare README.md e docs/history/PROJECT_CURRENT_STATUS.md per il percorso nativo corrente.
 
 # NOD3 General — GP01 (experimental, 14 November 2026)
 

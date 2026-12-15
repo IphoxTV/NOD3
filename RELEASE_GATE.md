@@ -9,7 +9,7 @@ are in the tree and in the installed prefix/bundle. Everything else
 is unchanged: IR80 is not promoted, the repository stays private,
 nothing is published, and the release stays NO-GO / preview until
 the maintainer takes the remaining decisions in the last section. Historical gate detail
-is in `NOD3_1_0_RELEASE_GATES.md`; declared semantics, ceilings and
+is in `docs/history/NOD3_1_0_RELEASE_GATES.md`; declared semantics, ceilings and
 divergences are in `TARGETS.md`; zone coverage is in `COVERAGE.md`.
 
 Update 2026-12-13 (evidence only, decisions below unchanged and

@@ -22,7 +22,7 @@ La nuova modalità `--ir59-native-auto-gc` è opt-in e
 Prove:
 `tests/MACRO_A_NATIVE_AUTO_GC_GATE.test.cjs` e
 `tests/MACRO_A_NATIVE_AUTO_GC_CFG_GATE.test.cjs`.
-Rapporto `MACRO_A_N3TIR59_AUTO_GC_REPORT.md`.
+Rapporto `docs/history/MACRO_A_N3TIR59_AUTO_GC_REPORT.md`.
 
 ---
 
@@ -44,7 +44,7 @@ qualificano comportamento e costi con due oracoli C11.
 
 L'indice temporaneo degli oggetti è un'ottimizzazione
 di `gc()`, non GC automatico. Rapporto
-`MACRO_A_N3TIR56_57_GC_REPORT.md`.
+`docs/history/MACRO_A_N3TIR56_57_GC_REPORT.md`.
 
 ---
 
@@ -72,7 +72,7 @@ Nuovi esempi separati:
 - `native_range_gc.n3` — range, limiti, record e GC.
 
 Gate principale: `tests/MACRO_A_NATIVE_INTEGRATED_GATE.test.cjs`.  
-Rapporto: `MACRO_A_N3TIR51_55_REPORT.md`.  
+Rapporto: `docs/history/MACRO_A_N3TIR51_55_REPORT.md`.  
 Il target PE64 è ancora sperimentale; NOD3 1.0 HOLD.
 
 ---
@@ -94,7 +94,7 @@ BUILD_NOD3_TAGGED_PE_WINDOWS.bat
 build_general\unified\nod3_tagged_cached_demo.exe
 ```
 
-Rapporto `MACRO_A_NATIVE_CACHED_REPORT.md`,
+Rapporto `docs/history/MACRO_A_NATIVE_CACHED_REPORT.md`,
 gate `tests/MACRO_A_NATIVE_CACHED_GATE.test.cjs`.
 Il batch genera direttamente il PE64 senza linker esterno
 dopo la costruzione iniziale del compilatore NOD3.
@@ -126,7 +126,7 @@ compilatore NOD3 già disponibile, senza passare
 da MSVC/assembler/linker; emissione byte-identica
 alla CLI qualificata.
 Test: `tests/MACRO_A_NATIVE_GROWABLE_GATE.test.cjs`.
-Rapporto: `MACRO_A_NATIVE_GROWABLE_REPORT.md`.
+Rapporto: `docs/history/MACRO_A_NATIVE_GROWABLE_REPORT.md`.
 
 ---
 
@@ -162,7 +162,7 @@ La generazione PE64 non richiede MSVC o linker dopo
 aver costruito una volta `nod3c_unified.exe`.
 Il batch genera lo stesso PE byte-per-byte della CLI.
 Gate `tests/MACRO_A_NATIVE_RECORD_GATE.test.cjs`,
-report `MACRO_A_NATIVE_RECORD_REPORT.md`.
+report `docs/history/MACRO_A_NATIVE_RECORD_REPORT.md`.
 Il limite 1.0 rimane HOLD per GC automatico,
 liste/mappe dinamiche, graph e hardening.
 
@@ -194,7 +194,7 @@ Il batch utilizza il compilatore NOD3 già costruito e
 non invoca il linker o il compilatore C. Lo stesso
 sorgente produce un PE64 byte-identico via batch e CLI.
 Gate: `tests/MACRO_A_NATIVE_MAP_GATE.test.cjs`.
-Rapporto: `MACRO_A_NATIVE_MAP_REPORT.md`.
+Rapporto: `docs/history/MACRO_A_NATIVE_MAP_REPORT.md`.
 
 
 ## N3TIR45 — Liste native PE64 e GC transitivo
@@ -225,7 +225,7 @@ list_example.exe
 Il batch predefinito ora crea `nod3_tagged_list_demo.exe`
 senza MSVC/linker (compilatore NOD3 già costruito).
 Gate `tests/MACRO_A_NATIVE_LIST_GATE.test.cjs`
-e rapporto `MACRO_A_NATIVE_LIST_REPORT.md`.
+e rapporto `docs/history/MACRO_A_NATIVE_LIST_REPORT.md`.
 
 
 ## N3TIR44: compilazione diretta PE64 con GC stringhe
@@ -257,7 +257,7 @@ verificato byte-identico all'emissione CLI. Il GC recupera
 ancora il tracing di liste/mappe/record, ne' la raccolta
 automatica. Gate `MACRO_A_NATIVE_TAGGED_GATE.test.cjs` e
 `MACRO_A_NATIVE_GC_GATE.test.cjs`, rapporto
-`MACRO_A_NATIVE_GC_REPORT.md`.
+`docs/history/MACRO_A_NATIVE_GC_REPORT.md`.
 
 
 ## N3TIR42 — Build PE64 numerico senza linker
@@ -286,7 +286,7 @@ my_numeric.exe
 Gate `tests/MACRO_A_NATIVE_NUMERIC_GATE.test.cjs` (output C11 storico,
 8 errori e script .bat byte-identico) e
 `tests/MACRO_A_NUMERIC_MATRIX_GATE.test.cjs` (sei native PE vs sei
-General C11); rapporto `MACRO_A_NATIVE_NUMERIC_REPORT.md`.
+General C11); rapporto `docs/history/MACRO_A_NATIVE_NUMERIC_REPORT.md`.
 
 
 ## N3TIR41 — Graph, radici GC e router General
@@ -312,7 +312,7 @@ cl /nologo /O2 /std:c11 /D_CRT_SECURE_NO_WARNINGS /Iinclude /Fe:graph_gc.exe gra
 graph_gc.exe
 ```
 
-Rapporto `MACRO_A_GRAPH_ROUTING_REPORT.md`; gate
+Rapporto `docs/history/MACRO_A_GRAPH_ROUTING_REPORT.md`; gate
 `tests/MACRO_A_GRAPH_GC_GATE.test.cjs` e
 `tests/MACRO_A_AUTO_ROUTING_GATE.test.cjs`.
 
@@ -340,7 +340,7 @@ non la cartella dati di un progetto. In tutte le qualificazioni i file
 sono stati prodotti solo nella directory temporanea del test.
 I nuovi valori, i record e GC richiedono il backend tagged C11:
 **non sono disponibili nel PE64 GP36**.
-Rapporto `MACRO_A_FULL_BUILTIN_REPORT.md`.
+Rapporto `docs/history/MACRO_A_FULL_BUILTIN_REPORT.md`.
 
 
 **N3TIR39:** `records_and_gc.n3` include record nominali, record annidati, lettura e mutazione dei campi, funzioni nominali e cicli con recupero degli oggetti temporanei. Gate `MACRO_A_RECORD_SCOPE_GATE.test.cjs`: **146 op IR, 13 root-clear, 8 invalidi respinti**, stdout pari al General storico.
@@ -351,7 +351,7 @@ cl /nologo /O2 /std:c11 /Iinclude /Fe:records.exe records.c
 records.exe
 ```
 
-Gli oggetti record e il collector sono disponibili in questo percorso **solo su C11 tagged**, non in PE64. Lo storico compiler General completo resta distinto. Rapporto `MACRO_A_NOMINAL_RECORD_REPORT.md`.
+Gli oggetti record e il collector sono disponibili in questo percorso **solo su C11 tagged**, non in PE64. Lo storico compiler General completo resta distinto. Rapporto `docs/history/MACRO_A_NOMINAL_RECORD_REPORT.md`.
 
 
 **Aggiornamento N3TIR38-v1:** `dynamic_values.n3` esercita `num`,
@@ -371,7 +371,7 @@ Solo General-IR supporta i valori dinamici; PE64 diretto e
 C11 bounded rifiutano correttamente i programmi N3TIR38/39 prima
 dell'emissione. I record sono disponibili da N3TIR39; graph e
 parte degli altri builtin General restano esclusi dal body IR comune.
-Rapporti: `MACRO_A_DYNAMIC_IR_REPORT.md` e `MACRO_A_NOMINAL_RECORD_REPORT.md`.
+Rapporti: `docs/history/MACRO_A_DYNAMIC_IR_REPORT.md` e `docs/history/MACRO_A_NOMINAL_RECORD_REPORT.md`.
 
 `--general-ir` riutilizza il parser tipizzato e l'ottimizzatore che
 alimentano il PE64 diretto. Emette codice C11 per il **runtime General**

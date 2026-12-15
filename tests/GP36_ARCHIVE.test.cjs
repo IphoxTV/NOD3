@@ -24,7 +24,7 @@ const live=[
  "examples/gp36_native/stable_strings.n3",
  "tests/GP36_HEAP_GATE.test.cjs","tests/GP36_DETACHED_SMOKE.test.cjs",
  "tests/GP36_RELEASE_STAGE.test.cjs","tests/GP36_PACKAGE_ACCEPT.test.cjs",
- "tests/gp36_package.py","GP36_RELEASE_REPORT.md","PROJECT_CURRENT_STATUS.md","README.md"
+ "tests/gp36_package.py","docs/history/GP36_RELEASE_REPORT.md","docs/history/PROJECT_CURRENT_STATUS.md","README.md"
 ];
 function walk(abs,rel,output){
  const s=fs.lstatSync(abs);assert.ok(!s.isSymbolicLink(),"Reject junction/symlink "+rel);
