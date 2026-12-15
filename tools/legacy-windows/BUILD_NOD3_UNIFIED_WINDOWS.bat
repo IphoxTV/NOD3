@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions
-cd /d "%~dp0"
+cd /d "%~dp0..\.."
 where cl.exe >NUL 2>&1
 if errorlevel 1 (echo [ERROR] Run from Visual Studio x64 Developer Command Prompt. & exit /b 2)
 if not exist "build_general\unified" mkdir "build_general\unified"
