@@ -6,10 +6,12 @@
 Runs the actual app (examples/app/island.n3) in `frames` mode,
 which orbits the camera over the scene-as-data island and saves
 12 real 960x600 PNGs, then assembles them into a looping GIF89a
-with the ledger tool's encoder. Frames are quantized to a
-3-3-2 palette first (the 3D shading has more than 256 colours;
-the PNG screenshot stays exact, the GIF is a preview). Output
-is deterministic. Intermediate frames live in build_general/.
+with the ledger tool's encoder. Frames are median-cut quantised
+to 255 colours first (the 3D shading has more than 256 colours;
+the PNG screenshot stays exact, the GIF is a preview -- an
+earlier 3-3-2 palette crushed the dark background to black).
+Output is deterministic. Intermediate frames live in
+build_general/.
 """
 from __future__ import annotations
 
@@ -19,18 +21,11 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from make_ledger_gif import encode_gif, read_png_rgb  # noqa: E402
+from make_ledger_gif import (encode_gif, quantize_median_cut,  # noqa: E402
+                             read_png_rgb)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
-
-def quantize(rgb: bytes) -> bytes:
-    out = bytearray(len(rgb))
-    for i in range(0, len(rgb), 3):
-        out[i] = rgb[i] & 0xE0
-        out[i + 1] = rgb[i + 1] & 0xE0
-        out[i + 2] = rgb[i + 2] & 0xC0
-    return bytes(out)
 
 
 def main() -> int:
@@ -59,7 +54,10 @@ def main() -> int:
             print(f"unexpected frame size {width}x{height}",
                   file=sys.stderr)
             return 2
-        frames.append(quantize(rgb))
+        quantized, mean_err, max_err = quantize_median_cut(rgb)
+        frames.append(quantized)
+        print(f"frame {len(frames) - 1:02d} median-cut "
+              f"mean channel error {mean_err:.2f}, max {max_err}")
     gif = encode_gif(frames, width, height, [220] * 12)
     out = pathlib.Path(args.out)
     out.write_bytes(gif)

@@ -105,17 +105,19 @@ def headless_phase():
                   if ln.startswith("PASS ")]
         fails = [ln for ln in out.splitlines()
                  if ln.startswith("FAIL ")]
-        check("headless checks pass", len(passes) >= 40 and
+        check("headless checks pass", len(passes) >= 55 and
               not fails, f"{len(passes)} PASS, fails={fails}")
         for needle in (
-                "a11y dark nodes 52 errors 0",
-                "a11y light-dpi125 nodes 52 errors 0",
+                "a11y dark nodes 44 errors 0",
+                "a11y light-dpi125 nodes 44 errors 0",
                 "legacy_text 0",
                 "os_clipboard headless get "
                 "clipboard_unavailable set clipboard_unavailable",
                 "drop:files->tree",
                 "split sidebar_w 336",
-                "menu:Aiuto",
+                "menu:Informazioni su NOD3 Studio",
+                "sorted:files:1:asc",
+                "dialog-tab",
                 "modal-blocked",
                 "dialog:Chiudi",
                 "toolbar:Tema",
@@ -154,6 +156,16 @@ def cli_phase():
     proc = run_cmd([sys.executable, NOD3, "run", APP, "bogus"],
                    ROOT, 300, headless_env())
     check("invalid mode nonzero", proc.returncode != 0,
+          tail(proc))
+    # Explicit window refuses the headless fallback (only auto
+    # falls back), like ledger/island.
+    proc = run_cmd([sys.executable, NOD3, "run", APP,
+                    "window", "build_general/studio_win_refused"],
+                   ROOT, 300, headless_env())
+    check("window+headless-env refused",
+          proc.returncode == 1 and
+          "window_unavailable" in proc.stdout and
+          "studio headless ok" not in proc.stdout,
           tail(proc))
 
 

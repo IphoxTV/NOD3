@@ -11,9 +11,15 @@ selection, chart-income toggle, budget slider, amount field focus,
 typing -12.50, submit -- and saves one real 960x600 rendered PNG
 per step. This script then assembles those PNGs into an animated
 GIF89a (looping, per-frame delays, frame differencing with a
-transparent index for unchanged pixels, exact per-frame palettes:
-the app uses flat colours, so nothing is quantised or rescaled
-and the text stays at native resolution).
+transparent index for unchanged pixels, per-frame palettes, text
+at native resolution, nothing rescaled). Frames with at most 255
+colours are stored exactly; the current Ledger frame has ~1,000
+(anti-aliased text and gradients), so it is median-cut quantised
+to 255 colours first -- deterministic, with the per-frame colour
+error printed. The PNG screenshot stays exact; the GIF is the
+preview. (Before 2026-12-14 the app was flat-coloured and this
+script failed loudly once it stopped being so; quantisation is
+the declared fix, not a silent quality drop.)
 
 Python 3 standard library only, like the rest of the repository:
 PNG decoding (zlib + unfiltering) and GIF LZW encoding are done
@@ -30,6 +36,7 @@ see examples/app/GIF.md.
 from __future__ import annotations
 
 import argparse
+import collections
 import hashlib
 import os
 import pathlib
@@ -275,6 +282,74 @@ def _palette_size(count: int) -> int:
     return size
 
 
+def quantize_median_cut(rgb: bytes, max_colours: int = 255):
+    """Median-cut quantise packed RGB to at most max_colours.
+
+    Returns (quantised_rgb, mean_abs_error, max_abs_error) with
+    errors per channel in 0-255 units, weighted by pixel count.
+    Deterministic: boxes split on the channel with the widest
+    range (ties: larger pixel count, then first box), colours
+    sort by (channel value, colour), each box maps to its
+    count-weighted average. Already-small palettes pass through
+    unchanged with zero error, so exact frames stay exact.
+    """
+    counts = collections.Counter(
+        rgb[i:i + 3] for i in range(0, len(rgb), 3))
+    if len(counts) <= max_colours:
+        return rgb, 0.0, 0
+    # A box is a list of (colour_bytes, count).
+    boxes = [sorted(counts.items())]
+    while len(boxes) < max_colours:
+        best = None  # (range, pixels, box_index, channel)
+        for idx, box in enumerate(boxes):
+            if len(box) < 2:
+                continue
+            pixels = sum(n for _c, n in box)
+            for channel in range(3):
+                values = [c[channel] for c, _n in box]
+                span = max(values) - min(values)
+                key = (span, pixels, -idx)
+                if best is None or key > best[0]:
+                    best = (key, idx, channel)
+        if best is None:
+            break
+        _key, idx, channel = best
+        box = sorted(boxes.pop(idx),
+                     key=lambda item: (item[0][channel], item[0]))
+        total = sum(n for _c, n in box)
+        acc = 0
+        cut = len(box) - 1
+        for i, (_c, n) in enumerate(box):
+            acc += n
+            if acc * 2 >= total:
+                cut = max(1, min(i + 1, len(box) - 1))
+                break
+        boxes.append(box[:cut])
+        boxes.append(box[cut:])
+    mapping = {}
+    for box in boxes:
+        total = sum(n for _c, n in box)
+        average = bytes(
+            round(sum(c[ch] * n for c, n in box) / total)
+            for ch in range(3))
+        for colour, _n in box:
+            mapping[colour] = average
+    total_pixels = sum(counts.values())
+    weighted = sum(
+        n * sum(abs(colour[ch] - mapping[colour][ch])
+                for ch in range(3))
+        for colour, n in counts.items())
+    mean_error = weighted / (total_pixels * 3)
+    max_error = max(
+        abs(colour[ch] - mapping[colour][ch])
+        for colour in counts for ch in range(3))
+    out = bytearray(len(rgb))
+    for i in range(0, len(rgb), 3):
+        out[i:i + 3] = mapping[rgb[i:i + 3]]
+    return bytes(out), mean_error, max_error
+
+
+
 def encode_gif(frames_rgb: list[bytes], width: int, height: int,
                delays_ms: list[int]) -> bytes:
     """Animated GIF89a, looping forever. Frame 0 is stored whole;
@@ -370,10 +445,14 @@ def main() -> int:
         if (width, height) != EXPECTED_SIZE:
             raise fail(f"{path}: {width}x{height}, expected "
                        f"{EXPECTED_SIZE[0]}x{EXPECTED_SIZE[1]}")
-        frames_rgb.append(rgb)
         colours = len({rgb[i:i + 3] for i in range(0, len(rgb), 3)})
+        rgb, mean_err, max_err = quantize_median_cut(rgb)
+        frames_rgb.append(rgb)
+        note = ("exact palette" if max_err == 0 else
+                f"median-cut to <=255 colours, mean channel error "
+                f"{mean_err:.2f}, max {max_err}")
         print(f"frame {len(frames_rgb) - 1:02d} {label}: "
-              f"{width}x{height}, {colours} colours, "
+              f"{width}x{height}, {colours} colours, {note}, "
               f"hash {hashes[len(frames_rgb) - 1]}")
 
     gif = encode_gif(frames_rgb, *EXPECTED_SIZE,

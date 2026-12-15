@@ -14,13 +14,25 @@ What it does, timing every phase against one wall-clock budget
                    source, a writable build_general/)
   2. build compiler  tools/nod3.py --version, which builds nod3c into
                    build_general/ on first use (declared built /
-                   rebuilt / reused / prebuilt-installed)
+                   rebuilt / reused / prebuilt-installed; on Unix
+                   with CC unset nod3c is built at -O1, roughly
+                   halving this phase under GCC)
   3. compile Ledger  tools/nod3.py build --no-cache examples/app/
                    ledger.n3 -> build_general/try60/ledger[.exe]
                    (--no-cache: the executable is really compiled on
                    every try60 run, never served from the program
-                   cache; from a clean copy the runtime-header PCH
-                   is built inside this phase too)
+                   cache, and the frontend emit reruns too -- the
+                   emit cache is populated for later builds but
+                   never read here; the Ledger is a large program, so on
+                   a cold cache the split runtime object is built inside
+                   this phase too, in parallel with the program TU
+                   (a warm cache reuses that object and the PCH/impl
+                   entries -- --no-cache recompiles the program TU and
+                   retries memoized split/PCH failures, it does not
+                   purge the whole cache), and on
+                   Unix with CC unset Clang is preferred for it
+                   when present -- the preflight cc= is the
+                   compiler that builds nod3c in phase 2)
   4. run Ledger headless  fresh database, one deterministic 960x600
                    frame; backend/rows/total_cents/hash and the PNG
                    are verified, not just printed
@@ -48,6 +60,10 @@ tree would be refused with capability_denied, by design.
 Exit codes: 0 = PASS (and window opened/closed, or headless
 declared), 1 = over budget / phase failure / window failed to open,
 2 = missing requirement or usage error.
+
+On PASS it prints the next steps (where the screenshot and the
+executable are, how to run your own program, where install lives)
+so the first contact does not end at a verdict with nowhere to go.
 """
 from __future__ import annotations
 
@@ -228,8 +244,15 @@ def preflight():
                     "fix CC or unset it"), ""
         want = ("cl (MSVC, from a Developer Command Prompt), gcc or "
                 "clang" if os.name == "nt" else "cc, gcc or clang")
+        hint = ("install Visual Studio Build Tools (C++ workload) "
+                "and re-run from its Developer Command Prompt"
+                if os.name == "nt" else
+                "run 'xcode-select --install'" if sys.platform == "darwin"
+                else "install your distro's compiler package, e.g. "
+                     "'sudo apt install build-essential' "
+                     "(Debian/Ubuntu)")
         return (f"no C11 compiler found in PATH (need {want}); "
-                "install one and re-run -- nothing else is required, "
+                f"{hint}, then re-run -- nothing else is required, "
                 "no packages, no network"), ""
     ok, sqlite_desc = sqlite_status()
     if not ok:
@@ -246,6 +269,19 @@ def preflight():
     detail = (f"python {sys.version.split()[0]}, cc={cc}, "
               f"{sqlite_desc}, {display_desc}")
     return None, (detail, has_display, display_desc, installed)
+
+
+def next_steps() -> None:
+    """Where to go after PASS: artefacts, own program, install."""
+    print("next steps:")
+    print(f"  screenshot  {PNG_REL} (the frame verified above)")
+    print(f"  executable  build_general/try60/ledger{EXE_SUFFIX} "
+          "(standalone; re-run it any time)")
+    print("  your code   python3 tools/nod3.py run /path/to/hello.n3")
+    print("  examples    examples/public/README.md (guided, "
+          "verified output)")
+    print("  install     INSTALL.md (self-contained prefix; no "
+          "binary release yet)")
 
 
 def main(argv) -> int:
@@ -302,7 +338,10 @@ def main(argv) -> int:
         return fail(1, f"over {BUDGET:.1f}s while building the "
                        "compiler (nod3c); a slower machine or a cold "
                        "cache -- re-run to see the warm time, but the "
-                       "clean-copy claim is not met here")
+                       "clean-copy claim is not met here; re-run with "
+                       "--budget 180 to see it complete, and compare "
+                       "the cpu column -- a throttled/shared machine "
+                       "inflates wall clock")
     if rc != 0 or not nod3c.is_file():
         phase_line(2, "build compiler", secs, "FAILED", cpu0)
         sys.stderr.write(out + err)
@@ -388,7 +427,10 @@ def main(argv) -> int:
     if total > BUDGET:
         print(f"TOTAL {total:.2f}s / {BUDGET:.1f}s{cpu_note}  FAIL (over budget)")
         return fail(1, f"total {total:.2f}s exceeds the "
-                       f"{BUDGET:.1f}s budget on this machine")
+                       f"{BUDGET:.1f}s budget on this machine; "
+                       "re-run with --budget 180 to see it complete "
+                       "and compare child cpu vs wall (throttling "
+                       "inflates wall, not cpu)")
     print(f"TOTAL {total:.2f}s / {BUDGET:.1f}s{cpu_note}  PASS")
 
     # Window (outside the budget, after the verdict) ---------------
@@ -396,6 +438,7 @@ def main(argv) -> int:
         print(f"window: not opened -- {display_desc}; the headless "
               "run above is the declared result. On a desktop, "
               "re-run without --headless to open the Ledger window.")
+        next_steps()
         return 0
     print(f"window: opening the Ledger ({display_desc}); close the "
           "window to finish. Time with the window open is not "
@@ -407,6 +450,7 @@ def main(argv) -> int:
                               capture_output=True)
     except KeyboardInterrupt:
         print("window: interrupted; the 60s verdict above stands.")
+        next_steps()
         return 0
     session = time.monotonic() - t0
     win = {}
@@ -426,6 +470,7 @@ def main(argv) -> int:
           f"frames={win.get('frames', '?')} "
           f"rows={win.get('rows', '?')}, closed after {session:.1f}s "
           "(not counted). try60 PASS.")
+    next_steps()
     return 0
 
 

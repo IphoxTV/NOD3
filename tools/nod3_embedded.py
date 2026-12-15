@@ -169,9 +169,10 @@ def build_freestanding(prog: Path, args: list[str]) -> int:
         return rc
     src = generated.read_text(encoding="utf-8")
     used = set(re.findall(r"\b(n3g_[a-zA-Z0-9_]+)\b", src))
-    # generated names: functions, cap roots, locals/temps/slots
+    # generated names: functions, cap roots, frame descriptors
+    # (n3g_desc_<fn>), locals/temps/slots
     generated_names = {u for u in used if re.match(
-        r"n3g_(fn|nfn|cap_roots|v|p|tmp|it|dt|bt|slots|depth)_", u)
+        r"n3g_(fn|nfn|cap_roots|desc|v|p|tmp|it|dt|bt|slots|depth)_", u)
         or re.match(r"n3g_record_\d+_(names|types)$", u)
         or u in ("n3g_tmp", "n3g_it", "n3g_dt", "n3g_bt",
                  "n3g_slots", "n3g_depth")}

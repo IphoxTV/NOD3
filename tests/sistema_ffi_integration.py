@@ -238,6 +238,8 @@ float ffi_half(float x);
 const char* ffi_version(void);
 int ffi_neg(void);
 void ffi_box_free(ffi_box* box);
+void* ffi_sign_extended_handle(void);
+int ffi_is_sign_extended_handle(void* p);
 int ffi_printf_like(const char* fmt, ...);
 struct ffi_point { int x; int y; };
 int ffi_point_sum(struct ffi_point p);
@@ -248,6 +250,7 @@ CUSTOM_C = """
 #include "ffi_test.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 struct ffi_box { int value; };
 ffi_box* ffi_box_new(int seed) {
     ffi_box* b = (ffi_box*)malloc(sizeof(ffi_box));
@@ -275,6 +278,18 @@ float ffi_half(float x) { return x / 2.0f; }
 const char* ffi_version(void) { return "ffi-test-1"; }
 int ffi_neg(void) { return -7; }
 void ffi_box_free(ffi_box* box) { free(box); }
+/* Windows x64 kernel handles (HWND/HDC) are 32-bit values
+   sign-extended to 64 bits: with the top bit set the pointer is
+   0xFFFFFFFFxxxxxxxx, outside the exactly-representable integer
+   range. GetDC on the real PC returned exactly such an HDC and
+   the old handle encoding rejected it ("type mismatch: expected
+   handle"). These two functions reproduce that shape anywhere. */
+void* ffi_sign_extended_handle(void) {
+    return (void*)(uintptr_t)0xFFFFFFFF9ABCDEF0ULL;
+}
+int ffi_is_sign_extended_handle(void* p) {
+    return p == (void*)(uintptr_t)0xFFFFFFFF9ABCDEF0ULL ? 1 : 0;
+}
 """
 
 
@@ -332,6 +347,10 @@ fn main() -> int {
     ffi_box_free(box);
     ffi_box_free(opened[1]);
     ffi_box_free(lone);
+    let se: handle = ffi_sign_extended_handle();
+    let se2: handle = ffi_sign_extended_handle();
+    print("sign-extended", se != 0, se == se2,
+          ffi_is_sign_extended_handle(se));
     return 0;
 }
 """
@@ -341,7 +360,8 @@ fn main() -> int {
     check("generated declarations run against the custom library",
           rc == 0 and out == "add 15\nsum 253\nopen 0 true 101\n"
                              "open bad -2 true\nhalf 2.5 neg -7 "
-                             "version ffi-test-1\nlone out true 42\n",
+                             "version ffi-test-1\nlone out true 42\n"
+                             "sign-extended true true 1\n",
           f"rc={rc} out={out!r} err={err!r}")
 
     # --check on the exact program that just ran (the lone-out

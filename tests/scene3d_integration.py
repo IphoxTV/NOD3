@@ -488,6 +488,16 @@ __SHADE_CASES__
                                  64, 64);
     show_pixel("quad_exposure2", exposed, 40, 24);
     show_pixel("quad_exposure2_bg", exposed, 2, 2);
+    # Fully fogged face == background clear, even at
+    # exposure 2 with posterize: fog color is display-space
+    # and the clear byte is posterized the same way.
+    var fog_full_scene: map = quad_scene(
+        s3_fog_linear(list(0.1, 0.2, 0.3), 0, 1), 2);
+    set(fog_full_scene, "posterize", 32);
+    let fog_full: map = s3_render(fog_full_scene, 0, 0,
+                                  64, 64);
+    show_pixel("quad_fog_full_center", fog_full, 40, 24);
+    show_pixel("quad_fog_full_corner", fog_full, 2, 2);
 
     # ---- occlusion: order swap + crossing quads ----
     let near_node: map = emissive_node("near",
@@ -708,6 +718,216 @@ __SHADE_CASES__
             list(2000000, 0, 0, 0, 0, 1, 0, 0,
                  0, 0, 1, 0, 0, 0, 0, 1)));
 
+    # ---- shadows, procedural textures, posterize ----
+    # Ground subdivided by hand (4x4 quads) so per-face shadow
+    # factors have somewhere to land; a cube floats over it
+    # under a steep directional light.
+    var gverts: list = list();
+    var gfaces: list = list();
+    var gz: int = 0;
+    while (gz <= 4) {
+        var gx: int = 0;
+        while (gx <= 4) {
+            push(gverts, list(gx * 2 - 4, 0, gz * 2 - 4));
+            gx = gx + 1;
+        }
+        gz = gz + 1;
+    }
+    gz = 0;
+    while (gz < 4) {
+        var gx2: int = 0;
+        while (gx2 < 4) {
+            let a: int = gz * 5 + gx2;
+            push(gfaces, list(a, a + 5, a + 6, 255, 255, 255));
+            push(gfaces, list(a, a + 6, a + 1, 255, 255, 255));
+            gx2 = gx2 + 1;
+        }
+        gz = gz + 1;
+    }
+    let shadow_ground: map = s3_node_shadow(s3_node("ground",
+        g3_mesh(gverts, gfaces)["value"],
+        s3_mat_textured(s3_mat_matte(list(0.7, 0.7, 0.7)),
+            "checker", 0.5, list(0.4, 0.4, 0.4), 0.5),
+        list(0, 0, 0), list(0, 0, 0), list(1, 1, 1)),
+        false, true);
+    let shadow_cube: map = s3_node("cube", g3_cube(2)["value"],
+        s3_mat_glossy(list(0.8, 0.3, 0.2)),
+        list(0, 2, 0), list(0, 0.4, 0), list(1, 1, 1));
+    let shadow_lights: list = list(
+        s3_light_ambient(list(1, 1, 1), 0.25),
+        s3_light_directional(list(0.3, -1, 0.2),
+                             list(1, 1, 1), 1.2));
+    let shadow_cam: map = s3_camera(list(0, 6, 9),
+        list(0, 0, 0), list(0, 1, 0), 55, 0.1, 100);
+    var shadow_scene: map = s3_scene_full(shadow_cam,
+        shadow_lights, list(shadow_ground, shadow_cube),
+        list(0.1, 0.2, 0.3), nil, 1,
+        s3_shadows(0.7, 0.03, 0.15));
+    set(shadow_scene, "posterize", 32);
+    show_compiled("shadow_texture_posterize", shadow_scene,
+                  160, 120, true);
+    let shadow_render: map = s3_render(shadow_scene, 0, 0,
+                                       160, 120);
+    var lit_scene: map = s3_scene_full(shadow_cam,
+        shadow_lights, list(shadow_ground, shadow_cube),
+        list(0.1, 0.2, 0.3), nil, 1, nil);
+    set(lit_scene, "posterize", 32);
+    let lit_render: map = s3_render(lit_scene, 0, 0, 160, 120);
+    print("F", "shadow_faces",
+          shadow_render["value"]["shadowed_faces"],
+          b2i(shadow_render["value"]["hash"] !=
+              lit_render["value"]["hash"]));
+    # cast_shadow=false on the cube: nothing is shadowed and
+    # the frame equals the no-shadows frame.
+    let ghost_cube: map = s3_node_shadow(s3_node("cube",
+        g3_cube(2)["value"],
+        s3_mat_glossy(list(0.8, 0.3, 0.2)),
+        list(0, 2, 0), list(0, 0.4, 0), list(1, 1, 1)),
+        false, true);
+    var ghost_scene: map = s3_scene_full(shadow_cam,
+        shadow_lights, list(shadow_ground, ghost_cube),
+        list(0.1, 0.2, 0.3), nil, 1,
+        s3_shadows(0.7, 0.03, 0.15));
+    set(ghost_scene, "posterize", 32);
+    let ghost_render: map = s3_render(ghost_scene, 0, 0,
+                                      160, 120);
+    print("F", "shadow_cast_off",
+          ghost_render["value"]["shadowed_faces"],
+          b2i(ghost_render["value"]["hash"] ==
+              lit_render["value"]["hash"]));
+    # Stale + rebake: move the caster, stale flips, rebake
+    # clears it and matches the classic moved scene.
+    let sh_compiled: map = s3_compile(shadow_scene);
+    let sh_before: map = s3_render_compiled(
+        sh_compiled["value"], nil, 0, 0, 160, 120, true);
+    let cube_m: list = s3_trs_matrix(list(2, 2, 0),
+        list(0, 0.4, 0), list(1, 1, 1));
+    let sh_move: map = s3_compiled_set_transform(
+        sh_compiled["value"], "cube", cube_m);
+    let sh_stale: map = s3_render_compiled(
+        sh_compiled["value"], nil, 0, 0, 160, 120, true);
+    let sh_rebake: map = s3_compiled_rebake_shadows(
+        sh_compiled["value"]);
+    let sh_after: map = s3_render_compiled(
+        sh_compiled["value"], nil, 0, 0, 160, 120, true);
+    var moved_shadow_scene: map = s3_scene_full(shadow_cam,
+        shadow_lights,
+        list(shadow_ground, s3_node_matrix("cube",
+            g3_cube(2)["value"],
+            s3_mat_glossy(list(0.8, 0.3, 0.2)), cube_m)),
+        list(0.1, 0.2, 0.3), nil, 1,
+        s3_shadows(0.7, 0.03, 0.15));
+    set(moved_shadow_scene, "posterize", 32);
+    print("F", "shadow_stale_rebake",
+          b2i(not sh_before["value"]["shadows_stale"]),
+          b2i(sh_move["ok"]),
+          b2i(sh_stale["value"]["shadows_stale"]),
+          b2i(sh_rebake["ok"]),
+          b2i(not sh_after["value"]["shadows_stale"]),
+          b2i(same_render(
+              s3_render(moved_shadow_scene, 0, 0, 160, 120),
+              sh_after)));
+    # Texture pattern reaches shade_point: checker cells at
+    # two points give different albedos, none gives the base.
+    let tex_mat: map = s3_mat_textured(
+        s3_mat_matte(list(0.2, 0.2, 0.2)), "checker", 1,
+        list(0.9, 0.9, 0.9), 1);
+    let tex_lights: list = list(
+        s3_light_ambient(list(1, 1, 1), 1));
+    let tex_a: map = s3_shade_point(tex_mat, tex_lights,
+        list(0, 1, 0), list(0.2, 0, 0.2), list(0, 5, 0));
+    let tex_b: map = s3_shade_point(tex_mat, tex_lights,
+        list(0, 1, 0), list(1.2, 0, 0.2), list(0, 5, 0));
+    print("F", "texture_checker",
+          b2i(tex_a["value"][0] != tex_b["value"][0]),
+          tex_a["value"][0], tex_b["value"][0]);
+    # Waves/radial patterns reach the full texture_color at
+    # their peak (quantization rounds, never caps at 3/4).
+    let waves_mat: map = s3_mat_textured(
+        s3_mat_matte(list(0.2, 0.2, 0.2)), "waves", 1,
+        list(0.9, 0.9, 0.9), 1);
+    let waves_peak: map = s3_shade_point(waves_mat,
+        tex_lights, list(0, 1, 0),
+        list(1.9634954084936207, 0, 0), list(0, 5, 0));
+    let radial_mat: map = s3_mat_textured(
+        s3_mat_matte(list(0.2, 0.2, 0.2)), "radial", 0.1,
+        list(0.9, 0.9, 0.9), 1);
+    let radial_peak: map = s3_shade_point(radial_mat,
+        tex_lights, list(0, 1, 0), list(10, 0, 0),
+        list(0, 5, 0));
+    print("F", "texture_peak",
+          b2i(waves_peak["value"][0] > 0.9),
+          b2i(radial_peak["value"][0] > 0.9),
+          waves_peak["value"][0], radial_peak["value"][0]);
+    # Shadow coverage: one big ground quad (2 faces), cube
+    # shadow covering part of a face but neither centroid;
+    # and the same ground wound inward (normal down, an
+    # open surface seen from behind) must still receive
+    # the shadow.
+    let big_ground: map = g3_mesh(
+        list(list(-4, 0, -4), list(4, 0, -4),
+             list(4, 0, 4), list(-4, 0, 4)),
+        list(list(0, 2, 1, 255, 255, 255),
+             list(0, 3, 2, 255, 255, 255)))["value"];
+    let inward_ground: map = g3_mesh(
+        list(list(-4, 0, -4), list(4, 0, -4),
+             list(4, 0, 4), list(-4, 0, 4)),
+        list(list(0, 1, 2, 255, 255, 255),
+             list(0, 2, 3, 255, 255, 255)))["value"];
+    let cov_lights: list = list(
+        s3_light_ambient(list(1, 1, 1), 0.25),
+        s3_light_directional(list(0, -1, 0),
+                             list(1, 1, 1), 1.2));
+    let cov_cube: map = s3_node("cube",
+        g3_cube(1.6)["value"], s3_mat_matte(list(0.8, 0.3, 0.2)),
+        list(2.2, 1.6, 1.2), list(0, 0, 0), list(1, 1, 1));
+    let cov_scene: map = s3_scene_full(shadow_cam, cov_lights,
+        list(s3_node_shadow(s3_node("ground", big_ground,
+            s3_mat_matte(list(0.7, 0.7, 0.7)),
+            list(0, 0, 0), list(0, 0, 0), list(1, 1, 1)),
+            false, true), cov_cube),
+        list(0.1, 0.2, 0.3), nil, 1,
+        s3_shadows(0.8, 0.03, 0));
+    let cov_render: map = s3_render(cov_scene, 0, 0, 160, 120);
+    let inward_scene: map = s3_scene_full(shadow_cam,
+        cov_lights,
+        list(s3_node_shadow(s3_node("ground", inward_ground,
+            s3_mat_matte(list(0.7, 0.7, 0.7)),
+            list(0, 0, 0), list(0, 0, 0), list(1, 1, 1)),
+            false, true), cov_cube),
+        list(0.1, 0.2, 0.3), nil, 1,
+        s3_shadows(0.8, 0.03, 0.15));
+    let inward_render: map = s3_render(inward_scene, 0, 0,
+                                       160, 120);
+    print("F", "shadow_coverage",
+          cov_render["value"]["shadowed_faces"],
+          inward_render["value"]["shadowed_faces"]);
+    # cull=true shading skip: outward cube renders identical
+    # culled or not.
+    let cull_scene: map = fresh_scene();
+    let culled: map = s3_render_ex(cull_scene, 0, 0, 64, 64,
+                                   true);
+    let unculled: map = s3_render_ex(cull_scene, 0, 0, 64, 64,
+                                     false);
+    print("F", "cull_same",
+          b2i(culled["value"]["hash"] ==
+              unculled["value"]["hash"]),
+          culled["value"]["drawn"],
+          unculled["value"]["drawn"]);
+    # Hostile: bad texture kind / shadow strength / posterize.
+    var hs: map = fresh_scene();
+    set(hs["nodes"][0]["material"], "texture_kind", "plaid");
+    show_err("texture_kind_bad", s3_validate(hs));
+    hs = fresh_scene();
+    set(hs, "shadows", s3_shadows(2, 0.02, 0));
+    show_err("shadow_strength_range", s3_validate(hs));
+    hs = fresh_scene();
+    set(hs, "posterize", 1);
+    show_err("posterize_range", s3_validate(hs));
+    hs = fresh_scene();
+    set(hs["nodes"][0], "cast_shadow", "yes");
+    show_err("cast_shadow_type", s3_validate(hs));
+
     # ---- bounds ----
     let cube_l: map = s3_node("left", g3_cube(2)["value"],
         s3_mat_matte(list(1, 0, 0)), list(-3, 0, 0),
@@ -866,7 +1086,7 @@ __SHADE_CASES__
     push(s["nodes"], dup_node);
     show_err("duplicate_name", s3_validate(s));
     s = fresh_scene();
-    set(s["nodes"][0], "cast_shadow", true);
+    set(s["nodes"][0], "shadow_cast", true);
     show_err("node_unknown", s3_validate(s));
     s = fresh_scene();
     set(s["nodes"][0]["material"], "roughness", 1.5);
@@ -1077,7 +1297,7 @@ HOSTILE = {
     "point_decay": ("scene_invalid", "decay"),
     "intensity_high": ("scene_invalid", "lights[0].intensity"),
     "duplicate_name": ("scene_invalid", "duplicate_name"),
-    "node_unknown": ("scene_invalid", "cast_shadow"),
+    "node_unknown": ("scene_invalid", "shadow_cast"),
     "roughness_range": ("scene_invalid", "roughness"),
     "metallic_range": ("scene_invalid", "metallic"),
     "albedo_range": ("scene_invalid", "albedo[0]"),
@@ -1120,6 +1340,11 @@ HOSTILE = {
     "set_transform_unknown": ("unknown_node", "name"),
     "set_transform_short": ("invalid_transform", "matrix"),
     "set_transform_range": ("invalid_transform", "matrix[0]"),
+    "texture_kind_bad": ("scene_invalid", "texture_kind"),
+    "shadow_strength_range": ("scene_invalid",
+                              "shadows.strength"),
+    "posterize_range": ("scene_invalid", "posterize"),
+    "cast_shadow_type": ("scene_invalid", "cast_shadow"),
 }
 
 
@@ -1282,13 +1507,14 @@ def main() -> int:
                   "camera_override", "set_transform_move",
                   "set_transform_mirrored",
                   "set_transform_unmirrored",
-                  "set_transform_invisible"):
+                  "set_transform_invisible",
+                  "shadow_texture_posterize"):
         got = compiled.get(label, [])
         check(f"compiled identical {label}",
               len(got) == 2 and got[0] == "1",
               f"got {got}")
     check("compiled determinism across runs",
-          compiled == compiled2 and len(compiled) == 16,
+          compiled == compiled2 and len(compiled) == 17,
           f"{len(compiled)} labels")
 
     for label, (want_error, needle) in HOSTILE.items():
@@ -1300,6 +1526,39 @@ def main() -> int:
             ok = ok and needle in haystack \
                 and got.get("nrepairs", 0) >= 1
         check(f"hostile {label}", ok, f"got {got}")
+    check("shadow darkens ground faces",
+          int(flags.get("shadow_faces", ["0"])[0]) > 0
+          and flags.get("shadow_faces", ["", "0"])[1] == "1",
+          f"got {flags.get('shadow_faces')}")
+    check("cast_shadow=false casts nothing",
+          flags.get("shadow_cast_off") == ["0", "1"],
+          f"got {flags.get('shadow_cast_off')}")
+    check("shadow stale then rebake matches classic",
+          flags.get("shadow_stale_rebake")
+          == ["1", "1", "1", "1", "1", "1"],
+          f"got {flags.get('shadow_stale_rebake')}")
+    check("texture checker reaches shade_point",
+          flags.get("texture_checker", ["0"])[0] == "1",
+          f"got {flags.get('texture_checker')}")
+    check("fully fogged face equals background",
+          pixels.get("quad_fog_full_center") is not None
+          and pixels.get("quad_fog_full_center")
+          == pixels.get("quad_fog_full_corner"),
+          f"center {pixels.get('quad_fog_full_center')} "
+          f"corner {pixels.get('quad_fog_full_corner')}")
+    check("waves/radial texture reaches full color",
+          flags.get("texture_peak", ["0", "0"])[:2]
+          == ["1", "1"],
+          f"got {flags.get('texture_peak')}")
+    check("shadow coverage samples + inward receiver",
+          int(flags.get("shadow_coverage", ["0"])[0]) > 0
+          and int(flags.get("shadow_coverage",
+                            ["0", "0"])[1]) > 0,
+          f"got {flags.get('shadow_coverage')}")
+    check("cull=true identical for outward cube",
+          flags.get("cull_same", ["0"])[0] == "1",
+          f"got {flags.get('cull_same')}")
+
     collect = errors.get("collect_all", {})
     collect_fields = ",".join(collect.get("fields", []))
     check("validation collects all repairs",

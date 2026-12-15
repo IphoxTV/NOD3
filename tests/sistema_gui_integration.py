@@ -249,6 +249,42 @@ fn main() -> int {
                                         state["hover"]);
     failures = failures + expect("widget render commands", rendered["ok"] and
         len(rendered["value"]) > 40);
+    # Rounded controls never get a square "box" border (its
+    # corners stick out over the rounded fill): borders, focus
+    # and hover are "rbox" rings at the control radius.
+    var square_boxes: int = 0;
+    var rounded_borders: int = 0;
+    var ci: int = 0;
+    while (ci < len(rendered["value"])) {
+        if (rendered["value"][ci][0] == "box") {
+            square_boxes = square_boxes + 1;
+        }
+        if (rendered["value"][ci][0] == "rbox") {
+            rounded_borders = rounded_borders + 1;
+        }
+        ci = ci + 1;
+    }
+    failures = failures + expect("no square box over rounded controls",
+        square_boxes == 0 and rounded_borders > 5);
+    # Segmented tabs: selected and unselected segments share the
+    # exact inset geometry and radius, only colours differ.
+    let tab_node: map = ui_tabs("seg", 0, 0, 312, 30,
+        list("Generale", "Build", "Debug"), 0)["value"];
+    let tab_cmds: list = ui_render(list(tab_node),
+                                   list(0, 0, 0))["value"];
+    var seg_shapes: list = list();
+    ci = 0;
+    while (ci < len(tab_cmds)) {
+        let cmd: list = tab_cmds[ci];
+        if (cmd[0] == "rrect") {
+            push(seg_shapes, str(cmd[2]) + "," + str(cmd[3]) +
+                 "," + str(cmd[4]) + "," + str(cmd[5]));
+        }
+        ci = ci + 1;
+    }
+    failures = failures + expect("tab segments identical shape",
+        len(seg_shapes) == 3 and seg_shapes[0] == seg_shapes[1] and
+        seg_shapes[1] == seg_shapes[2]);
     # Old node kinds keep their exact behavior.
     var old_nodes: list = list(
         ui_label(ui_node("button", 0, 0, 80, 24), "OK", "ok"));
@@ -265,6 +301,13 @@ fn main() -> int {
     failures = failures + expect("headless backend declared",
         opened["value"]["backend"] == "headless");
     gfx_draw(handle, rendered["value"]);
+    let rbox_ok: map = gfx_draw(handle, list(
+        list("rbox", 10, 10, 100, 30, 6, 2, 255, 255, 255)));
+    failures = failures + expect("rbox command draws", rbox_ok["ok"]);
+    let rbox_bad: map = gfx_draw(handle, list(
+        list("rbox", 10, 10, 100, 30, 6, 0, 255, 255, 255)));
+    failures = failures + expect("rbox thickness validated",
+        rbox_bad["ok"] == false);
     let hash1: str = gfx_present(handle)["value"]["hash"];
     let bad_batch: map = gfx_draw(handle, list(
         list("clear", 255, 0, 0), list("bogus", 1)));
@@ -518,6 +561,7 @@ typedef struct { BITMAPINFOHEADER bmiHeader; unsigned bmiColors[1];
 #define SW_SHOW 5
 #define BLACK_BRUSH 4
 #define IDC_ARROW ((const wchar_t*)(uintptr_t)32512)
+#define MAKEINTRESOURCEW(i) ((const wchar_t*)(uintptr_t)(i))
 #define BI_RGB 0
 #define DIB_RGB_COLORS 0
 #define SRCCOPY 0x00CC0020
@@ -594,6 +638,9 @@ N3GValue n3g_bool(int); void n3g_set(N3GValue, N3GValue, N3GValue);
 void n3g_push(N3GValue, N3GValue);
 N3GValue n3g_io_result(int, N3GValue, const char*);
 const char* n3g_copy(const char*);
+const char* n3g_str_flat_c(const char*);
+size_t n3g_str_len_c(const char*);
+double n3g_native_handle_encode(void*);
 FILE* n3g_fopen(const char*, const char*);
 wchar_t* n3g_utf8_to_wide(const char*);
 #include "nod3_pack_graphics.h"
