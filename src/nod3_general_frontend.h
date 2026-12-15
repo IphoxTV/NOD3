@@ -4194,7 +4194,14 @@ static void gp_emit_dispatch1_pair(GPParser* p){
     int env_slot=disp->local_slots-1;
     gp_emit_frame_desc(p,"__fn_dispatch1","_pair",escaped,body_tok->line,
                        disp->local_slots,2);
-    gp_emit(p,"static inline N3GI64 n3g_dispatch1_pair"
+    /* The pair form is emitted whenever a typed candidate exists,
+     * but a program whose indirect calls all stay in boxed
+     * contexts (print(f(1))) never calls it: Clang -Werror then
+     * rejects the generated C as an unused function (CI69 macOS
+     * closure_let_param; GCC does not warn on static inline). */
+    gp_emit(p,"#if defined(__GNUC__)||defined(__clang__)\n"
+              "__attribute__((unused))\n#endif\n"
+              "static inline N3GI64 n3g_dispatch1_pair"
               "(N3GValue n3g_p_f,long long n3g_v_a){\n");
     gp_emit(p,"N3GValue n3g_tmp[2]={0};\n");
     gp_emit(p,"N3GValue n3g_slots[%d]={0};\n",disp->local_slots);

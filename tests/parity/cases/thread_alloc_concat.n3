@@ -18,7 +18,11 @@ fn hungry(x: int) -> int {
     let keep: list = [];
     var i: int = 0;
     while (i < 40) {
-        push(keep, s + s);
+        # slice materialises a flat copy on both backends: a bare
+        # s + s is a shared rope node on General (physical charge
+        # is the node, not the logical bytes), so it would never
+        # cross the 64 MiB budget there while PE64 copies.
+        push(keep, slice(s + s, 0, len(s) * 2));
         i = i + 1;
     }
     return len(keep) + x - x;
