@@ -1,5 +1,17 @@
 # Installing NOD3
 
+**Just looking? Don't install anything yet.** From a checkout,
+`python3 tools/try60.py` (or `--headless`) builds the compiler,
+compiles the Ledger app and runs it, with preflight naming any
+missing requirement first — see `docs/try60.md`. Install only
+when you want NOD3 outside the checkout:
+
+| Goal | Path |
+|---|---|
+| Try it / run the examples | checkout + `tools/try60.py`, `tools/nod3.py` (no install) |
+| Use it from any directory | self-contained prefix below (CMake/Make/`build.bat`) |
+| Hand someone a bundle | self-built prebuilt bundle below (unsigned, nothing published) |
+
 There is **no published binary release and no package-manager
 install yet** (publication is still the maintainer's open
 decision, see `RELEASE_GATE.md` and `docs/public-package.md`).
@@ -212,14 +224,51 @@ install) it falls back to the per-user cache
 `~/.cache/nod3`; `%LOCALAPPDATA%\nod3\cache` on Windows).
 Default `nod3 build` output is `./<stem>` in the current
 directory when installed (`build_general/<stem>` in a checkout).
-Program builds default to `-O2` with a cached precompiled runtime
-header (GCC/Clang PCH in the same cache directory, keyed by the
-headers, pack defines, compiler and flags; a read-only prefix
-uses the per-user cache above, and any PCH failure falls back to
-a plain compile; `NOD3_NO_PCH=1` disables it). `nod3 build/run
+Program builds default to `-O2`. On Unix, large programs (generated C
+>= 256 KiB) prefer Clang when `CC` is unset and clang is present
+(measured 2026-12-14: Ledger/Studio/Island warm build CPU -53..-59%
+vs GCC, app headless -20..-34%, hashes identical; small programs keep
+the cc/gcc default because Clang costs fib/closure runtime there;
+`CC=` always wins, `NOD3_NO_CLANG_AUTO=1` disables, `--debug` and
+Windows never auto-switch, and an auto-Clang failure retries with the
+default compiler). With GCC/Clang the default is
+plain single-TU (the whole static runtime optimised into the
+program: fastest runtime there). The split runtime TU -- program
+TU includes only the declarations header
+(`include/nod3_general_runtime_decls.h`) and links one cached
+runtime object per pack combination, compiler and flags (same cache
+directory, keyed by the reachable runtime/pack header bytes; a read-only
+prefix uses the per-user cache above) -- buys compile time but
+with GCC/Clang costs tight-loop runtime (measured split/plain CPU:
+matmul 1.95x, closure 1.10x, fib 1.06x), so there it is opt-in: it
+engages automatically only for large programs (generated C
+>= 256 KiB, e.g. Ledger/Studio/Island) or at any size with
+`NOD3_RUNTIME_SPLIT=1`. MSVC is shape-dependent: on the Windows
+PC split matmul ran 1.207 s vs plain 3.128 s (the opposite of
+GCC) while split fib/closure cost +16%/+24%, so MSVC additionally
+auto-splits small programs whose generated C carries the fused
+nested-load multiply helper (the matmul shape) and stays plain
+otherwise. `NOD3_RUNTIME_SPLIT=0` or `NOD3_NO_RUNTIME_SPLIT=1`
+forces plain on every compiler, and
+`NOD3_RUNTIME_SPLIT_MIN_BYTES=N` moves the auto size threshold.
+Any
+split failure, a stale declarations header, or `--debug` falls
+back to the plain single-TU compile with a cached precompiled
+runtime header (GCC/Clang/MSVC PCH, keyed by the headers, pack
+defines, compiler, flags and, on MSVC, target architecture/SDK
+environment; any PCH failure falls back to a plain compile;
+`NOD3_NO_PCH=1` disables it). `nod3 build/run
 --opt1` compiles faster at the cost of slower tight numeric
 loops; `--debug` is `-g -O0`. The manual `cc` line below does
-not use the PCH.
+not use the split or the PCH. In a checkout, `nod3c` itself is
+built at `-O1` on Unix when `CC` is unset (measured build CPU
+-48% under GCC, byte-identical generated C; `NOD3_NOD3C_O2=1`
+forces `-O2`, an explicit `CC` and Windows keep `-O2`/`/O2`),
+and the frontend emit is cached in the same cache directory
+keyed by the `nod3c` binary plus the source/import closure, so
+unchanged programs skip the frontend as well as the C compiler
+(`--no-cache` forces both; `NOD3_NO_EMIT_CACHE=1` disables the
+emit cache).
 
 Or drive the compiler directly, no Python involved:
 

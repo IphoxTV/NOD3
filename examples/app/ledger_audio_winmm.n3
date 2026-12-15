@@ -1,0 +1,118 @@
+# NOD3 Ledger confirmation tone, played through WinMM (Windows).
+#   python tools\nod3.py run examples\app\ledger_audio_winmm.n3
+#   python tools\nod3.py run examples\app\ledger_audio_winmm.n3 -- --synth
+#   python tools\nod3.py run examples\app\ledger_audio_winmm.n3 -- [wav] [--synth]
+#
+# A separate root on purpose: ledger.n3 uses the thread pack, and
+# a root combining `thread` with user native declarations is
+# refused, so the PlaySoundA declaration cannot live in the
+# Ledger itself. This program declares no thread capability and
+# imports nothing from the Ledger; it only plays the WAV the
+# Ledger writes (default examples/app/ledger.wav, cwd-relative,
+# so run it from the repository root). With --synth, a missing
+# WAV is first generated with the Ledger's exact tone (880 Hz
+# for 90 ms, then 1320 Hz for 140 ms, sine at 22050 Hz); an
+# existing file is never overwritten.
+#
+# Exit 0 only when the tone actually played. A missing or
+# unreadable WAV, a failed synthesis, zero waveOut devices and
+# a PlaySoundA failure are all declared errors, exit 2.
+# SND_NODEFAULT is always set: no default sound and no beep
+# fallback ever stands in for the Ledger tone.
+import "std/audio.n3";
+capabilities native, file_read ".", file_write ".";
+
+native fn wave_out_devices() -> i32 from "winmm"
+    symbol "waveOutGetNumDevs";
+native fn play_sound(path: str, module: handle, flags: i32)
+    -> bool from "winmm" symbol "PlaySoundA";
+
+fn lgw_report(devices: int, wav_bytes: int, played: bool,
+              elapsed_ms: int) -> nil {
+    print("devices", devices);
+    print("wav_bytes", wav_bytes);
+    print("played", played);
+    print("elapsed_ms", elapsed_ms);
+    return nil;
+}
+
+# The Ledger tone, byte for byte as lg_save_tone in ledger.n3.
+fn lgw_synth(path: str) -> map {
+    let first: map = audio_tone(880, 90, 22050, "sine", 3);
+    if (not first["ok"]) { return first; }
+    let second: map = audio_tone(1320, 140, 22050, "sine", 3);
+    if (not second["ok"]) { return second; }
+    let pcm: map = audio_concat(first["value"], second["value"]);
+    if (not pcm["ok"]) { return pcm; }
+    return audio_save_wav(path, pcm["value"], 22050);
+}
+
+fn main() -> int {
+    var wav_path: str = "examples/app/ledger.wav";
+    var have_path: bool = false;
+    var synth: bool = false;
+    let argv: list = args();
+    var i: int = 0;
+    while (i < len(argv)) {
+        let arg: str = argv[i];
+        if (arg == "--synth") {
+            if (synth) {
+                print("usage: ledger_audio_winmm [wav] [--synth]");
+                return 2;
+            }
+            synth = true;
+        } else if (have_path or len(arg) == 0 or
+                   (len(arg) >= 2 and slice(arg, 0, 2) == "--")) {
+            print("usage: ledger_audio_winmm [wav] [--synth]");
+            return 2;
+        } else {
+            wav_path = arg;
+            have_path = true;
+        }
+        i = i + 1;
+    }
+
+    let devices: int = wave_out_devices();
+    var wav_bytes: int = 0;
+    if (file_exists(wav_path)) {
+        let read: map = try_read_bytes(wav_path);
+        if (not read["ok"]) {
+            print("error", "wav_read_failed", read["error"]);
+            lgw_report(devices, 0, false, 0);
+            return 2;
+        }
+        wav_bytes = len(read["value"]);
+    } else if (synth) {
+        let saved: map = lgw_synth(wav_path);
+        if (not saved["ok"]) {
+            print("error", "wav_synth_failed", saved["error"]);
+            lgw_report(devices, 0, false, 0);
+            return 2;
+        }
+        wav_bytes = floor(saved["value"]);
+    } else {
+        print("error", "wav_missing", wav_path,
+              "(pass --synth to generate it)");
+        lgw_report(devices, 0, false, 0);
+        return 2;
+    }
+
+    if (devices <= 0) {
+        print("error", "no_wave_out_device");
+        lgw_report(devices, wav_bytes, false, 0);
+        return 2;
+    }
+
+    # SND_FILENAME=0x00020000, SND_SYNC=0x0000 (block until the
+    # tone ends), SND_NODEFAULT=0x0002 (never a fallback sound).
+    let started: num = monotonic();
+    let played: bool = play_sound(wav_path, 0, 131074);
+    var elapsed_ms: int = floor((monotonic() - started) * 1000);
+    if (elapsed_ms < 0) { elapsed_ms = 0; }
+    if (not played) {
+        print("error", "play_sound_failed", wav_path);
+    }
+    lgw_report(devices, wav_bytes, played, elapsed_ms);
+    if (not played) { return 2; }
+    return 0;
+}

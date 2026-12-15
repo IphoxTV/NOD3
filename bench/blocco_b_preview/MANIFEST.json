@@ -1,0 +1,45 @@
+{
+  "block": "Blocco B \u2014 preview package",
+  "date": "2026-12-14",
+  "version": "2.3.0-rc.7-dev",
+  "version_state": "preview proposal, untagged, not final",
+  "tagged": false,
+  "pushed": false,
+  "github_action": "none",
+  "deliverables": {
+    "preview_version": "docs/preview-proposal.md",
+    "stability_contract": "STABILITY.md",
+    "local_registry_ecosystem": "examples/local-registry/",
+    "issue_maintenance_simulation": "docs/maintenance/issue-simulation-2026-12-14.md",
+    "product_audit": "docs/product-audit-2026-12-14.md"
+  },
+  "gates": {
+    "environment": "Linux x86_64, Python 3.12.3, GCC 13.3.0, General C11 backend",
+    "tests/blocco_b_preview_integration.py": "51/51 PASS",
+    "tests/check_consistency.py": "PASS (30 generated-path warnings, pre-existing class)",
+    "tests/registry_http_integration.py": "42/42 PASS",
+    "examples/local-registry/bootstrap.py --serve (temp work dir)": "exit 0, consumer output verified",
+    "issue_reproduction": "CSV 4,194,320 bytes -> error too_large exit 1; small control exit 0; Python equivalent on big file exit 0",
+    "not_run": "full regression, parity corpus, Windows/macOS/Android device evidence (targeted gates only for this batch)"
+  },
+  "files": {
+    "STABILITY.md": "271d21bc789da3ad2aaf5ef589df16255263dbc325a7bba1d1d122be278227c0",
+    "docs/preview-proposal.md": "6d2f915b994dc204a6c772c9fa23aa90991c7742d78fd42a0d80705a674a9439",
+    "docs/product-audit-2026-12-14.md": "557838ad0617fdabb6c342c11779f3331d320126482f1e53a03a59209ea53bf0",
+    "docs/maintenance/issue-simulation-2026-12-14.md": "c9656788728df1339a997edd8c11e8467e1c3ffe783daa7cca91abf5d6bbfd01",
+    "examples/local-registry/README.md": "4112fd4fd7677ce38d8b617d3be4a91c73c1597e5fbb7f4a6bf7fc1d8747984b",
+    "examples/local-registry/main.n3": "3a4cd44b8c20ced6291cb9769fd7cbdb89f4cc901e7ff206579507d7da763c28",
+    "examples/local-registry/bootstrap.py": "3abd511a02aa016da828da9e0da71fb4582206b140df296e4a880ca990e39971",
+    "tests/blocco_b_preview_integration.py": "9253529c2fd6cb2427653c9abf7626c6214eef0bc9abbb1950aa9e051c3ff5fe",
+    "bench/blocco_b_preview/make_manifest.py": "4bf086179a1437c344ab6aa6853baf18eaef7ae00f2089d6e2a882937da806d8",
+    "README.md": "dfcb71ce59594fbd9b10924f2405b7f8e9bdef614272cb027fdbc130fa9e882c",
+    "CHANGELOG.md": "411a459405c3352a127741714234b607217e32d30f8b4e147a4587687033dbc1",
+    "RELEASE_GATE.md": "1ccc50bb81084af13fbe55f45f8224d499eb1d6c621ad085f4fc2910d20e5445",
+    "TARGETS.md": "766ce702d268034b4e41c21072306d171e372fbdcdcaec9351db281e0883a303",
+    "COVERAGE.md": "dbbe056357032d7a4699cb5bf705ff360e4c0a9b52a515a24728d43455968363",
+    "PACKAGES.md": "f33d51644178ce54088c12d2660a8ce08863d9264f0d81398d9cf86bdb2bb391",
+    "CONTRIBUTING.md": "f2ef581339ec2b1048f44c4c15086adcb86613fcf0306f5c843194722b0418c6",
+    "docs/public-package.md": "39c02e55eaa2c1c62d8c6c567fd3918c9ebb624b9ff2ff04d43c2e5571268137",
+    ".gitignore": "5c5b439a5a888ebea52b55d66ee10371d7423518dd2c7ea11877e322eb7e8d07"
+  }
+}

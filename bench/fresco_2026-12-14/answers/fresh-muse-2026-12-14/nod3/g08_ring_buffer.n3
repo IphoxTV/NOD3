@@ -1,0 +1,57 @@
+capabilities stdin;
+fn main() {
+    let a = args();
+    let cap_r = try_parse_int(a[0]);
+    let cap = cap_r["value"];
+    var buf = list();
+    let lines = split(read_stdin(), "\n");
+    for line in lines {
+        if line == "" {
+            continue;
+        }
+        let parts = split(line, " ");
+        let cmd = parts[0];
+        if cmd == "PUSH" {
+            let v_r = try_parse_int(parts[1]);
+            let v = v_r["value"];
+            if len(buf) >= cap {
+                var nb = list();
+                for i, x in buf {
+                    if i > 0 {
+                        push(nb, x);
+                    }
+                }
+                buf = nb;
+            }
+            push(buf, v);
+        } else if cmd == "POP" {
+            if len(buf) == 0 {
+                print("EMPTY");
+            } else {
+                print(buf[0]);
+                var nb2 = list();
+                for i, x in buf {
+                    if i > 0 {
+                        push(nb2, x);
+                    }
+                }
+                buf = nb2;
+            }
+        } else if cmd == "PEEK" {
+            if len(buf) == 0 {
+                print("EMPTY");
+            } else {
+                print(buf[0]);
+            }
+        }
+    }
+    if len(buf) == 0 {
+        print("ITEMS -");
+    } else {
+        var s = "ITEMS";
+        for x in buf {
+            s = s + " " + str(x);
+        }
+        print(s);
+    }
+}

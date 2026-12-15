@@ -74,14 +74,23 @@ constructed one.
                           "albedo": [r,g,b],
                           "roughness": 0.6, "metallic": 0,
                           "emissive": [r,g,b],
-                          "emissive_intensity": 1},
+                          "emissive_intensity": 1,
+                          "texture_kind": "none",
+                          "texture_scale": 1,
+                          "texture_color": [r,g,b],
+                          "texture_strength": 0},
              "position": [x,y,z],
              "rotation": [rx,ry,rz],   // euler radians
-             "scale": [x,y,z], "visible": true} ],
+             "scale": [x,y,z], "visible": true,
+             "cast_shadow": true,
+             "receive_shadow": true} ],
  "background": [r,g,b],
  "fog": {"kind": "fog", "mode": "linear", "color": [r,g,b],
          "near": 8, "far": 40, "density": 0} or nil,
- "exposure": 1}
+ "exposure": 1,
+ "shadows": {"kind": "shadows", "strength": 0.6,
+             "bias": 0.02, "softness": 0} or nil,
+ "posterize": 0}   // 0 = off, else levels per channel
 ```
 
 Rules that are easy to get wrong, stated once:
@@ -104,13 +113,41 @@ Rules that are easy to get wrong, stated once:
   `list(-1, 1, 1)`) has its face winding swapped during the
   merge, so culling and normals stay outward.
 - Defaults: `lights`/`nodes` empty, `background` black, `fog`
-  nil, `exposure` 1; camera `up` +Y, `fov_deg` 55, `near` 0.1,
+  nil, `exposure` 1, `shadows` nil (off), `posterize` 0
+  (off); camera `up` +Y, `fov_deg` 55, `near` 0.1,
   `far` 100 (eye and target are required); material albedo
   white, roughness 0.8, metallic 0, emissive black,
   emissive_intensity 1; node name `""`, visible, identity
   transform; light color white, intensity 1, point range 0,
-  decay 1. Sub-object `kind` may be omitted except on lights,
-  where it discriminates.
+  decay 1; material texture `none`/scale 1/strength 0; node
+  `cast_shadow`/`receive_shadow` true. Sub-object `kind` may
+  be omitted except on lights, where it discriminates.
+- Procedural textures are material data: `texture_kind` is
+  `checker`, `stripes`, `waves` (4 quantized levels),
+  `speckle` (deterministic cell hash) or `radial` (6-band
+  fade from the world origin); the pattern is evaluated at
+  the face centroid in world space and the albedo mixes
+  toward `texture_color` by `texture_strength * pattern`
+  before the BRDF. Flat per face, like the shading; mesh uvs
+  remain carried but ignored.
+- Directional shadows are scene data (`shadows`): each face
+  ray-casts from its centroid (lifted by `bias` along the
+  normal) toward every directional light against the
+  `cast_shadow` faces -- one ray, or 4 XZ-offset taps when
+  `softness > 0` -- and the blocked fraction scales that
+  light's direct term by `1 - strength * blocked`. Ambient,
+  emissive and point lights are never shadowed. The classic
+  path casts per render; the compiled path bakes the factors
+  at `s3_compile` (camera-independent), moving a caster via
+  `s3_compiled_set_transform` sets `shadows_stale` in the
+  render value, and `s3_compiled_rebake_shadows` recomputes
+  them. Per-frame dynamic nodes should be
+  `cast_shadow: false` so the bake stays valid.
+- `posterize` (0 = off, else 2..256 levels per channel)
+  quantizes final face bytes. Declared low-poly style; it
+  also merges raster span runs where neighbouring faces
+  shade alike, which is the real budget once textures and
+  shadows fragment face colours (span cap 9998).
 - Non-empty node names must be unique. Unknown fields anywhere
   are validation errors, not silently kept.
 
@@ -140,7 +177,12 @@ Constructors (plain data, no validation):
   `s3_fog_exp2(color, density)`
 - `s3_scene(camera, lights, nodes, background)`,
   `s3_scene_ex(camera, lights, nodes, background, fog,
-  exposure)`
+  exposure)`, `s3_scene_full(..., shadows)`
+- `s3_mat_textured(material, kind, scale, color, strength)`
+  (copy, input untouched), `s3_shadows(strength, bias,
+  softness)`, `s3_node_shadow(node, cast, receive)`,
+  `s3_trs_matrix(position, rotation, scale)` (scalar
+  `T * Rz * Ry * Rx * S` for `s3_compiled_set_transform`)
 
 Result-returning (`{ok, value, error, repairs}`, repairs a list
 of `{field, problem, repair}` in the `std/schema.n3`
@@ -165,8 +207,13 @@ success):
   is validated per render (the scene is not).
 - `s3_compiled_set_transform(compiled, name, matrix16)` →
   moves one named node in place (value is the same compiled
-  map); only that node's world vertices, normals and
-  centroids are recomputed, mirrored winding flips included.
+  map); only that node's world vertices, normals (matrix
+  cofactor times the stored local normal) and centroids are
+  recomputed, mirrored winding flips included. Moving a
+  `cast_shadow` node marks the baked shadows stale.
+- `s3_compiled_rebake_shadows(compiled)` → recomputes the
+  baked shadow factors from the current buffers and clears
+  `shadows_stale`; a no-op success when shadows are off.
 - `s3_shade_point(material, lights, normal, point, eye)` →
   linear RGB list, unclamped, emissive and ambient included,
   no fog/exposure. Material and lights are validated exactly
@@ -199,7 +246,11 @@ non-empty node name. Invisible nodes contribute no buffers
 (counts 0); unnamed nodes render but cannot be moved by name.
 
 `s3_render_compiled` shades each face with the identical
-pipeline (standard material, fog, exposure, byte rounding),
+pipeline (standard material + procedural texture, baked
+shadow factor, fog, exposure, posterize, byte rounding)
+over precomputed flat light/material packs -- a scalar core
+with no per-face list allocation or map lookups, shared with
+the classic path so colours stay bit-identical,
 flattens the final color as r,g,b bytes per face, and
 rasterizes through the General
 `__raster_shaded` builtin, whose commands are identical to
@@ -251,13 +302,17 @@ intersection line. Both are tested.
 
 ```text
 r = max(roughness, 0.04);  alpha = r^2;  alpha2 = alpha^2
+albedo = mix(albedo, texture_color,
+             texture_strength * pattern(centroid))
 F0 = mix(0.04, albedo, metallic)              (per channel)
 diffuse_albedo = albedo * (1 - metallic)
 out = emissive * emissive_intensity
     + (diffuse_albedo + F0) * sum_ambient(color * intensity)
 N flips toward the camera when dot(N, V) < 0   (two-sided)
 per directional/point light, L toward the light,
-radiance = color * intensity * attenuation:
+radiance = color * intensity * attenuation
+  (attenuation = shadow factor for directional lights,
+   range falloff for point lights):
   D = alpha2 / (pi * (NdotH^2 * (alpha2 - 1) + 1)^2)   (GGX)
   k = (r + 1)^2 / 8;  G1(x) = x / (x * (1 - k) + k)
   G = G1(NdotL) * G1(NdotV)                             (Smith)
@@ -272,10 +327,13 @@ The `F0` ambient term is the declared environment
 approximation: without it metals (diffuse 0) would be black
 outside direct specular highlights. A zero normal (degenerate
 face) or a point light exactly at the shading point
-contributes no direct light. Final color: fog mix, then
-`* exposure`, clamp 0..1, round to byte
-(`floor(c * 255 + 0.5)`). The background clear color is not
-fogged or exposed.
+contributes no direct light. Final color: `* exposure`, then
+fog mix, clamp 0..1, round to byte (`floor(c * 255 + 0.5)`),
+then optional posterize. Fog color and the background clear
+are display-space colors (neither is exposed, and the clear
+byte is posterized like a face), so a fully fogged face
+whose fog color equals the background lands exactly on the
+clear color at any exposure/posterize.
 
 Fog factor at face-centroid distance `d`: linear
 `clamp((d - near) / (far - near), 0, 1)`; exp2
@@ -314,17 +372,32 @@ fov strictly inside (1, 179), near > 0, far > near.
 
 ## Declared boundaries
 
-- Flat per-face shading only: no per-vertex normals, and
-  materials have no textures (mesh uvs are carried through
+- Flat per-face shading only: no per-vertex normals, no
+  image textures on materials (procedural patterns only,
+  evaluated at the centroid; mesh uvs are carried through
   validation but ignored at render; use `g3_render_ex`
   directly for a textured single mesh).
-- No shadows, no transparency/alpha, no environment map
-  beyond the ambient `F0` term, no tone mapping beyond
-  exposure + clamp, no gamma conversion.
+- Shadows are per-face ray-casts for directional lights
+  only, averaged over 4 coverage samples spread over the
+  receiver face (centroid + halfway to each vertex; softness
+  adds 4 taps per sample offset perpendicular to the light),
+  two-sided like the lighting, so inward-wound receivers
+  still get shadows (no point-light shadows, no shadow map,
+  no per-pixel edges); compiled factors are baked and go
+  stale when a caster moves until rebaked. No
+  transparency/alpha,
+  no environment map beyond the ambient `F0` term, no tone
+  mapping beyond exposure + clamp (+ optional posterize),
+  no gamma conversion.
 - Fog and point-light attenuation are evaluated per face at
   its centroid, not per pixel; large faces show it.
 - Two-sided lighting: with `cull=false` a back face is lit
-  with its normal flipped toward the camera.
+  with its normal flipped toward the camera. `cull=true`
+  declares outward CCW winding: back faces are then neither
+  shaded nor rasterized. A mesh wound inward must render
+  with `cull=false` until its winding is fixed at the
+  source; `g3_lathe`/`g3_sphere`/`g3_cone` are outward
+  since 2026-12-15 and the Island renders with `cull=true`.
 - Roughness is clamped to at least 0.04 inside the BRDF so
   the GGX peak stays finite; a roughness-0 face still
   produces a very tight, very bright highlight that clamps.

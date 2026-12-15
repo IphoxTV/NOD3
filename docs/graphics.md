@@ -45,6 +45,10 @@ fn main() -> int {
   `["rrect",x,y,w,h,radius,r,g,b]` (filled rounded rect, corners
   anti-aliased by signed-distance coverage, radius clamps to
   `min(w,h)/2`, radius 0 is exactly `rect`),
+  `["rbox",x,y,w,h,radius,thickness,r,g,b]` (rounded border ring
+  inside the same shape, anti-aliased on both edges; UI borders,
+  focus and hover rings use it so no square corner sticks out
+  over a rounded fill),
   `["text",x,y,scale,r,g,b,"TEXT"]` (own 3x5 bitmap font, uppercase
   folded, scale 1..16, at most 256 chars; unchanged, so old frame
   hashes hold), `["ptext",x,y,size,r,g,b,"Text"]` (proportional

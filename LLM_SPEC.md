@@ -109,7 +109,7 @@ idiom: chars lines words ints_in join_str parse_int_or parse_num_or char_at last
  merge_maps count_by group_by count_where diff_keys ok_or ok_map ok_then
  err_prefix first_err all_ok col sum_by group_sum group_count rows_to_maps schema_of
  schema_check report_kv report_rows report_table stats_line (+text/list no cap;
- sort_by/desc stable O(nlogn) key once/elem pre-sort asc=desc tie; unique O(nlogn);
+ sort_by/desc stable key once/elem flat decoration (num radix/str merge) pre-sort asc=desc tie; unique O(nlogn);
  diff_keys=sorted differing/missing)
 sort: sort_num sort_num_desc sort_str is_sorted_num is_sorted_str // merge stable O(nlogn)
 test: test_suite test_assert test_assert_eq test_assert_near test_summary test_exit // 0/1

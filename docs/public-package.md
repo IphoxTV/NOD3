@@ -19,6 +19,9 @@ section B); every other decision below is unchanged.
 | `demo/logvault/` | Serious demo, byte-identical Python equivalent, guided walkthrough (`demo/logvault/README.md`) |
 | `bench/maturita/gestionale.n3` | Larger management-style workload vs Python equivalent; measured in `bench/maturita*/REPORT.md` with frictions declared — benchmark, not a product |
 | `CHANGELOG.md` | Proposed version state (`2.3.0-rc.7-dev`), no release claimed |
+| `STABILITY.md` / `docs/preview-proposal.md` | Proposed preview contract (untagged, not frozen) and preview proposal (2026-12-14) |
+| `examples/local-registry/` | One-command signed local registry + consumer, offline |
+| `docs/product-audit-2026-12-14.md` | Ranked weak points with evidence |
 | `CONTRIBUTING.md` / `SECURITY.md` | Contribution rules, issue contents, private reporting, declared non-goals |
 | `LICENSE` / `NOTICE` | Apache-2.0 (decided 2026-12-14); copyright Dario Serafini / IphoxTV, third-party font attribution |
 | `COVERAGE.md` / `TARGETS.md` | Normative coverage, ceilings, divergences — win over README on any disagreement |

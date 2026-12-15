@@ -6,10 +6,15 @@
 frame is a 960×600 frame rendered by `ledger.n3` itself, driven
 headlessly through the same scripted events as `headless` mode,
 one step at a time. No cursor, overlay, caption or other element
-was added afterwards, nothing was rescaled, and the colours are
-stored exactly (the app's flat palette needs no quantisation), so
-each GIF frame is pixel-identical to the PNG the app rendered for
-that step.
+was added afterwards and nothing was rescaled. The current app
+frame has ~1,000 colours (anti-aliased text, gradients), more
+than a GIF palette holds, so frames are median-cut quantised to
+255 colours before encoding: measured 2026-12-15, mean channel
+error 0.02, max 7-10 (0-255 scale) — visually the rendered frame,
+not pixel-identical to it. The PNG screenshot
+(`ledger.png`) stays exact. (Until 2026-12-14 the app was
+flat-coloured and the GIF was exact; regeneration then failed
+loudly, as designed, and quantisation is the declared fix.)
 
 ## What it shows
 
@@ -68,21 +73,24 @@ network, no display). The script:
    publishing a stale animation; update the script's expectations
    and this file together.
 
-3. assembles the PNGs into `examples/app/ledger.gif` with a
+3. median-cut quantises each frame to at most 255 colours
+   (frames already under the limit pass through exact; the
+   per-frame mean/max channel error is printed), then assembles
+   the PNGs into `examples/app/ledger.gif` with a
    standard-library-only GIF89a encoder (PNG decoding and LZW
-   encoding live in the script): native 960×600, exact per-frame
+   encoding live in the script): native 960×600, per-frame
    palettes, frame differencing (only the changed bounding box is
    stored, unchanged pixels inside it transparent), per-frame
    delays as above, loop forever. `--out PATH` writes elsewhere.
 
 Regeneration is deterministic: same app source and seed database
 produce a byte-identical GIF (no timestamps are embedded).
-Measured 2026-12-13 on the reference VM, two consecutive
-regenerations identical:
+Measured 2026-12-15 on the reference VM (regenerated against
+the current UI):
 
-- `ledger.gif`: 960×600, 10 frames, 9800 ms loop, 35,485 bytes
-- SHA-256 `62d7570d46a2d064a75ee50b5b3c284599b626bd464724a355576b8a46d9dc2f`
-- final frame hash (as printed by the app) `51568bc5a087d296`
+- `ledger.gif`: 960×600, 10 frames, 9800 ms loop, 167,411 bytes
+- SHA-256 `6cd9ad6e404ec0b87ea0e4bbc4258987c23a40bf9f9e61371eb7b8b8469406ed`
+- final frame hash (as printed by the app) `41b590263aeb0ff5`
 
 If the hash changes, the app, the seed or the frame sequence
 changed — regenerate and update the measured values from the

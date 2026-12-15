@@ -1,0 +1,29 @@
+# csv: build a 20000-row x 6-col CSV text once (quoted field with
+# embedded comma/quote every row), then parse_csv it argv[0] times.
+# Checksum touches row count + first/last cell lengths only, so the
+# measured cost is the native parser + row/field allocation.
+import "std/csv.n3";
+
+fn main() -> int {
+    let reps: int = try_parse_int(args()[0])["value"];
+    var lines: list = list();
+    var i: int = 0;
+    while (i < 20000) {
+        push(lines, "id" + str(i) + ",name" + str(i % 997) +
+             ",\"quoted, \"\"q\"\" field\"," + str(i * 3) +
+             ",active,2026-12-14");
+        i = i + 1;
+    }
+    let text: str = join(lines, "\n");
+    var checksum: int = 0;
+    var r: int = 0;
+    while (r < reps) {
+        let parsed: map = parse_csv(text);
+        let rows: list = parsed["value"];
+        checksum = checksum + len(rows) + len(rows[0][0]) +
+                   len(rows[len(rows) - 1][2]);
+        r = r + 1;
+    }
+    print(checksum);
+    return 0;
+}

@@ -1,0 +1,194 @@
+capabilities stdin;
+
+fn is_digit(c) {
+    return c >= "0" and c <= "9";
+}
+
+fn is_numeric_id(s) {
+    if len(s) == 0 {
+        return false;
+    }
+    var i = 0;
+    while i < len(s) {
+        if not is_digit(slice(s, i, i + 1)) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn strip_zeros(s) {
+    var r = s;
+    while len(r) > 1 and slice(r, 0, 1) == "0" {
+        r = slice(r, 1, len(r));
+    }
+    return r;
+}
+
+fn cmp_num_str(a, b) {
+    let x = strip_zeros(a);
+    let y = strip_zeros(b);
+    if len(x) < len(y) {
+        return -1;
+    }
+    if len(x) > len(y) {
+        return 1;
+    }
+    if x < y {
+        return -1;
+    }
+    if x > y {
+        return 1;
+    }
+    return 0;
+}
+
+fn dash_index(s) {
+    var i = 0;
+    while i < len(s) {
+        if slice(s, i, i + 1) == "-" {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn core_part(s) {
+    let d = dash_index(s);
+    if d < 0 {
+        return s;
+    }
+    return slice(s, 0, d);
+}
+
+fn pre_part(s) {
+    let d = dash_index(s);
+    if d < 0 {
+        return "";
+    }
+    return slice(s, d + 1, len(s));
+}
+
+fn cmp_id(a, b) {
+    let an = is_numeric_id(a);
+    let bn = is_numeric_id(b);
+    if an and bn {
+        return cmp_num_str(a, b);
+    }
+    if an {
+        return -1;
+    }
+    if bn {
+        return 1;
+    }
+    if a < b {
+        return -1;
+    }
+    if a > b {
+        return 1;
+    }
+    return 0;
+}
+
+fn cmp_semver(a, b) {
+    let ac = split(core_part(a), ".");
+    let bc = split(core_part(b), ".");
+    var i = 0;
+    while i < 3 {
+        let c = cmp_num_str(ac[i], bc[i]);
+        if c != 0 {
+            return c;
+        }
+        i += 1;
+    }
+    let ah = dash_index(a) >= 0;
+    let bh = dash_index(b) >= 0;
+    if ah and not bh {
+        return -1;
+    }
+    if bh and not ah {
+        return 1;
+    }
+    if not ah and not bh {
+        return 0;
+    }
+    let ai = split(pre_part(a), ".");
+    let bi = split(pre_part(b), ".");
+    var n = len(ai);
+    if len(bi) < n {
+        n = len(bi);
+    }
+    var j = 0;
+    while j < n {
+        let c = cmp_id(ai[j], bi[j]);
+        if c != 0 {
+            return c;
+        }
+        j += 1;
+    }
+    if len(ai) < len(bi) {
+        return -1;
+    }
+    if len(ai) > len(bi) {
+        return 1;
+    }
+    return 0;
+}
+
+fn trim_line(s) {
+    var r = s;
+    while len(r) > 0 {
+        let c = slice(r, 0, 1);
+        if c == " " or c == "\t" or c == "\r" {
+            r = slice(r, 1, len(r));
+        } else {
+            break;
+        }
+    }
+    while len(r) > 0 {
+        let c = slice(r, len(r) - 1, len(r));
+        if c == " " or c == "\t" or c == "\r" {
+            r = slice(r, 0, len(r) - 1);
+        } else {
+            break;
+        }
+    }
+    return r;
+}
+
+fn main() {
+    let input = read_stdin();
+    let lines = split(input, "\n");
+    var sorted = [];
+    for raw in lines {
+        let v = trim_line(raw);
+        if len(v) > 0 {
+            var pos = len(sorted);
+            var i = 0;
+            while i < len(sorted) {
+                if cmp_semver(v, sorted[i]) < 0 {
+                    pos = i;
+                    break;
+                }
+                i += 1;
+            }
+            var next = [];
+            var j = 0;
+            while j < pos {
+                push(next, sorted[j]);
+                j += 1;
+            }
+            push(next, v);
+            while j < len(sorted) {
+                push(next, sorted[j]);
+                j += 1;
+            }
+            sorted = next;
+        }
+    }
+    for v in sorted {
+        print(v);
+    }
+}

@@ -10,7 +10,9 @@
 #
 # Real widgets (std/ui.n3) over the software framebuffer
 # (std/graphics.n3), transactions in a real SQLite file
-# (std/sqlite.n3, seeded deterministically when empty, amounts in
+# (std/sqlite.n3, seeded deterministically only when the table
+# is first created -- an existing empty table stays empty --
+# amounts in
 # integer cents), per-category statistics recomputed with
 # thread_map (std/thread.n3), and a synthesized confirmation tone
 # saved as WAV (std/audio.n3). Headless mode drives the same
@@ -19,11 +21,34 @@
 # one deterministic 960x600 frame. Window mode is the same UI in
 # a native window: click ADD or press Return in the amount field
 # to insert into the selected row's category; Escape/close ends.
+# Window mode never falls back to the scripted headless run (that
+# would insert a row the user never typed): with no display, or
+# NOD3_GFX_HEADLESS=1, it fails defined and touches no database;
+# use auto/headless for the scripted frame. Rows are loaded in
+# pages (the sqlite pack caps one query at 10000 rows) up to
+# 250000 rows; a database row with NULL/wrong-typed/non-integer
+# or absurd amounts, a non-ISO/impossible day or an empty
+# category is a defined invalid_db_row error, not a crash, and
+# the category chart aggregates past 6 categories into an OTHER
+# bar instead of painting over the window. Opening is one
+# BEGIN IMMEDIATE transaction, so two processes racing on a
+# fresh database cannot both seed it. The PNG/WAV outputs are
+# refused when they resolve to the database itself (lexical
+# aliases, case/backslash variants on Windows, and symlinks:
+# an output that already is a SQLite file, or shares the
+# database size+mtime, is never overwritten). Headless/frames
+# preflight the PNG and WAV writes before the scripted insert,
+# so an unwritable output fails without adding a row nobody
+# can see. Manual entries are dated today (UTC; no local-time
+# API) in window mode, and the latest stored day in the
+# deterministic headless/frames script. Only the primary
+# (left) mouse button activates widgets.
 import "std/graphics.n3";
 import "std/ui.n3";
 import "std/sqlite.n3";
 import "std/thread.n3";
 import "std/audio.n3";
+import "std/datetime.n3";
 capabilities graphics, thread, file_read ".", file_write ".";
 # ---- small text/number helpers (3x5 font: advance 4*scale) ----
 fn lg_trunc(s: str, max_chars: int) -> str {
@@ -68,10 +93,19 @@ fn lg_fmt_cents(cents: int, show_cents: bool) -> str {
     } return - 1;
 }
 # Parse a typed EUR amount ("-12.50", "7", "+3,5") to cents.
-fn lg_parse_cents(text: str) -> map {
+fn lg_parse_cents(raw: str) -> map {
     var result: map = map();
     set(result, "ok", false);
     set(result, "value", 0);
+    # A typed amount may carry surrounding spaces; they are not
+    # part of the number. Inner spaces stay invalid.
+    var lo: int = 0;
+    var hi: int = len(raw);
+    while(lo < hi and slice(raw, lo, lo + 1) == " ") {
+        lo = lo + 1;
+    } while(hi > lo and slice(raw, hi - 1, hi) == " ") {
+        hi = hi - 1;
+    } let text: str = slice(raw, lo, hi);
     var i: int = 0;
     var sign: int = 1;
     if(len(text) > 0 and slice(text, 0, 1) == "-") {
@@ -120,6 +154,96 @@ fn lg_parse_cents(text: str) -> map {
     if(len(path) < 4) {
         return false;
     } return slice(path, len(path) - 4, len(path)) == ".png";
+}
+# Display text for the 3x5 font: printable ASCII passes,
+# control characters become spaces (a newline in a note must
+# not merge words or break the frame), and each non-ASCII
+# codepoint becomes one "?" (not one per UTF-8 byte). The
+# stored category/note are never rewritten, only painted.
+fn lg_display(s: str) -> str {
+    var out: str = "";
+    var i: int = 0;
+    while(i < len(s)) {
+        let b: int = gfx_byte_value(slice(s, i, i + 1));
+        if(b >= 32 and b <= 126) {
+            out = out + slice(s, i, i + 1);
+            i = i + 1;
+        } else if(b >= 194 and b <= 244) {
+            var need: int = 2;
+            if(b >= 240) {
+                need = 4;
+            } else if(b >= 224) {
+                need = 3;
+            } var ok: bool = i + need <= len(s);
+            var k: int = 1;
+            while(ok and k < need) {
+                let bk: int = gfx_byte_value(slice(s, i + k, i + k + 1));
+                if(bk < 128 or bk > 191) {
+                    ok = false;
+                } k = k + 1;
+            } out = out + "?";
+            if(ok) {
+                i = i + need;
+            } else {
+                i = i + 1;
+            }
+        } else if(b >= 0 and b < 32 or b == 127) {
+            out = out + " ";
+            i = i + 1;
+        } else {
+            out = out + "?";
+            i = i + 1;
+        }
+    } return out;
+}
+# Lexical path identity for collision checks ("./x.db" is
+# "x.db", "a//x.db" and "a\x.db" too, and case is folded
+# because the Windows filesystem the app also runs on is
+# case-insensitive; refusing two case-distinct files on Linux
+# is the safe direction): the database must never be the
+# PNG/WAV output, or saving the frame would overwrite the
+# ledger it just read. Symlinks are caught after opening by
+# lg_output_is_db below.
+fn lg_norm_path(path: str) -> str {
+    var out: str = "";
+    var i: int = 0;
+    while(i < len(path)) {
+        var ch: str = slice(path, i, i + 1);
+        if(ch == "\\") {
+            ch = "/";
+        } if(ch == "/" and len(out) > 0 and slice(out, len(out) - 1, len(out)) == "/") {
+            i = i + 1;
+        } else {
+            out = out + ch;
+            i = i + 1;
+        }
+    } while(len(out) > 2 and slice(out, 0, 2) == "./") {
+        out = slice(out, 2, len(out));
+    } return lower(out);
+} fn lg_same_path(a: str, b: str) -> bool {
+    return lg_norm_path(a) == lg_norm_path(b);
+}
+# True when an output path already holds a SQLite database
+# (header check) or is indistinguishable from the ledger file
+# by size+mtime: the symlink/hardlink alias case the lexical
+# check cannot see. A false positive only refuses the run.
+fn lg_output_is_db(db_path: str, out_path: str) -> bool {
+    let out_stat: map = try_stat(out_path);
+    if(not out_stat["ok"] or out_stat["value"]["is_dir"]) {
+        return false;
+    } let db_stat: map = try_stat(db_path);
+    if(db_stat["ok"] and out_stat["value"]["size"] == db_stat["value"]["size"] and out_stat["value"]["mtime"] == db_stat["value"]["mtime"] and out_stat["value"]["size"] > 0) {
+        return true;
+    } let read: map = try_read_bytes(out_path);
+    if(not read["ok"] or len(read["value"]) < 16) {
+        return false;
+    } let magic: str = "SQLite format 3";
+    var i: int = 0;
+    while(i < 15) {
+        if(read["value"][i] != gfx_byte_value(slice(magic, i, i + 1))) {
+            return false;
+        } i = i + 1;
+    } return read["value"][15] == 0;
 }
 # ---- draw-command helpers ----
 fn lg_text(cmds: list, x: int, y: int, scale: int, r: int, g: int, b: int, s: str) -> nil {
@@ -177,18 +301,45 @@ fn lg_seed_rows() -> list {
         set(result, "error", opened["error"]);
         return result;
     } let db: int = opened["value"];
-    let ddl: map = sqlite_exec(db, "CREATE TABLE IF NOT EXISTS transactions(" + "id INTEGER PRIMARY KEY, day TEXT NOT NULL, " + "category TEXT NOT NULL, note TEXT NOT NULL, " + "cents INTEGER NOT NULL)", list());
+    # One immediate transaction for check + DDL + seed: two
+    # processes racing on a fresh database must not both see
+    # "no table" and both seed (measured: 48 rows instead of
+    # 25 in 5 of 6 parallel runs before this). busy_timeout
+    # makes the loser wait for the winner's commit, then see
+    # the existing table and reopen it as-is.
+    sqlite_exec(db, "PRAGMA busy_timeout = 5000", list());
+    let begun: map = sqlite_exec(db, "BEGIN IMMEDIATE", list());
+    if(not begun["ok"]) {
+        set(result, "error", begun["error"]);
+        sqlite_close(db);
+        return result;
+    }
+    # Seed only a table this run creates. An existing table is
+    # reopened as-is, even when empty: deleting every entry must
+    # not resurrect the seed data on the next open. A view (or
+    # other object) already owning the name is a defined error,
+    # not a read-only ledger that silently cannot insert.
+    let existing: map = sqlite_query(db, "SELECT type FROM sqlite_master WHERE name = ?", list("transactions"));
+    if(not existing["ok"]) {
+        set(result, "error", existing["error"]);
+        sqlite_rollback(db);
+        sqlite_close(db);
+        return result;
+    } var fresh: bool = true;
+    if(len(existing["value"]) > 0) {
+        if(existing["value"][0]["type"] != "table") {
+            set(result, "error", "invalid_db:transactions_is_" + str(existing["value"][0]["type"]));
+            sqlite_rollback(db);
+            sqlite_close(db);
+            return result;
+        } fresh = false;
+    } let ddl: map = sqlite_exec(db, "CREATE TABLE IF NOT EXISTS transactions(" + "id INTEGER PRIMARY KEY, day TEXT NOT NULL, " + "category TEXT NOT NULL, note TEXT NOT NULL, " + "cents INTEGER NOT NULL)", list());
     if(not ddl["ok"]) {
         set(result, "error", ddl["error"]);
+        sqlite_rollback(db);
         sqlite_close(db);
         return result;
-    } let counted: map = sqlite_query(db, "SELECT COUNT(*) AS n FROM transactions", list());
-    if(not counted["ok"]) {
-        set(result, "error", counted["error"]);
-        sqlite_close(db);
-        return result;
-    } if(floor(counted["value"][0]["n"]) == 0) {
-        sqlite_begin(db);
+    } if(fresh) {
         let seed: list = lg_seed_rows();
         var i: int = 0;
         var failed: str = "";
@@ -203,7 +354,13 @@ fn lg_seed_rows() -> list {
             set(result, "error", failed);
             sqlite_close(db);
             return result;
-        } sqlite_commit(db);
+        }
+    } let committed: map = sqlite_commit(db);
+    if(not committed["ok"]) {
+        sqlite_rollback(db);
+        set(result, "error", committed["error"]);
+        sqlite_close(db);
+        return result;
     } set(result, "ok", true);
     set(result, "value", db);
     set(result, "error", nil);
@@ -233,19 +390,130 @@ fn lg_cat_stat(row: map) -> map {
 }
 # Reload rows + category sums from SQLite; statistics are
 # recomputed by thread_map over the category sums.
+# A stored amount must be an exact integer number of cents in a
+# range the int arithmetic below represents exactly. SQLite is
+# dynamically typed, so a hand-edited or foreign database can
+# hold NULL, text, reals or int64 extremes in these columns;
+# those are defined invalid_db_row errors here, never a runtime
+# crash or a silently floored amount.
+fn lg_int_ok(v: any, cap: num) -> bool {
+    return type(v) == "num" and floor(v) == v and v >= 0 - cap and v <= cap;
+}
+# A stored day must be a real ISO calendar date: the app
+# sorts and reuses the latest day for new entries, so a
+# foreign "garbage"/"9999-99-99" day would otherwise be
+# copied into every manual entry (measured before this).
+fn lg_day_ok(day: str) -> bool {
+    if(len(day) != 10 or slice(day, 4, 5) != "-" or slice(day, 7, 8) != "-") {
+        return false;
+    } var digits: list = list();
+    var i: int = 0;
+    while(i < 10) {
+        if(i == 4 or i == 7) {
+            push(digits, 0);
+        } else {
+            let d: int = lg_digit(slice(day, i, i + 1));
+            if(d < 0) {
+                return false;
+            } push(digits, d);
+        } i = i + 1;
+    } let year: int = digits[0] * 1000 + digits[1] * 100 + digits[2] * 10 + digits[3];
+    let month: int = digits[5] * 10 + digits[6];
+    let dom: int = digits[8] * 10 + digits[9];
+    if(year < 1 or month < 1 or month > 12 or dom < 1) {
+        return false;
+    } var month_days: list = list(31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31);
+    var limit: int = month_days[month - 1];
+    if(month == 2 and year % 4 == 0 and(year % 100 != 0 or year % 400 == 0)) {
+        limit = 29;
+    } return dom <= limit;
+}
+# Reload rows + category sums from SQLite; statistics are
+# recomputed by thread_map over the category sums. Both queries
+# page (LIMIT/OFFSET) because the sqlite pack caps one query at
+# 10000 rows: a real ledger past that still opens, up to the
+# declared 250000-row cap.
 fn lg_refresh_data(led: map) -> str {
     let db: int = led["db"];
-    let rows_q: map = sqlite_query(db, "SELECT id, day, category, note, cents FROM " + "transactions ORDER BY id DESC", list());
-    if(not rows_q["ok"]) {
-        return rows_q["error"];
-    } let cats_q: map = sqlite_query(db, "SELECT category, SUM(cents) AS total, COUNT(*) AS n " + "FROM transactions GROUP BY category " + "ORDER BY ABS(SUM(cents)) DESC, category ASC", list());
-    if(not cats_q["ok"]) {
-        return cats_q["error"];
+    # Read snapshot: paging with LIMIT/OFFSET outside a
+    # transaction would duplicate/skip rows if another
+    # process inserts between pages.
+    let begun: map = sqlite_begin(db);
+    if(not begun["ok"]) {
+        return begun["error"];
+    } var rows: list = list();
+    var offset: int = 0;
+    var paging: bool = true;
+    while(paging) {
+        let page: map = sqlite_query(db, "SELECT id, day, category, note, cents FROM " + "transactions ORDER BY id DESC LIMIT ? OFFSET ?", list(5000, offset));
+        if(not page["ok"]) {
+            sqlite_rollback(db);
+            return page["error"];
+        } var j: int = 0;
+        while(j < len(page["value"])) {
+            let row: map = page["value"][j];
+            if(not lg_int_ok(row["id"], 4000000000000000)) {
+                sqlite_rollback(db);
+                return "invalid_db_row:" + str(offset + j) + ":id";
+            } if(type(row["day"]) != "str" or not lg_day_ok(row["day"])) {
+                sqlite_rollback(db);
+                return "invalid_db_row:" + str(floor(row["id"])) + ":day";
+            } if(type(row["category"]) != "str" or len(row["category"]) == 0) {
+                sqlite_rollback(db);
+                return "invalid_db_row:" + str(floor(row["id"])) + ":category";
+            } if(type(row["note"]) != "str") {
+                sqlite_rollback(db);
+                return "invalid_db_row:" + str(floor(row["id"])) + ":note";
+            } if(not lg_int_ok(row["cents"], 1000000000000)) {
+                sqlite_rollback(db);
+                return "invalid_db_row:" + str(floor(row["id"])) + ":cents";
+            } push(rows, row);
+            j = j + 1;
+        } offset = offset + len(page["value"]);
+        if(len(page["value"]) < 5000) {
+            paging = false;
+        } if(offset > 250000) {
+            sqlite_rollback(db);
+            return "db_too_large:rows_over_250000";
+        }
+    } var cat_rows: list = list();
+    offset = 0;
+    paging = true;
+    while(paging) {
+        let cpage: map = sqlite_query(db, "SELECT category, SUM(cents) AS total, COUNT(*) AS n " + "FROM transactions GROUP BY category " + "ORDER BY ABS(SUM(cents)) DESC, category ASC LIMIT ? OFFSET ?", list(5000, offset));
+        if(not cpage["ok"]) {
+            sqlite_rollback(db);
+            return cpage["error"];
+        } var k: int = 0;
+        while(k < len(cpage["value"])) {
+            let crow: map = cpage["value"][k];
+            if(type(crow["category"]) != "str" or len(crow["category"]) == 0) {
+                sqlite_rollback(db);
+                return "invalid_db_row:category:category";
+            } if(not lg_int_ok(crow["total"], 4000000000000000)) {
+                sqlite_rollback(db);
+                return "invalid_db_row:" + lg_display(crow["category"]) + ":total";
+            } if(not lg_int_ok(crow["n"], 250000)) {
+                sqlite_rollback(db);
+                return "invalid_db_row:" + lg_display(crow["category"]) + ":n";
+            } push(cat_rows, crow);
+            k = k + 1;
+        } offset = offset + len(cpage["value"]);
+        if(len(cpage["value"]) < 5000) {
+            paging = false;
+        } if(offset > 250000) {
+            sqlite_rollback(db);
+            return "db_too_large:categories_over_250000";
+        }
+    } let committed: map = sqlite_commit(db);
+    if(not committed["ok"]) {
+        sqlite_rollback(db);
+        return committed["error"];
     } var max_abs: int = 0;
     var inputs: list = list();
     var i: int = 0;
-    while(i < len(cats_q["value"])) {
-        let total: int = floor(cats_q["value"][i]["total"]);
+    while(i < len(cat_rows)) {
+        let total: int = floor(cat_rows[i]["total"]);
         var mag: int = total;
         if(mag < 0) {
             mag = 0 - mag;
@@ -253,11 +521,11 @@ fn lg_refresh_data(led: map) -> str {
             max_abs = mag;
         } i = i + 1;
     } i = 0;
-    while(i < len(cats_q["value"])) {
+    while(i < len(cat_rows)) {
         var input: map = map();
-        set(input, "category", cats_q["value"][i]["category"]);
-        set(input, "total", floor(cats_q["value"][i]["total"]));
-        set(input, "n", floor(cats_q["value"][i]["n"]));
+        set(input, "category", cat_rows[i]["category"]);
+        set(input, "total", floor(cat_rows[i]["total"]));
+        set(input, "n", floor(cat_rows[i]["n"]));
         set(input, "max_abs", max_abs);
         push(inputs, input);
         i = i + 1;
@@ -279,13 +547,13 @@ fn lg_refresh_data(led: map) -> str {
     } var expense_rows: int = 0;
     var latest_day: str = "2026-12-13";
     i = 0;
-    while(i < len(rows_q["value"])) {
-        if(floor(rows_q["value"][i]["cents"]) < 0) {
+    while(i < len(rows)) {
+        if(floor(rows[i]["cents"]) < 0) {
             expense_rows = expense_rows + 1;
-        } if(rows_q["value"][i]["day"] > latest_day) {
-            latest_day = rows_q["value"][i]["day"];
+        } if(rows[i]["day"] > latest_day) {
+            latest_day = rows[i]["day"];
         } i = i + 1;
-    } set(led, "rows_all", rows_q["value"]);
+    } set(led, "rows_all", rows);
     set(led, "cats", cats);
     set(led, "income_cents", income);
     set(led, "expenses_cents", expenses);
@@ -326,7 +594,12 @@ fn lg_widget(led: map, id: str) -> map {
         } i = i + 1;
     } return out;
 } fn lg_row_label(led: map, row: map) -> str {
-    return "ID" + lg_pad_left(str(floor(row["id"])), 3) + " " + row["day"] + " " + lg_pad_right(row["category"], 9) + " " + lg_pad_right(row["note"], 17) + " " + lg_pad_left(lg_fmt_cents(floor(row["cents"]), lg_show_cents(led)), 9);
+    let amount: str = lg_fmt_cents(floor(row["cents"]), lg_show_cents(led));
+    let prefix: str = "ID" + lg_pad_left(str(floor(row["id"])), 3) + " " + row["day"] + " " + lg_pad_right(lg_display(row["category"]), 9) + " ";
+    var note_w: int = 50 - len(prefix) - 1 - len(amount);
+    if(note_w < 0) {
+        note_w = 0;
+    } return prefix + lg_pad_right(lg_display(row["note"]), note_w) + " " + amount;
 }
 # Rebuild the listbox from the current filter; keep_id >= 0
 # selects that transaction when visible.
@@ -394,8 +667,13 @@ fn lg_refresh_list(led: map, keep_id: int) -> nil {
 }
 # ---- actions ----
 fn lg_save_tone(led: map) -> nil {
+    set(led, "wav_error", "");
     if(not lg_checked(led, "sound")) {
         set(led, "wav_bytes", 0);
+        return nil;
+    } if(lg_output_is_db(led["db_path"], led["wav_path"])) {
+        set(led, "wav_bytes", 0);
+        set(led, "wav_error", "output_resolves_to_db");
         return nil;
     } let first: list = audio_tone(880, 90, 22050, "sine", 3)["value"];
     let second: list = audio_tone(1320, 140, 22050, "sine", 3)["value"];
@@ -404,7 +682,10 @@ fn lg_save_tone(led: map) -> nil {
     if(saved["ok"]) {
         set(led, "wav_bytes", floor(saved["value"]));
     } else {
+        # Declared, never silent: the caller surfaces wav_error
+        # in the status line and the headless summary/exit code.
         set(led, "wav_bytes", 0);
+        set(led, "wav_error", saved["error"]);
     } return nil;
 } fn lg_add_from_input(led: map) -> nil {
     let field: map = lg_widget(led, "amount");
@@ -418,15 +699,25 @@ fn lg_save_tone(led: map) -> nil {
     if(type(selected) == "map") {
         category = selected["category"];
     } let db: int = led["db"];
-    sqlite_begin(db);
-    let ins: map = sqlite_exec(db, "INSERT INTO transactions(day, category, note, cents) " + "VALUES (?, ?, ?, ?)", list(led["latest_day"], category, "MANUAL ENTRY", cents));
+    let begun: map = sqlite_begin(db);
+    if(not begun["ok"]) {
+        set(led, "status", "DB ERROR " + begun["error"]);
+        return nil;
+    } var entry_day: str = led["latest_day"];
+    if(len(led["entry_day"]) > 0) {
+        entry_day = led["entry_day"];
+    } let ins: map = sqlite_exec(db, "INSERT INTO transactions(day, category, note, cents) " + "VALUES (?, ?, ?, ?)", list(entry_day, category, "MANUAL ENTRY", cents));
     if(not ins["ok"]) {
         sqlite_rollback(db);
         set(led, "status", "DB ERROR " + ins["error"]);
         return nil;
     } let new_id: int = floor(ins["value"]["last_insert_rowid"]);
-    sqlite_commit(db);
-    set(led, "added_count", led["added_count"] + 1);
+    let committed: map = sqlite_commit(db);
+    if(not committed["ok"]) {
+        sqlite_rollback(db);
+        set(led, "status", "DB ERROR " + committed["error"]);
+        return nil;
+    } set(led, "added_count", led["added_count"] + 1);
     set(led, "added_cents", cents);
     set(led, "added_category", category);
     ui_set_text(field, "");
@@ -440,11 +731,17 @@ fn lg_save_tone(led: map) -> nil {
         return nil;
     } lg_refresh_list(led, new_id);
     lg_save_tone(led);
-    set(led, "status", "ADDED " + category + " " + lg_fmt_cents(cents, true) + " EUR");
+    if(len(led["wav_error"]) > 0) {
+        set(led, "status", "ADDED " + lg_display(category) + " " + lg_fmt_cents(cents, true) + " EUR - WAV FAILED " + led["wav_error"]);
+    } else {
+        set(led, "status", "ADDED " + lg_display(category) + " " + lg_fmt_cents(cents, true) + " EUR");
+    }
     set(led["input"], "focus", "amount");
     return nil;
 } fn lg_handle_event(led: map, event: map) -> nil {
-    ui_input_event(led["input"], led["nodes"], event);
+    if(event["kind"] == "mouse" and has(event, "button") and event["button"] > 1) {
+        return nil;
+    } ui_input_event(led["input"], led["nodes"], event);
     let input: map = led["input"];
     if(input["submitted"] == "amount" or input["clicked"] == "add" or input["pressed"] == "add") {
         lg_add_from_input(led);
@@ -539,8 +836,10 @@ fn lg_cat_color(index: int, income: int) -> list {
 } fn lg_frame(led: map) -> map {
     # Derived progress values + budget colour.
     let budget: int = floor(lg_widget(led, "budget")["value"]);
-    var used: num = 1;
-    if(budget > 0) {
+    var used: num = 0;
+    if(budget <= 0 and led["expenses_cents"] < 0) {
+        used = 1;
+    } if(budget > 0) {
         used = lg_clamp01((0 - led["expenses_cents"]) /(budget * 100));
     } ui_set_value(lg_widget(led, "budget_bar"), used);
     var bar: map = lg_widget(led, "budget_bar");
@@ -571,7 +870,11 @@ fn lg_cat_color(index: int, income: int) -> list {
         let block: list = blocks[i];
         let color: list = block[3];
         lg_text(cmds, block[2], 22, 2, muted[0], muted[1], muted[2], block[0]);
-        lg_text(cmds, block[2], 38, 3, color[0], color[1], color[2], lg_fmt_cents(block[1], show_cents));
+        let amount_text: str = lg_fmt_cents(block[1], show_cents);
+        var amount_scale: int = 3;
+        if(len(amount_text) > 14) {
+            amount_scale = 2;
+        } lg_text(cmds, block[2], 38, amount_scale, color[0], color[1], color[2], amount_text);
         i = i + 1;
     }
     # Captions.
@@ -587,6 +890,42 @@ fn lg_cat_color(index: int, income: int) -> list {
         if(lg_checked(led, "chart_income") or led["cats"][i]["income"] == 0) {
             push(shown, led["cats"][i]);
         } i = i + 1;
+    }
+    # The panel fits 6 bars; past that the tail aggregates into
+    # one OTHER bar (summed total/count, bar scaled by the same
+    # max) instead of painting over the rest of the window.
+    if(len(shown) > 6) {
+        var other_total: int = 0;
+        var other_n: int = 0;
+        var max_shown_abs: int = 1;
+        i = 0;
+        while(i < len(shown)) {
+            if(shown[i]["abs"] > max_shown_abs) {
+                max_shown_abs = shown[i]["abs"];
+            } if(i >= 5) {
+                other_total = other_total + shown[i]["total"];
+                other_n = other_n + shown[i]["n"];
+            } i = i + 1;
+        } var other_abs: int = other_total;
+        if(other_abs < 0) {
+            other_abs = 0 - other_abs;
+        } var other: map = map();
+        set(other, "category", "OTHER");
+        set(other, "total", other_total);
+        set(other, "n", other_n);
+        set(other, "abs", other_abs);
+        set(other, "permille", floor(other_abs * 1000 / max_shown_abs));
+        if(other_total > 0) {
+            set(other, "income", 1);
+        } else {
+            set(other, "income", 0);
+        } var capped: list = list();
+        i = 0;
+        while(i < 5) {
+            push(capped, shown[i]);
+            i = i + 1;
+        } push(capped, other);
+        shown = capped;
     } var max_permille: int = 1;
     i = 0;
     while(i < len(shown)) {
@@ -604,8 +943,12 @@ fn lg_cat_color(index: int, income: int) -> list {
         let cat: map = shown[i];
         let y: int = chart_y + i * pitch;
         let color: list = lg_cat_color(i, cat["income"]);
-        lg_text(cmds, 494, y, 2, ink[0], ink[1], ink[2], cat["category"] + " (" + str(cat["n"]) + ")");
-        lg_text_right(cmds, 922, y, 2, color[0], color[1], color[2], lg_fmt_cents(cat["total"], show_cents));
+        let cat_value: str = lg_fmt_cents(cat["total"], show_cents);
+        var label_w: int = 52 - len(cat_value);
+        if(label_w < 4) {
+            label_w = 4;
+        } lg_text(cmds, 494, y, 2, ink[0], ink[1], ink[2], lg_trunc(lg_display(cat["category"]) + " (" + str(cat["n"]) + ")", label_w));
+        lg_text_right(cmds, 922, y, 2, color[0], color[1], color[2], cat_value);
         lg_rect(cmds, 494, y + 14, 428, 9, 38, 46, 60);
         var bar_w: int = floor(428 * cat["permille"] / max_permille);
         if(bar_w < 2 and cat["abs"] > 0) {
@@ -630,7 +973,7 @@ fn lg_cat_color(index: int, income: int) -> list {
     if(led["expense_rows"] > 0) {
         avg = floor((0 - led["expenses_cents"]) / led["expense_rows"]);
     } lg_text(cmds, 478, 362, 2, muted[0], muted[1], muted[2], "ROWS " + str(len(led["rows_all"])) + "   CATEGORIES " + str(len(led["cats"])));
-    lg_text(cmds, 478, 384, 2, muted[0], muted[1], muted[2], "TOP EXPENSE " + top_name + " " + lg_fmt_cents(top_total, show_cents));
+    lg_text(cmds, 478, 384, 2, muted[0], muted[1], muted[2], lg_trunc("TOP EXPENSE " + lg_display(top_name) + " " + lg_fmt_cents(top_total, show_cents), 57));
     lg_text(cmds, 478, 406, 2, muted[0], muted[1], muted[2], "AVG EXPENSE EUR " + lg_fmt_cents(avg, show_cents));
     # Button labels, centred over the button nodes.
     lg_text(cmds, 316 + 57, 464 + 12, 2, 10, 20, 14, "ADD");
@@ -640,13 +983,13 @@ fn lg_cat_color(index: int, income: int) -> list {
     let selected: any = lg_selected_row(led);
     if(type(selected) == "map") {
         target = selected["category"];
-    } lg_text(cmds, 322, 522, 2, muted[0], muted[1], muted[2], lg_trunc("ADD TO " + target, 16));
+    } lg_text(cmds, 322, 522, 2, muted[0], muted[1], muted[2], lg_trunc("ADD TO " + lg_display(target), 16));
     # Status panel.
     lg_box(cmds, 478, 464, 458, 80, 52, 64, 82);
     lg_text(cmds, 494, 476, 2, ink[0], ink[1], ink[2], lg_trunc(led["status"], 53));
     var sel_text: str = "NO ROW SELECTED";
     if(type(selected) == "map") {
-        sel_text = "SELECTED ID" + str(floor(selected["id"])) + " " + selected["category"] + " " + selected["note"] + " " + lg_fmt_cents(floor(selected["cents"]), true);
+        sel_text = "SELECTED ID" + str(floor(selected["id"])) + " " + lg_display(selected["category"]) + " " + lg_display(selected["note"]) + " " + lg_fmt_cents(floor(selected["cents"]), true);
     } lg_text(cmds, 494, 500, 2, muted[0], muted[1], muted[2], lg_trunc(sel_text, 53));
     lg_text(cmds, 494, 524, 1, muted[0], muted[1], muted[2], lg_trunc("DB " + led["db_path"] + "  PNG " + led["png_path"] + "  WAV " + led["wav_path"], 107));
     # Footer hints.
@@ -674,14 +1017,27 @@ fn lg_cat_color(index: int, income: int) -> list {
     set(led, "total_cents", 0);
     set(led, "expense_rows", 0);
     set(led, "latest_day", "2026-12-13");
+    set(led, "entry_day", "");
     set(led, "status", "READY");
     set(led, "added_count", 0);
     set(led, "added_cents", 0);
     set(led, "added_category", "");
     set(led, "wav_bytes", 0);
+    set(led, "wav_error", "");
     set(led, "nodes", list());
     set(led, "input", ui_input_new());
     return led;
+} fn lg_save_png(led: map, handle: int, path: str) -> map {
+    # Re-checked at save time, not only at open: a symlink
+    # swapped in during a long window session must not turn
+    # the closing screenshot into a database overwrite.
+    if(lg_output_is_db(led["db_path"], path)) {
+        var refused: map = map();
+        set(refused, "ok", false);
+        set(refused, "value", nil);
+        set(refused, "error", "output_resolves_to_db");
+        return refused;
+    } return try_gfx_save(handle, path, "png");
 } fn lg_draw_present(led: map, handle: int) -> map {
     let frame: map = lg_frame(led);
     if(not frame["ok"]) {
@@ -700,7 +1056,7 @@ fn lg_capture(led: map, handle: int, prefix: str, index: int) -> map {
     if(not presented["ok"]) {
         return presented;
     } let path: str = prefix + "_" + lg_two(index) + ".png";
-    let saved: map = try_gfx_save(handle, path, "png");
+    let saved: map = lg_save_png(led, handle, path);
     if(not saved["ok"]) {
         return saved;
     } print("frame", index, path, presented["value"]["hash"]);
@@ -790,32 +1146,114 @@ fn lg_capture(led: map, handle: int, prefix: str, index: int) -> map {
     } if(mode != "headless" and mode != "window" and mode != "auto" and mode != "frames") {
         print("usage: ledger [headless|window|auto|frames] [db] [png-or-frame-prefix]");
         return 2;
-    } let opened_db: map = lg_db_open(db_path);
-    if(not opened_db["ok"]) {
-        print("db failed", opened_db["error"]);
-        return 1;
-    } var led: map = lg_new_app(opened_db["value"], db_path, png_path);
-    let load_err: str = lg_refresh_data(led);
-    if(len(load_err) > 0) {
-        print("db failed", load_err);
-        sqlite_close(led["db"]);
-        return 1;
-    } set(led, "nodes", lg_build_nodes(led));
-    lg_refresh_list(led, - 1);
+    } if(len(db_path) == 0 or len(png_path) == 0) {
+        print("usage: [db] and [png] must be non-empty paths");
+        return 2;
+    } if(mode == "frames" and lg_ends_png(png_path)) {
+        png_path = slice(png_path, 0, len(png_path) - 4);
+        if(len(png_path) == 0) {
+            print("usage: frame prefix must not be empty");
+            return 2;
+        }
+    }
+    # The outputs must never overwrite the database itself.
+    var wav_path: str = png_path + ".wav";
+    if(lg_ends_png(png_path)) {
+        wav_path = slice(png_path, 0, len(png_path) - 4) + ".wav";
+    } if(lg_same_path(db_path, png_path) or lg_same_path(db_path, wav_path)) {
+        print("usage: [db] must differ from [png] and its .wav tone path");
+        return 2;
+    } if(mode == "frames") {
+        var fi: int = 0;
+        while(fi < 10) {
+            if(lg_same_path(db_path, png_path + "_" + lg_two(fi) + ".png")) {
+                print("usage: [db] must differ from the frame PNG paths");
+                return 2;
+            } fi = fi + 1;
+        }
+    }
+    # Graphics first: a window that cannot open must not create
+    # or seed a database, and window mode must never degrade
+    # into the scripted headless run (which inserts a row).
     var gfx_mode: str = mode;
     if(mode == "frames") {
         gfx_mode = "headless";
     } let opened: map = gfx_open(960, 600, "NOD3 Ledger", gfx_mode);
     if(not opened["ok"]) {
         print("open failed", opened["error"]);
-        sqlite_close(led["db"]);
         return 1;
     } let handle: int = opened["value"]["handle"];
     let backend: str = opened["value"]["backend"];
+    if(mode == "window" and backend == "headless") {
+        print("open failed", "window_unavailable: headless fallback refused in window mode, use auto or headless");
+        gfx_close(handle);
+        return 1;
+    } let opened_db: map = lg_db_open(db_path);
+    if(not opened_db["ok"]) {
+        print("db failed", opened_db["error"]);
+        gfx_close(handle);
+        return 1;
+    } var led: map = lg_new_app(opened_db["value"], db_path, png_path);
+    let load_err: str = lg_refresh_data(led);
+    if(len(load_err) > 0) {
+        print("db failed", load_err);
+        gfx_close(handle);
+        sqlite_close(led["db"]);
+        return 1;
+    }
+    # Symlink/hardlink aliases the lexical check cannot see:
+    # never let the PNG/WAV/frame saves overwrite the ledger.
+    var outputs: list = list(png_path, led["wav_path"]);
+    if(mode == "frames") {
+        var oi: int = 0;
+        while(oi < 10) {
+            push(outputs, png_path + "_" + lg_two(oi) + ".png");
+            oi = oi + 1;
+        }
+    } var oj: int = 0;
+    while(oj < len(outputs)) {
+        if(lg_output_is_db(db_path, outputs[oj])) {
+            print("usage: output path resolves to the database itself:", outputs[oj]);
+            gfx_close(handle);
+            sqlite_close(led["db"]);
+            return 2;
+        } oj = oj + 1;
+    } if(backend != "headless") {
+        set(led, "entry_day", slice(format_iso(now_epoch()), 0, 10));
+    } set(led, "nodes", lg_build_nodes(led));
+    lg_refresh_list(led, - 1);
     var hash: str = "";
     var png_bytes: int = 0;
     var frames: int = 0;
-    if(backend == "headless" and mode == "frames") {
+    var save_error: str = "";
+    if(backend == "headless" and mode != "window") {
+        # Preflight the outputs before the scripted insert:
+        # an unwritable PNG/WAV must fail here, not after a
+        # row was added that the user cannot see. The final
+        # frame/tone overwrite these probe writes.
+        let probe: map = lg_draw_present(led, handle);
+        if(not probe["ok"]) {
+            print("draw failed", probe["error"]);
+            gfx_close(handle);
+            sqlite_close(led["db"]);
+            return 1;
+        } var probe_path: str = png_path;
+        if(mode == "frames") {
+            probe_path = png_path + "_00.png";
+        } let probe_saved: map = lg_save_png(led, handle, probe_path);
+        if(not probe_saved["ok"]) {
+            print("save failed", probe_saved["error"]);
+            gfx_close(handle);
+            sqlite_close(led["db"]);
+            return 1;
+        } lg_save_tone(led);
+        if(len(led["wav_error"]) > 0) {
+            print("save failed", "wav", led["wav_error"]);
+            gfx_close(handle);
+            sqlite_close(led["db"]);
+            return 1;
+        }
+    } if(backend == "headless" and mode == "frames") {
         # Scripted events one step at a time, one PNG per step;
         # png_bytes is the total of the frame PNGs.
         let shot: map = lg_frames(led, handle, png_path);
@@ -827,9 +1265,6 @@ fn lg_capture(led: map, handle: int, prefix: str, index: int) -> map {
         } hash = shot["value"]["hash"];
         frames = shot["value"]["frames"];
         png_bytes = shot["value"]["bytes"];
-        if(led["wav_bytes"] == 0) {
-            lg_save_tone(led);
-        }
     } else if(backend == "headless") {
         # Scripted events, then one deterministic frame.
         lg_script(led);
@@ -841,20 +1276,26 @@ fn lg_capture(led: map, handle: int, prefix: str, index: int) -> map {
             return 1;
         } hash = presented["value"]["hash"];
         frames = 1;
-        let saved: map = try_gfx_save(handle, png_path, "png");
+        let saved: map = lg_save_png(led, handle, png_path);
         if(not saved["ok"]) {
             print("save failed", saved["error"]);
             gfx_close(handle);
             sqlite_close(led["db"]);
             return 1;
         } png_bytes = floor(saved["value"]);
-        if(led["wav_bytes"] == 0) {
-            lg_save_tone(led);
-        }
     } else {
         var input: map = led["input"];
+        # Redraw only after events; present still polls input
+        # every loop. A static ledger idling at ~22% of a core
+        # (measured under Xvfb) is pure waste; frame identical.
+        var dirty: bool = true;
         while(frames < 360000 and not input["closed"]) {
-            let presented: map = lg_draw_present(led, handle);
+            var presented: map = map();
+            if(dirty) {
+                presented = lg_draw_present(led, handle);
+            } else {
+                presented = gfx_present(handle);
+            }
             if(not presented["ok"]) {
                 print("draw failed", presented["error"]);
                 gfx_close(handle);
@@ -864,16 +1305,32 @@ fn lg_capture(led: map, handle: int, prefix: str, index: int) -> map {
             let events: list = presented["value"]["events"];
             var e: int = 0;
             while(e < len(events)) {
-                if(events[e]["kind"] == "key" and events[e]["key"] == "Escape" and events[e]["down"]) {
+                let kind: str = events[e]["kind"];
+                if(kind == "key" and events[e]["key"] == "Escape" and events[e]["down"]) {
                     set(input, "closed", true);
-                } else {
+                } else if(kind == "key" or kind == "mouse" or kind == "wheel") {
                     lg_handle_event(led, events[e]);
+                }
+                # close/resize/unknown kinds: nothing to fold
+                # into the fixed-size UI; close ends via the
+                # graphics pack's own closed flag on present.
+                if(kind == "close") {
+                    set(input, "closed", true);
                 } e = e + 1;
-            } frames = frames + 1;
+            } dirty = len(events) > 0;
+            frames = frames + 1;
+            if(dirty) {
             sleep_ms(16);
-        } let saved: map = try_gfx_save(handle, png_path, "png");
+        } else {
+            # Idle poll at 20 Hz: input/clipboard latency stays
+            # under 50 ms and the present blit stops dominating.
+            sleep_ms(50);
+        }
+        } let saved: map = lg_save_png(led, handle, png_path);
         if(saved["ok"]) {
             png_bytes = floor(saved["value"]);
+        } else {
+            save_error = saved["error"];
         }
     } gfx_close(handle);
     sqlite_close(led["db"]);
@@ -884,7 +1341,7 @@ fn lg_capture(led: map, handle: int, prefix: str, index: int) -> map {
     print("expenses_cents", led["expenses_cents"]);
     print("added", led["added_count"]);
     print("added_cents", led["added_cents"]);
-    print("added_category", led["added_category"]);
+    print("added_category", lg_display(led["added_category"]));
     print("tab", lg_tab(led));
     print("budget", floor(lg_widget(led, "budget")["value"]));
     print("focus", led["input"]["focus"]);
@@ -892,5 +1349,20 @@ fn lg_capture(led: map, handle: int, prefix: str, index: int) -> map {
     print("hash", hash);
     print("png_bytes", png_bytes);
     print("wav_bytes", led["wav_bytes"]);
-    return 0;
+    if(len(led["wav_error"]) > 0) {
+        print("wav_error", led["wav_error"]);
+    } if(len(save_error) > 0) {
+        print("save failed", save_error);
+        return 1;
+    }
+    # The scripted headless/frames run is the CI contract: if
+    # its insert did not happen (read-only view, trigger, ...)
+    # or its tone could not be written, that is a failure with
+    # the reason in the status line, never a green exit 0.
+    if(backend == "headless" and led["added_count"] == 0) {
+        print("add failed", led["status"]);
+        return 1;
+    } if(backend == "headless" and len(led["wav_error"]) > 0) {
+        return 1;
+    } return 0;
 }

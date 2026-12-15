@@ -71,6 +71,6 @@ agent variant of a real tool: `demo/logvault/logvault_agent.n3`.
 - Serious demo with a byte-identical Python equivalent and measured
   comparison: `demo/logvault/README.md`.
 - The whole language in one short spec: `LLM_SPEC_CORE.md`
-  (4,462 bytes), full spec `LLM_SPEC.md` (14,262 bytes).
+  (4,343 bytes), full spec `LLM_SPEC.md` (14,700 bytes).
 - What is covered, partial, or not covered, zone by zone:
   `COVERAGE.md`. Ceilings and backend divergences: `TARGETS.md`.

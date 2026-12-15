@@ -1,0 +1,56 @@
+import sort;
+capabilities file_read "a.txt", file_read "b.txt";
+
+fn clean(s) {
+    if len(s) > 0 and slice(s, len(s) - 1, len(s)) == "\r" {
+        return slice(s, 0, len(s) - 1);
+    }
+    return s;
+}
+
+fn load(path) {
+    let r = try_read_text(path);
+    let m = map();
+    if not r["ok"] {
+        return m;
+    }
+    let lines = split(r["value"], "\n");
+    for line in lines {
+        let x = clean(line);
+        if len(x) > 0 {
+            m[x] = 1;
+        }
+    }
+    return m;
+}
+
+fn main() {
+    let a = load("a.txt");
+    let b = load("b.txt");
+    let a_only = list();
+    let b_only = list();
+    var common = 0;
+    for k, v in a {
+        if has(b, k) {
+            common += 1;
+        } else {
+            push(a_only, k);
+        }
+    }
+    for k, v in b {
+        if not has(a, k) {
+            push(b_only, k);
+        }
+    }
+    let a_sorted = sort_str(a_only);
+    let b_sorted = sort_str(b_only);
+    print("A_ONLY", len(a_sorted));
+    for x in a_sorted {
+        print("- " + x);
+    }
+    print("B_ONLY", len(b_sorted));
+    for x in b_sorted {
+        print("+ " + x);
+    }
+    print("COMMON", common);
+}

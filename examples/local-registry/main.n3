@@ -1,0 +1,14 @@
+# Consumer for the local-registry example. Packages are installed
+# into .nod3/packages/ by bootstrap.py (signed local registry built
+# from libs/); import "pkg:..." resolves from the installed tree and
+# the compiler re-verifies module hashes against nod3.lock.json.
+import "pkg:tablekit";
+import "pkg:datekit";
+import "pkg:textkit";
+
+fn main() -> int {
+    print(tb_summary("latency", [1, 2, 3, 4, 5]));
+    print(dk_format(2026, 12, 13), dk_weekday(2026, 12, 13));
+    print(tk_slug("Hello, Registry!"));
+    return 0;
+}

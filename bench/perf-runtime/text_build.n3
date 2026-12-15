@@ -1,0 +1,31 @@
+# Text building shapes, argv[0] reps: join_str on 100k strings,
+# lines on a 100k-line LF text (and the CRLF twin), upper on the
+# joined text. Checksums pin lengths and first elements.
+import "std/idiom.n3";
+
+fn main() -> int {
+    let reps: int = try_parse_int(args()[0])["value"];
+    var words_list: list = [];
+    var i: int = 0;
+    while (i < 100000) {
+        push(words_list, "w" + str((i * 7919) % 5000));
+        i += 1;
+    }
+    let lf_text: str = join(words_list, "\n");
+    let crlf_text: str = join(words_list, "\r\n");
+    var s: str = "";
+    var out: list = [];
+    var r: int = 0;
+    while (r < reps) { s = join_str(words_list, ","); r += 1; }
+    print(len(s));
+    r = 0;
+    while (r < reps) { out = lines(lf_text); r += 1; }
+    print(len(out), out[0], out[len(out) - 1]);
+    r = 0;
+    while (r < reps) { out = lines(crlf_text); r += 1; }
+    print(len(out), out[0], len(out[0]));
+    r = 0;
+    while (r < reps) { s = upper(lf_text); r += 1; }
+    print(len(s), slice(s, 0, 2));
+    return 0;
+}

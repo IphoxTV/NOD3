@@ -1,0 +1,22 @@
+import idiom;
+capabilities stdin;
+let argv = args();
+let cap_res = try_parse_int(argv[0]);
+var remaining = cap_res["value"];
+let input = read_stdin();
+for line in lines(input) {
+    let parts = words(line);
+    if len(parts) == 0 {
+        continue;
+    }
+    let name = parts[0];
+    let size_res = try_parse_int(parts[1]);
+    let size = size_res["value"];
+    if size <= remaining {
+        remaining -= size;
+        print("SEATED", name);
+    } else {
+        print("WAIT", name);
+    }
+}
+print("REMAINING", remaining);

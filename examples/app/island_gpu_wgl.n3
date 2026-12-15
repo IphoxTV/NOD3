@@ -1,0 +1,978 @@
+# NOD3 Island on the real GPU: Windows/WGL root program.
+# Run on Windows (from the repository root):
+#   python tools\nod3.py run examples\app\island_gpu_wgl.n3
+#   python tools\nod3.py run examples\app\island_gpu_wgl.n3 -- 600
+#
+# This is a root program on purpose: `native fn` declarations
+# may only appear in the main source file, so the WGL/OpenGL
+# surface is declared here, against the graphics pack's real
+# Win32 window (960x600 client area, CS_OWNDC; its HWND is
+# exposed as native_handle by gfx_open). The scene is the
+# Island (sea, island, house, lighthouse, trees, spinning
+# ring) redrawn as immediate-mode GL 1.1 geometry with the
+# depth buffer on, real GL lighting (per-face normals, one
+# directional light re-aimed in world space every frame),
+# two procedural textures generated as bytes (checker/speckle
+# and stripes, modulated over the declared colours), planar
+# blob shadows under the house/lighthouse/trees/ring and the
+# island itself, and exp2 fog -- no shaders: opengl32.dll
+# exports only GL 1.1, the shader entry points need
+# wglGetProcAddress plus an indirect call through the
+# returned pointer, which the declared FFI types cannot
+# express (glShaderSource also wants char**). The software
+# present path is never called: presentation is SwapBuffers,
+# input is a PeekMessageA pump plus ESC via GetAsyncKeyState.
+#
+# The renderer string is classified before a single frame is
+# drawn, and printed as-is. Hardware tokens (NVIDIA/GeForce/
+# GTX, Radeon, Intel Arc in vendor or renderer) proceed;
+# explicit software renderers (Microsoft GDI Generic / Basic
+# Render, llvmpipe, SwiftShader, anything naming itself
+# software) exit 3, and so does an unknown renderer: this
+# program exists to prove a hardware GPU ran the scene, so
+# "not proven hardware" is never reported as success. On the
+# target machine the expected renderer is the GeForce GTX
+# 1080; whatever string the driver reports is what prints.
+#
+# Argument: [frames], default 600, range 1..3600. The camera
+# orbits automatically; ESC or the window close button ends
+# the run early (one final frame is still rendered, read
+# back and swapped, so the readback gate always measures the
+# last presented frame). Before the final SwapBuffers the
+# back buffer is sampled on a pixel grid with glReadPixels
+# and counted against the sky colour: a frame that is all
+# sky (nothing drew) fails the gate instead of passing.
+#
+# Exit codes: 0 = hardware renderer, frames presented,
+# glGetError clean, readback gate passed; 2 = bad argument,
+# no window, pixel format or WGL context failure (a missing
+# DLL/symbol is the runtime's defined native error, also 2);
+# 3 = software or unknown renderer, nothing drawn; 4 = GL
+# error, SwapBuffers failure, window destroyed mid-run, or
+# readback gate failure.
+#
+# Boundaries: both MSG layouts are recognised for the
+# WM_CLOSE / WM_QUIT / WM_DESTROY check (message UINT at
+# offset 4 on x86, offset 8 on x64; the graphics pack queues
+# WM_CLOSE without destroying the window, so IsWindow alone
+# cannot see the close button). The x86 Developer Prompt on
+# the target PC makes the x86 layout the expected one.
+# The MSG buffer is a calloc'd handle, not `bytes`: bytes is
+# input-only in the FFI and PeekMessageA writes the struct.
+# GetAsyncKeyState returns a C SHORT, which the declared
+# types cannot spell; it is read as i32 and tested for the
+# high bit both sign- and zero-extended. No vsync control
+# (wglSwapIntervalEXT needs wglGetProcAddress): fps is
+# whatever SwapBuffers paces at, measured and printed.
+import "std/graphics.n3";
+capabilities graphics, native;
+
+native fn get_dc(hwnd: handle) -> handle from "user32"
+    symbol "GetDC";
+native fn release_dc(hwnd: handle, dc: handle) -> i32
+    from "user32" symbol "ReleaseDC";
+native fn peek_message(msg: handle, hwnd: handle,
+                       min_msg: i32, max_msg: i32,
+                       remove: i32) -> bool from "user32"
+    symbol "PeekMessageA";
+native fn translate_message(msg: handle) -> bool
+    from "user32" symbol "TranslateMessage";
+native fn dispatch_message(msg: handle) -> int from "user32"
+    symbol "DispatchMessageA";
+native fn is_window(hwnd: handle) -> bool from "user32"
+    symbol "IsWindow";
+native fn async_key_state(vkey: i32) -> i32 from "user32"
+    symbol "GetAsyncKeyState";
+native fn choose_format(dc: handle, pfd: bytes) -> i32
+    from "gdi32" symbol "ChoosePixelFormat";
+native fn set_format(dc: handle, format: i32, pfd: bytes)
+    -> bool from "gdi32" symbol "SetPixelFormat";
+native fn swap_buffers(dc: handle) -> bool from "gdi32"
+    symbol "SwapBuffers";
+native fn wgl_ctx(dc: handle) -> handle from "opengl32"
+    symbol "wglCreateContext";
+native fn wgl_current(dc: handle, ctx: handle) -> bool
+    from "opengl32" symbol "wglMakeCurrent";
+native fn wgl_delete(ctx: handle) -> bool from "opengl32"
+    symbol "wglDeleteContext";
+native fn gl_clear_color(r: f32, g: f32, b: f32, a: f32)
+    -> nil from "opengl32" symbol "glClearColor";
+native fn gl_clear(mask: i32) -> nil from "opengl32"
+    symbol "glClear";
+native fn gl_viewport(x: i32, y: i32, w: i32, h: i32) -> nil
+    from "opengl32" symbol "glViewport";
+native fn gl_enable(cap: i32) -> nil from "opengl32"
+    symbol "glEnable";
+native fn gl_disable(cap: i32) -> nil from "opengl32"
+    symbol "glDisable";
+native fn gl_depth_func(func: i32) -> nil from "opengl32"
+    symbol "glDepthFunc";
+native fn gl_matrix_mode(mode: i32) -> nil from "opengl32"
+    symbol "glMatrixMode";
+native fn gl_load_identity() -> nil from "opengl32"
+    symbol "glLoadIdentity";
+native fn gl_frustum(left: num, right: num, bottom: num,
+                     top: num, near: num, far: num) -> nil
+    from "opengl32" symbol "glFrustum";
+native fn gl_translate(x: f32, y: f32, z: f32) -> nil
+    from "opengl32" symbol "glTranslatef";
+native fn gl_rotate(angle: f32, x: f32, y: f32, z: f32) -> nil
+    from "opengl32" symbol "glRotatef";
+native fn gl_push_matrix() -> nil from "opengl32"
+    symbol "glPushMatrix";
+native fn gl_pop_matrix() -> nil from "opengl32"
+    symbol "glPopMatrix";
+native fn gl_begin(mode: i32) -> nil from "opengl32"
+    symbol "glBegin";
+native fn gl_color(r: f32, g: f32, b: f32) -> nil
+    from "opengl32" symbol "glColor3f";
+native fn gl_color4(r: f32, g: f32, b: f32, a: f32) -> nil
+    from "opengl32" symbol "glColor4f";
+native fn gl_normal(x: f32, y: f32, z: f32) -> nil
+    from "opengl32" symbol "glNormal3f";
+native fn gl_tex_coord(u: f32, v: f32) -> nil
+    from "opengl32" symbol "glTexCoord2f";
+native fn gl_bind_texture(target: i32, texture: i32) -> nil
+    from "opengl32" symbol "glBindTexture";
+native fn gl_tex_param(target: i32, pname: i32,
+                        param: i32) -> nil
+    from "opengl32" symbol "glTexParameteri";
+# glTexImage2D takes 9 parameters and the FFI declares at
+# most 8; gluBuild2DMipmaps (glu32.dll, 7 parameters) uploads
+# the same pixels and builds the mipmap chain.
+native fn glu_build_mipmaps(target: i32, internal: i32,
+                             w: i32, h: i32, format: i32,
+                             typ: i32, pixels: bytes) -> i32
+    from "glu32" symbol "gluBuild2DMipmaps";
+native fn gl_light_fv(light: i32, pname: i32,
+                       params: handle) -> nil
+    from "opengl32" symbol "glLightfv";
+native fn gl_material_fv(face: i32, pname: i32,
+                          params: handle) -> nil
+    from "opengl32" symbol "glMaterialfv";
+native fn gl_material_f(face: i32, pname: i32,
+                         param: f32) -> nil
+    from "opengl32" symbol "glMaterialf";
+native fn gl_color_material(face: i32, mode: i32) -> nil
+    from "opengl32" symbol "glColorMaterial";
+native fn gl_blend_func(src: i32, dst: i32) -> nil
+    from "opengl32" symbol "glBlendFunc";
+native fn gl_depth_mask(flag: bool) -> nil
+    from "opengl32" symbol "glDepthMask";
+native fn gl_fog_f(pname: i32, param: f32) -> nil
+    from "opengl32" symbol "glFogf";
+native fn gl_fog_fv(pname: i32, params: handle) -> nil
+    from "opengl32" symbol "glFogfv";
+native fn gl_shade_model(mode: i32) -> nil
+    from "opengl32" symbol "glShadeModel";
+native fn gl_vertex(x: f32, y: f32, z: f32) -> nil
+    from "opengl32" symbol "glVertex3f";
+native fn gl_end() -> nil from "opengl32" symbol "glEnd";
+native fn gl_flush() -> nil from "opengl32" symbol "glFlush";
+native fn gl_finish() -> nil from "opengl32"
+    symbol "glFinish";
+native fn gl_error() -> i32 from "opengl32"
+    symbol "glGetError";
+native fn gl_string(name: i32) -> str from "opengl32"
+    symbol "glGetString";
+native fn gl_read(x: i32, y: i32, w: i32, h: i32,
+                  format: i32, typ: i32, buf: handle) -> nil
+    from "opengl32" symbol "glReadPixels";
+native fn c_calloc(n: int, size: int) -> handle from "c"
+    symbol "calloc";
+native fn c_free(p: handle) -> nil from "c" symbol "free";
+native fn c_memcmp(a: handle, b: handle, n: int) -> int
+    from "c" symbol "memcmp";
+native fn c_memcpy(dst: handle, src: bytes, n: int) -> handle
+    from "c" symbol "memcpy";
+
+# GL constants used below: GL_TRIANGLES=4, GL_QUADS=7,
+# GL_TRIANGLE_FAN=6, GL_COLOR_BUFFER_BIT=16384,
+# GL_DEPTH_BUFFER_BIT=256, GL_DEPTH_TEST=2929, GL_LESS=513,
+# GL_DITHER=3024, GL_PROJECTION=5889, GL_MODELVIEW=5888,
+# GL_VENDOR=7936, GL_RENDERER=7937, GL_VERSION=7938,
+# GL_RGB=6407, GL_UNSIGNED_BYTE=5121, GL_LIGHTING=2896,
+# GL_LIGHT0=16384, GL_AMBIENT=4608, GL_DIFFUSE=4609,
+# GL_SPECULAR=4610, GL_POSITION=4611, GL_SHININESS=5633,
+# GL_FRONT_AND_BACK=1032, GL_AMBIENT_AND_DIFFUSE=5634,
+# GL_NORMALIZE=2977, GL_SMOOTH=7425, GL_TEXTURE_2D=3553,
+# GL_TEXTURE_MAG_FILTER=10240, GL_TEXTURE_MIN_FILTER=10241,
+# GL_TEXTURE_WRAP_S=10242, GL_TEXTURE_WRAP_T=10243,
+# GL_NEAREST=9728, GL_LINEAR=9729, GL_REPEAT=10497,
+# GL_LINEAR_MIPMAP_LINEAR=9987,
+# GL_BLEND=3042, GL_SRC_ALPHA=770,
+# GL_ONE_MINUS_SRC_ALPHA=771, GL_FOG=2912, GL_FOG_MODE=2917,
+# GL_FOG_DENSITY=2914, GL_FOG_COLOR=2918, GL_EXP2=2049.
+# Win32: PM_REMOVE=1, VK_ESCAPE=27, WM_DESTROY=2,
+# WM_CLOSE=16, WM_QUIT=18.
+
+fn isl_classify(vendor: str, renderer: str) -> str {
+    let name: str = lower(vendor + " " + renderer);
+    let renderer_name: str = lower(renderer);
+    if (len(name) <= 1) { return "unknown"; }
+    # Explicit software renderer first: a GDI/llvmpipe string
+    # must never reach the hardware tokens by accident. The
+    # check is on the renderer, not the vendor: a Microsoft
+    # vendor string with a GeForce renderer is hardware.
+    let software: list = list(
+        "gdi generic", "basic render",
+        "software", "llvmpipe", "softpipe", "swiftshader");
+    var i: int = 0;
+    while (i < len(software)) {
+        if (contains(renderer_name, software[i])) {
+            return "software";
+        }
+        i = i + 1;
+    }
+    let hardware: list = list(
+        "nvidia", "geforce", "gtx", "radeon", "amd",
+        "intel arc", "intel(r) arc", "arc(tm)",
+        "intel uhd", "intel iris", "intel xe",
+        "adreno", "qualcomm", "mali", "apple");
+    i = 0;
+    while (i < len(hardware)) {
+        if (contains(name, hardware[i])) { return "hardware"; }
+        i = i + 1;
+    }
+    if (contains(name, "microsoft")) { return "software"; }
+    return "unknown";
+}
+
+# ---- immediate-mode geometry helpers -----------------------
+# Real GL 1.1 lighting now: every quad/tri emits its face
+# normal, glColorMaterial makes the declared colour the
+# diffuse+ambient material, and one directional light is
+# re-aimed in world space per frame. The old per-orientation
+# factor f survives only as a slight tint variation
+# (0.82 + 0.18f) so the low-poly facets keep their read.
+# Dithering is disabled in main for the readback gate.
+
+# IEEE-754 single bytes, little-endian, exact integer
+# arithmetic in doubles (verified against Python struct):
+# glLightfv/glFogfv want float*, and a calloc'd handle plus
+# memcpy is how this program builds one.
+fn isl_f32_bytes(x: num) -> list {
+    if (x == 0) { return list(0, 0, 0, 0); }
+    var sign: num = 0;
+    var ax: num = x;
+    if (x < 0) { sign = 1; ax = 0 - x; }
+    var e: num = floor(log(ax) / log(2));
+    var m: num = ax / pow(2, e);
+    while (m >= 2) { m = m / 2; e = e + 1; }
+    while (m < 1) { m = m * 2; e = e - 1; }
+    var mantissa: num = floor((m - 1) * 8388608 + 0.5);
+    if (mantissa >= 8388608) { mantissa = 0; e = e + 1; }
+    let bits: num = sign * 2147483648 + (e + 127) * 8388608 +
+        mantissa;
+    var out: list = list();
+    var rest: num = bits;
+    var i: int = 0;
+    while (i < 4) {
+        push(out, rest % 256);
+        rest = floor(rest / 256);
+        i = i + 1;
+    }
+    return out;
+}
+
+# calloc'd float array handle from a list of numbers.
+# Caller frees with c_free. 0 on allocation failure.
+fn isl_float_buf(values: list) -> handle {
+    let buf: handle = c_calloc(len(values) * 4, 1);
+    if (buf == 0) { return 0; }
+    var bytes: list = list();
+    var i: int = 0;
+    while (i < len(values)) {
+        let b: list = isl_f32_bytes(values[i]);
+        push(bytes, b[0]); push(bytes, b[1]);
+        push(bytes, b[2]); push(bytes, b[3]);
+        i = i + 1;
+    }
+    c_memcpy(buf, bytes, len(bytes));
+    return buf;
+}
+
+# Two near-white procedural textures (modulated over the
+# declared colour, so the palette does not move): id 1
+# checker+speckle for sea/grass/trees, id 2 stripes for
+# house/roof/lighthouse. Binding an unused name creates the
+# texture object; no glGenTextures out-pointer needed.
+fn isl_make_texture(id: int, kind: int) -> nil {
+    var pixels: list = list();
+    var y: int = 0;
+    while (y < 64) {
+        var x: int = 0;
+        while (x < 64) {
+            var v: int = 255;
+            if (kind == 1) {
+                let cell: int = floor(x / 8) + floor(y / 8);
+                if (cell % 2 == 0) { v = 228; }
+                let h: int = (x * 374761 + y * 668265) % 1000;
+                if (h >= 860) { v = 205; }
+            } else {
+                if (floor(y / 6) % 2 == 0) { v = 218; }
+            }
+            push(pixels, v); push(pixels, v);
+            push(pixels, v);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    gl_bind_texture(3553, id);
+    gl_tex_param(3553, 10240, 9729);
+    gl_tex_param(3553, 10241, 9987);
+    gl_tex_param(3553, 10242, 10497);
+    gl_tex_param(3553, 10243, 10497);
+    glu_build_mipmaps(3553, 6407, 64, 64, 6407, 5121,
+                      pixels);
+    return nil;
+}
+
+fn isl_texture(id: int) -> nil {
+    if (id == 0) {
+        gl_disable(3553);
+    } else {
+        gl_enable(3553);
+        gl_bind_texture(3553, id);
+    }
+    return nil;
+}
+
+fn isl_shade(r: num, g: num, b: num, f: num) -> nil {
+    let tint: num = 0.82 + 0.18 * f;
+    gl_color(r * tint, g * tint, b * tint);
+    return nil;
+}
+
+# Face normal + planar-ish texcoords from position, so every
+# helper below is lit and textured without extra parameters.
+fn isl_face_normal(x1: num, y1: num, z1: num,
+                   x2: num, y2: num, z2: num,
+                   x3: num, y3: num, z3: num) -> nil {
+    let e1x: num = x2 - x1;
+    let e1y: num = y2 - y1;
+    let e1z: num = z2 - z1;
+    let e2x: num = x3 - x1;
+    let e2y: num = y3 - y1;
+    let e2z: num = z3 - z1;
+    gl_normal(e1y * e2z - e1z * e2y,
+              e1z * e2x - e1x * e2z,
+              e1x * e2y - e1y * e2x);
+    return nil;
+}
+
+fn isl_vertex(x: num, y: num, z: num) -> nil {
+    gl_tex_coord(x * 0.35 + z * 0.15, y * 0.35 + z * 0.1);
+    gl_vertex(x, y, z);
+    return nil;
+}
+
+fn isl_quad(x1: num, y1: num, z1: num,
+            x2: num, y2: num, z2: num,
+            x3: num, y3: num, z3: num,
+            x4: num, y4: num, z4: num,
+            r: num, g: num, b: num, f: num) -> nil {
+    gl_begin(7);
+    isl_shade(r, g, b, f);
+    isl_face_normal(x1, y1, z1, x2, y2, z2, x3, y3, z3);
+    isl_vertex(x1, y1, z1); isl_vertex(x2, y2, z2);
+    isl_vertex(x3, y3, z3); isl_vertex(x4, y4, z4);
+    gl_end();
+    return nil;
+}
+
+fn isl_tri(x1: num, y1: num, z1: num,
+           x2: num, y2: num, z2: num,
+           x3: num, y3: num, z3: num,
+           r: num, g: num, b: num, f: num) -> nil {
+    gl_begin(4);
+    isl_shade(r, g, b, f);
+    isl_face_normal(x1, y1, z1, x2, y2, z2, x3, y3, z3);
+    isl_vertex(x1, y1, z1); isl_vertex(x2, y2, z2);
+    isl_vertex(x3, y3, z3);
+    gl_end();
+    return nil;
+}
+
+fn isl_box(cx: num, cy: num, cz: num,
+           sx: num, sy: num, sz: num,
+           r: num, g: num, b: num) -> nil {
+    let x0: num = cx - sx / 2; let x1: num = cx + sx / 2;
+    let y0: num = cy - sy / 2; let y1: num = cy + sy / 2;
+    let z0: num = cz - sz / 2; let z1: num = cz + sz / 2;
+    isl_quad(x0, y1, z0, x1, y1, z0, x1, y1, z1, x0, y1, z1,
+             r, g, b, 1.0);
+    isl_quad(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1,
+             r, g, b, 0.85);
+    isl_quad(x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0,
+             r, g, b, 0.62);
+    isl_quad(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1,
+             r, g, b, 0.72);
+    isl_quad(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0,
+             r, g, b, 0.78);
+    isl_quad(x0, y0, z1, x1, y0, z1, x1, y0, z0, x0, y0, z0,
+             r, g, b, 0.5);
+    return nil;
+}
+
+# Tapered cylinder (frustum), capped on top.
+fn isl_cylinder(cx: num, base_y: num, cz: num,
+                r_bottom: num, r_top: num, height: num,
+                segments: int,
+                r: num, g: num, b: num) -> nil {
+    var i: int = 0;
+    while (i < segments) {
+        let a1: num = i * 6.283185307 / segments;
+        let a2: num = (i + 1) * 6.283185307 / segments;
+        let f: num = 0.72 + 0.28 * (0.5 + 0.5 * cos(a1 + 0.8));
+        isl_quad(cx + cos(a1) * r_bottom, base_y,
+                 cz + sin(a1) * r_bottom,
+                 cx + cos(a2) * r_bottom, base_y,
+                 cz + sin(a2) * r_bottom,
+                 cx + cos(a2) * r_top, base_y + height,
+                 cz + sin(a2) * r_top,
+                 cx + cos(a1) * r_top, base_y + height,
+                 cz + sin(a1) * r_top,
+                 r, g, b, f);
+        i = i + 1;
+    }
+    gl_begin(6);
+    isl_shade(r, g, b, 1.0);
+    gl_normal(0, 1, 0);
+    isl_vertex(cx, base_y + height, cz);
+    i = 0;
+    while (i <= segments) {
+        let a: num = i * 6.283185307 / segments;
+        isl_vertex(cx + cos(a) * r_top, base_y + height,
+                   cz + sin(a) * r_top);
+        i = i + 1;
+    }
+    gl_end();
+    return nil;
+}
+
+fn isl_cone(cx: num, base_y: num, cz: num,
+            radius: num, height: num, segments: int,
+            r: num, g: num, b: num) -> nil {
+    var i: int = 0;
+    while (i < segments) {
+        let a1: num = i * 6.283185307 / segments;
+        let a2: num = (i + 1) * 6.283185307 / segments;
+        let f: num = 0.7 + 0.3 * (0.5 + 0.5 * cos(a1 + 0.8));
+        isl_tri(cx + cos(a1) * radius, base_y,
+                cz + sin(a1) * radius,
+                cx + cos(a2) * radius, base_y,
+                cz + sin(a2) * radius,
+                cx, base_y + height, cz, r, g, b, f);
+        i = i + 1;
+    }
+    return nil;
+}
+
+fn isl_disc(cx: num, y: num, cz: num, radius: num,
+            segments: int, r: num, g: num, b: num) -> nil {
+    gl_begin(6);
+    gl_color(r, g, b);
+    gl_normal(0, 1, 0);
+    gl_tex_coord(cx * 0.12 + 0.5, cz * 0.12 + 0.5);
+    gl_vertex(cx, y, cz);
+    var i: int = 0;
+    while (i <= segments) {
+        let a: num = i * 6.283185307 / segments;
+        let vx: num = cx + cos(a) * radius;
+        let vz: num = cz + sin(a) * radius;
+        gl_tex_coord(vx * 0.12 + 0.5, vz * 0.12 + 0.5);
+        gl_vertex(vx, y, vz);
+        i = i + 1;
+    }
+    gl_end();
+    return nil;
+}
+
+# Planar blob shadow: translucent dark ellipse on a ground
+# plane, offset along the sun's shadow direction by the
+# caller. Drawn after the opaque scene with depth writes
+# off; depth test keeps it under the objects it grounds.
+fn isl_shadow_blob(cx: num, y: num, cz: num,
+                   rx: num, rz: num, alpha: num) -> nil {
+    gl_begin(6);
+    gl_color4(2 / 100, 5 / 100, 3 / 100, alpha);
+    gl_vertex(cx, y, cz);
+    var i: int = 0;
+    while (i <= 20) {
+        let a: num = i * 6.283185307 / 20;
+        gl_vertex(cx + cos(a) * rx, y, cz + sin(a) * rz);
+        i = i + 1;
+    }
+    gl_end();
+    return nil;
+}
+
+fn isl_flat_ring(cx: num, y: num, cz: num,
+                 r_inner: num, r_outer: num, segments: int,
+                 r: num, g: num, b: num) -> nil {
+    var i: int = 0;
+    while (i < segments) {
+        let a1: num = i * 6.283185307 / segments;
+        let a2: num = (i + 1) * 6.283185307 / segments;
+        isl_quad(cx + cos(a1) * r_inner, y,
+                 cz + sin(a1) * r_inner,
+                 cx + cos(a2) * r_inner, y,
+                 cz + sin(a2) * r_inner,
+                 cx + cos(a2) * r_outer, y,
+                 cz + sin(a2) * r_outer,
+                 cx + cos(a1) * r_outer, y,
+                 cz + sin(a1) * r_outer, r, g, b, 1.0);
+        i = i + 1;
+    }
+    return nil;
+}
+
+fn isl_tree(x: num, z: num, s: num, tint: num) -> nil {
+    isl_cylinder(x, 0.72, z, 0.15 * s, 0.11 * s, 0.95 * s, 6,
+                 0.36, 0.23, 0.14);
+    isl_cone(x, 0.72 + 0.8 * s, z, 1.0 * s, 1.9 * s, 8,
+             0.08, 0.34 + tint, 0.15);
+    isl_cone(x, 0.72 + 1.9 * s, z, 0.68 * s, 1.4 * s, 8,
+             0.10, 0.42 + tint, 0.18);
+    return nil;
+}
+
+fn isl_scene(t: num) -> nil {
+    # Sea, foam ring, island frustum, grass cap.
+    isl_texture(1);
+    isl_disc(0, 0, 0, 42, 36, 0.05, 0.30, 0.55);
+    isl_flat_ring(0, 0.03, 0, 6.6, 7.3, 36, 0.55, 0.78, 0.88);
+    isl_cylinder(0, 0, 0, 6.2, 5.1, 0.72, 18,
+                 0.76, 0.62, 0.38);
+    isl_disc(0, 0.73, 0, 5.08, 18, 0.18, 0.46, 0.22);
+
+    # House: walls, gabled roof, door, lit windows.
+    isl_texture(2);
+    isl_box(-1.7, 1.67, -1.2, 2.2, 1.9, 2.0, 0.94, 0.87, 0.73);
+    let rx0: num = -3.05; let rx1: num = -0.35;
+    let rz0: num = -2.45; let rz1: num = 0.05;
+    let ry: num = 2.62; let ridge_y: num = 3.52;
+    let ridge_z: num = -1.2;
+    isl_quad(rx0, ry, rz1, rx1, ry, rz1,
+             rx1, ridge_y, ridge_z, rx0, ridge_y, ridge_z,
+             0.76, 0.26, 0.17, 0.95);
+    isl_quad(rx1, ry, rz0, rx0, ry, rz0,
+             rx0, ridge_y, ridge_z, rx1, ridge_y, ridge_z,
+             0.76, 0.26, 0.17, 0.68);
+    isl_tri(rx0, ry, rz0, rx0, ry, rz1, rx0, ridge_y, ridge_z,
+            0.90, 0.83, 0.69, 0.8);
+    isl_tri(rx1, ry, rz1, rx1, ry, rz0, rx1, ridge_y, ridge_z,
+            0.90, 0.83, 0.69, 0.88);
+    isl_box(-1.7, 1.32, -0.16, 0.55, 1.2, 0.1,
+            0.40, 0.23, 0.12);
+    # Lit windows are emissive: no lighting, no texture.
+    isl_texture(0);
+    gl_disable(2896);
+    isl_box(-2.35, 1.9, -0.17, 0.45, 0.55, 0.08,
+            1.0, 0.74, 0.32);
+    isl_box(-1.05, 1.9, -0.17, 0.45, 0.55, 0.08,
+            1.0, 0.74, 0.32);
+    gl_enable(2896);
+
+    # Lighthouse: striped tower, gallery, lamp, roof.
+    isl_texture(2);
+    isl_cylinder(3.0, 0.72, -2.3, 0.62, 0.53, 1.4, 12,
+                 0.95, 0.94, 0.91);
+    isl_cylinder(3.0, 2.12, -2.3, 0.54, 0.48, 0.8, 12,
+                 0.82, 0.19, 0.15);
+    isl_cylinder(3.0, 2.92, -2.3, 0.49, 0.43, 1.1, 12,
+                 0.95, 0.94, 0.91);
+    isl_cylinder(3.0, 4.02, -2.3, 0.64, 0.64, 0.18, 12,
+                 0.32, 0.36, 0.42);
+    isl_texture(0);
+    gl_disable(2896);
+    isl_cone(3.0, 4.2, -2.3, 0.34, 0.45, 10,
+             1.0, 0.85, 0.45);
+    isl_cone(3.0, 5.1, -2.3, 0.34, -0.45, 10,
+             1.0, 0.80, 0.40);
+    gl_enable(2896);
+    isl_cone(3.0, 5.1, -2.3, 0.56, 0.72, 12,
+             0.30, 0.34, 0.40);
+
+    # Trees, rocks, path stones.
+    isl_texture(1);
+    isl_tree(-3.6, 1.4, 1.05, 0.0);
+    isl_tree(-2.9, -3.1, 0.85, 0.06);
+    isl_tree(1.2, 3.5, 0.95, 0.03);
+    isl_tree(4.2, 0.7, 0.75, 0.09);
+    isl_tree(-4.3, -1.1, 0.7, 0.05);
+    isl_box(2.6, 0.95, 2.6, 1.5, 0.55, 1.1, 0.48, 0.50, 0.53);
+    isl_box(-3.9, 0.92, 3.1, 1.1, 0.45, 0.9, 0.54, 0.55, 0.57);
+    var stone: int = 0;
+    while (stone < 5) {
+        isl_box(-1.2 + stone * 0.72, 0.78,
+                0.75 + stone * 0.55, 0.62, 0.12, 0.5,
+                0.70, 0.68, 0.62);
+        stone = stone + 1;
+    }
+
+    # Golden ring sculpture, spinning on its post.
+    isl_texture(0);
+    isl_box(2.9, 1.05, 3.4, 0.18, 0.7, 0.18, 0.4, 0.42, 0.46);
+    gl_push_matrix();
+    gl_translate(29 / 10, 215 / 100, 34 / 10);
+    gl_rotate(t * 50, 0, 1, 0);
+    var seg: int = 0;
+    while (seg < 24) {
+        let a1: num = seg * 6.283185307 / 24;
+        let a2: num = (seg + 1) * 6.283185307 / 24;
+        let f: num = 0.75 + 0.25 * (0.5 + 0.5 * cos(a1));
+        isl_quad(cos(a1) * 0.88, sin(a1) * 0.88, 0,
+                 cos(a2) * 0.88, sin(a2) * 0.88, 0,
+                 cos(a2) * 1.15, sin(a2) * 1.15, 0,
+                 cos(a1) * 1.15, sin(a1) * 1.15, 0,
+                 0.88, 0.70, 0.30, f);
+        seg = seg + 1;
+    }
+    gl_pop_matrix();
+
+    # Planar blob shadows, offset along the sun direction
+    # (+0.55, +0.35 per unit height, as the software scene):
+    # island on the sea, then house/lighthouse/trees/ring on
+    # the grass. Translucent, depth writes off.
+    isl_texture(0);
+    gl_disable(2896);
+    gl_enable(3042);
+    gl_blend_func(770, 771);
+    gl_depth_mask(false);
+    isl_shadow_blob(0.6, 0.04, 0.4, 7.6, 7.0, 0.22);
+    isl_shadow_blob(-0.5, 0.76, -0.4, 2.3, 1.7, 0.34);
+    isl_shadow_blob(5.4, 0.76, -0.7, 1.0, 0.8, 0.34);
+    isl_shadow_blob(-2.4, 0.76, 2.2, 1.2, 0.95, 0.32);
+    isl_shadow_blob(-1.9, 0.76, -2.4, 1.0, 0.8, 0.32);
+    isl_shadow_blob(2.2, 0.76, 4.2, 1.1, 0.9, 0.32);
+    isl_shadow_blob(5.0, 0.76, 1.3, 0.9, 0.75, 0.32);
+    isl_shadow_blob(-3.5, 0.76, -0.5, 0.85, 0.7, 0.32);
+    isl_shadow_blob(3.8, 0.76, 3.9, 1.25, 1.0, 0.30);
+    gl_depth_mask(true);
+    gl_disable(3042);
+    gl_enable(2896);
+    return nil;
+}
+
+fn isl_render(frame: int, light_pos: handle) -> nil {
+    let t: num = frame / 60;
+    gl_clear_color(45 / 100, 68 / 100, 92 / 100, 1);
+    gl_clear(16640);
+    gl_matrix_mode(5888);
+    gl_load_identity();
+    gl_translate(0, -24 / 10, -175 / 10);
+    gl_rotate(17, 1, 0, 0);
+    gl_rotate(35 + t * 18, 0, 1, 0);
+    # Re-aim the directional light in world space: GL
+    # transforms the position by the current modelview, so
+    # specifying it after the camera orbit keeps the sun
+    # fixed over the island instead of glued to the viewer.
+    gl_light_fv(16384, 4611, light_pos);
+    isl_scene(t);
+    gl_flush();
+    return nil;
+}
+
+# Sample the back buffer on a grid, counting pixels that are
+# not the sky colour (reference pixel at the top-left corner,
+# which the fixed orbit keeps sky). Returns [non_sky, sky,
+# gl_error]. Caller must run this before the final swap.
+fn isl_readback_grid(sky_buf: handle, px_buf: handle) -> list {
+    gl_finish();
+    gl_read(4, 596, 1, 1, 6407, 5121, sky_buf);
+    var non_sky: int = 0;
+    var sky: int = 0;
+    var gy: int = 0;
+    while (gy < 19) {
+        var gx: int = 0;
+        while (gx < 23) {
+            let sample_x: int = 40 + gx * 40;
+            let sample_y: int = 30 + gy * 30;
+            gl_read(sample_x, sample_y, 1, 1, 6407, 5121,
+                    px_buf);
+            if (c_memcmp(px_buf, sky_buf, 3) == 0) {
+                sky = sky + 1;
+            } else {
+                non_sky = non_sky + 1;
+            }
+            gx = gx + 1;
+        }
+        gy = gy + 1;
+    }
+    var err_box: list = list(gl_error());
+    return list(non_sky, sky, err_box[0]);
+}
+
+fn isl_shutdown(gfx_handle: int, hwnd: handle, dc: handle,
+                ctx: handle) -> nil {
+    if (ctx != 0) {
+        wgl_current(0, 0);
+        wgl_delete(ctx);
+    }
+    if (dc != 0) { release_dc(hwnd, dc); }
+    gfx_close(gfx_handle);
+    return nil;
+}
+
+fn main() -> int {
+    let argv: list = args();
+    var frames_wanted: int = 600;
+    if (len(argv) > 1) {
+        print("usage: island_gpu_wgl [frames 1..3600]");
+        return 2;
+    }
+    if (len(argv) == 1) {
+        let parsed: map = try_parse_int(argv[0]);
+        if (not parsed["ok"] or parsed["value"] < 1 or
+            parsed["value"] > 3600) {
+            print("usage: island_gpu_wgl [frames 1..3600]");
+            return 2;
+        }
+        frames_wanted = parsed["value"];
+    }
+
+    let opened: map = gfx_open(960, 600, "NOD3 Island GPU",
+                               "window");
+    if (not opened["ok"]) {
+        print("error=window_open_failed detail=" +
+              opened["error"]);
+        return 2;
+    }
+    let gfx_handle: int = opened["value"]["handle"];
+    let hwnd: handle = opened["value"]["native_handle"];
+    print("backend=" + opened["value"]["backend"]);
+    if (hwnd == 0 or not is_window(hwnd)) {
+        print("error=no_native_window");
+        gfx_close(gfx_handle);
+        return 2;
+    }
+    let dc: handle = get_dc(hwnd);
+    if (dc == 0) {
+        print("error=get_dc_failed");
+        gfx_close(gfx_handle);
+        return 2;
+    }
+    # PIXELFORMATDESCRIPTOR (40 bytes): nSize=40, nVersion=1,
+    # dwFlags=DRAW_TO_WINDOW|SUPPORT_OPENGL|DOUBLEBUFFER
+    # (0x04|0x20|0x01=37), iPixelType=RGBA(0), cColorBits=32
+    # (offset 9), cDepthBits=24 (offset 23), iLayerType=0.
+    var pfd: bytes = list();
+    var i: int = 0;
+    while (i < 40) { push(pfd, 0); i = i + 1; }
+    pfd[0] = 40; pfd[2] = 1; pfd[4] = 37; pfd[9] = 32;
+    pfd[23] = 24;
+    let format: int = choose_format(dc, pfd);
+    if (format == 0 or not set_format(dc, format, pfd)) {
+        print("error=pixel_format_failed");
+        isl_shutdown(gfx_handle, hwnd, dc, 0);
+        return 2;
+    }
+    print("pixel_format=" + str(format) +
+          " depth_bits=24 double_buffer=true");
+    let ctx: handle = wgl_ctx(dc);
+    if (ctx == 0 or not wgl_current(dc, ctx)) {
+        print("error=wgl_context_failed");
+        isl_shutdown(gfx_handle, hwnd, dc, ctx);
+        return 2;
+    }
+
+    let vendor: str = gl_string(7936);
+    let renderer: str = gl_string(7937);
+    let version: str = gl_string(7938);
+    print("gl_vendor=" + vendor);
+    print("gl_renderer=" + renderer);
+    print("gl_version=" + version);
+    let renderer_class: str = isl_classify(vendor, renderer);
+    print("renderer_class=" + renderer_class);
+    if (renderer_class != "hardware") {
+        print("error=renderer_not_hardware class=" +
+              renderer_class);
+        isl_shutdown(gfx_handle, hwnd, dc, ctx);
+        return 3;
+    }
+
+    gl_viewport(0, 0, 960, 600);
+    gl_enable(2929);
+    gl_depth_func(513);
+    gl_disable(3024);
+    # Lighting/texture/fog state (all GL 1.1 exports).
+    gl_shade_model(7425);
+    gl_enable(2977);
+    gl_enable(2896);
+    gl_enable(16384);
+    gl_color_material(1032, 5634);
+    let light_ambient: handle = isl_float_buf(
+        list(0.34, 0.38, 0.46, 1));
+    let light_diffuse: handle = isl_float_buf(
+        list(1, 0.92, 0.78, 1));
+    let light_specular: handle = isl_float_buf(
+        list(0.35, 0.35, 0.35, 1));
+    let light_pos: handle = isl_float_buf(
+        list(-0.47, 0.85, -0.3, 0));
+    let mat_specular: handle = isl_float_buf(
+        list(0.3, 0.3, 0.3, 1));
+    let fog_color: handle = isl_float_buf(
+        list(0.45, 0.68, 0.92, 1));
+    if (light_ambient == 0 or light_diffuse == 0 or
+        light_specular == 0 or light_pos == 0 or
+        mat_specular == 0 or fog_color == 0) {
+        print("error=alloc_failed");
+        isl_shutdown(gfx_handle, hwnd, dc, ctx);
+        return 2;
+    }
+    gl_light_fv(16384, 4608, light_ambient);
+    gl_light_fv(16384, 4609, light_diffuse);
+    gl_light_fv(16384, 4610, light_specular);
+    gl_material_fv(1032, 4610, mat_specular);
+    gl_material_f(1032, 5633, 24);
+    isl_make_texture(1, 1);
+    isl_make_texture(2, 2);
+    gl_enable(2912);
+    gl_fog_f(2917, 2049);
+    gl_fog_f(2914, 12 / 1000);
+    gl_fog_fv(2918, fog_color);
+    print("features=gl11_lighting+procedural_textures+" +
+          "planar_shadows+fog shaders=unavailable_ffi");
+    gl_matrix_mode(5889);
+    gl_load_identity();
+    # 50-degree vertical fov, aspect 960/600, near 0.1.
+    gl_frustum(-0.0746, 0.0746, -0.0466, 0.0466, 0.1, 140);
+    var setup_err_box: list = list(gl_error());
+    if (setup_err_box[0] != 0) {
+        print("error=gl_setup_failed gl_error=" +
+              str(setup_err_box[0]));
+        isl_shutdown(gfx_handle, hwnd, dc, ctx);
+        return 4;
+    }
+
+    # MSG is 28 bytes on x86 and 48 on x64; a 48-byte buffer
+    # covers both. Message UINT sits at offset 4 (x86) or 8
+    # (x64, after the 8-byte HWND whose high half is zero in
+    # practice). Templates are compared with memcmp because
+    # NOD3 cannot dereference the MSG handle. The x64 branch
+    # also requires offset 4 to be zero, so an x86 wParam of
+    # 2/16/18 at offset 8 can never fake a close message.
+    let msg: handle = c_calloc(48, 1);
+    let tmpl_close: handle = c_calloc(4, 1);
+    let tmpl_quit: handle = c_calloc(4, 1);
+    let tmpl_destroy: handle = c_calloc(4, 1);
+    let tmpl_zero: handle = c_calloc(4, 1);
+    let sky_buf: handle = c_calloc(3, 1);
+    let px_buf: handle = c_calloc(3, 1);
+    if (msg == 0 or tmpl_close == 0 or tmpl_quit == 0 or
+        tmpl_destroy == 0 or tmpl_zero == 0 or
+        sky_buf == 0 or px_buf == 0) {
+        print("error=alloc_failed");
+        var bufs: list = list(msg, tmpl_close, tmpl_quit,
+            tmpl_destroy, tmpl_zero, sky_buf, px_buf);
+        var bi: int = 0;
+        while (bi < len(bufs)) {
+            if (bufs[bi] != 0) { c_free(bufs[bi]); }
+            bi = bi + 1;
+        }
+        isl_shutdown(gfx_handle, hwnd, dc, ctx);
+        return 2;
+    }
+    c_memcpy(tmpl_close, list(16, 0, 0, 0), 4);
+    c_memcpy(tmpl_quit, list(18, 0, 0, 0), 4);
+    c_memcpy(tmpl_destroy, list(2, 0, 0, 0), 4);
+    var msg_box: list = list(msg);
+    let msg_at4: int = msg_box[0] + 4;
+    let msg_at8: int = msg_box[0] + 8;
+
+    var rendered: int = 0;
+    var gl_err: int = 0;
+    var swap_ok: bool = true;
+    var reason: str = "completed";
+    var readback: list = list(0, 0, 0);
+    var readback_done: bool = false;
+    let started: num = monotonic();
+    while (rendered < frames_wanted) {
+        if (not is_window(hwnd)) {
+            reason = "window_destroyed";
+            break;
+        }
+        var stop: bool = false;
+        var guard: int = 0;
+        while (guard < 256 and
+               peek_message(msg, 0, 0, 0, 1)) {
+            if (c_memcmp(msg_at4, tmpl_close, 4) == 0 or
+                c_memcmp(msg_at4, tmpl_quit, 4) == 0 or
+                c_memcmp(msg_at4, tmpl_destroy, 4) == 0 or
+                (c_memcmp(msg_at4, tmpl_zero, 4) == 0 and
+                 (c_memcmp(msg_at8, tmpl_close, 4) == 0 or
+                  c_memcmp(msg_at8, tmpl_quit, 4) == 0 or
+                  c_memcmp(msg_at8, tmpl_destroy, 4) == 0))) {
+                stop = true;
+                reason = "window_closed";
+            }
+            translate_message(msg);
+            dispatch_message(msg);
+            guard = guard + 1;
+        }
+        let esc: int = async_key_state(27);
+        if (esc < 0 or esc >= 32768) {
+            stop = true;
+            reason = "escape";
+        }
+        isl_render(rendered, light_pos);
+        var err_box: list = list(gl_error());
+        if (err_box[0] != 0 and gl_err == 0) {
+            gl_err = err_box[0];
+            reason = "gl_error";
+        }
+        let is_final: bool = stop or gl_err != 0 or
+            rendered == frames_wanted - 1;
+        if (is_final) {
+            readback = isl_readback_grid(sky_buf, px_buf);
+            readback_done = true;
+            if (readback[2] != 0 and gl_err == 0) {
+                gl_err = readback[2];
+                reason = "gl_error";
+            }
+        }
+        if (not swap_buffers(dc)) {
+            swap_ok = false;
+            reason = "swap_failed";
+        }
+        rendered = rendered + 1;
+        if (is_final or not swap_ok) { break; }
+    }
+    var elapsed: num = monotonic() - started;
+    if (elapsed <= 0) { elapsed = 0.001; }
+
+    c_free(msg); c_free(tmpl_close); c_free(tmpl_quit);
+    c_free(tmpl_destroy); c_free(tmpl_zero); c_free(sky_buf); c_free(px_buf);
+    c_free(light_ambient); c_free(light_diffuse);
+    c_free(light_specular); c_free(light_pos);
+    c_free(mat_specular); c_free(fog_color);
+    print("frames_requested=" + str(frames_wanted) +
+          " frames_rendered=" + str(rendered) +
+          " reason=" + reason);
+    print("elapsed_ms=" + str(floor(elapsed * 1000)) +
+          " fps=" + str(floor(rendered / elapsed * 10) / 10));
+    print("gl_error=" + str(gl_err) +
+          " swap_ok=" + str(swap_ok));
+    if (readback_done) {
+        print("readback_grid=23x19 non_sky=" +
+              str(readback[0]) + " sky=" + str(readback[1]) +
+              " total=" + str(readback[0] + readback[1]));
+    } else {
+        print("readback_grid=skipped reason=" + reason);
+    }
+    isl_shutdown(gfx_handle, hwnd, dc, ctx);
+    if (not swap_ok or gl_err != 0 or not readback_done) {
+        return 4;
+    }
+    # Gate: the scene must cover a real share of the frame
+    # (sea + island alone are far above this) and some sky
+    # must remain, so an all-sky or all-filled frame fails.
+    if (readback[0] < 50 or readback[1] < 10) {
+        print("error=readback_gate_failed");
+        return 4;
+    }
+    print("result=ok hardware_gl island presented");
+    return 0;
+}

@@ -1,0 +1,69 @@
+capabilities stdin;
+
+fn main() {
+    let raw_rows = split(read_stdin(), "\n");
+    let rows = [];
+    for raw_row in raw_rows {
+        var row = raw_row;
+        if len(row) > 0 and slice(row, len(row) - 1, len(row)) == "\r" {
+            row = slice(row, 0, len(row) - 1);
+        }
+        if len(row) > 0 {
+            push(rows, row);
+        }
+    }
+    if len(rows) == 0 {
+        print(-1);
+        return 0;
+    }
+    let row_count = len(rows);
+    let col_count = len(rows[0]);
+    var start = -1;
+    var target = -1;
+    for r in range(0, row_count) {
+        for c in range(0, col_count) {
+            let ch = slice(rows[r], c, c + 1);
+            if ch == "S" {
+                start = r * col_count + c;
+            } else if ch == "E" {
+                target = r * col_count + c;
+            }
+        }
+    }
+    if start == -1 or target == -1 {
+        print(-1);
+        return 0;
+    }
+    let dist = [];
+    for i in range(0, row_count * col_count) {
+        push(dist, -1);
+    }
+    let queue = [];
+    push(queue, start);
+    dist[start] = 0;
+    var head = 0;
+    let dr = [-1, 1, 0, 0];
+    let dc = [0, 0, -1, 1];
+    while head < len(queue) {
+        let pos = queue[head];
+        head += 1;
+        if pos == target {
+            break;
+        }
+        let r = floor(pos / col_count);
+        let c = pos % col_count;
+        for d in range(0, 4) {
+            let nr = r + dr[d];
+            let nc = c + dc[d];
+            if nr >= 0 and nr < row_count and nc >= 0 and nc < col_count {
+                let npos = nr * col_count + nc;
+                if dist[npos] == -1 and slice(rows[nr], nc, nc + 1) != "#" {
+                    dist[npos] = dist[pos] + 1;
+                    push(queue, npos);
+                }
+            }
+        }
+    }
+    print(dist[target]);
+    return 0;
+}

@@ -1,0 +1,16 @@
+{
+  "model": "Muse Spark (Muse subagent leaves)",
+  "provider": "Meta Muse harness",
+  "date": "2026-12-14",
+  "external_model": false,
+  "independent": true,
+  "independence_grade": "Fresh-context Muse subagent leaves, same family as coordinator, NOT an external model; each leaf instructed to read exactly one sealed prompt file and nothing else, no repo/tasks/answers access by instruction; harness standing context + filesystem access make this instruction-based and operator-attested, not mechanically enforced. Wrapper: content-free instruction naming the single prompt file to read (prompt not pasted verbatim into spawn message; leaf read the sealed file itself).",
+  "leaves": 20,
+  "wrapper": "Fresh-context benchmark leaf. Read exactly this one file and nothing else... Reply with only the program source",
+  "seal_manifest_sha256_before_answers": "0f48844e72750b96e0149438e2276a7310529e3879dc3725750652e09c36be46",
+  "nod3c_sha256": "280242b35426d7303a469af5c08745b42f85c7315848f87b5c2e08921787a2ce",
+  "l0_spec_bytes": 4343,
+  "token_source": "estimate ceil(bytes/4); no provider usage available",
+  "usage": null,
+  "wall_time_per_leaf": null
+}

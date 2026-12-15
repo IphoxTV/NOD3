@@ -1,0 +1,667 @@
+{
+ "seal_ok": true,
+ "seal_problems": [],
+ "scoring_wall_s": 25.46,
+ "reports": [
+  {
+   "answer_dir": "bench/fresco_2026-12-14/answers/fresh-muse-2026-12-14",
+   "meta": {},
+   "meta_warnings": [
+    "meta.json missing 'model'",
+    "meta.json missing 'date'",
+    "meta.json missing 'independence_grade'",
+    "meta.json missing 'external_model'"
+   ],
+   "languages": {
+    "nod3": {
+     "summary": {
+      "tasks": 10,
+      "check_first_try": 10,
+      "pass_first_shot": 10,
+      "pass_final": 10,
+      "repair_rounds_total": 0,
+      "permission_violations_total": 0,
+      "context_bytes_total": 68163,
+      "output_bytes_total": 14243,
+      "context_tokens_est_total": 17041,
+      "output_tokens_est_total": 3561,
+      "total_tokens_est_fresh_context_each": 20602,
+      "common_prefix_bytes": 6301,
+      "total_tokens_est_prefix_paid_once": 6418,
+      "median_check_ms": 5.2,
+      "total_build_ms": 23950.1,
+      "total_run_ms": 51.2,
+      "token_source": "estimate ceil(bytes/4)",
+      "usage_reported": null
+     },
+     "tasks": [
+      {
+       "id": "g01_seat_allocator",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6865,
+       "context_tokens_est": 1717,
+       "output_bytes": 525,
+       "output_tokens_est": 132,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 39.8,
+        "build_ms": 2961.3,
+        "run_ms": 5.5,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 39.8,
+        "build_ms": 2961.3,
+        "run_ms": 5.5,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g02_log_windows",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6733,
+       "context_tokens_est": 1684,
+       "output_bytes": 834,
+       "output_tokens_est": 209,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 16.9,
+        "build_ms": 2166.3,
+        "run_ms": 4.6,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 16.9,
+        "build_ms": 2166.3,
+        "run_ms": 4.6,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g03_maze_bfs",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6705,
+       "context_tokens_est": 1677,
+       "output_bytes": 1823,
+       "output_tokens_est": 456,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 3.2,
+        "build_ms": 1923.4,
+        "run_ms": 5.1,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 3.2,
+        "build_ms": 1923.4,
+        "run_ms": 5.1,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g04_invoice_tax",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6857,
+       "context_tokens_est": 1715,
+       "output_bytes": 1138,
+       "output_tokens_est": 285,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 5.8,
+        "build_ms": 2708.1,
+        "run_ms": 5.4,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 5.8,
+        "build_ms": 2708.1,
+        "run_ms": 5.4,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g05_semver_sort",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 7052,
+       "context_tokens_est": 1763,
+       "output_bytes": 3579,
+       "output_tokens_est": 895,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 4.3,
+        "build_ms": 1901.6,
+        "run_ms": 5.0,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 4.3,
+        "build_ms": 1901.6,
+        "run_ms": 5.0,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g06_file_diff",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6885,
+       "context_tokens_est": 1722,
+       "output_bytes": 1134,
+       "output_tokens_est": 284,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 4.7,
+        "build_ms": 1990.1,
+        "run_ms": 5.2,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 4.7,
+        "build_ms": 1990.1,
+        "run_ms": 5.2,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g07_stdin_stats",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6696,
+       "context_tokens_est": 1674,
+       "output_bytes": 574,
+       "output_tokens_est": 144,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 18.5,
+        "build_ms": 2802.1,
+        "run_ms": 5.1,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 18.5,
+        "build_ms": 2802.1,
+        "run_ms": 5.1,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g08_ring_buffer",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6876,
+       "context_tokens_est": 1719,
+       "output_bytes": 1437,
+       "output_tokens_est": 360,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 3.2,
+        "build_ms": 2560.1,
+        "run_ms": 4.9,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 3.2,
+        "build_ms": 2560.1,
+        "run_ms": 4.9,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g09_components",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6671,
+       "context_tokens_est": 1668,
+       "output_bytes": 2550,
+       "output_tokens_est": 638,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 3.8,
+        "build_ms": 1967.7,
+        "run_ms": 5.1,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 3.8,
+        "build_ms": 1967.7,
+        "run_ms": 5.1,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g10_conflicts",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 6823,
+       "context_tokens_est": 1706,
+       "output_bytes": 649,
+       "output_tokens_est": 163,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 19.1,
+        "build_ms": 2969.4,
+        "run_ms": 5.3,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 19.1,
+        "build_ms": 2969.4,
+        "run_ms": 5.3,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      }
+     ]
+    },
+    "python": {
+     "summary": {
+      "tasks": 10,
+      "check_first_try": 10,
+      "pass_first_shot": 10,
+      "pass_final": 10,
+      "repair_rounds_total": 0,
+      "permission_violations_total": 0,
+      "context_bytes_total": 9003,
+      "output_bytes_total": 6830,
+      "context_tokens_est_total": 2251,
+      "output_tokens_est_total": 1708,
+      "total_tokens_est_fresh_context_each": 3959,
+      "common_prefix_bytes": 385,
+      "total_tokens_est_prefix_paid_once": 3086,
+      "median_check_ms": 50.5,
+      "total_build_ms": 0,
+      "total_run_ms": 800.2,
+      "token_source": "estimate ceil(bytes/4)",
+      "usage_reported": null
+     },
+     "tasks": [
+      {
+       "id": "g01_seat_allocator",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 949,
+       "context_tokens_est": 238,
+       "output_bytes": 484,
+       "output_tokens_est": 121,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 51.4,
+        "build_ms": 0.0,
+        "run_ms": 81.3,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 51.4,
+        "build_ms": 0.0,
+        "run_ms": 81.3,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g02_log_windows",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 817,
+       "context_tokens_est": 205,
+       "output_bytes": 550,
+       "output_tokens_est": 138,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 51.9,
+        "build_ms": 0.0,
+        "run_ms": 80.4,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 51.9,
+        "build_ms": 0.0,
+        "run_ms": 80.4,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g03_maze_bfs",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 789,
+       "context_tokens_est": 198,
+       "output_bytes": 1198,
+       "output_tokens_est": 300,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 50.6,
+        "build_ms": 0.0,
+        "run_ms": 80.7,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 50.6,
+        "build_ms": 0.0,
+        "run_ms": 80.7,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g04_invoice_tax",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 941,
+       "context_tokens_est": 236,
+       "output_bytes": 835,
+       "output_tokens_est": 209,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 49.1,
+        "build_ms": 0.0,
+        "run_ms": 77.4,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 49.1,
+        "build_ms": 0.0,
+        "run_ms": 77.4,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g05_semver_sort",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 1136,
+       "context_tokens_est": 284,
+       "output_bytes": 626,
+       "output_tokens_est": 157,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 48.7,
+        "build_ms": 0.0,
+        "run_ms": 82.4,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 48.7,
+        "build_ms": 0.0,
+        "run_ms": 82.4,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g06_file_diff",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 969,
+       "context_tokens_est": 243,
+       "output_bytes": 498,
+       "output_tokens_est": 125,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 48.4,
+        "build_ms": 0.0,
+        "run_ms": 79.7,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 48.4,
+        "build_ms": 0.0,
+        "run_ms": 79.7,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g07_stdin_stats",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 780,
+       "context_tokens_est": 195,
+       "output_bytes": 368,
+       "output_tokens_est": 92,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 52.6,
+        "build_ms": 0.0,
+        "run_ms": 79.8,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 52.6,
+        "build_ms": 0.0,
+        "run_ms": 79.8,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g08_ring_buffer",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 960,
+       "context_tokens_est": 240,
+       "output_bytes": 759,
+       "output_tokens_est": 190,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 49.8,
+        "build_ms": 0.0,
+        "run_ms": 80.3,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 49.8,
+        "build_ms": 0.0,
+        "run_ms": 80.3,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g09_components",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 755,
+       "context_tokens_est": 189,
+       "output_bytes": 919,
+       "output_tokens_est": 230,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 50.3,
+        "build_ms": 0.0,
+        "run_ms": 80.1,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 50.3,
+        "build_ms": 0.0,
+        "run_ms": 80.1,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      },
+      {
+       "id": "g10_conflicts",
+       "attempts": 1,
+       "repair_rounds": 0,
+       "context_bytes": 907,
+       "context_tokens_est": 227,
+       "output_bytes": 593,
+       "output_tokens_est": 149,
+       "first_shot": {
+        "check_pass": true,
+        "check_ms": 52.2,
+        "build_ms": 0.0,
+        "run_ms": 78.1,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "final": {
+        "check_pass": true,
+        "check_ms": 52.2,
+        "build_ms": 0.0,
+        "run_ms": 78.1,
+        "pass": true,
+        "stage": "pass",
+        "error": "",
+        "permission_violations": []
+       },
+       "permission_violations_any_attempt": 0
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

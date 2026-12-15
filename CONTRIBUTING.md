@@ -19,8 +19,9 @@ notices intact where you touch third-party material (see
 ## Before you write code
 
 - The contract is `COVERAGE.md` (what is covered/partial/not, with
-  evidence) and `TARGETS.md` (ceilings, backend divergences). If a
-  change contradicts them, the change must update them in the same
+  evidence), `TARGETS.md` (ceilings, backend divergences), and
+  `STABILITY.md` (proposed preview tiers; not frozen). If a change
+  contradicts them, the change must update them in the same
   commit — docs never lag code here.
 - The language spec is `LLM_SPEC_CORE.md` / `LLM_SPEC.md`. NOD3 is
   deliberately lean: a new builtin or syntax form must argue why the
@@ -48,11 +49,16 @@ the output they claim.
 ## Issues
 
 A useful issue contains: what you ran (exact command), what you
-expected, what happened (exact output and exit code), platform and
-compiler/Python versions, and the smallest `.n3` program that shows
-it. For a wrong-result bug, state which backend (General C11 or
-PE64 IR79) — divergences between them are declared in `TARGETS.md`
-and anything beyond the declared list is a bug.
+expected, what happened (exact output and exit code), the exact
+version string (`nod3c --version`), platform and compiler/Python
+versions, and the smallest `.n3` program that shows it. For a
+wrong-result bug, state which backend (General C11 or PE64 IR79)
+— divergences between them are declared in `TARGETS.md` and
+anything beyond the declared list is a bug. Declared ceilings
+(`TARGETS.md`) that bite are still worth reporting as
+`declared-limit`: the workaround and the wording fix are ours to
+provide. How triage is rehearsed:
+`docs/maintenance/issue-simulation-2026-12-14.md`.
 
 ## Style
 

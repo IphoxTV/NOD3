@@ -1,0 +1,31 @@
+# unique: 100k elements, 30k distinct, argv[0] reps per shape
+# (str / num / mixed str+num+bool). Checksum pins length and the
+# first/last first-occurrence, so order regressions show up.
+import "std/idiom.n3";
+
+fn main() -> int {
+    let reps: int = try_parse_int(args()[0])["value"];
+    var us: list = [];
+    var un: list = [];
+    var mixed: list = [];
+    var i: int = 0;
+    while (i < 100000) {
+        push(us, "key" + str((i * 7919) % 30000));
+        push(un, (i * 7919) % 30000);
+        if (i % 3 == 0) { push(mixed, "k" + str(i % 10000)); }
+        else if (i % 3 == 1) { push(mixed, i % 10000); }
+        else { push(mixed, i % 2 == 0); }
+        i += 1;
+    }
+    var out: list = [];
+    var r: int = 0;
+    while (r < reps) { out = unique(us); r += 1; }
+    print(len(out), out[0], out[len(out) - 1]);
+    r = 0;
+    while (r < reps) { out = unique(un); r += 1; }
+    print(len(out), out[0], out[len(out) - 1]);
+    r = 0;
+    while (r < reps) { out = unique(mixed); r += 1; }
+    print(len(out), out[0], out[1]);
+    return 0;
+}

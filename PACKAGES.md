@@ -300,8 +300,10 @@ python tools/nod3pkg.py registry fingerprint --key FILE.pub
   archive cannot affect the install; `registry verify` never
   trusts the cache and verifies the registry as it stands.
 
-Worked example: `examples/packages/` (`demo-lib`, `demo-app`, a
-consumer). Measured end to end (publish -> install -> run, cold vs
+Worked examples: `examples/local-registry/` (one command: signed
+registry from `libs/`, install tablekit+datekit, verify, run the
+consumer, offline) and `examples/packages/` (`demo-lib`,
+`demo-app`, a consumer). Measured end to end (publish -> install -> run, cold vs
 warm cache, mirror, HMAC vs Ed25519, backtracking resolution):
 `bench/sistema_pkg/bench.py`. Hostile coverage - tampered
 index/archive, unindexed archive, wrong key, public-key publish

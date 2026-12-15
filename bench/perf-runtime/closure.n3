@@ -1,0 +1,13 @@
+fn apply(f: fn, n: int) -> int {
+    var a: int = 0;
+    var i: int = 0;
+    while (i < n) { a = a + f(i); i = i + 1; }
+    return a;
+}
+fn main() -> int {
+    let n: int = try_parse_int(args()[0])["value"];
+    let k: int = 1;
+    let f: fn = fn(x: int) -> int { return x + k; };
+    print(apply(f, n));
+    return 0;
+}

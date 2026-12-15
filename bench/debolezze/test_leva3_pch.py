@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Leva 3 PCH/opt1 safety tests for tools/nod3.py.
 
-Covers: PCH built+reused (gcc/clang), key changes with pack
+Covers: PCH built+reused (gcc/clang, MSVC via mock cl), key changes with pack
 defines and opt level, corrupt PCH falls back to plain compile,
 NOD3_NO_PCH, unwritable cache falls back to a temp build dir,
 concurrent runner builds sharing one cache, --opt1 output and
@@ -10,6 +10,7 @@ concurrent runner builds sharing one cache, --opt1 output and
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -107,11 +108,164 @@ def main() -> int:
             check(f"{cc}: sqlite pack program builds+runs via PCH", ok)
         os.environ.pop("CC", None)
 
+        # Clang PCH + thread pack: creation must carry -pthread
+        # or Clang refuses the PCH in the -pthread consumer and
+        # every thread program silently compiles plain.
+        if shutil.which("clang") and os.name != "nt":
+            tcache = tmp / "cache-thread-clang"
+            tcache.mkdir()
+            tsrc = tmp / "threadmain.c"
+            tsrc.write_text("#define NOD3_PACK_THREAD 1" + chr(10)
+                            + '#include "nod3_general_runtime.h"'
+                            + chr(10)
+                            + "int main(void){return 0;}" + chr(10))
+            targs = runner._runtime_pch(["clang"], tsrc, "-O2",
+                                        tcache)
+            ok = targs is not None
+            if ok:
+                texe = tmp / "threadmain"
+                # Consumer shape: -pthread via the link marker.
+                tsrc.write_text("/* NOD3-LINK: pthread */" + chr(10)
+                                + tsrc.read_text())
+                ok = runner.cc_compile(["clang"], tsrc, texe,
+                                       pch_args=targs) == 0
+            check("clang: thread-pack PCH builds and is consumed",
+                  ok)
+
         # NOD3_NO_PCH disables.
         os.environ["NOD3_NO_PCH"] = "1"
         check("NOD3_NO_PCH=1 disables PCH",
               runner._runtime_pch(["gcc"], gen, "-O2", tmp) is None)
         del os.environ["NOD3_NO_PCH"]
+
+
+
+        # MSVC PCH via a mock cl (POSIX only; on Windows the real
+        # cl path is exercised by building any program): banner
+        # arch probe, /Yc stub creation publishing the .pch+.obj
+        # pair, /Yu+/Fp+/D+runtime.obj consumption, key
+        # sensitivity to pack defines/opt/arch, CL and strict-head
+        # refusal, /Fo object pinning.
+        if os.name != "nt":
+            fakebin = tmp / "fakebin"
+            fakebin.mkdir()
+            fake_cl = fakebin / "cl"
+            fake_cl.write_text(
+                "#!/usr/bin/env python3" + chr(10)
+                + "import json, os, sys" + chr(10)
+                + "argv = sys.argv[1:]" + chr(10)
+                + "if not argv:" + chr(10)
+                + "    arch = os.environ.get('FAKE_CL_ARCH', 'x64')" + chr(10)
+                + "    print('Microsoft (R) C/C++ Optimizing Compiler "
+                  "Version 19.44 for ' + arch)" + chr(10)
+                + "    raise SystemExit(0)" + chr(10)
+                + "rec = {'argv': argv}" + chr(10)
+                + "for a in argv:" + chr(10)
+                + "    if a.startswith('/Fp') and "
+                  "'/Ycnod3_general_runtime.h' in argv:" + chr(10)
+                + "        open(a[3:], 'wb').write(b'fake-pch')" + chr(10)
+                + "    if a.startswith('/Fo'):" + chr(10)
+                + "        open(a[3:], 'wb').write(b'fake-obj')" + chr(10)
+                + "    if a.endswith('nod3_pch_stub.c'):" + chr(10)
+                + "        rec['stub'] = open(a).read()" + chr(10)
+                + "log = os.environ.get('FAKE_CL_LOG')" + chr(10)
+                + "open(log, 'a').write(json.dumps(rec) + chr(10))"
+                + chr(10))
+            fake_cl.chmod(0o755)
+            log = tmp / "fake-cl.log"
+            old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = str(fakebin) + os.pathsep + old_path
+            os.environ["FAKE_CL_LOG"] = str(log)
+            os.environ["VSCMD_ARG_TGT_ARCH"] = "x64"
+            try:
+                mcache = tmp / "cache-msvc"
+                mcache.mkdir()
+                margs = runner._runtime_pch(["cl"], gen, "-O2", mcache)
+                check("msvc: PCH pair built via mock cl",
+                      margs is not None
+                      and margs[0] == "/Yunod3_general_runtime.h"
+                      and margs[1].startswith("/Fp")
+                      and Path(margs[1][3:]).exists()
+                      and margs[-1].endswith("runtime.obj")
+                      and Path(margs[-1]).exists(), str(margs))
+                again = runner._runtime_pch(["cl"], gen, "-O2", mcache)
+                check("msvc: PCH reused (same args)", again == margs)
+                recs = [json.loads(line)
+                        for line in log.read_text().splitlines()]
+                check("msvc: one /Yc creation, stub includes runtime",
+                      len(recs) == 1
+                      and "/Ycnod3_general_runtime.h" in recs[0]["argv"]
+                      and "/O2" in recs[0]["argv"]
+                      and "/c" in recs[0]["argv"]
+                      and '#include "nod3_general_runtime.h"'
+                      in recs[0].get("stub", ""), str(recs))
+                pack = runner._runtime_pch(["cl"], gen_pack, "-O2",
+                                           mcache)
+                check("msvc: pack defines change the key",
+                      pack is not None and pack != margs
+                      and "/DNOD3_PACK_SQLITE=1" in pack)
+                recs = [json.loads(line)
+                        for line in log.read_text().splitlines()]
+                check("msvc: stub and /D carry pack define",
+                      "#define NOD3_PACK_SQLITE 1"
+                      in recs[-1].get("stub", "")
+                      and "/DNOD3_PACK_SQLITE=1" in recs[-1]["argv"],
+                      str(recs[-1]))
+                opt1 = runner._runtime_pch(["cl"], gen, "-O1", mcache)
+                check("msvc: opt level changes the key",
+                      opt1 is not None and opt1 != margs)
+                # Banner arch x86 (env agrees): different key.
+                os.environ["FAKE_CL_ARCH"] = "x86"
+                os.environ["VSCMD_ARG_TGT_ARCH"] = "x86"
+                runner._MSVC_ARCH.clear()
+                x86 = runner._runtime_pch(["cl"], gen, "-O2", mcache)
+                check("msvc: banner arch changes the key",
+                      x86 is not None and x86 != margs)
+                # Banner/env mismatch: plain, never a crossed PCH.
+                os.environ["VSCMD_ARG_TGT_ARCH"] = "x64"
+                check("msvc: arch mismatch gets no PCH",
+                      runner._runtime_pch(["cl"], gen, "-O2",
+                                          mcache) is None)
+                os.environ.pop("FAKE_CL_ARCH", None)
+                runner._MSVC_ARCH.clear()
+                check("msvc: /Od gets no PCH",
+                      runner._runtime_pch(["cl"], gen, "-O0",
+                                          mcache) is None)
+                os.environ["CL"] = "/DINJECTED=1"
+                check("msvc: CL set gets no PCH",
+                      runner._runtime_pch(["cl"], gen, "-O2",
+                                          mcache) is None)
+                del os.environ["CL"]
+                bad_head = tmp / "badhead.c"
+                bad_head.write_text(
+                    "#define SOMETHING 1" + chr(10)
+                    + '#include "nod3_general_runtime.h"' + chr(10))
+                check("msvc: non-pack define before include, no PCH",
+                      runner._runtime_pch(["cl"], bad_head, "-O2",
+                                          mcache) is None)
+                # Consumption argv: /Yu+/Fp+obj before source,
+                # /Fo pinned, /link incremental off.
+                log.write_text("")
+                out_exe = tmp / "mock-out.exe"
+                rc = runner.cc_compile(["cl"], gen, out_exe,
+                                       pch_args=pack)
+                rec = json.loads(log.read_text().splitlines()[0])
+                argv = rec["argv"]
+                check("msvc: cc_compile /Yu+obj before source, /Fo pinned",
+                      rc == 0
+                      and argv.index("/Yunod3_general_runtime.h")
+                      < argv.index(str(gen))
+                      and argv.index(pack[-1]) < argv.index(str(gen))
+                      and "/DNOD3_PACK_SQLITE=1" in argv
+                      and f"/Fo{tmp / 'mock-out.obj'}" in argv
+                      and f"/Fe:{out_exe}" in argv
+                      and "/INCREMENTAL:NO" in argv, str(argv))
+            finally:
+                os.environ["PATH"] = old_path
+                for name in ("FAKE_CL_LOG", "FAKE_CL_ARCH",
+                             "VSCMD_ARG_TGT_ARCH", "CL"):
+                    os.environ.pop(name, None)
+                runner._MSVC_ARCH.clear()
 
         # Unwritable cache: PCH lookup and whole build fall back.
         bad = Path("/proc/nod3-leva3-nope/cache")

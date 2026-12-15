@@ -356,9 +356,11 @@ Programs import `import "pkg:name";` (manifest entry) or
 the shared front-end (General and IR79 identical): ancestors of the
 importing file looking for `.nod3/packages/<name>/` then
 `vendor/<name>/`, then the working directory, then
-`$NOD3_PACKAGES/<name>/`. The compiler does not re-verify hashes at
-import time; `nod3pkg verify --project` re-hashes installed trees
-against the lockfile. Package code runs under the root program's
+`$NOD3_PACKAGES/<name>/`. The compiler re-verifies the imported
+module's SHA-256 at compile time against the packed manifest and,
+for `vendor/`/`.nod3/packages/` trees, against `nod3.lock.json`
+(`PACKAGES.md`); `nod3pkg verify --project` re-hashes installed
+trees against the lockfile. Package code runs under the root program's
 capability declaration, and IR79 ceilings apply to the whole program
 including package modules. Corpus case: `package_import` (fixture
 packages under `tests/parity/vendor/`).
@@ -536,7 +538,33 @@ freestanding subset was faked.
    the classic pure-NOD3 `s3_render`/`g3_render_shaded` route
    remains PE64 (tree-shaking drops the compiled path when
    unreachable, verified by
-   `tests/raster_shaded_integration.py`).
+   `tests/raster_shaded_integration.py`). The internal keyed-sort
+   primitive `__sort_keyed` behind `std/idiom.n3`
+   `sort_by`/`sort_desc_by` (flat key decoration, numeric radix /
+   string merge in the General and freestanding runtimes) is
+   likewise refused by name on PE64 IR79 (no native blob yet):
+   a PE64 program calling sort_by/sort_desc_by is a compile-time
+   refusal, declared here, not a silent divergence; sort_num/
+   sort_str/sort_with remain pure NOD3 and PE64-safe.
+   The internal string/list primitive `__strlist_op` is in the
+   same class: one kind-multiplexed native form (not a public
+   builtin: the 100-name surface is unchanged) behind existing
+   `std/` wrappers — `std/idiom.n3` `chars`, `pop_list`/`take`/
+   `drop`/`copy_list`, `index_of`, `extend_list`, `index_by`,
+   `merge_maps`, `count_by`, `group_by`, `group_sum` (and
+   `group_count` through it), `std/text.n3` `trim`/
+   `starts_with`/`ends_with`/`replace`, and `std/list.n3`
+   `contains_value`/`count_value`/`reverse_list` — implemented
+   in the General and freestanding runtimes and refused at
+   compile time by name on PE64 IR79 (no native blob yet):
+   `internal primitive __strlist_op is General-only
+   (string/list ops): not available on PE64 IR79`. A PE64
+   program reaching any of those wrappers (directly or through
+   another `std/` function that calls one) is therefore a
+   compile-time refusal, declared here, not a silent
+   divergence; no program silently changes meaning, and the
+   wrappers' names, signatures and General-backend semantics
+   are the public contract either way.
    Corpus cases `std_sqlite_pack`, `sqlite_errors`,
    `std_ml_pack`, `ml_ops_errors`, `thread_pack`,
    `thread_channel`, `thread_copy_cancel`,

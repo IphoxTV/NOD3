@@ -9,6 +9,19 @@ candidate from the working directory or PATH is ever loaded, so a
 stray/incompatible DLL cannot be called through the pack ABI).
 Absent library → `sqlite_available()`
 is `false` and every call returns `sqlite_unavailable`.
+
+**Windows calling convention:** `winsqlite3.dll` is built STDCALL
+(unlike upstream `sqlite3.dll`, cdecl). The pack declares every
+API pointer and the authorizer callback `__stdcall` on Windows;
+on x64 that coincides with cdecl (CI never saw it), on x86 — the
+default Developer Command Prompt — cdecl declarations corrupted
+the stack on the first multi-argument call and Ledger died at
+`sqlite_open` with `0xC0000005` at offset 0 (real-machine
+2026-12-14). Loading also resolves and calls
+`sqlite3_initialize` (checked) before any handle exists, and
+every entry point re-checks the full symbol table
+(`n3g_sqlite_ready`): a partial/failed load is
+`sqlite_unavailable`, never a jump through a null pointer.
 General C11 only; requires `file_read` + `file_write` when
 capabilities are declared.
 

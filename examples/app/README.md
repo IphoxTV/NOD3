@@ -16,8 +16,8 @@ This guide is deliberately plain about what is real and what is
 not. Rendering is software, SQLite is the system library, threads
 copy their data, and the project status in the top-level README
 applies unchanged: release candidate under active development,
-**no license file and no public release yet** — those remain the
-maintainer's decisions. Nothing in this directory changes that.
+Apache-2.0 licensed (`LICENSE`/`NOTICE` at the root) with **no
+public release yet** — publishing remains the maintainer's decision. Nothing in this directory changes that.
 
 ## Run it
 
@@ -68,22 +68,27 @@ through `tools/nod3.py`, from any working directory.
 ### Command line
 
 ```
-ledger [headless|window|auto] [db] [png]
+ledger [headless|window|auto|frames] [db] [png-or-frame-prefix]
 ```
 
 | Argument | Meaning |
 |---|---|
 | `headless` | Render one 960×600 frame off-screen, write the PNG, print the summary, exit. No display; a scripted event sequence drives the widgets and adds one -12.50 EUR FOOD entry, so rerunning on the same database grows it by one row each time. Deterministic from a fresh database: this is the CI/test mode. |
-| `window` | Open the native window and run the interactive loop until the window is closed. |
+| `window` | Open the native window and run the interactive loop until the window is closed. With no display (or `NOD3_GFX_HEADLESS=1`) it fails defined (`window_unavailable`, exit 1) and touches no database — it never degrades into the scripted headless run, which would insert an entry nobody typed. |
+| `frames` | The headless script one step at a time, saving `<png>_00.png` … `_09.png` (the GIF source, see `GIF.md`); `[png]` is a frame prefix here (a trailing `.png` is stripped). Headless/frames preflight the PNG/WAV writes before the scripted insert, so an unwritable output fails without adding a row. |
 | `auto` | Window if a display/GUI session is available, headless otherwise (the graphics pack's own fallback; `NOD3_GFX_HEADLESS=1` forces headless). |
-| `[db]` | Path of the SQLite database file. Created and seeded on first use, reopened afterwards, so entries persist across runs. Pass an explicit path (as above) to control where state lives; delete the file to start from the seed data again. |
+| `[db]` | Path of the SQLite database file. Created and seeded only when the `transactions` table is first created (one `BEGIN IMMEDIATE` transaction, so parallel first runs cannot double-seed); an existing table is reopened as-is, even when empty (deleting every entry does not resurrect the seed). Pass an explicit path (as above) to control where state lives; delete the file to start from the seed data again. It must differ from `[png]` and the derived `.wav` path — including symlink/hardlink aliases and case/backslash variants — or the frame would overwrite the ledger (usage error, exit 2). Empty `[db]`/`[png]` are usage errors too. |
 | `[png]` | Where the headless frame is written. In `window` mode it is not needed. |
 
 Headless summary values are measured, not asserted here:
 `24` rows, total `965.50 EUR (96,550 cents)`, frame hash
-`37ddcc4229b7a5c4` (measured 2026-12-13 on the reference VM, fresh database, canonical paths above). Executable size
-`529,912` bytes and headless startup
-`52` ms measured the same day; the 52 ms is the whole standalone headless run, not startup alone.
+`3b498743cce8181b` (measured 2026-12-15 on the reference VM,
+fresh database, canonical paths above; screenshot regenerated
+and visually checked the same day). Executable size `757,008`
+bytes (default `tools/nod3.py build`, re-measured
+2026-12-15); the whole standalone headless run measured
+~0.07 s CPU on the throttled shared VM (0.34 s wall is
+throttling, not startup).
 
 ## What it proves
 
@@ -203,13 +208,26 @@ The durable model is a single SQLite database at `[db]`:
   small set of seed entries inside a transaction, so the first
   headless run, the screenshot and the test all start from the
   same known state (`24` rows, total
-  `965.50 EUR (96,550 cents)` measured 2026-12-13). An existing database is
-  reopened as-is — delete the file to reseed.
+  `965.50 EUR (96,550 cents)`, re-verified 2026-12-15).
+  An existing
+  table is reopened as-is, even when empty — delete the file to
+  reseed. A view or other object already owning the
+  `transactions` name is the defined `invalid_db:...` error.
 - **Writes** are parameterised (`?` placeholders, never string
   interpolation of user text) and transactional: a failed write
   rolls back instead of leaving a half-updated ledger. Errors
   are result maps (`["ok"]` / `["error"]`), surfaced in the UI
-  and in the headless summary, never exceptions.
+  and in the headless summary, never exceptions. Because SQLite
+  is dynamically typed, a foreign or hand-edited database can
+  hold NULL/text/real amounts: those rows are the defined
+  `invalid_db_row:<id>:<field>` error at load, not a crash or a
+  silently floored amount. Rows load in pages past the sqlite
+  pack's 10000-row query cap, up to a declared 250,000 rows
+  (`db_too_large:...` past that); the category chart shows the
+  top 5 categories plus an aggregated OTHER bar past 6, instead
+  of painting over the window. If the scripted headless insert
+  or its WAV tone fails, the summary says so (`add failed ...` /
+  `wav_error ...`) and the exit code is 1, never a green 0.
 - **Statistics** (grand total, per-category aggregates) are
   derived from the entries at render time, the parallel part via
   `thread_map`; they are not stored, so they cannot disagree
@@ -228,10 +246,16 @@ source of truth — regenerate it from a fresh seed database:
 ```sh
 rm -f examples/app/ledger.db examples/app/ledger.wav
 python3 tools/nod3.py run examples/app/ledger.n3 headless examples/app/ledger.db examples/app/ledger.png
+python3 tools/optimize_png.py examples/app/ledger.png
 ```
 
+The app writes a stored (uncompressed) PNG of 1,728,798 bytes;
+the copy kept in the repository is losslessly recompressed to
+41,560 bytes by `tools/optimize_png.py` (scanlines verified
+identical, so pixels and frame hash are unchanged).
+
 Same source, same seed, same frame: the reported frame hash
-(`37ddcc4229b7a5c4` measured 2026-12-13) is the check that the
+(`3b498743cce8181b` measured 2026-12-15) is the check that the
 regenerated image is the one this guide shows. If the hash
 changes, the app or the seed changed — update the measured
 values from the test run, do not hand-edit them.
@@ -252,10 +276,13 @@ normal machine it is much faster.
 
 ## Boundaries — what this is not
 
-- **Software rendering.** Own framebuffer, own fixed 3×5 bitmap
-  font (uppercase text), RGB24, fixed-size window: no GPU, no
-  vsync, no font loading or shaping, no native look-and-feel
-  widgets, no accessibility tree. The widgets are NOD3-drawn
+- **Software rendering.** Own framebuffer, proportional
+  anti-aliased `ptext` inside the `std/ui.n3` widgets (embedded
+  metrics, no font files loaded) and the app's own 3×5 bitmap
+  font for its labels, amounts and title (uppercase-folded;
+  accented category/note text shows as `?` there),
+  RGB24, fixed-size window: no GPU, no vsync, no text shaping,
+  no native look-and-feel widgets, no accessibility tree. The widgets are NOD3-drawn
   controls, not OS controls. See `docs/graphics.md` and the GUI
   row of `COVERAGE.md`.
 - **System SQLite.** `libsqlite3` is loaded at runtime from the
@@ -279,8 +306,9 @@ normal machine it is much faster.
   the other limits in `TARGETS.md` bound this app like every
   NOD3 program; compile time for a program importing several
   `std/` packs is seconds of C compilation (paid once, cached),
-  while the whole standalone headless run measured 52 ms above.
-- **Not a product release.** No license file, no public release,
+  while the whole standalone headless run measured ~0.05 s CPU
+  above.
+- **Not a product release.** Apache-2.0 licensed, no public release,
   no installer, no auto-update: the maintainer's decisions,
   recorded in the top-level README and `RELEASE_GATE.md`, are
   unchanged by this example. The claim is only the checkable

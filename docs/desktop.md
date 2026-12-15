@@ -10,8 +10,8 @@ modulo non apre finestre e non legge niente dal sistema operativo:
 la stessa schermata gira headless nei test o nella finestra nativa
 del pack (`docs/graphics.md`). Mini-spec: questo file più l'header
 di `std/desktop.n3`, che documenta metriche e API in testa al file.
-Verifica: `tests/desktop_unit.py` (95 PASS) e
-`tests/desktop_scenarios.py` (97 PASS), programmi NOD3 contro il
+Verifica: `tests/desktop_unit.py` (96 PASS) e
+`tests/desktop_scenarios.py` (131 PASS), programmi NOD3 contro il
 modulo reale.
 
 Testo e superfici usano i comandi nuovi del backend:
@@ -30,8 +30,8 @@ pannelli, bottoni, menu e righe selezionate. Il vecchio comando
 | statusbar | h 26, testo size 11, pad-x 12 |
 | tree | riga 22, indent 18/livello, label a x+26+18·depth |
 | table | header 26, riga 22, celle pad-x 10, zebra sulle righe dispari |
-| textarea | linea 20, pad 12/10, size 13 |
-| dialog | title bar 36 (titolo 17), corpo da y+48 linea 20, bottoni 96×32 gap 8 margine 12 |
+| textarea | linea max(18, font+7), pad 12/10, font 9..28 (default 13), caret/selezione/riga corrente se focus |
+| dialog | title bar 36 (titolo 17, sottolineatura accent, ombra), corpo da y+48 linea 20 con word-wrap, bottoni 96×32 gap 8 margine 12 |
 | groupbox | cornice da y+8, titolo size 11 |
 | widget ui (h consigliata) | checkbox/radio 24, slider 36 con label, textinput 30, listbox riga 22, menu/tabs 30, progress 22, button 34, dropdown menu riga 24 |
 
@@ -98,13 +98,54 @@ fn main() -> int {
   clipboard applicativa funzionano identici via contenitori.
   L'ordine di disegno è depth-first; il dropdown menubar aperto si
   disegna per ultimo, sopra i nodi successivi.
+- Menu, tree, table, textarea: `dk_menubar_menus(node, menus)`
+  dà a ogni titolo la sua lista di comandi (`"Etichetta\tCtrl+N"`,
+  `"-"` separatore non selezionabile; senza `menus` il dropdown
+  elenca i titoli, comportamento legacy). `selected` è il titolo,
+  `menu_cursor` il comando evidenziato; click sul titolo aperto
+  chiude, hover cambia titolo, frecce/Home/End muovono il cursore
+  saltando i separatori, azione `menu:<etichetta>`. Gli item tree
+  hanno `branch` (default true): collassare nasconde i discendenti,
+  le foglie hanno marker `·`, Left/Right vanno a genitore/figlio,
+  type-ahead per iniziale, `dk_tree_visible` elenca le righe
+  visibili. La table accetta `dk_table_weights`, il click
+  sull'header ordina (stabile, numerico con virgola decimale e
+  suffissi B/KB/MB/GB, azione `sorted:ID:COL:asc|desc`, freccia
+  nell'header), PageUp/PageDown si muovono di una pagina visibile.
+  La textarea ha selezione (`sel_anchor`, shift+frecce, Ctrl+A,
+  drag-select, click posiziona il cursore), Home/End di riga,
+  Ctrl+Home/End di documento, Up/Down per riga, `font_size`
+  9..28; copy/cut usano la selezione (intero campo senza
+  selezione), paste inserisce al cursore o sostituisce la
+  selezione. Tree/table/textarea con overflow disegnano una
+  scrollbar (thumb, non trascinabile); il focus ring è grande
+  quanto l'item/riga selezionato, non quanto il nodo; la wheel
+  accumula delta frazionari (`wheel_acc`) fino alla riga intera;
+  il drag dei widget ui (slider) persiste tra eventi
+  (`ui_dragging` nello stato). L'hover è vivo: il motion aggiorna
+  `state.ui_hover` per i widget ui e `hover_index` per i
+  sotto-item dk (titoli/item barra, righe tree/table, bottoni
+  dialogo, split), con anello `muted` da tema (focus = `accent`,
+  mai giallo/bianco hardcoded, invisibili sul tema chiaro); un
+  menu aperto possiede il puntatore e azzera l'hover widget, e
+  `changed` scatta solo quando l'hover si muove davvero. Anche
+  il textinput ha selezione (`sel_anchor`, Ctrl+A, shift+frecce,
+  Ctrl+frecce per parola, drag/shift-click; digitare e incollare
+  sostituiscono la selezione, Ctrl+lettera non digita mai).
+  I nodi `disabled` rendono in `muted`/`panel2`: niente fill di
+  selezione, niente anello focus/hover, e sul tema chiaro non
+  diventano più scuri dell'abilitato. La textarea con
+  `read_only=true` resta navigabile/selezionabile/copiabile ma
+  rifiuta modifiche (cut/paste rispondono azione `readonly`).
+  Il dropdown menubar è clampato dentro la barra (label
+  troncata fuori dalla shortcut) e l'hover sul separatore
+  azzera il cursore comando.
 - Restano semplificazioni dichiarate: `dk_groupbox` è cornice +
   titolo, non contenitore; `dk_split` è un divisore con ratio, non
-  dispone i pannelli; la menubar mostra nel dropdown la stessa
-  lista di item della barra (niente sottomenu per titolo); il tree
-  è piatto con depth/expanded (collassare non nasconde le righe);
-  la table non ha resize colonna, ordinamento o editing; il dialog
-  non è modale.
+  dispone i pannelli; i menu sono a un livello (niente sottomenu,
+  checkmark o voci disabilitate); il tree è piatto con
+  depth/branch/expanded; la table non ha resize colonna o editing;
+  il dialog non è modale di suo (la modalità la impone l'app).
 
 ## Temi e contrasto
 
@@ -157,7 +198,8 @@ sistema (niente UI Automation/MSAA, NSAccessibility, AT-SPI).
 `dk_event(state,nodes,event)` → `{ok,action,changed,error}`, stato
 e nodi mutati in place; evento invalido/nodo invalido/layout
 invalido rifiutato intero senza mutazioni. Azioni: `menu:ITEM`,
-`toolbar:ITEM`, `dialog:BUTTON`, `drop:SRC->DST`, `copy`, `cut`,
+`toolbar:ITEM`, `dialog:BUTTON`, `drop:SRC->DST`,
+`sorted:ID:COL:asc|desc`, `copy`, `cut`,
 `paste`, più `changed:ID`/`pressed:ID`/`submitted:ID` dai widget
 ui. Drag&drop e clipboard sono **stato dell'app**, non del sistema
 operativo: niente drag verso altre app, `state.clipboard` non è la

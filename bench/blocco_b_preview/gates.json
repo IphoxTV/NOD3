@@ -1,0 +1,9 @@
+{
+  "environment": "Linux x86_64, Python 3.12.3, GCC 13.3.0, General C11 backend",
+  "tests/blocco_b_preview_integration.py": "51/51 PASS",
+  "tests/check_consistency.py": "PASS (30 generated-path warnings, pre-existing class)",
+  "tests/registry_http_integration.py": "42/42 PASS",
+  "examples/local-registry/bootstrap.py --serve (temp work dir)": "exit 0, consumer output verified",
+  "issue_reproduction": "CSV 4,194,320 bytes -> error too_large exit 1; small control exit 0; Python equivalent on big file exit 0",
+  "not_run": "full regression, parity corpus, Windows/macOS/Android device evidence (targeted gates only for this batch)"
+}

@@ -1,0 +1,47 @@
+import sort;
+import text;
+capabilities stdin;
+let data = read_stdin();
+let raw_lines = split(data, "\n");
+let agg_net = map();
+let agg_tax = map();
+let bps = list();
+var total_net = 0;
+var total_tax = 0;
+for raw in raw_lines {
+  let line = trim(raw);
+  if line == "" {
+    continue;
+  }
+  let parts = split(line, ",");
+  if len(parts) < 4 {
+    continue;
+  }
+  let qty_r = try_parse_int(trim(parts[1]));
+  let unit_r = try_parse_int(trim(parts[2]));
+  let bp_r = try_parse_int(trim(parts[3]));
+  let qty = qty_r["value"];
+  let unit_cents = unit_r["value"];
+  let tax_bp = bp_r["value"];
+  let net = qty * unit_cents;
+  let numer = net * tax_bp + 5000;
+  let tax = (numer - (numer % 10000)) / 10000;
+  let key = str(tax_bp);
+  if not has(agg_net, key) {
+    push(bps, tax_bp);
+    agg_net[key] = 0;
+    agg_tax[key] = 0;
+  }
+  agg_net[key] += net;
+  agg_tax[key] += tax;
+  total_net += net;
+  total_tax += tax;
+}
+let sorted_bps = sort_num(bps);
+for bp in sorted_bps {
+  let key = str(bp);
+  let net = agg_net[key];
+  let tax = agg_tax[key];
+  print(bp, net, tax, net + tax);
+}
+print("TOTAL", total_net, total_tax, total_net + total_tax);

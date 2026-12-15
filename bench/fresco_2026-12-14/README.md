@@ -12,9 +12,7 @@ retire them after one fresh run.
 
 ## Status of this archive (read before quoting any number)
 
-**No fresh-context run has happened yet.** The coordinator of this
-protocol version ran at subagent depth 2/2 and could not spawn
-fresh-context leaves. What is archived here is:
+**Fresh-context run completed 2026-12-14** (`answers/fresh-muse-2026-12-14/`): 20 fresh-context Muse subagent leaves, same family as coordinator, NOT an external model, instruction-based/operator-attested. Result: NOD3 check 10/10, pass first-shot 10/10, repairs 0, permission violations 0; Python 10/10 first-shot, 0 repairs, 0 violations. Tokens est. ceil(bytes/4): NOD3 ~20,602 fresh-context / ~6,418 prefix-once vs Python ~3,959 / ~3,086 (ratio ~5.2x fresh, ~2.1x prefix-once). Median check 5.2 ms vs 50.5 ms; build total 24.0 s vs 0; run total 51 ms vs 800 ms (shared VM). g-tasks retired after this run. What is archived here is:
 
 - the sealed protocol (tasks, prompts, scorer, gate), ready to run;
 - `answers/dryrun-author-2026-12-14/` — a **non-independent author

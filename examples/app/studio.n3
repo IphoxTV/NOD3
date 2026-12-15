@@ -1,5 +1,6 @@
 # NOD3 Studio - an IDE-shaped desktop demo composed from std packs.
 #   nod3 run examples/app/studio.n3 [headless|window|auto] [png-prefix]
+#   nod3 run examples/app/studio.n3 clipboard-test [expected] [set-text]
 # Defaults: headless, examples/app/studio (cwd-relative; the
 # declared file roots are "." so the prefix must live under the
 # working directory - run from the repository root, like ledger).
@@ -32,13 +33,27 @@
 # split drag, properties widgets, theme and DPI) with a PASS/FAIL
 # check per behaviour, and saves three framebuffer PNGs:
 # <prefix>_00.png (dark, Vista menu open), _01.png (dark, modal
-# dialog open) and _02.png (light theme at DPI 1.25, 1800x1125).
-# Window mode is the same tree in a native window: native
+# dialog open) and _02.png (light theme at DPI 1.25, 1800x1080).
+# Window mode is the same tree in a native window (an
+# explicit window request refuses the headless fallback,
+# like ledger/island; only auto falls back): native
 # key/mouse/wheel events with modifiers, and ctrl+c/x/v sync
 # with the real OS clipboard when the backend offers one
 # (declared application-clipboard fallback otherwise). Auto
 # picks the window when a display exists, the headless script
-# otherwise. See STUDIO.md for the honest boundaries (no IME,
+# otherwise. Clipboard-test is deterministic and non-interactive:
+# it opens a real window, presents one frame, reads the OS
+# clipboard (comparing it with expected when that argument is
+# non-empty), writes set-text (default sentinel below), reads it
+# back, prints backend/os_clipboard/clipboard_before/
+# clipboard_after/match, stays open presenting for 750 ms
+# (so an X11 selection it owns is actually served), then
+# closes. Exit 0 only when the expected check (if any) and
+# the set/get roundtrip
+# both match; headless fallback, an unavailable OS clipboard, a
+# failed present or a mismatch are declared and exit 2. It saves
+# no PNG and it does overwrite the OS clipboard with set-text.
+# See STUDIO.md for the honest boundaries (no IME,
 # a11y data is not OS screen-reader exposure, DPI scales
 # geometry not glyphs).
 import "std/graphics.n3";
@@ -118,30 +133,31 @@ fn st_caption(color: list, text: str, size: int, h: int) -> map {
 fn st_tree_items() -> list {
     var items: list = list();
     var rows: list = list();
-    push(rows, list("nod3-studio", 0, true));
-    push(rows, list("src", 1, true));
-    push(rows, list("main.n3", 2, false));
-    push(rows, list("editor.n3", 2, false));
-    push(rows, list("theme.n3", 2, false));
-    push(rows, list("desktop.n3", 2, false));
-    push(rows, list("tests", 1, true));
-    push(rows, list("studio_test.n3", 2, false));
-    push(rows, list("desktop_test.n3", 2, false));
-    push(rows, list("docs", 1, true));
-    push(rows, list("STUDIO.md", 2, false));
-    push(rows, list("desktop.md", 2, false));
-    push(rows, list("examples", 1, true));
-    push(rows, list("ledger.n3", 2, false));
-    push(rows, list("studio.n3", 2, false));
-    push(rows, list("assets", 1, false));
-    push(rows, list("README.md", 1, false));
-    push(rows, list("CHANGELOG.md", 1, false));
+    push(rows, list("nod3-studio", 0, true, true));
+    push(rows, list("src", 1, true, true));
+    push(rows, list("main.n3", 2, false, false));
+    push(rows, list("editor.n3", 2, false, false));
+    push(rows, list("theme.n3", 2, false, false));
+    push(rows, list("desktop.n3", 2, false, false));
+    push(rows, list("tests", 1, true, true));
+    push(rows, list("studio_test.n3", 2, false, false));
+    push(rows, list("desktop_test.n3", 2, false, false));
+    push(rows, list("docs", 1, true, true));
+    push(rows, list("STUDIO.md", 2, false, false));
+    push(rows, list("desktop.md", 2, false, false));
+    push(rows, list("examples", 1, true, true));
+    push(rows, list("ledger.n3", 2, false, false));
+    push(rows, list("studio.n3", 2, false, false));
+    push(rows, list("assets", 1, false, true));
+    push(rows, list("README.md", 1, false, false));
+    push(rows, list("CHANGELOG.md", 1, false, false));
     var i: int = 0;
     while(i < len(rows)) {
         var item: map = map();
         set(item, "label", rows[i][0]);
         set(item, "depth", rows[i][1]);
         set(item, "expanded", rows[i][2]);
+        set(item, "branch", rows[i][3]);
         push(items, item);
         i = i + 1;
     } return items;
@@ -170,6 +186,22 @@ fn st_tree_items() -> list {
     return "// theme.n3 — palette con contrasto verificato\n" + "fn studio_theme(name: str) -> map {\n" + "    let theme: map = dk_theme(name);\n" + "    let errors: list = dk_theme_contrast_errors(theme);\n" + "    if (len(errors) > 0) {\n" + "        print(\"contrasto insufficiente:\", errors[0]);\n" + "    }\n" + "    return theme;\n" + "}\n";
 } fn st_output_text() -> str {
     return "$ nod3 run examples/app/studio.n3 headless\n" + "build: 18 file, 0 errori, 0 avvisi\n" + "test desktop: unit e scenari verdi\n" + "accessibilità: 0 errori, contrasto >= 4,5\n" + "pronto — premi Esegui o Ctrl+R\n";
+} fn st_recent_files() -> list {
+    return list("main.n3", "editor.n3", "desktop.n3", "studio.n3", "ledger.n3", "STUDIO.md", "COVERAGE.md", "studio_test.n3", "theme.n3", "desktop.md", "README.md");
+} fn st_tab_files() -> list {
+    return list("main.n3", "editor.n3", "theme.n3");
+} fn st_symbols_for(tab: int) -> list {
+    if(tab == 1) {
+        return list("gutter_text()", "editor_cursor()",
+            "editor_scroll()", "dk_textarea_key()",
+            "dk_sel_span()", "dk_adv_width()");
+    } if(tab == 2) {
+        return list("studio_theme()", "dk_theme()",
+            "dk_theme_contrast_errors()", "dk_contrast_ratio()");
+    } return list("build_window()", "main()", "project_items()",
+        "gutter_text()", "studio_theme()", "dk_render()",
+        "dk_event()", "dk_a11y_audit()", "gfx_present()",
+        "try_gfx_save()");
 } fn st_gutter_text(text: str) -> str {
     let lines: list = split(text, "\n");
     var out: str = "";
@@ -200,6 +232,10 @@ fn st_new() -> map {
     set(studio, "table_selected", 0);
     set(studio, "table_scroll", 0);
     set(studio, "buffers", list(st_buffer_main(), st_buffer_editor(), st_buffer_theme()));
+    set(studio, "buffers_saved", list(st_buffer_main(), st_buffer_editor(), st_buffer_theme()));
+    set(studio, "output_text", st_output_text());
+    set(studio, "dialog_kind", "about");
+    set(studio, "debug_focus", true);
     set(studio, "editor_tab", 0);
     set(studio, "editor_cursor", 0);
     set(studio, "editor_scroll", 0);
@@ -210,7 +246,7 @@ fn st_new() -> map {
     set(studio, "project_name", "nod3-studio");
     set(studio, "autosave", true);
     set(studio, "word_wrap", false);
-    set(studio, "font_size", 14);
+    set(studio, "font_size", 13);
     set(studio, "props_tab", 0);
     set(studio, "recent_selected", 0);
     set(studio, "symbols_selected", 0);
@@ -250,14 +286,25 @@ fn st_harvest(studio: map) -> nil {
         set(studio, "table_rows", table["rows"]);
         set(studio, "table_selected", floor(table["selected"]));
         set(studio, "table_scroll", floor(table["scroll"]));
+        if(has(table, "sort_col")) {
+            set(studio, "table_sort_col", floor(table["sort_col"]));
+            set(studio, "table_sort_dir", floor(table["sort_dir"]));
+        }
     } let editor: map = st_find(studio, "editor");
     if(has(editor, "text")) {
         studio["buffers"][studio["editor_tab"]] = editor["text"];
         set(studio, "editor_cursor", floor(editor["cursor"]));
+        if(has(editor, "sel_anchor")) {
+            set(studio, "editor_anchor", floor(editor["sel_anchor"]));
+        }
         set(studio, "editor_scroll", floor(editor["scroll"]));
     } let output: map = st_find(studio, "output");
     if(has(output, "scroll")) {
         set(studio, "output_scroll", floor(output["scroll"]));
+        set(studio, "output_text", output["text"]);
+    } let debug_focus: map = st_find(studio, "debug_focus");
+    if(has(debug_focus, "checked")) {
+        set(studio, "debug_focus", debug_focus["checked"]);
     } let menu: map = st_find(studio, "menu");
     if(has(menu, "selected")) {
         set(studio, "menu_selected", floor(menu["selected"]));
@@ -308,6 +355,26 @@ fn st_harvest(studio: map) -> nil {
         set(studio, "dialog_open", dialog["open"]);
     } return nil;
 }
+fn st_dirty_count(studio: map) -> int {
+    var count: int = 0;
+    var i: int = 0;
+    while(i < len(studio["buffers"])) {
+        if(studio["buffers"][i] != studio["buffers_saved"][i]) {
+            count = count + 1;
+        } i = i + 1;
+    } return count;
+} fn st_tab_labels(studio: map) -> list {
+    var labels: list = list();
+    let files: list = st_tab_files();
+    var i: int = 0;
+    while(i < len(files)) {
+        var label: str = files[i];
+        if(studio["buffers"][i] != studio["buffers_saved"][i]) {
+            label = label + " •";
+        } push(labels, label);
+        i = i + 1;
+    } return labels;
+}
 # ---- build: nested containers, flex/min/max, no absolute panes ----
 fn st_build(studio: map) -> list {
     st_harvest(studio);
@@ -317,7 +384,13 @@ fn st_build(studio: map) -> list {
     let panel2: list = theme["panel2"];
     # Chrome: menubar, then toolbar + search in one row.
     var menu: map = dk_menubar("menu", 0, 0, st_w(), list("File", "Modifica", "Vista", "Esegui", "Aiuto"));
-    st_a11y(menu, "Menu principale: Vista cambia tema, Aiuto apre le " + "informazioni", "");
+    dk_menubar_menus(menu, list(
+        list("Nuovo file\tCtrl+N", "Apri…\tCtrl+O", "Salva\tCtrl+S", "-", "Chiudi buffer"),
+        list("Copia\tCtrl+C", "Taglia\tCtrl+X", "Incolla\tCtrl+V", "-", "Seleziona tutto\tCtrl+A"),
+        list("Tema successivo\tCtrl+T", "Tema scuro", "Tema chiaro", "Tema a contrasto", "-", "Barra laterale più larga", "Barra laterale più stretta"),
+        list("Esegui\tCtrl+R", "Build\tCtrl+B", "Test desktop", "Debug (demo)"),
+        list("Informazioni su NOD3 Studio", "Scorciatoie da tastiera")));
+    st_a11y(menu, "Menu principale con comandi per titolo", "");
     set(menu, "selected", studio["menu_selected"]);
     var toolbar: map = dk_toolbar("toolbar", 0, 0, 900, list("Nuovo", "Apri", "Salva", "Formatta", "Build", "Esegui", "Test", "Debug", "Git", "Console", "Tema", "Info"));
     st_a11y(toolbar, "Azioni rapide del progetto", "");
@@ -333,11 +406,19 @@ fn st_build(studio: map) -> list {
     st_labelled(tree, "Albero del progetto", "File e cartelle; frecce per muoversi, marcatore per " + "aprire e chiudere", "");
     set(tree, "selected", studio["tree_selected"]);
     set(tree, "scroll", studio["tree_scroll"]);
-    var symbols: map = st_accent(theme, ui_listbox("symbols", 0, 0, 260, 220, list("build_window()", "main()", "project_items()", "gutter_text()", "studio_theme()", "dk_render()", "dk_event()", "dk_a11y_audit()", "gfx_present()", "try_gfx_save()"), studio["symbols_selected"], 10)["value"]);
+    var symbol_items: list = st_symbols_for(studio["editor_tab"]);
+    if(studio["symbols_selected"] >= len(symbol_items)) {
+        set(studio, "symbols_selected", 0);
+    } var symbols: map = st_accent(theme, ui_listbox("symbols", 0, 0, 260, 220, symbol_items, studio["symbols_selected"], 10)["value"]);
     st_labelled(symbols, "Simboli del file", "Funzioni definite nel buffer corrente", "");
     dk_flex(symbols, 1);
     dk_minmax(symbols, 0, 180, 0, 0);
-    var sidebar: map = dk_vbox("sidebar", list(st_caption(ink, "Progetto", 16, 22), st_caption(muted, "nod3-studio · branch main", 11, 16), tree, st_caption(ink, "Simboli", 13, 20), symbols, st_caption(muted, "Albero pulito · 0 modifiche", 11, 16)), st_opts(8, 14, "Barra laterale", ""));
+    var dirty_text: str = "Albero pulito · 0 modifiche";
+    if(st_dirty_count(studio) == 1) {
+        dirty_text = "1 buffer modificato · non salvato";
+    } else if(st_dirty_count(studio) > 1) {
+        dirty_text = str(st_dirty_count(studio)) + " buffer modificati · non salvati";
+    } var sidebar: map = dk_vbox("sidebar", list(st_caption(ink, "Progetto", 16, 22), st_caption_w(muted, studio["project_name"] + " · branch main", 11, 16, 400), tree, st_caption(ink, "Simboli · " + st_tab_files()[studio["editor_tab"]], 13, 20), symbols, st_caption_w(muted, dirty_text, 11, 16, 400)), st_opts(8, 14, "Barra laterale", ""));
     st_a11y(sidebar, "Progetto e simboli", "");
     dk_minmax(sidebar, studio["sidebar_w"], 0, studio["sidebar_w"], 0);
     # Separator: dk_split semantics, app-level drag maths.
@@ -349,29 +430,43 @@ fn st_build(studio: map) -> list {
     dk_flex(files_title, 1);
     dk_minmax(files_title, 0, 0, 0, 0);
     var files: map = dk_table("files", 0, 0, 700, 180, list("Nome", "Dimensione", "Tipo", "Modificato"), studio["table_rows"]);
-    st_labelled(files, "Tabella dei file", "File del progetto; trascina una riga sull'albero", "");
+    dk_table_weights(files, list(3, 2, 2, 2));
+    st_labelled(files, "Tabella dei file", "File del progetto; clic su un'intestazione ordina, trascina una riga sull'albero", "");
     set(files, "selected", studio["table_selected"]);
     set(files, "scroll", studio["table_scroll"]);
-    var editor_tabs: map = st_accent(theme, ui_tabs("editor_tabs", 0, 0, 700, 30, list("main.n3", "editor.n3", "theme.n3"), studio["editor_tab"])["value"]);
+    if(has(studio, "table_sort_col")) {
+        set(files, "sort_col", studio["table_sort_col"]);
+        set(files, "sort_dir", studio["table_sort_dir"]);
+    }
+    var editor_tabs: map = st_accent(theme, ui_tabs("editor_tabs", 0, 0, 700, 30, st_tab_labels(studio), studio["editor_tab"])["value"]);
     st_labelled(editor_tabs, "Schede dell'editor", "Buffer aperti; ogni scheda ha il suo testo", "");
     var gutter: map = dk_textarea("gutter", 0, 0, 54, 300, st_gutter_text(st_editor_text(studio)));
     st_labelled(gutter, "Numeri di riga", "Grondaia sincronizzata con lo scroll", "");
     set(gutter, "focusable", false);
+    set(gutter, "read_only", true);
+    set(gutter, "cursor", 0);
+    set(gutter, "sel_anchor", -1);
     set(gutter, "scroll", studio["editor_scroll"]);
+    set(gutter, "font_size", studio["font_size"]);
     var editor: map = dk_textarea("editor", 0, 0, 640, 300, st_editor_text(studio));
     st_labelled(editor, "Editor di codice", "Testo del buffer; Ctrl+C, Ctrl+X e Ctrl+V per gli " + "appunti", "Ctrl+C / Ctrl+X / Ctrl+V");
     set(editor, "cursor", studio["editor_cursor"]);
     set(editor, "scroll", studio["editor_scroll"]);
+    set(editor, "font_size", studio["font_size"]);
+    if(has(studio, "editor_anchor")) {
+        set(editor, "sel_anchor", studio["editor_anchor"]);
+    }
     dk_flex(editor, 1);
     dk_minmax(editor, 320, 0, 0, 0);
     var editor_row: map = dk_hbox("editor_row", list(gutter, editor), st_opts(0, 0, "Editor con grondaia", ""));
     st_a11y(editor_row, "Codice e numeri di riga", "");
     dk_flex(editor_row, 1);
     dk_minmax(editor_row, 0, 240, 0, 0);
-    var output: map = dk_textarea("output", 0, 0, 700, 108, st_output_text());
+    var output: map = dk_textarea("output", 0, 0, 700, 108, studio["output_text"]);
+    set(output, "read_only", true);
     st_labelled(output, "Output di build", "Registro dell'ultima build e dei test", "");
     set(output, "scroll", studio["output_scroll"]);
-    var center: map = dk_vbox("center", list(dk_hbox("files_head", list(files_title, st_caption_w(muted, "14 elementi", 11, 20, 96)), st_opts(8, 0, "Intestazione file", "center")), files, editor_tabs, editor_row, st_caption(ink, "Output", 13, 20), output), st_opts(10, 12, "Area centrale", ""));
+    var center: map = dk_vbox("center", list(dk_hbox("files_head", list(files_title, st_caption_w(muted, str(len(studio["table_rows"])) + " elementi", 11, 20, 96)), st_opts(8, 0, "Intestazione file", "center")), files, editor_tabs, editor_row, st_caption(ink, "Output", 13, 20), output), st_opts(10, 12, "Area centrale", ""));
     st_a11y(center, "File, editor e output", "");
     dk_flex(center, 1);
     dk_minmax(center, 520, 0, 0, 0);
@@ -384,10 +479,10 @@ fn st_build(studio: map) -> list {
     st_a11y(autosave, "Salva il buffer a ogni modifica", "");
     var wrap: map = st_accent(theme, ui_checkbox("word_wrap", 0, 0, 152, 24, "A capo auto", studio["word_wrap"])["value"]);
     st_a11y(wrap, "Manda a capo le righe lunghe", "");
-    var slider: map = st_accent(theme, ui_slider("font_size", 0, 0, 312, 36, "Dimensione carattere", studio["font_size"], 9, 24, 1)["value"]);
+    var slider: map = st_accent(theme, ui_slider("font_size", 0, 0, 312, 36, "Dimensione carattere", studio["font_size"], 11, 20, 1)["value"]);
     st_a11y(slider, "Dimensione del carattere dell'editor", "");
     var progress: map = st_accent(theme, ui_progress("build_bar", 0, 0, 312, 22, "Build", studio["build_progress"])["value"]);
-    st_labelled(progress, "Avanzamento build", "72 per cento completato", "");
+    st_labelled(progress, "Avanzamento build", str(floor(studio["build_progress"] * 100 + 0.5)) + " per cento completato", "");
     var run_btn: map = ui_label(ui_color(ui_node("button", 0, 0, 152, 36), 34, 197, 94), "Esegui", "run_btn");
     st_a11y(run_btn, "Esegue il progetto", "Ctrl+R");
     var save_btn: map = ui_label(ui_color(ui_node("button", 0, 0, 152, 36), panel2[0], panel2[1], panel2[2]), "Salva", "save_btn");
@@ -404,28 +499,50 @@ fn st_build(studio: map) -> list {
     st_a11y(check_scen, "Esegue gli scenari di interazione", "");
     var check_a11y: map = st_accent(theme, ui_checkbox("check_a11y", 0, 0, 312, 24, "Audit accessibilità", studio["check_a11y"])["value"]);
     st_a11y(check_a11y, "Verifica etichette, focus e contrasto", "");
-    var recent: map = st_accent(theme, ui_listbox("recent", 0, 0, 312, 242, list("main.n3", "editor.n3", "desktop.n3", "studio.n3", "ledger.n3", "STUDIO.md", "COVERAGE.md", "studio_test.n3", "theme.n3", "desktop.md", "README.md"), studio["recent_selected"], 11)["value"]);
+    var recent: map = st_accent(theme, ui_listbox("recent", 0, 0, 312, 280, st_recent_files(), studio["recent_selected"], 15)["value"]);
     st_labelled(recent, "File recenti", "Ultimi file aperti nel progetto", "");
     dk_flex(recent, 1);
     dk_minmax(recent, 0, 220, 0, 0);
+    var debug_focus_box: map = st_accent(theme, ui_checkbox("debug_focus", 0, 0, 312, 24, "Mostra focus nella barra di stato", studio["debug_focus"])["value"]);
+    st_a11y(debug_focus_box, "Mostra l'id del nodo con focus", "");
+    var audit_btn: map = ui_label(ui_color(ui_node("button", 0, 0, 312, 36), panel2[0], panel2[1], panel2[2]), "Esegui audit accessibilità", "audit_btn");
+    st_a11y(audit_btn, "Verifica etichette, focus e contrasto ora", "");
     var props_children: list = list();
     push(props_children, st_caption(ink, "Proprietà", 16, 22));
-    push(props_children, st_caption(muted, "Progetto, aspetto e verifiche", 11, 16));
+    var props_sub: str = "Progetto, aspetto e file recenti";
+    if(studio["props_tab"] == 1) {
+        props_sub = "Build, verifiche e azioni";
+    } else if(studio["props_tab"] == 2) {
+        props_sub = "Stato interno e audit";
+    } push(props_children, st_caption_w(muted, props_sub, 11, 16, 400));
     push(props_children, props_tabs);
-    push(props_children, st_caption(muted, "Nome progetto", 11, 16));
-    push(props_children, name_input);
-    push(props_children, dk_grid("edit_opts", list(autosave, wrap), 2, st_opts(8, 0, "Opzioni di modifica", "")));
-    push(props_children, slider);
-    push(props_children, progress);
-    push(props_children, dk_grid("actions_row", list(run_btn, save_btn), 2, st_opts(8, 0, "Azioni", "")));
-    push(props_children, st_caption(muted, "Tema", 11, 16));
-    push(props_children, dk_grid("theme_row", list(theme_dark, theme_light, theme_hc), 3, st_opts(8, 0, "Scelta del tema", "")));
-    push(props_children, st_caption(muted, "Verifiche alla build", 11, 16));
-    push(props_children, check_unit);
-    push(props_children, check_scen);
-    push(props_children, check_a11y);
-    push(props_children, st_caption(muted, "File recenti", 11, 16));
-    push(props_children, recent);
+    if(studio["props_tab"] == 0) {
+        push(props_children, st_caption(muted, "Nome progetto", 11, 16));
+        push(props_children, name_input);
+        push(props_children, dk_grid("edit_opts", list(autosave, wrap), 2, st_opts(8, 0, "Opzioni di modifica", "")));
+        push(props_children, slider);
+        push(props_children, st_caption(muted, "Tema", 11, 16));
+        push(props_children, dk_grid("theme_row", list(theme_dark, theme_light, theme_hc), 3, st_opts(8, 0, "Scelta del tema", "")));
+        push(props_children, st_caption(muted, "File recenti", 11, 16));
+        push(props_children, recent);
+    } else if(studio["props_tab"] == 1) {
+        push(props_children, st_caption(muted, "Avanzamento", 11, 16));
+        push(props_children, progress);
+        push(props_children, dk_grid("actions_row", list(run_btn, save_btn), 2, st_opts(8, 0, "Azioni", "")));
+        push(props_children, st_caption(muted, "Verifiche alla build", 11, 16));
+        push(props_children, check_unit);
+        push(props_children, check_scen);
+        push(props_children, check_a11y);
+        push(props_children, st_caption_w(muted, "Le verifiche selezionate girano a ogni build (demo: nessun processo avviato).", 11, 32, 312));
+        push(props_children, st_caption_w(muted, "Output completo nel pannello centrale.", 11, 16, 312));
+    } else {
+        push(props_children, st_caption_w(muted, "Tema " + st_theme_label(studio["theme_name"]) + " · DPI " + str(studio["dpi"]), 11, 16, 312));
+        push(props_children, st_caption_w(muted, "Buffer src/" + st_tab_files()[studio["editor_tab"]] + " · " + str(st_dirty_count(studio)) + " modificati", 11, 16, 312));
+        push(props_children, st_caption_w(muted, "Barra laterale " + str(studio["sidebar_w"]) + " px · carattere " + str(studio["font_size"]) + " pt", 11, 16, 312));
+        push(props_children, debug_focus_box);
+        push(props_children, audit_btn);
+        push(props_children, st_caption_w(muted, "L'audit controlla etichette, ordine di focus e contrasto del tema corrente.", 11, 32, 312));
+    }
     var props: map = dk_vbox("props", props_children, st_opts(7, 14, "Proprietà", ""));
     st_a11y(props, "Proprietà del progetto", "");
     dk_minmax(props, 340, 0, 340, 0);
@@ -445,13 +562,19 @@ fn st_build(studio: map) -> list {
     # Modal dialog overlay, after the root so it paints and
     # hit-tests above everything; parked offscreen while closed
     # so ui delegation cannot let it steal widget clicks.
-    var dialog: map = dk_dialog("about", 420, 270, 600, 324, "Informazioni su NOD3 Studio", "Un IDE dimostrativo in un solo file NOD3: menu, albero, tabella,\n" + "editor e dialoghi sono dati, e dk_render li abbassa a comandi\n" + "del framebuffer, in finestra nativa o headless con hash\n" + "verificabile. La struttura è contenitori annidati con flex,\n" + "minimi e massimi; il dialogo è l'unico overlay modale.\n" + "\n" + "In finestra Ctrl+C, Ctrl+X e Ctrl+V usano gli appunti del\n" + "sistema operativo; headless restano gli appunti dell'app e il\n" + "tentativo OS dichiara clipboard_unavailable, senza fingere.\n" + "\n" + "Tab sposta il focus, Esc chiude menu e dialogo, Ctrl+K cerca,\n" + "Ctrl+S salva, Ctrl+R esegue. I clic fuori da questo dialogo\n" + "sono rifiutati finché resta aperto.", list("Chiudi", "Annulla"));
-    st_a11y(dialog, "Informazioni su NOD3 Studio", "");
+    var dialog_title: str = "Informazioni su NOD3 Studio";
+    var dialog_body: str = "Un IDE dimostrativo in un solo file NOD3: menu, albero, tabella, editor e dialoghi sono dati, e dk_render li abbassa a comandi del framebuffer, in finestra nativa o headless con hash verificabile.\n\nIn finestra Ctrl+C, Ctrl+X e Ctrl+V usano gli appunti del sistema operativo; headless restano gli appunti dell'app e il tentativo OS dichiara clipboard_unavailable, senza fingere.\n\nI clic fuori da questo dialogo sono rifiutati finché resta aperto; Tab sposta la scelta tra i bottoni, Esc chiude.";
+    if(studio["dialog_kind"] == "shortcuts") {
+        dialog_title = "Scorciatoie da tastiera";
+        dialog_body = "Ctrl+K cerca nel progetto · Ctrl+S salva (demo) · Ctrl+R esegue · Ctrl+B build · Ctrl+T tema successivo · Ctrl+O apri (demo) · Ctrl+N nuovo file (demo).\n\nNell'editor: frecce e Maiusc+frecce selezionano, Ctrl+A seleziona tutto, Home/Fine vanno a inizio/fine riga, Ctrl+Home/Fine a inizio/fine buffer.\n\nTab e Maiusc+Tab spostano il focus; Esc chiude menu e dialoghi.";
+    } var dialog: map = dk_dialog("about", 400, 272, 640, 320, dialog_title, dialog_body, list("Chiudi"));
+    st_a11y(dialog, dialog_title, "");
     set(dialog, "open", studio["dialog_open"]);
     if(not studio["dialog_open"]) {
         set(dialog, "x", - 1200);
         set(dialog, "y", - 1200);
-    } var nodes: list = list(root, dialog);
+    }
+    var nodes: list = list(root, dialog);
     set(studio, "nodes", nodes);
     dk_layout(list(root), 0, 0, st_w(), st_h());
     return nodes;
@@ -487,7 +610,7 @@ fn st_set_status(studio: map, text: str) -> nil {
     } let panel: list = theme["panel"];
     let border: list = theme["border"];
     push(cmds, list("rrect", floor(node["x"]), floor(node["y"]), floor(node["w"]), floor(node["h"]), radius, panel[0], panel[1], panel[2]));
-    push(cmds, list("box", floor(node["x"]), floor(node["y"]), floor(node["w"]), floor(node["h"]), 1, border[0], border[1], border[2]));
+    push(cmds, list("rbox", floor(node["x"]), floor(node["y"]), floor(node["w"]), floor(node["h"]), radius, 1, border[0], border[1], border[2]));
     return nil;
 } fn st_frame(studio: map) -> map {
     let state: map = studio["dk_state"];
@@ -498,7 +621,18 @@ fn st_set_status(studio: map, text: str) -> nil {
     if(has(editor, "text") and has(gutter, "text")) {
         set(gutter, "text", st_gutter_text(editor["text"]));
         set(gutter, "scroll", editor["scroll"]);
-    } let tab_files: list = list("main.n3", "editor.n3", "theme.n3");
+        set(gutter, "cursor", 0);
+        set(gutter, "sel_anchor", -1);
+        set(gutter, "font_size", studio["font_size"]);
+        set(editor, "font_size", studio["font_size"]);
+        # Live dirty state: buffer and tab dot follow typing
+        # without waiting for a rebuild.
+        studio["buffers"][studio["editor_tab"]] = editor["text"];
+        let etabs: map = st_find(studio, "editor_tabs");
+        if(has(etabs, "items")) {
+            set(etabs, "items", st_tab_labels(studio));
+        }
+    } let tab_files: list = st_tab_files();
     var dpi_text: str = "1";
     if(studio["dpi"] != 1.0) {
         dpi_text = "1,25";
@@ -508,14 +642,20 @@ fn st_set_status(studio: map, text: str) -> nil {
     } var focus: str = state["focus"];
     if(len(focus) == 0) {
         focus = "nessuno";
-    } let status_text: str = studio["status"] + "  ·  src/" + tab_files[studio["editor_tab"]] + "  ·  Ln " + str(pos[0]) + ", Col " + str(pos[1]) + "  ·  Tema " + st_theme_label(studio["theme_name"]) + "  ·  DPI " + dpi_text + "  ·  Focus: " + focus;
+    } var dirty_mark: str = "";
+    if(studio["buffers"][studio["editor_tab"]] != studio["buffers_saved"][studio["editor_tab"]]) {
+        dirty_mark = " •";
+    } var status_text: str = studio["status"] + "  ·  src/" + tab_files[studio["editor_tab"]] + dirty_mark + "  ·  Ln " + str(pos[0]) + ", Col " + str(pos[1]) + "  ·  Tema " + st_theme_label(studio["theme_name"]) + "  ·  DPI " + dpi_text;
+    if(studio["debug_focus"]) {
+        status_text = status_text + "  ·  Focus: " + focus;
+    }
     let status: map = st_find(studio, "status");
     set(status, "text", status_text);
     var nodes: list = studio["nodes"];
     if(studio["dpi"] != 1.0) {
         nodes = dk_dpi_scale(nodes, studio["dpi"]);
     } let theme: map = dk_theme(studio["theme_name"]);
-    let rendered: map = dk_render(nodes, theme, state["focus"]);
+    let rendered: map = dk_render_state(nodes, theme, state["focus"], state["ui_hover"]);
     if(not rendered["ok"]) {
         return rendered;
     } let flat_cmds: list = rendered["value"];
@@ -549,7 +689,11 @@ fn st_set_status(studio: map, text: str) -> nil {
     let brand_size: int = floor(15 * dpi + 0.5);
     let sub_size: int = floor(11 * dpi + 0.5);
     let brand: str = "NOD3 Studio";
-    let sub: str = "  ·  nod3-studio";
+    var project_label: str = studio["project_name"];
+    let name_node: map = st_find(studio, "project_name");
+    if(has(name_node, "text") and len(name_node["text"]) > 0) {
+        project_label = name_node["text"];
+    } let sub: str = "  ·  " + project_label;
     let brand_w: int = gfx_text_width(brand, brand_size);
     let sub_w: int = gfx_text_width(sub, sub_size);
     let logo: int = floor(19 * dpi + 0.5);
@@ -620,17 +764,22 @@ fn st_result(action: str, changed: bool) -> map {
     } else {
         st_set_theme(studio, "dark");
     } return nil;
-} fn st_open_dialog(studio: map) -> nil {
+} fn st_open_dialog(studio: map, kind: str) -> nil {
+    set(studio, "dialog_kind", kind);
     set(studio, "dialog_open", true);
+    st_build(studio);
     let dialog: map = st_find(studio, "about");
-    set(dialog, "x", 420);
-    set(dialog, "y", 270);
+    set(dialog, "x", 400);
+    set(dialog, "y", 272);
     set(dialog, "open", true);
     set(dialog, "selected", 0);
     set(studio["dk_state"], "dialog", "about");
     set(studio["dk_state"], "focus", "about");
-    st_set_status(studio, "Informazioni su NOD3 Studio");
-    return nil;
+    if(kind == "shortcuts") {
+        st_set_status(studio, "Scorciatoie da tastiera");
+    } else {
+        st_set_status(studio, "Informazioni su NOD3 Studio");
+    } return nil;
 } fn st_park_dialog(studio: map) -> nil {
     let dialog: map = st_find(studio, "about");
     if(has(dialog, "open") and not dialog["open"]) {
@@ -638,35 +787,238 @@ fn st_result(action: str, changed: bool) -> map {
         set(dialog, "y", - 1200);
         set(studio, "dialog_open", false);
     } return nil;
+} fn st_log(studio: map, line: str) -> nil {
+    set(studio, "output_text", studio["output_text"] + line + "\n");
+    let output: map = st_find(studio, "output");
+    if(has(output, "text")) {
+        set(output, "text", studio["output_text"]);
+        let lines: list = split(studio["output_text"], "\n");
+        var scroll: int = len(lines) - 5;
+        if(scroll < 0) {
+            scroll = 0;
+        } set(output, "scroll", scroll);
+        set(studio, "output_scroll", scroll);
+    } return nil;
+} fn st_save(studio: map) -> nil {
+    let editor: map = st_find(studio, "editor");
+    if(has(editor, "text")) {
+        studio["buffers"][studio["editor_tab"]] = editor["text"];
+    } studio["buffers_saved"][studio["editor_tab"]] = studio["buffers"][studio["editor_tab"]];
+    let file: str = st_tab_files()[studio["editor_tab"]];
+    st_log(studio, "salva (demo): src/" + file + " segnato salvato, non scritto su disco");
+    st_set_status(studio, "Salva (demo): src/" + file + " non scritto su disco");
+    return nil;
+} fn st_run(studio: map) -> nil {
+    let bar: map = st_find(studio, "build_bar");
+    if(has(bar, "value")) {
+        set(bar, "value", 0.86);
+        set(bar, "description", "86 per cento completato");
+    } set(studio, "build_progress", 0.86);
+    st_log(studio, "esegui (demo): nessun processo avviato · build 86%");
+    st_set_status(studio, "Esegui (demo): nessun processo avviato · build 86%");
+    return nil;
+} fn st_build_action(studio: map) -> nil {
+    let bar: map = st_find(studio, "build_bar");
+    if(has(bar, "value")) {
+        set(bar, "value", 1.0);
+        set(bar, "description", "100 per cento completato");
+    } set(studio, "build_progress", 1.0);
+    var checks: str = "";
+    if(studio["check_unit"]) {
+        checks = checks + " unit";
+    } if(studio["check_scenarios"]) {
+        checks = checks + " scenari";
+    } if(studio["check_a11y"]) {
+        checks = checks + " a11y";
+    } if(len(checks) == 0) {
+        checks = " nessuna verifica selezionata";
+    } st_log(studio, "build (demo): nessun file compilato · verifiche:" + checks);
+    st_set_status(studio, "Build (demo): nessun file compilato · 100%");
+    return nil;
 } fn st_switch_editor_tab(studio: map) -> nil {
     let tabs: map = st_find(studio, "editor_tabs");
-    let editor: map = st_find(studio, "editor");
     let next_tab: int = floor(tabs["selected"]);
     if(next_tab == studio["editor_tab"]) {
         return nil;
-    } studio["buffers"][studio["editor_tab"]] = editor["text"];
-    set(studio, "editor_tab", next_tab);
-    set(editor, "text", st_editor_text(studio));
+    } let editor: map = st_find(studio, "editor");
     set(editor, "cursor", 0);
     set(editor, "scroll", 0);
-    let files: list = list("main.n3", "editor.n3", "theme.n3");
-    st_set_status(studio, "Buffer src/" + files[next_tab]);
+    set(editor, "sel_anchor", -1);
+    set(studio, "symbols_selected", 0);
+    let focus: str = studio["dk_state"]["focus"];
+    st_build(studio);
+    set(studio["dk_state"], "focus", focus);
+    st_set_status(studio, "Buffer src/" + st_tab_files()[next_tab]);
+    st_sync_file(studio, st_tab_files()[next_tab], "editor_tabs");
+    return nil;
+} fn st_sync_file(studio: map, filename: str, source: str) -> nil {
+    # One selection everywhere: tree, table, recent and the
+    # editor tab agree on the current file whenever it exists
+    # in that pane.
+    let tree: map = st_find(studio, "tree");
+    if(has(tree, "items")) {
+        var i: int = 0;
+        while(i < len(tree["items"])) {
+            if(tree["items"][i]["label"] == filename) {
+                set(tree, "selected", i);
+                set(studio, "tree_selected", i);
+                dk_ensure_visible(tree, 0);
+                set(studio, "tree_scroll", floor(tree["scroll"]));
+            } i = i + 1;
+        }
+    } let files: map = st_find(studio, "files");
+    if(has(files, "rows")) {
+        var i: int = 0;
+        while(i < len(files["rows"])) {
+            if(files["rows"][i][0] == filename) {
+                set(files, "selected", i);
+                set(studio, "table_selected", i);
+                dk_ensure_visible(files, dk_table_header_h());
+                set(studio, "table_scroll", floor(files["scroll"]));
+            } i = i + 1;
+        }
+    } let recent: map = st_find(studio, "recent");
+    if(has(recent, "items")) {
+        var i: int = 0;
+        while(i < len(recent["items"])) {
+            if(recent["items"][i] == filename) {
+                set(recent, "selected", i);
+                set(studio, "recent_selected", i);
+            } i = i + 1;
+        }
+    } if(source != "editor_tabs") {
+        let tab_files: list = st_tab_files();
+        var t: int = 0;
+        while(t < len(tab_files)) {
+            if(tab_files[t] == filename and t != studio["editor_tab"]) {
+                let tabs: map = st_find(studio, "editor_tabs");
+                set(tabs, "selected", t);
+                st_switch_editor_tab(studio);
+            } t = t + 1;
+        }
+    } return nil;
+} fn st_search(studio: map) -> nil {
+    let query: str = lower(st_find(studio, "search")["text"]);
+    if(len(query) == 0) {
+        st_set_status(studio, "Ricerca nel progetto");
+        return nil;
+    } let files: map = st_find(studio, "files");
+    var matches: int = 0;
+    var first: int = - 1;
+    var i: int = 0;
+    while(i < len(files["rows"])) {
+        if(contains(lower(files["rows"][i][0]), query)) {
+            matches = matches + 1;
+            if(first < 0) {
+                first = i;
+            }
+        } i = i + 1;
+    } if(first >= 0) {
+        st_sync_file(studio, files["rows"][first][0], "search");
+        st_set_status(studio, "Ricerca: " + str(matches) + " risultati, primo " + files["rows"][first][0]);
+    } else {
+        st_set_status(studio, "Ricerca: nessun risultato per " + st_find(studio, "search")["text"]);
+    } return nil;
+} fn st_format_buffer(studio: map) -> nil {
+    let editor: map = st_find(studio, "editor");
+    if(not has(editor, "text")) {
+        return nil;
+    } let lines: list = split(editor["text"], "\n");
+    var out: str = "";
+    var trimmed: int = 0;
+    var i: int = 0;
+    while(i < len(lines)) {
+        var line: str = lines[i];
+        while(len(line) > 0 and slice(line, len(line) - 1, len(line)) == " ") {
+            line = slice(line, 0, len(line) - 1);
+            trimmed = trimmed + 1;
+        } out = out + line;
+        if(i + 1 < len(lines)) {
+            out = out + "\n";
+        } i = i + 1;
+    } set(editor, "text", out);
+    if(floor(editor["cursor"]) > len(out)) {
+        set(editor, "cursor", len(out));
+    } st_set_status(studio, "Formatta: rimossi " + str(trimmed) + " spazi a fine riga");
     return nil;
 } fn st_react(studio: map, action: str) -> nil {
-    if(action == "menu:Aiuto" or action == "toolbar:Info") {
-        st_open_dialog(studio);
-    } else if(action == "toolbar:Tema" or action == "menu:Vista") {
+    if(action == "menu:Informazioni su NOD3 Studio" or action == "toolbar:Info") {
+        st_open_dialog(studio, "about");
+    } else if(action == "menu:Scorciatoie da tastiera") {
+        st_open_dialog(studio, "shortcuts");
+    } else if(action == "toolbar:Tema" or action == "menu:Tema successivo") {
         st_cycle_theme(studio);
+    } else if(action == "menu:Tema scuro") {
+        st_set_theme(studio, "dark");
+    } else if(action == "menu:Tema chiaro") {
+        st_set_theme(studio, "light");
+    } else if(action == "menu:Tema a contrasto") {
+        st_set_theme(studio, "high_contrast");
+    } else if(action == "menu:Barra laterale più larga" or action == "menu:Barra laterale più stretta") {
+        var next_w: int = studio["sidebar_w"] + 24;
+        if(contains(action, "stretta")) {
+            next_w = studio["sidebar_w"] - 24;
+        } if(next_w < 220) {
+            next_w = 220;
+        } if(next_w > 460) {
+            next_w = 460;
+        } set(studio, "sidebar_w", next_w);
+        st_build(studio);
+        set(studio["dk_state"], "focus", "menu");
+        st_set_status(studio, "Barra laterale " + str(next_w) + " px");
     } else if(action == "changed:theme_dark") {
         st_set_theme(studio, "dark");
     } else if(action == "changed:theme_light") {
         st_set_theme(studio, "light");
     } else if(action == "changed:theme_hc") {
         st_set_theme(studio, "high_contrast");
+    } else if(action == "changed:search") {
+        st_search(studio);
     } else if(action == "changed:editor_tabs") {
         st_switch_editor_tab(studio);
+    } else if(action == "changed:props_tabs") {
+        let focus: str = studio["dk_state"]["focus"];
+        st_build(studio);
+        set(studio["dk_state"], "focus", focus);
+        st_set_status(studio, "Proprietà: " + list("Generale", "Build", "Debug")[studio["props_tab"]]);
+    } else if(action == "changed:font_size") {
+        let size: int = floor(st_find(studio, "font_size")["value"]);
+        if(size != studio["font_size"]) {
+            set(studio, "font_size", size);
+            let focus: str = studio["dk_state"]["focus"];
+            st_build(studio);
+            set(studio["dk_state"], "focus", focus);
+        } st_set_status(studio, "Carattere " + str(size) + " pt");
+    } else if(action == "changed:debug_focus") {
+        set(studio, "debug_focus", st_find(studio, "debug_focus")["checked"]);
+        st_set_status(studio, "Focus in barra di stato: " + str(studio["debug_focus"]));
+    } else if(action == "pressed:audit_btn") {
+        let audit: map = dk_a11y_audit(studio["nodes"], dk_theme(studio["theme_name"]));
+        st_log(studio, "audit accessibilità: " + str(len(audit["errors"])) + " errori, " + str(len(audit["warnings"])) + " avvisi");
+        st_set_status(studio, "Audit accessibilità: " + str(len(audit["errors"])) + " errori, " + str(len(audit["warnings"])) + " avvisi");
+    } else if(contains(action, "sorted:")) {
+        let files: map = st_find(studio, "files");
+        let col: int = floor(files["sort_col"]);
+        var dir_text: str = "crescente";
+        if(files["sort_dir"] < 0) {
+            dir_text = "decrescente";
+        } st_set_status(studio, "Ordinato per " + files["cols"][col] + " (" + dir_text + ")");
+        st_sync_file(studio, files["rows"][floor(files["selected"])][0], "files");
     } else if(contains(action, "drop:")) {
-        st_set_status(studio, "Rilasciato su tests: " + studio["dk_state"]["drag_payload"]);
+        var target: str = action;
+        var ti: int = 0;
+        while(ti + 1 < len(action)) {
+            if(slice(action, ti, ti + 2) == "->") {
+                target = slice(action, ti + 2, len(action));
+                ti = len(action);
+            } else {
+                ti = ti + 1;
+            }
+        } let drop_name: str = split(studio["dk_state"]["drag_payload"], ",")[0];
+        st_set_status(studio, "Rilasciato su " + target + ": " + drop_name);
+        st_log(studio, "rilasciato su " + target + ": " + drop_name);
+    } else if(action == "readonly") {
+        st_set_status(studio, "Campo in sola lettura");
     } else if(action == "copy") {
         st_set_status(studio, "Copiato (" + studio["clip_source"] + "): " + studio["dk_state"]["clipboard"]);
     } else if(action == "cut") {
@@ -674,26 +1026,64 @@ fn st_result(action: str, changed: bool) -> map {
     } else if(action == "paste") {
         st_set_status(studio, "Incollato (" + studio["clip_source"] + ")");
     } else if(action == "pressed:run_btn" or action == "toolbar:Esegui" or action == "menu:Esegui") {
-        let bar: map = st_find(studio, "build_bar");
-        if(has(bar, "value")) {
-            set(bar, "value", 0.86);
-        } set(studio, "build_progress", 0.86);
-        st_set_status(studio, "Esecuzione avviata · build 86%");
-    } else if(action == "pressed:save_btn" or action == "toolbar:Salva") {
-        st_set_status(studio, "Salvato src/" + list("main.n3", "editor.n3", "theme.n3")[studio["editor_tab"]]);
+        st_run(studio);
+    } else if(action == "toolbar:Build" or action == "menu:Build") {
+        st_build_action(studio);
+    } else if(action == "toolbar:Test" or action == "menu:Test desktop") {
+        st_log(studio, "test desktop (demo): unit e scenari non eseguiti da qui");
+        st_set_status(studio, "Test desktop (demo): nessun test eseguito da qui");
+    } else if(action == "pressed:save_btn" or action == "toolbar:Salva" or action == "menu:Salva") {
+        st_save(studio);
+    } else if(action == "toolbar:Nuovo" or action == "menu:Nuovo file") {
+        st_set_status(studio, "Nuovo file (demo): nessun file creato");
+    } else if(action == "toolbar:Apri" or action == "menu:Apri…") {
+        st_set_status(studio, "Apri (demo): nessun file letto da disco");
+    } else if(action == "menu:Chiudi buffer") {
+        st_set_status(studio, "Chiudi buffer (demo): il buffer resta aperto");
+    } else if(action == "toolbar:Formatta") {
+        st_format_buffer(studio);
+    } else if(action == "toolbar:Debug" or action == "menu:Debug (demo)") {
+        set(studio, "props_tab", 2);
+        let props: map = st_find(studio, "props_tabs");
+        if(has(props, "selected")) {
+            set(props, "selected", 2);
+        } st_build(studio);
+        set(studio["dk_state"], "focus", "props_tabs");
+        st_set_status(studio, "Proprietà: Debug");
+    } else if(action == "toolbar:Git") {
+        st_set_status(studio, "Git (demo): branch main · " + str(st_dirty_count(studio)) + " buffer modificati");
+    } else if(action == "toolbar:Console") {
+        set(studio["dk_state"], "focus", "output");
+        st_set_status(studio, "Console: output di build");
+    } else if(action == "menu:Copia" or action == "menu:Taglia" or action == "menu:Incolla" or action == "menu:Seleziona tutto") {
+        let focus: str = studio["dk_state"]["focus"];
+        if(focus == "editor" or focus == "project_name" or focus == "search" or focus == "output") {
+            if(action == "menu:Copia") {
+                st_ctrl(studio, "c", "menu:copy");
+            } else if(action == "menu:Taglia") {
+                st_ctrl(studio, "x", "menu:cut");
+            } else if(action == "menu:Incolla") {
+                st_ctrl(studio, "v", "menu:paste");
+            } else {
+                st_ctrl(studio, "a", "menu:select-all");
+                st_set_status(studio, "Selezionato tutto");
+            }
+        } else {
+            st_set_status(studio, "Niente da modificare: focus su " + focus);
+        }
     } else if(contains(action, "menu:")) {
         st_set_status(studio, "Menu " + slice(action, 5, len(action)));
     } else if(contains(action, "toolbar:")) {
         st_set_status(studio, slice(action, 8, len(action)) + "…");
     } else if(contains(action, "dialog:")) {
         st_set_status(studio, "Dialogo chiuso (" + slice(action, 7, len(action)) + ")");
-    } else if(action == "changed:props_tabs") {
-        st_set_status(studio, "Proprietà: " + list("Generale", "Build", "Debug")[floor(st_find(studio, "props_tabs")["selected"])]);
-    } else if(action == "changed:font_size") {
-        st_set_status(studio, "Carattere " + str(floor(st_find(studio, "font_size")["value"])) + " pt");
     } return nil;
 } fn st_clip_verb(event: map) -> str {
-    if(event["kind"] != "key") {
+    if(event["kind"] != "key" or not event["down"]) {
+        return "";
+    } if(has(event, "alt") and event["alt"]) {
+        return "";
+    } if(has(event, "meta") and event["meta"]) {
         return "";
     } let key: str = event["key"];
     if(key == "ctrl+c" or key == "ctrl+x" or key == "ctrl+v") {
@@ -703,9 +1093,26 @@ fn st_result(action: str, changed: bool) -> map {
     } return "";
 } fn st_event(studio: map, event: map, label: str) -> map {
     let state: map = studio["dk_state"];
+    if(event["kind"] == "mouse" and has(event, "button") and event["button"] > 1) {
+        return st_result("", false);
+    }
     # Modal guard: while the dialog is open, events outside it
-    # (and Tab, which would leave it) are refused by the app.
-    if(studio["dialog_open"]) {
+    # are refused by the app; Tab cycles its buttons instead of
+    # leaving it.
+    if(studio["dialog_open"] and event["kind"] == "key" and event["down"] and event["key"] == "Tab") {
+        let dialog: map = st_find(studio, "about");
+        var next_btn: int = floor(dialog["selected"]) + 1;
+        if(has(event, "shift") and event["shift"]) {
+            next_btn = floor(dialog["selected"]) - 1;
+        } if(next_btn < 0) {
+            next_btn = len(dialog["buttons"]) - 1;
+        } if(next_btn >= len(dialog["buttons"])) {
+            next_btn = 0;
+        } set(dialog, "selected", next_btn);
+        set(state, "focus", "about");
+        print("action", label, "dialog-tab", "changed", true, "focus", state["focus"]);
+        return st_result("dialog-tab", true);
+    } if(studio["dialog_open"]) {
         var blocked: bool = false;
         if(event["kind"] == "mouse" and event["down"]) {
             let dialog: map = st_find(studio, "about");
@@ -716,7 +1123,13 @@ fn st_result(action: str, changed: bool) -> map {
             blocked = true;
         } if(event["kind"] == "key" and event["key"] != "Escape" and event["key"] != "Return" and event["key"] != "Left" and event["key"] != "Right") {
             blocked = true;
+        } if(event["kind"] == "mouse" and not event["down"] and event["button"] == 0) {
+            # Motion under a modal: no hover ring on the
+            # controls behind the dialog.
+            let hover_changed: bool = dk_hover_clear(state, dk_flatten(studio["nodes"]));
+            return st_result("", hover_changed);
         } if(blocked) {
+            st_set_status(studio, "Chiudi il dialogo per continuare");
             print("action", label, "modal-blocked", "changed", false, "focus", state["focus"]);
             return st_result("modal-blocked", false);
         }
@@ -725,7 +1138,7 @@ fn st_result(action: str, changed: bool) -> map {
     if(event["kind"] == "mouse") {
         dk_flatten(studio["nodes"]);
         let split: map = st_find(studio, "split_v");
-        if(event["down"] and event["button"] >= 1 and has(split, "x") and event["x"] >= split["x"] - 4 and event["x"] < split["x"] + split["w"] + 4 and event["y"] >= split["y"] and event["y"] < split["y"] + split["h"]) {
+        if(event["down"] and event["button"] == 1 and has(split, "x") and event["x"] >= split["x"] - 4 and event["x"] < split["x"] + split["w"] + 4 and event["y"] >= split["y"] and event["y"] < split["y"] + split["h"]) {
             set(studio, "split_drag", true);
             set(studio, "split_drag_x", floor(event["x"]));
             set(studio, "split_drag_w", studio["sidebar_w"]);
@@ -750,33 +1163,66 @@ fn st_result(action: str, changed: bool) -> map {
             print("action", label, "split-drag-end", "changed", true, "sidebar_w", studio["sidebar_w"]);
             return st_result("split-drag-end", true);
         }
-        # Quiet motion with nothing dragging: no dk_event, no log.
-        if(not event["down"] and event["button"] == 0 and len(state["drag_id"]) == 0) {
-            return st_result("", false);
+        # Motion goes through dk_event: hover (widget ring, bar
+        # items, tree/table rows, menu titles/commands) tracks
+        # the pointer and reports changed only when it moves.
+        # The log stays quiet for motion (see quiet below), and
+        # the window loop redraws only on changed.
+    }
+    if(event["kind"] == "key" and event["down"] and event["key"] == "Escape" and state["focus"] == "search" and not studio["dialog_open"]) {
+        let search_node: map = st_find(studio, "search");
+        let menu_node2: map = st_find(studio, "menu");
+        if(has(search_node, "text") and len(search_node["text"]) > 0 and not menu_node2["open"]) {
+            set(search_node, "text", "");
+            set(search_node, "cursor", 0);
+            set(studio, "search_text", "");
+            st_set_status(studio, "Ricerca cancellata");
+            print("action", label, "search-clear", "changed", true, "focus", state["focus"]);
+            return st_result("search-clear", true);
         }
     }
     # App shortcuts (real, declared in the a11y shortcuts).
-    if(event["kind"] == "key" and event["down"] and has(event, "ctrl") and event["ctrl"]) {
+    if(event["kind"] == "key" and event["down"] and has(event, "ctrl") and event["ctrl"] and not(has(event, "alt") and event["alt"]) and not(has(event, "meta") and event["meta"])) {
         let key: str = lower(event["key"]);
-        if(key == "s" or key == "r" or key == "b" or key == "k" or key == "t" or key == "o") {
+        if(key == "s" or key == "r" or key == "b" or key == "k" or key == "t" or key == "o" or key == "n") {
             var action: str = "shortcut:ctrl+" + key;
             if(key == "s") {
-                st_set_status(studio, "Salvato src/" + list("main.n3", "editor.n3", "theme.n3")[studio["editor_tab"]]);
+                st_save(studio);
             } else if(key == "r") {
-                st_react(studio, "pressed:run_btn");
+                st_run(studio);
             } else if(key == "b") {
-                st_set_status(studio, "Build avviata · 18 file");
+                st_build_action(studio);
+            } else if(key == "n") {
+                st_set_status(studio, "Nuovo file (demo): nessun file creato");
             } else if(key == "k") {
                 set(state, "focus", "search");
                 st_set_status(studio, "Ricerca nel progetto");
             } else if(key == "t") {
                 st_cycle_theme(studio);
             } else {
-                st_set_status(studio, "Apri file…");
+                st_set_status(studio, "Apri (demo): nessun file letto da disco");
             } set(studio, "actions", studio["actions"] + 1);
             print("action", label, action, "changed", true, "focus", state["focus"]);
             return st_result(action, true);
         }
+    }
+    # Keyboard separator resize: fixed symmetric step.
+    if(event["kind"] == "key" and event["down"] and state["focus"] == "split_v" and(event["key"] == "Left" or event["key"] == "Right") and not(has(event, "ctrl") and event["ctrl"])) {
+        var step_w: int = studio["sidebar_w"] - 24;
+        if(event["key"] == "Right") {
+            step_w = studio["sidebar_w"] + 24;
+        } if(step_w < 220) {
+            step_w = 220;
+        } if(step_w > 460) {
+            step_w = 460;
+        } set(studio, "sidebar_w", step_w);
+        st_build(studio);
+        set(state, "focus", "split_v");
+        st_set_status(studio, "Barra laterale " + str(step_w) + " px");
+        set(studio, "actions", studio["actions"] + 1);
+        set(studio, "changed_events", studio["changed_events"] + 1);
+        print("action", label, "split-keyboard", "changed", true, "sidebar_w", step_w);
+        return st_result("split-keyboard", true);
     }
     # OS clipboard sync around the application clipboard.
     let verb: str = st_clip_verb(event);
@@ -792,10 +1238,7 @@ fn st_result(action: str, changed: bool) -> map {
             set(studio, "os_clipboard", str(got["error"]));
         }
     } let focus_before: str = state["focus"];
-    var split_ratio_before: num = - 1;
-    if(event["kind"] == "key" and state["focus"] == "split_v") {
-        split_ratio_before = st_find(studio, "split_v")["ratio"];
-    } var clicked_button: str = "";
+ var clicked_button: str = "";
     if(event["kind"] == "mouse" and event["down"]) {
         dk_flatten(studio["nodes"]);
         let hit: any = dk_hit(dk_flatten(studio["nodes"]), event["x"], event["y"]);
@@ -834,23 +1277,52 @@ fn st_result(action: str, changed: bool) -> map {
     } if(not quiet) {
         print("action", label, action, "changed", res["changed"], "focus", state["focus"]);
     } st_react(studio, action);
-    st_park_dialog(studio);
-    # Keyboard separator resize goes through dk_event ratio.
-    if(split_ratio_before >= 0 and(event["key"] == "Left" or event["key"] == "Right")) {
-        let ratio: num = st_find(studio, "split_v")["ratio"];
-        if(ratio != split_ratio_before) {
-            var next_w2: int = floor(ratio *(studio["sidebar_w"] + 744) + 0.5);
-            if(next_w2 < 220) {
-                next_w2 = 220;
-            } if(next_w2 > 460) {
-                next_w2 = 460;
-            } set(studio, "sidebar_w", next_w2);
-            st_build(studio);
-            set(state, "focus", "split_v");
-            st_set_status(studio, "Barra laterale " + str(next_w2) + " px");
-            print("action", label, "split-keyboard", "sidebar_w", next_w2);
+    # Selection coherence: a click/arrow in tree, table or
+    # recent selects the same file everywhere (and opens its
+    # editor tab when it has one).
+    if(not studio["dialog_open"] and (state["focus"] == "tree" or state["focus"] == "files" or state["focus"] == "recent") and (event["kind"] == "mouse" and event["down"] or event["kind"] == "key")) {
+        var filename: str = "";
+        if(state["focus"] == "tree") {
+            let tree: map = st_find(studio, "tree");
+            if(has(tree, "items") and floor(tree["selected"]) >= 0) {
+                filename = tree["items"][floor(tree["selected"])]["label"];
+            }
+        } else if(state["focus"] == "files") {
+            let files: map = st_find(studio, "files");
+            if(has(files, "rows") and floor(files["selected"]) >= 0) {
+                filename = files["rows"][floor(files["selected"])][0];
+            }
+        } else {
+            let recent: map = st_find(studio, "recent");
+            if(has(recent, "items") and floor(recent["selected"]) >= 0) {
+                filename = recent["items"][floor(recent["selected"])];
+            }
+        } if(len(filename) > 0) {
+            st_sync_file(studio, filename, state["focus"]);
         }
-    } if(event["kind"] == "key" and event["key"] == "Tab" and state["focus"] == focus_before) {
+    }
+    # Symbol click/arrow jumps the editor cursor to the
+    # definition when the buffer contains it.
+    if(action == "changed:symbols") {
+        let symbols: map = st_find(studio, "symbols");
+        let editor: map = st_find(studio, "editor");
+        if(has(symbols, "items") and has(editor, "text")) {
+            var symbol: str = symbols["items"][floor(symbols["selected"])];
+            if(len(symbol) > 2 and slice(symbol, len(symbol) - 2, len(symbol)) == "()") {
+                symbol = slice(symbol, 0, len(symbol) - 2);
+            } let needle: str = "fn " + symbol;
+            if(contains(editor["text"], needle)) {
+                let parts: list = split(editor["text"], needle);
+                set(editor, "cursor", len(parts[0]));
+                set(editor, "sel_anchor", -1);
+                dk_textarea_scroll_to_cursor(editor);
+                st_set_status(studio, "Simbolo " + symbol + "()");
+            } else {
+                st_set_status(studio, "Simbolo " + symbol + "() (definito in std/)");
+            }
+        }
+    } st_park_dialog(studio);
+    if(event["kind"] == "key" and event["key"] == "Tab" and state["focus"] == focus_before) {
         # Tab always moves in a tree this size; nothing to do.
     } return res;
 } fn st_mouse(studio: map, x: int, y: int, button: int, down: bool, label: str) -> map {
@@ -974,7 +1446,12 @@ fn st_a11y_check(studio: map, label: str) -> nil {
                     rrect = rrect + 1;
                 } j = j + 1;
             }
-        } print("theme", names[i], "cmds", len(rendered["value"]), "ptext", ptext, "rrect", rrect, "legacy_text", legacy, "contrast_errors", len(dk_theme_contrast_errors(theme)));
+        } var cmd_count: int = 0;
+        if(rendered["ok"]) {
+            cmd_count = len(rendered["value"]);
+        } else {
+            print("theme", names[i], "render error", rendered["error"]);
+        } print("theme", names[i], "cmds", cmd_count, "ptext", ptext, "rrect", rrect, "legacy_text", legacy, "contrast_errors", len(dk_theme_contrast_errors(theme)));
         st_check(studio, "theme renders " + names[i], rendered["ok"] and ptext > 40 and rrect > 20);
         st_check(studio, "no legacy 3x5 text " + names[i], legacy == 0);
         st_check(studio, "contrast ok " + names[i], len(dk_theme_contrast_errors(theme)) == 0);
@@ -994,20 +1471,22 @@ fn st_headless(studio: map, prefix: str) -> int {
     set(studio, "handle", handle);
     set(studio, "window_mode", false);
     print("backend", opened["value"]["backend"], "size", st_w(), st_h());
-    # Tree: select, collapse/expand a folder, arrows, reselect.
+    # Tree: select (syncs table + editor tab), collapse hides
+    # children, expand, arrows skip hidden rows, reselect.
     st_click_row(studio, "tree", 3, "tree:select-editor");
-    st_check(studio, "tree selection", st_find(studio, "tree")["selected"] == 3);
+    st_check(studio, "tree selection syncs table and tab", st_find(studio, "tree")["selected"] == 3 and st_find(studio, "files")["selected"] == 1 and studio["editor_tab"] == 1);
     let docs: map = st_node_xy(studio, "tree");
     st_click_at(studio, floor(docs["x"]) + 28, floor(docs["y"]) + 9 * dk_row_h() + 11, "tree:toggle-docs");
-    st_check(studio, "tree collapse", not st_find(studio, "tree")["items"][9]["expanded"]);
+    st_check(studio, "tree collapse hides children", not st_find(studio, "tree")["items"][9]["expanded"] and len(dk_tree_visible(st_find(studio, "tree"))) == 16);
     st_click_at(studio, floor(docs["x"]) + 28, floor(docs["y"]) + 9 * dk_row_h() + 11, "tree:toggle-docs-again");
-    st_check(studio, "tree expand", st_find(studio, "tree")["items"][9]["expanded"]);
+    st_check(studio, "tree expand shows children", st_find(studio, "tree")["items"][9]["expanded"] and len(dk_tree_visible(st_find(studio, "tree"))) == 18);
     st_key(studio, "Down", "tree:down");
     st_click_row(studio, "tree", 2, "tree:select-main");
-    # Table: select, PageDown, wheel down and back, reselect.
+    st_check(studio, "tree reselect main syncs tab", studio["editor_tab"] == 0);
+    # Table: select, PageDown by a visible page, wheel, Home.
     st_click_row(studio, "files", 1, "table:select-editor");
     st_key(studio, "PageDown", "table:pagedown");
-    st_check(studio, "table pagedown", st_find(studio, "files")["selected"] == 11);
+    st_check(studio, "table pagedown by page", st_find(studio, "files")["selected"] == 8);
     st_wheel_node(studio, "files", 2, "table:wheel-down");
     let table_scroll: int = floor(st_find(studio, "files")["scroll"]);
     st_wheel_node(studio, "files", - 2, "table:wheel-up");
@@ -1015,41 +1494,71 @@ fn st_headless(studio: map, prefix: str) -> int {
     st_key(studio, "Home", "table:home");
     st_click_row(studio, "files", 1, "table:reselect-editor");
     st_check(studio, "table selection", st_find(studio, "files")["selected"] == 1);
-    # Properties: tab, name edit, copy, toggles, slider, recent.
-    st_click_node(studio, "props_tabs", 160, 15, "props:tab-build");
-    st_check(studio, "props tab", st_find(studio, "props_tabs")["selected"] == 1);
+    # Properties Generale: name edit, copy, toggles, slider
+    # (font really applies to the editor), recent selection.
     st_click_center(studio, "project_name", "props:name-focus");
     st_key(studio, "End", "props:name-end");
     st_type(studio, "-2", "props:name-type");
     st_check(studio, "project name edit", st_find(studio, "project_name")["text"] == "nod3-studio-2");
+    st_ctrl(studio, "a", "props:name-select-all");
+    st_check(studio, "textinput ctrl+a selects", st_find(studio, "project_name")["sel_anchor"] == 0 and st_find(studio, "project_name")["cursor"] == len("nod3-studio-2") and st_find(studio, "project_name")["text"] == "nod3-studio-2");
+    let name_node: map = st_node_xy(studio, "project_name");
+    st_mouse(studio, floor(name_node["x"]) + 20, floor(name_node["y"]) + 16, 0, false, "hover:name");
+    let hover_name: str = studio["dk_state"]["ui_hover"];
+    st_mouse(studio, dk_menu_item_x(st_node_xy(studio, "menu"), 2) + 20, 15, 0, false, "hover:menu-title");
+    st_check(studio, "hover tracks pointer and clears", hover_name == "project_name" and studio["dk_state"]["ui_hover"] == "" and st_find(studio, "menu")["hover_index"] == 2);
     var res: map = st_ctrl(studio, "c", "clipboard:copy");
     st_check(studio, "clipboard copy action", res["action"] == "copy" and studio["dk_state"]["clipboard"] == "nod3-studio-2");
     st_click_node(studio, "autosave", 8, 12, "props:autosave");
     st_check(studio, "autosave toggle", not st_find(studio, "autosave")["checked"]);
-    st_click_node(studio, "check_a11y", 8, 12, "props:check-a11y");
     st_click_node(studio, "font_size", 170, 26, "props:slider");
-    st_check(studio, "font slider", st_find(studio, "font_size")["value"] >= 15);
+    st_check(studio, "font slider applies to editor", st_find(studio, "font_size")["value"] >= 15 and st_find(studio, "editor")["font_size"] == floor(st_find(studio, "font_size")["value"]));
     st_click_row(studio, "recent", 2, "props:recent");
-    st_check(studio, "recent selection", st_find(studio, "recent")["selected"] == 2);
+    st_check(studio, "recent selection syncs table", st_find(studio, "recent")["selected"] == 2 and st_find(studio, "files")["rows"][floor(st_find(studio, "files")["selected"])][0] == "desktop.n3");
+    # Properties Build: real panel content, checks, run, save.
+    st_click_node(studio, "props_tabs", 160, 15, "props:tab-build");
+    st_check(studio, "props build panel", st_find(studio, "props_tabs")["selected"] == 1 and len(st_find(studio, "build_bar")) > 0 and len(st_find(studio, "project_name")) == 0);
+    st_click_node(studio, "check_a11y", 8, 12, "props:check-a11y");
     res = st_click_center(studio, "run_btn", "props:run");
-    st_check(studio, "run button", res["action"] == "pressed:run_btn");
+    st_check(studio, "run button", res["action"] == "pressed:run_btn" and contains(studio["output_text"], "esegui (demo)"));
     res = st_ctrl(studio, "s", "shortcut:save");
     st_check(studio, "ctrl+s shortcut", res["action"] == "shortcut:ctrl+s");
-    # Editor tabs swap real buffers; type and paste at the end.
+    # Properties Debug: audit button really audits.
+    st_click_node(studio, "props_tabs", 260, 15, "props:tab-debug");
+    res = st_click_center(studio, "audit_btn", "props:audit");
+    st_check(studio, "debug audit", res["action"] == "pressed:audit_btn" and contains(studio["status"], "Audit accessibilità: 0 errori"));
+    st_click_node(studio, "props_tabs", 50, 15, "props:tab-generale");
+    st_check(studio, "props generale panel back", len(st_find(studio, "project_name")) > 0);
+    # Editor tabs swap real buffers; type and paste at doc end.
     st_click_node(studio, "editor_tabs", 360, 15, "editor:tab-editor");
     st_check(studio, "editor tab buffer", studio["editor_tab"] == 1 and contains(st_find(studio, "editor")["text"], "gutter_text"));
     st_click_node(studio, "editor_tabs", 120, 15, "editor:tab-main");
     st_check(studio, "editor tab back", studio["editor_tab"] == 0 and contains(st_find(studio, "editor")["text"], "build_window"));
     st_click_center(studio, "editor", "editor:focus");
-    st_key(studio, "End", "editor:end");
+    st_ctrl(studio, "End", "editor:ctrl-end");
     st_type(studio, "// progetto: ", "editor:type");
     res = st_ctrl(studio, "v", "clipboard:paste");
     st_check(studio, "clipboard paste action", res["action"] == "paste" and contains(st_find(studio, "editor")["text"], "// progetto: nod3-studio-2"));
     st_key(studio, "Return", "editor:return");
-    st_wheel_node(studio, "editor", 6, "editor:wheel-down");
-    st_check(studio, "editor wheel and gutter sync", st_find(studio, "editor")["scroll"] == 6);
+    let editor_scroll: int = floor(st_find(studio, "editor")["scroll"]);
+    st_check(studio, "editor scroll follows cursor", editor_scroll > 0);
+    st_wheel_node(studio, "editor", - 6, "editor:wheel-up");
+    st_check(studio, "editor wheel", st_find(studio, "editor")["scroll"] == editor_scroll - 6);
     st_frame(studio);
-    st_check(studio, "gutter follows scroll", st_find(studio, "gutter")["scroll"] == 6 and contains(st_find(studio, "gutter")["text"], "26"));
+    st_check(studio, "gutter follows scroll", st_find(studio, "gutter")["scroll"] == st_find(studio, "editor")["scroll"] and contains(st_find(studio, "gutter")["text"], "28"));
+    st_check(studio, "dirty tab dot", contains(st_find(studio, "editor_tabs")["items"][0], "•") and st_dirty_count(studio) == 1);
+    # Selection: Ctrl+A selects, copy takes the selection.
+    st_ctrl(studio, "a", "editor:select-all");
+    st_check(studio, "editor select all", st_find(studio, "editor")["sel_anchor"] == 0 and st_find(studio, "editor")["cursor"] == len(st_find(studio, "editor")["text"]));
+    st_key(studio, "Left", "editor:collapse-selection");
+    st_check(studio, "editor selection collapses left", st_find(studio, "editor")["cursor"] == 0 and st_find(studio, "editor")["sel_anchor"] == -1);
+    # Output is a read-only log: typing and cut do nothing.
+    let output_before: str = studio["output_text"];
+    st_click_center(studio, "output", "output:focus");
+    st_type(studio, "x", "output:type");
+    st_key(studio, "BackSpace", "output:backspace");
+    res = st_ctrl(studio, "x", "output:cut");
+    st_check(studio, "output read-only", res["action"] == "readonly" and studio["output_text"] == output_before and st_find(studio, "output")["text"] == output_before);
     # Cut and paste back in the project name (whole-text model).
     st_click_center(studio, "project_name", "props:name-again");
     res = st_ctrl(studio, "x", "clipboard:cut");
@@ -1061,11 +1570,13 @@ fn st_headless(studio: map, prefix: str) -> int {
     let os_set: map = gfx_clipboard_set(handle, "nod3-studio");
     print("os_clipboard headless get", os_get["error"], "set", os_set["error"]);
     st_check(studio, "os clipboard headless declared", not os_get["ok"] and os_get["error"] == "clipboard_unavailable" and not os_set["ok"] and os_set["error"] == "clipboard_unavailable");
-    # Search typing, Ctrl+K focus, Tab and shift-Tab traversal.
+    # Search typing (unique file count), Ctrl+K, Esc clears,
+    # Tab and shift-Tab traversal.
     res = st_ctrl(studio, "k", "shortcut:search");
     st_check(studio, "ctrl+k focuses search", studio["dk_state"]["focus"] == "search");
     st_type(studio, "studio", "search:type");
     st_check(studio, "search text", st_find(studio, "search")["text"] == "studio");
+    st_check(studio, "search selects first match", st_find(studio, "files")["rows"][floor(st_find(studio, "files")["selected"])][0] == "studio.n3" and contains(studio["status"], "6 risultati"));
     let focus0: str = studio["dk_state"]["focus"];
     st_key(studio, "Tab", "focus:tab-1");
     let focus1: str = studio["dk_state"]["focus"];
@@ -1080,6 +1591,12 @@ fn st_headless(studio: map, prefix: str) -> int {
     st_mouse(studio, floor(tree_node["x"]) + 180, floor(tree_node["y"]) + 6 * dk_row_h() + 11, 0, false, "dnd:drag");
     res = st_mouse(studio, floor(tree_node["x"]) + 120, floor(tree_node["y"]) + 6 * dk_row_h() + 11, 1, false, "dnd:drop");
     st_check(studio, "drag and drop", res["action"] == "drop:files->tree");
+    # Table header sort: size ascending, then name ascending.
+    let files_head: map = st_node_xy(studio, "files");
+    res = st_click_at(studio, floor(files_head["x"]) + 280, floor(files_head["y"]) + 13, "table:sort-size");
+    st_check(studio, "table sort by size", res["action"] == "sorted:files:1:asc" and st_find(studio, "files")["rows"][0][0] == "STUDIO.md");
+    res = st_click_at(studio, floor(files_head["x"]) + 60, floor(files_head["y"]) + 13, "table:sort-name");
+    st_check(studio, "table sort by name", res["action"] == "sorted:files:0:asc" and st_find(studio, "files")["rows"][0][0] == "COVERAGE.md");
     # Split drag widens the sidebar; the centre reflows.
     let center_before: int = floor(st_node_xy(studio, "center")["x"]);
     let split_node: map = st_node_xy(studio, "split_v");
@@ -1091,47 +1608,56 @@ fn st_headless(studio: map, prefix: str) -> int {
     let center_after: int = floor(st_node_xy(studio, "center")["x"]);
     print("split sidebar_w", studio["sidebar_w"], "center_x", center_before, "->", center_after);
     st_check(studio, "split drag reflows layout", studio["sidebar_w"] == 336 and center_after == center_before + 36);
-    # Keyboard separator: focus it, Left narrows, Right restores
-    # approximately (ratio steps of 0.05 over the span).
     set(studio["dk_state"], "focus", "split_v");
     st_key(studio, "Left", "split:key-left");
     let narrowed: int = studio["sidebar_w"];
     st_key(studio, "Right", "split:key-right");
     print("split keyboard", narrowed, "->", studio["sidebar_w"]);
-    st_check(studio, "split keyboard resize", narrowed < 336 and studio["sidebar_w"] > narrowed);
-    # Menu: Vista opens its dropdown for shot 00.
+    st_check(studio, "split keyboard resize", narrowed == 312 and studio["sidebar_w"] == 336);
+    # Menu: Vista opens its own commands for shot 00; keyboard
+    # cursor and hover across titles switch menus.
     st_set_status(studio, "Pronto");
     st_click_menu(studio, 2, "menu:vista-open");
-    st_check(studio, "menu dropdown open", st_find(studio, "menu")["open"]);
+    st_check(studio, "menu dropdown open with commands", st_find(studio, "menu")["open"] and st_find(studio, "menu")["menu_cursor"] == 0 and dk_command_label(dk_menu_commands(st_find(studio, "menu"), 2)[0]) == "Tema successivo");
+    st_key(studio, "Down", "menu:down");
+    st_check(studio, "menu command cursor", st_find(studio, "menu")["menu_cursor"] == 1);
+    st_key(studio, "Up", "menu:up");
+    let menu_node: map = st_node_xy(studio, "menu");
+    st_mouse(studio, dk_menu_item_x(menu_node, 4) + 20, 15, 0, false, "menu:hover-aiuto");
+    st_check(studio, "menu hover switches title", st_find(studio, "menu")["selected"] == 4 and st_find(studio, "menu")["open"]);
+    st_mouse(studio, dk_menu_item_x(menu_node, 2) + 20, 15, 0, false, "menu:hover-vista");
+    st_check(studio, "menu hover back to vista", st_find(studio, "menu")["selected"] == 2);
+    st_check(studio, "no widget hover under open menu", studio["dk_state"]["ui_hover"] == "");
     var shot: map = st_shot(studio, handle, prefix, 0);
     if(not shot["ok"]) {
         print("shot failed", shot["error"]);
         gfx_close(handle);
         return 1;
     }
-    # Choosing Aiuto in the dropdown opens the modal dialog.
-    res = st_click_dropdown(studio, 4, "menu:aiuto-choose");
-    st_check(studio, "menu choose opens dialog", res["action"] == "menu:Aiuto" and studio["dialog_open"]);
+    # Aiuto > Informazioni opens the modal dialog (shot 01).
+    st_click_menu(studio, 4, "menu:aiuto-open");
+    res = st_click_dropdown(studio, 0, "menu:informazioni-choose");
+    st_check(studio, "menu choose opens dialog", res["action"] == "menu:Informazioni su NOD3 Studio" and studio["dialog_open"]);
     shot = st_shot(studio, handle, prefix, 1);
     if(not shot["ok"]) {
         print("shot failed", shot["error"]);
         gfx_close(handle);
         return 1;
     }
-    # Modal: toolbar click and Tab are refused; Chiudi closes.
+    # Modal: toolbar click refused, Tab cycles buttons, Chiudi.
     res = st_click_toolbar(studio, 4, "dialog:modal-click");
     st_check(studio, "modal blocks toolbar", res["action"] == "modal-blocked" and studio["dialog_open"]);
     res = st_key(studio, "Tab", "dialog:modal-tab");
-    st_check(studio, "modal blocks tab", res["action"] == "modal-blocked");
+    st_check(studio, "modal tab cycles buttons", res["action"] == "dialog-tab" and studio["dialog_open"] and studio["dk_state"]["focus"] == "about");
     let dialog: map = st_node_xy(studio, "about");
-    res = st_click_at(studio, floor(dialog["x"] + dialog["w"]) - 12 - 96 - 8 - 48, floor(dialog["y"] + dialog["h"]) - 12 - 16, "dialog:chiudi");
+    res = st_click_at(studio, floor(dialog["x"] + dialog["w"]) - 12 - 48, floor(dialog["y"] + dialog["h"]) - 12 - 16, "dialog:chiudi");
     st_check(studio, "dialog closes", res["action"] == "dialog:Chiudi" and not studio["dialog_open"]);
     # Toolbar Tema cycles dark -> light; DPI 1.25 for shot 02.
     res = st_click_toolbar(studio, 10, "toolbar:tema");
     st_check(studio, "theme switch to light", res["action"] == "toolbar:Tema" and studio["theme_name"] == "light");
     set(studio, "dpi", 1.25);
     set(studio["dk_state"], "dpi", 1.25);
-    st_set_status(studio, "Tema chiaro · DPI 1,25");
+    st_set_status(studio, "Pronto");
     st_a11y_check(studio, "light-dpi125");
     gfx_close(handle);
     let opened2: map = gfx_open(floor(st_w() * 1.25), floor(st_h() * 1.25), "NOD3 Studio", "headless");
@@ -1152,7 +1678,6 @@ fn st_headless(studio: map, prefix: str) -> int {
     } print("studio headless ok");
     return 0;
 }
-# ---- window mode: native events, OS clipboard sync ----
 fn st_window(studio: map, prefix: str, mode: str) -> int {
     st_build(studio);
     let opened: map = gfx_open(st_w(), st_h(), "NOD3 Studio", mode);
@@ -1164,52 +1689,219 @@ fn st_window(studio: map, prefix: str, mode: str) -> int {
     print("backend", backend, "size", st_w(), st_h());
     if(backend == "headless") {
         gfx_close(handle);
-        return st_headless(studio, prefix);
+        if(mode == "window") {
+            print("open failed", "window_unavailable: headless fallback refused in window mode, use auto or headless");
+            return 1;
+        } return st_headless(studio, prefix);
     } set(studio, "handle", handle);
     set(studio, "window_mode", true);
     var frames: int = 0;
     var closed: bool = false;
+    # Idle windows must not burn a core redrawing a static UI:
+    # the framebuffer is redrawn only after events (dirty),
+    # while present still runs every loop to poll input and
+    # serve the X11 clipboard selection. Measured before this:
+    # ~40% of one core idle under Xvfb; the frame is identical.
+    var dirty: bool = true;
     while(frames < 360000 and not closed) {
-        let presented: map = st_present(studio, handle);
+        var presented: map = map();
+        if(dirty) {
+            presented = st_present(studio, handle);
+        } else {
+            presented = gfx_present(handle);
+        }
         if(not presented["ok"]) {
             print("draw failed", presented["error"]);
             gfx_close(handle);
             return 1;
         } let events: list = presented["value"]["events"];
         var e: int = 0;
+        dirty = false;
         while(e < len(events)) {
             let event: map = events[e];
             if(event["kind"] == "close") {
                 closed = true;
             } else if(event["kind"] == "key" and event["key"] == "Escape" and event["down"] and not studio["dialog_open"] and not st_find(studio, "menu")["open"]) {
                 closed = true;
+            } else if(event["kind"] == "key" or event["kind"] == "mouse" or event["kind"] == "wheel") {
+                # Redraw only when the event changed something:
+                # plain mouse motion that does not move hover,
+                # key releases and refused modal clicks used to
+                # redraw the whole frame at motion rate.
+                let res: map = st_event(studio, event, "window");
+                if(res["changed"] or len(res["action"]) > 0) {
+                    dirty = true;
+                }
             } else {
-                st_event(studio, event, "window");
-            } e = e + 1;
-        } frames = frames + 1;
-        sleep_ms(16);
+                # resize/unknown kinds: the window is fixed-size;
+                # redraw once, no per-event error spam.
+                dirty = true;
+            }
+            e = e + 1;
+        }
+        frames = frames + 1;
+        if(dirty) {
+            sleep_ms(16);
+        } else {
+            # Idle poll at 20 Hz: input/clipboard latency stays
+            # under 50 ms and the present blit stops dominating.
+            sleep_ms(50);
+        }
     } let saved: map = try_gfx_save(handle, prefix + "_00.png", "png");
+    var save_error: str = "";
     if(saved["ok"]) {
         print("shot", 0, prefix + "_00.png", "bytes", floor(saved["value"]));
+    } else {
+        save_error = saved["error"];
     } gfx_close(handle);
     print("frames", frames, "actions", studio["actions"], "os_clipboard", studio["os_clipboard"]);
-    return 0;
+    if(len(save_error) > 0) {
+        # The closing screenshot is part of the contract; its
+        # failure is declared with a non-zero exit, not silence.
+        print("shot failed", save_error);
+        return 1;
+    } return 0;
+}
+# ---- clipboard-test: real window, deterministic OS roundtrip ----
+fn st_clipboard_test(studio: map, expected: str, set_text: str) -> int {
+    st_build(studio);
+    let opened: map = gfx_open(st_w(), st_h(), "NOD3 Studio", "window");
+    if(not opened["ok"]) {
+        print("backend", "unavailable");
+        print("os_clipboard", opened["error"]);
+        print("clipboard_before", "");
+        print("clipboard_after", "");
+        print("match", false);
+        print("expected_checked", len(expected) > 0);
+        print("expected_match", false);
+        print("roundtrip_match", false);
+        return 2;
+    } let handle: int = opened["value"]["handle"];
+    let backend: str = opened["value"]["backend"];
+    set(studio, "handle", handle);
+    set(studio, "window_mode", backend != "headless");
+    var present_ok: bool = false;
+    var present_error: str = "";
+    if(backend != "headless") {
+        let presented: map = st_present(studio, handle);
+        present_ok = presented["ok"];
+        if(not present_ok) {
+            present_error = str(presented["error"]);
+        }
+    }
+    # Before is always read so it can be printed; it is only a
+    # required success when expected is non-empty (an empty OS
+    # clipboard legitimately reads as unavailable otherwise).
+    let got_before: map = gfx_clipboard_get(handle);
+    var before: str = "";
+    var before_error: str = "";
+    if(got_before["ok"]) {
+        before = got_before["value"];
+    } else {
+        before_error = str(got_before["error"]);
+    } let put: map = gfx_clipboard_set(handle, set_text);
+    var set_error: str = "";
+    if(not put["ok"]) {
+        set_error = str(put["error"]);
+    } let got_after: map = gfx_clipboard_get(handle);
+    var after: str = "";
+    var after_error: str = "";
+    if(got_after["ok"]) {
+        after = got_after["value"];
+    } else {
+        after_error = str(got_after["error"]);
+    } let expected_checked: bool = len(expected) > 0;
+    let expected_match: bool = not expected_checked or(got_before["ok"] and before == expected);
+    let roundtrip_match: bool = put["ok"] and got_after["ok"] and after == set_text;
+    let clipboard_ok: bool = (not expected_checked or got_before["ok"]) and put["ok"] and got_after["ok"];
+    let matched: bool = backend != "headless" and present_ok and clipboard_ok and expected_match and roundtrip_match;
+    var os_error: str = "";
+    if(expected_checked and not got_before["ok"]) {
+        os_error = before_error;
+    } else if(not put["ok"]) {
+        os_error = set_error;
+    } else if(not got_after["ok"]) {
+        os_error = after_error;
+    } print("backend", backend);
+    if(clipboard_ok) {
+        print("os_clipboard", "ok");
+    } else {
+        print("os_clipboard", os_error);
+    } print("clipboard_before", before);
+    print("clipboard_after", after);
+    print("match", matched);
+    print("expected_checked", expected_checked);
+    print("expected_match", expected_match);
+    print("roundtrip_match", roundtrip_match);
+    if(not got_before["ok"]) {
+        print("clipboard_before_error", before_error);
+    } if(not put["ok"]) {
+        print("clipboard_set_error", set_error);
+    } if(not got_after["ok"]) {
+        print("clipboard_after_error", after_error);
+    } if(len(present_error) > 0) {
+        print("present_error", present_error);
+    } if(backend == "headless") {
+        print("clipboard_test", "headless_unavailable");
+    }
+    # Brief, deterministic lifetime for a real window: 15
+    # presents with sleep_ms(50) between them (750 ms of sleep)
+    # instead of one sleep_ms(750), because on X11 the owned
+    # selection is served from the present pump - sleeping
+    # through it would leave another process's read unanswered
+    # until the window (and the selection) died.
+    # The headless fallback is declared above and exits at once.
+    if(backend != "headless") {
+        var pump_frame: int = 0;
+        var pumping: bool = true;
+        while(pumping and pump_frame < 15) {
+            let pumped: map = st_present(studio, handle);
+            if(not pumped["ok"]) {
+                pumping = false;
+            } else {
+                sleep_ms(50);
+                pump_frame = pump_frame + 1;
+            }
+        }
+    } gfx_close(handle);
+    if(matched) {
+        return 0;
+    } return 2;
 } fn main() -> int {
     var mode: str = "headless";
     var prefix: str = "examples/app/studio";
     let argv: list = args();
-    if(len(argv) > 2) {
-        print("usage: studio [headless|window|auto] [png-prefix]");
-        return 2;
-    } if(len(argv) >= 1) {
+    if(len(argv) >= 1) {
         mode = argv[0];
+    } if(mode == "clipboard-test") {
+        if(len(argv) > 3) {
+            print("usage: studio clipboard-test [expected] [set-text]");
+            return 2;
+        } var expected: str = "";
+        var set_text: str = "NOD3 Studio clipboard test 2026-12-14";
+        if(len(argv) >= 2) {
+            expected = argv[1];
+        } if(len(argv) >= 3) {
+            set_text = argv[2];
+        } var clip_studio: map = st_new();
+        set(clip_studio, "clip_source", "appunti dell'app");
+        return st_clipboard_test(clip_studio, expected, set_text);
+    } if(len(argv) > 2) {
+        print("usage: studio [headless|window|auto] [png-prefix]");
+        print("usage: studio clipboard-test [expected] [set-text]");
+        return 2;
     } if(len(argv) >= 2) {
         prefix = argv[1];
     } if(mode != "headless" and mode != "window" and mode != "auto") {
         print("usage: studio [headless|window|auto] [png-prefix]");
+        print("usage: studio clipboard-test [expected] [set-text]");
         return 2;
-    } if(len(prefix) > 4 and slice(prefix, len(prefix) - 4, len(prefix)) == ".png") {
+    } if(len(prefix) >= 4 and slice(prefix, len(prefix) - 4, len(prefix)) == ".png") {
         prefix = slice(prefix, 0, len(prefix) - 4);
+    } if(len(prefix) == 0) {
+        print("usage: studio [headless|window|auto] [png-prefix]");
+        print("png-prefix must not be empty");
+        return 2;
     } var studio: map = st_new();
     set(studio, "clip_source", "appunti dell'app");
     if(mode == "headless") {

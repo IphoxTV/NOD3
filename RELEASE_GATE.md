@@ -109,8 +109,10 @@ Capability/coverage residuals (detail in `COVERAGE.md`):
   partial (Android APK/AAB proven, no device run, no iOS, no
   store/firma -- the maintainer's decision), embedded/realtime remains not
   covered with measured boundaries (`docs/embedded.md`).
-- Packages: signed self-hosted read-only HTTP registry exists (no public/central registry, publish local, plain HTTP = trusted LAN); compiler does not re-verify
-  hashes at import (`nod3pkg verify --project` does).
+- Packages: signed self-hosted read-only HTTP registry exists (no public/central registry, publish local, plain HTTP = trusted LAN); `import "pkg:..."`
+  re-verifies module SHA-256 at compile time against the packed
+  manifest and `nod3.lock.json` (`PACKAGES.md`), and
+  `nod3pkg verify --project` re-hashes the installed tree.
 - Capabilities are opt-in: no declaration = legacy full access;
   file roots are lexical, symlinks not resolved.
 - Native ceilings below General (1024 functions since maturita2 B, 24 params,
@@ -170,6 +172,11 @@ Options as recorded before the decision (historical):
   (and LLM prompts) must pin a revision.
 - A middle option exists: freeze General + LLM_SPEC only, keep IR79
   ceilings/divergences and package format explicitly unstable.
+- Proposed preview contract (2026-12-14, not a freeze):
+  `STABILITY.md` tiers the surface (intended-stable core /
+  preview / experimental) under the untagged
+  `2.3.0-rc.7-dev` preview proposal (`docs/preview-proposal.md`).
+  Freezing remains the maintainer's decision above.
 
 ### D. Clean-Windows acceptance
 Procedure, to run on a Windows machine/VM with no dev tools beyond a

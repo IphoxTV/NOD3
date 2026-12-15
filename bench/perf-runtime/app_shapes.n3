@@ -1,0 +1,132 @@
+# App-shaped audit shapes (follow-up 7): the kernels measured
+# against Python in app_shapes.py. Each shape times itself with
+# monotonic() and prints "name ms checksum"; data generation is
+# outside the timed region. Shapes with no lever taken in this
+# front (sort_with comparator, count_by/group_by, merge_maps,
+# copy/take/drop, concat-build, parse_num_or, closure arity 2)
+# stay here as declared-boundary guards.
+import "std/idiom.n3";
+
+fn main() -> int {
+    # sort_with: 50k rows, multi-key comparator closure, 5 sorts.
+    var rows: list = [];
+    var i: int = 0;
+    while (i < 50000) {
+        push(rows, list((i * 2654435761) % 1000,
+                        "name" + str(i % 9973), i));
+        i += 1;
+    }
+    let cmp: fn = fn(a: list, b: list) -> int {
+        if (a[0] != b[0]) {
+            if (a[0] < b[0]) { return 0 - 1; }
+            return 1;
+        }
+        if (a[1] < b[1]) { return 0 - 1; }
+        if (a[1] > b[1]) { return 1; }
+        return 0;
+    };
+    var t0: num = monotonic();
+    var out: list = [];
+    var r: int = 0;
+    while (r < 5) { out = sort_with(rows, cmp); r += 1; }
+    print("sort_with", (monotonic() - t0) * 1000,
+          out[0][2] + out[49999][2]);
+
+    # count_by / group_by: 100k words / grouped rows, 20 reps.
+    var words_list: list = [];
+    var grouped: list = [];
+    i = 0;
+    while (i < 100000) {
+        push(words_list, "w" + str((i * 7919) % 5000));
+        push(grouped, list("g" + str((i * 7919) % 500), i));
+        i += 1;
+    }
+    t0 = monotonic(); r = 0;
+    var om: map = map();
+    while (r < 20) { om = count_by(words_list); r += 1; }
+    print("count_by", (monotonic() - t0) * 1000, len(om),
+          get(om, "w42"));
+    let gf: fn = fn(x: list) -> str { return x[0]; };
+    t0 = monotonic(); r = 0;
+    while (r < 20) { om = group_by(grouped, gf); r += 1; }
+    print("group_by", (monotonic() - t0) * 1000, len(om),
+          len(get(om, "g42")));
+
+    # Map iteration + merge: 20k-entry map, 50 passes / merges.
+    var m: map = map();
+    var a: map = map();
+    var b: map = map();
+    i = 0;
+    while (i < 20000) { m["key" + str(i)] = i; i += 1; }
+    i = 0;
+    while (i < 10000) {
+        a["k" + str(i)] = i;
+        b["k" + str(i + 5000)] = i;
+        i += 1;
+    }
+    t0 = monotonic(); r = 0;
+    var total: int = 0;
+    while (r < 50) {
+        for k in keys(m) { total = total + get(m, k); }
+        r += 1;
+    }
+    print("map_iter", (monotonic() - t0) * 1000, total);
+    t0 = monotonic(); r = 0;
+    while (r < 50) { om = merge_maps(a, b); r += 1; }
+    print("merge_maps", (monotonic() - t0) * 1000, len(om));
+
+    # List copy/take/drop on 100k, 100 reps.
+    var big: list = [];
+    i = 0;
+    while (i < 100000) { push(big, i); i += 1; }
+    t0 = monotonic(); r = 0; total = 0;
+    while (r < 100) {
+        let x: list = copy_list(big);
+        let y: list = take(big, 50000);
+        let z: list = drop(big, 50000);
+        total = total + len(x) + len(y) + len(z) + x[99999];
+        r += 1;
+    }
+    print("copy_take_drop", (monotonic() - t0) * 1000, total);
+
+    # String build: concat loop vs join, 20k pieces, 20 reps.
+    var pieces: list = [];
+    i = 0;
+    while (i < 20000) {
+        push(pieces, "piece-" + str(i % 997) + ";");
+        i += 1;
+    }
+    t0 = monotonic(); r = 0;
+    var s: str = "";
+    while (r < 20) {
+        s = "";
+        for p in pieces { s = s + p; }
+        r += 1;
+    }
+    print("concat_build", (monotonic() - t0) * 1000, len(s));
+    t0 = monotonic(); r = 0;
+    while (r < 20) { s = join(pieces, ""); r += 1; }
+    print("join_build", (monotonic() - t0) * 1000, len(s));
+
+    # parse_num_or on 20k decimal strings, 20 reps.
+    var nums: list = [];
+    i = 0;
+    while (i < 20000) { push(nums, str(i % 10000) + ".25"); i += 1; }
+    t0 = monotonic(); r = 0;
+    var fsum: num = 0;
+    while (r < 20) {
+        for v in nums { fsum = fsum + parse_num_or(v, 0); }
+        r += 1;
+    }
+    print("parse_num_or", (monotonic() - t0) * 1000, fsum);
+
+    # Closure arity 2: 5M indirect calls.
+    let k: int = 3;
+    let f: fn = fn(x: int, y: int) -> int { return x * k + y; };
+    t0 = monotonic();
+    total = 0;
+    i = 0;
+    while (i < 5000000) { total = total + f(i % 1000, 7); i += 1; }
+    print("closure2", (monotonic() - t0) * 1000, total);
+    return 0;
+}

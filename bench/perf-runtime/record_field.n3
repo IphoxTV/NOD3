@@ -1,0 +1,21 @@
+# Record field access: 20k records, argv[0] passes summing two
+# fields (the map-row twin is in app_shapes.n3).
+type Row { id: int; name: str; score: int; active: bool; }
+
+fn main() -> int {
+    let reps: int = try_parse_int(args()[0])["value"];
+    var rows: list = [];
+    var i: int = 0;
+    while (i < 20000) {
+        push(rows, Row(i, "n" + str(i % 997), i % 1000, true));
+        i += 1;
+    }
+    var total: int = 0;
+    var r: int = 0;
+    while (r < reps) {
+        for row in rows { total = total + row.score + row.id; }
+        r += 1;
+    }
+    print(total);
+    return 0;
+}

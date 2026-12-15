@@ -7,7 +7,7 @@ next to your program, ~1–2 ms startup. It is built for the
 scripting/data zone (text, JSON/CSV, files, CLI tools, HTTP, an
 embedded store) and for programs written or reviewed by an LLM: the
 whole language fits in a short spec (`LLM_SPEC_CORE.md`, 4,343
-bytes; full spec `LLM_SPEC.md`, 14,671 bytes), errors are values
+bytes; full spec `LLM_SPEC.md`, 14,700 bytes), errors are values
 with machine-readable repairs, and a program declares in its own
 source what it is allowed to touch — intent, capability roots,
 budgets, audit/replay for unsupervised agent runs. The control is
@@ -32,12 +32,17 @@ fn main() {
   (`LICENSE`, with attribution in `NOTICE`; copyright Dario
   Serafini / IphoxTV). Making the repository public and the
   remaining 1.0 decisions are still the maintainer's, listed in
-  `RELEASE_GATE.md`.
-- The last fully green CI cited here is run #53 at head `446303d`
-  (Linux GCC/Clang, Windows MSVC + PE64 parity incl. native
-  threads, macOS executed). Later heads are only as green as their
-  own CI run says; local gates are listed under "Verify it
-  yourself" below and the evidence state is in `COVERAGE.md`.
+  `RELEASE_GATE.md`. The proposed preview label (untagged, not
+  final), the stability contract, and the ranked weak points are
+  in `docs/preview-proposal.md`, `STABILITY.md`, and
+  `docs/product-audit-2026-12-14.md`.
+- The most recent CI run known here is #64 at head `bec5590`,
+  green 4/4 on 2026-12-14 (Linux GCC/Clang, Windows MSVC +
+  PE64 parity incl. native threads, macOS executed; parity
+  82/82). Work done locally after that head has **not** been
+  uploaded and is not CI-verified; it is only as green as the
+  local gates listed under "Verify it yourself" below, and
+  the evidence state is in `COVERAGE.md`.
   The General↔PE64 parity corpus is 82 cases
   (`tests/parity/manifest.json`), all `identical`.
 - What is covered, partial, or not covered — zone by zone, with
@@ -47,13 +52,42 @@ fn main() {
 - The previous README was a chronological checkpoint log; it is
   preserved verbatim in `README_HISTORY.md`.
 
-## Try it — one command
+## Start here — a real app in 60 seconds
 
-Requirements: a C11 compiler (`cc`/`gcc`/`clang` on Linux/macOS,
-MSVC `cl` or gcc/clang on Windows) and Python 3 for the runner.
-Nothing else: no packages to install, no network.
+Requirements: Python 3, a C11 compiler (`cc`/`gcc`/`clang` on
+Linux/macOS, MSVC `cl` from a Developer Command Prompt on
+Windows), and the system SQLite library the Ledger loads at
+runtime. Nothing else: no packages to install, no network, and
+nothing to install first — this runs from the checkout. (There
+is no binary release yet; `INSTALL.md` is the install path.)
 
 From the repository root:
+
+```sh
+python3 tools/try60.py            # desktop: verdict, then the Ledger window opens
+python3 tools/try60.py --headless # no window (CI, SSH, containers)
+```
+
+Four timed phases — preflight (missing requirements are named,
+with the install hint, before anything builds), build the
+compiler, compile the Ledger app with `--no-cache`, run it
+headless on a fresh database and verify rows/total/frame hash/
+PNG — then `TOTAL … / 60.0s PASS|FAIL` and the next steps
+(screenshot path, executable, your own program, install). Over
+budget exits 1 and says so instead of rounding down. Measured
+on our throttled shared 1.5-CPU VM: a clean copy (no
+`build_general/`) at the default budget **PASSed in 55.9 s wall
+/ 20.8 s child CPU** on 2026-12-15 (34.9 s wall / 34.1 s CPU
+on 2026-12-14; 82.9 s wall / 25.6 s CPU on 2026-12-13 under
+heavier load) — wall clock on a shared machine is load, not
+just code, which is why the CPU column is printed next to it.
+Details: `docs/try60.md`. The app
+itself is shown below under "A real native app: NOD3 Ledger".
+
+## Try it — one small program
+
+Same requirements as above (the Ledger's SQLite is not needed
+for this one). From the repository root:
 
 ```sh
 python3 tools/nod3.py run examples/general/mod_main.n3
@@ -97,12 +131,12 @@ cmake --install build --prefix ~/.local/nod3   # or: make install PREFIX=~/.loca
 ~/.local/nod3/bin/nod3 run /path/to/hello.n3
 ```
 
-The installed prefix is self-contained and relocatable: `bin/nod3c`
-+ `bin/nod3` launcher, `std/`, `include/`, `tools/`, examples/demo/
-docs — 174 files, 1.99 MB of content (`du` 2.4 MB; minimal prefix
-with `-DNOD3_INSTALL_EXTRAS=OFF`: 95 files, 1.70 MB), measured
-2026-12-13 on Linux (GCC 13.3, shared VM under load;
-`bench/audit2_install/REPORT.md`). It works from any directory with
+The installed prefix is self-contained and relocatable: `bin/nod3`
++ `bin/nod3c` launchers over `lib/nod3/` (`std/`, `include/`,
+`tools/`, examples/demo/docs) — 219 files, 3.94 MB of content
+(`du` 4.3 MB), measured 2026-12-15 on Linux from a clean copy
+(`make install`; a minimal prefix exists with
+`-DNOD3_INSTALL_EXTRAS=OFF`, see `INSTALL.md`). It works from any directory with
 no `NOD3_HOME` set and after renaming the prefix (verified by
 `tests/install_layout.py`, CMake and Make layouts identical). The
 honest boundary versus prebuilt-binary distributions
@@ -111,7 +145,7 @@ manager yet** — you build from source, a C11 compiler is required
 once to build `nod3c` and again to compile each NOD3 program, and
 Python 3 is required for the `nod3` runner (not for `nod3c` itself
 or for the executables it produces, which need only the system C
-library). In exchange the prefix is ~2 MB and produced executables
+library). In exchange the prefix is ~4 MB and produced executables
 ship with no runtime. The Windows `build.bat install` path mirrors
 the layout but was not executed on Windows for this change; see
 `INSTALL.md`.
@@ -131,9 +165,15 @@ copy): see `examples/public/README.md`.
 The GIF is rendered frame by frame by the app itself (no screen
 recording, no overlays): tab click, row selection, chart toggle,
 budget slider, typing `-12.50`, submit — balance and category bars
-update. Regenerate it deterministically with
-`python3 tools/make_ledger_gif.py` (`examples/app/GIF.md`); like
-the PNG, the GIF binary may be excluded from source snapshots.
+update. Frames are median-cut quantised to 255 colours for the
+GIF palette (mean channel error 0.02; the PNG above is exact).
+Regenerate both deterministically — GIF with
+`python3 tools/make_ledger_gif.py` (`examples/app/GIF.md`), PNG
+with the headless command below plus
+`python3 tools/optimize_png.py examples/app/ledger.png`
+(lossless recompression of the app's stored PNG: 1,728,798 ->
+41,560 bytes, pixels identical). Like the PNG, the GIF binary
+may be excluded from source snapshots.
 
 `examples/app/ledger.n3` is a complete desktop-style application
 written in NOD3 and compiled to a single native executable — not a
@@ -204,16 +244,18 @@ regeneration, test: `examples/app/README.md`. Integration test:
 python3 tests/app_ledger_integration.py
 ```
 
-Measured 2026-12-13 on the reference VM, fresh database, canonical paths above: executable
-`529,912` bytes, headless startup
-`52` ms, seeded ledger
-`24` rows / total `965.50 EUR (96,550 cents)`,
-headless frame hash `37ddcc4229b7a5c4`.
+Measured 2026-12-15 on the reference VM, fresh database, canonical paths above: executable
+`757,008` bytes, seeded ledger
+`24` rows / total `965.50 EUR (96,550 cents)` (one scripted
+`-12.50` FOOD entry added), headless frame hash
+`3b498743cce8181b` (the whole standalone headless run:
+0.34 s wall on the throttled shared VM, ~0.07 s CPU).
 
 Honest boundaries, so the screenshot does not overclaim: rendering
-is **software** (own framebuffer, own fixed 3×5 bitmap font,
-uppercase text, RGB24, no GPU, no vsync, no font loading, no
-native look-and-feel widgets); SQLite is the **system** library
+is **software** (own framebuffer, proportional anti-aliased
+`ptext` widget text with embedded metrics and a bitmap title
+font, RGB24, no GPU, no vsync, no font files loaded, no native
+look-and-feel widgets); SQLite is the **system** library
 loaded at runtime, so the executable still needs `libsqlite3`
 present on the machine (absence is the defined
 `sqlite_unavailable` error, not a crash); threads are
@@ -242,7 +284,7 @@ containers (`dk_vbox`/`dk_hbox`/`dk_grid` with flex/min/max from
 `std/desktop.n3`), rendered with the proportional anti-aliased
 `ptext` font and rounded panels under dark/light/high-contrast
 themes with WCAG-checked contrast. The same tree runs headlessly
-(scripted interactions through `dk_event`, 47 PASS/FAIL checks,
+(scripted interactions through `dk_event`, 64 PASS/FAIL checks,
 three hash-verifiable PNGs including light theme at DPI 1.25) and
 in a native window, where Ctrl+C/X/V sync with the real OS
 clipboard and headless clipboard attempts declare
@@ -256,8 +298,8 @@ python3 tools/nod3.py run examples/app/studio.n3 headless examples/app/studio
 python3 tools/nod3.py run examples/app/studio.n3 window examples/app/studio
 ```
 
-Honest boundaries: software rendering, no IME, no text-selection
-model, flat menu model, DPI scales geometry not glyphs, and the
+Honest boundaries: software rendering, no IME, flat menu
+model, DPI scales geometry not glyphs, and the
 accessibility tree is application data (validated, 0 audit
 errors), not OS screen-reader exposure. Full guide:
 `examples/app/STUDIO.md`. Integration test:
@@ -275,12 +317,14 @@ python3 tools/try60.py --headless # no window, CI-friendly
 
 One command, four timed phases (preflight, compiler build, Ledger
 compile, headless run verified against the seeded totals), then
-the native window opens when a display is available. Honest
-measurement on our throttled shared VM: **82.9 s wall / 25.6 s CPU**
-from a clean copy, so the 60 s wall budget is **not** demonstrated
-on that machine — the script says so and exits 1 instead of
-rounding down. The CPU total is the evidence it fits with margin
-on an unthrottled machine; details and boundaries in
+the native window opens when a display is available (the same
+command as "Start here" above). Honest measurements on our
+throttled shared VM, clean copy at the default budget: **55.9 s
+wall / 20.8 s CPU, PASS** (2026-12-15; 34.9 s / 34.1 s on
+2026-12-14) and 82.9 s wall / 25.6 s CPU under heavier load
+(2026-12-13) — over budget the script
+exits 1 and says so instead of rounding down, and the CPU column
+separates throttling from code. Details and boundaries in
 `docs/try60.md`.
 
 Small complete apps, one per audience: **Ledger** (desktop
@@ -297,13 +341,18 @@ each with the exact command and verified output.
 
 And the honest comparison, same task in NOD3 and Python with
 sources side by side: `docs/confronto.md`. Short version,
-measured interleaved in one session: on an 80,000-row CSV report
-**Python is 3.3–4.1× faster and uses far less memory** (its `csv`
-module is C and streams; ours is written in NOD3 and materialises
-rows — a declared limit, with the fix named there). On startup
-**NOD3 is ~35× faster** (3 ms vs 113 ms) because it is a native
-executable. Output byte-identical on every dataset. We publish
-the loss next to the win because both are checkable.
+measured interleaved in one session (2026-12-14): on an
+80,000-row CSV report **NOD3 is 1.9× faster at equal peak RSS**
+(194 ms vs 379 ms median, 11.2 MiB both) since the streaming CSV
+cursor replaced whole-table materialisation — before the cursor,
+Python was 3.3–4.1× faster at ~77 MiB, and that history stays on
+the page. On the small dataset **NOD3 is ~42× faster** (3 ms vs
+104 ms) because it is a native executable. Output byte-identical
+on every dataset. The ceiling that still bites: the cursor
+streams rows over text read into memory, and a single read caps
+at 4 MiB, so a larger export fails loudly (`error too_large`)
+where Python streams any size. We publish the ceiling next to
+the win because both are checkable.
 
 ## A serious demo: logvault
 
@@ -409,7 +458,9 @@ as external-model performance yet.
 - No TLS web server (HTTPS pack is client-only; use a reverse
   proxy), no UDP/IPv6 literals, no public package registry
   (self-hosted signed registry over HTTP/LAN or offline mirror
-  only; publishing stays local).
+  only; publishing stays local). The local ecosystem is runnable
+  end to end in one command: `examples/local-registry/`. Preview
+  semantics are not frozen: `STABILITY.md`.
 - Mobile is partial (Android app proven to debug/release-unsigned
   APK+AAB multi-ABI with audio/sensors/platform API and store
   preparation, on-device run unverified; no iOS), embedded is partial (freestanding/arena
@@ -489,6 +540,9 @@ they disagree with `COVERAGE.md` / `TARGETS.md`, those two win.
 | `examples/app/STUDIO.md` | NOD3 Studio: IDE-shaped desktop demo (nested containers, ptext, modal dialog, OS clipboard in window) |
 | `demo/logvault/README.md` | Guided demo + measured comparison vs Python |
 | `CHANGELOG.md` / `CONTRIBUTING.md` / `SECURITY.md` | Version state, how to contribute, how to report |
+| `STABILITY.md` / `docs/preview-proposal.md` | Proposed preview contract (untagged, not frozen) and the preview proposal |
+| `docs/product-audit-2026-12-14.md` | Ranked weak points with evidence and next measurable steps |
+| `examples/local-registry/` | One-command signed local registry + consumer, offline |
 | `LICENSE` / `NOTICE` | Apache License 2.0 text; copyright and third-party attribution |
 | `docs/public-package.md` | What this public package contains and what is still the maintainer's call |
 | `docs/TESI.md` | Comparative thesis vs other language families (Italian, dated measurements) |

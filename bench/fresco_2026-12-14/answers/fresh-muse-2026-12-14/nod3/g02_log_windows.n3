@@ -1,0 +1,40 @@
+import idiom;
+capabilities stdin;
+
+fn main() {
+    let totals = map();
+    let errors = map();
+    var count = 0;
+    let ls = lines(read_stdin());
+    for line in ls {
+        let w = words(line);
+        if len(w) == 0 {
+            continue;
+        }
+        let hh = slice(w[0], 0, 2);
+        count += 1;
+        if has(totals, hh) {
+            totals[hh] += 1;
+        } else {
+            totals[hh] = 1;
+            errors[hh] = 0;
+        }
+        if len(w) > 1 and w[1] == "ERROR" {
+            errors[hh] += 1;
+        }
+    }
+    if count == 0 {
+        print("EMPTY");
+        return 0;
+    }
+    for h in range(0, 24) {
+        var hh = str(h);
+        if h < 10 {
+            hh = "0" + hh;
+        }
+        if has(totals, hh) {
+            print(f"{hh} {totals[hh]} {errors[hh]}");
+        }
+    }
+    return 0;
+}

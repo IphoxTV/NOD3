@@ -75,7 +75,7 @@ Rules, all enforced at compile time (`file:line:col`):
   two places.
 - Library is a **base name only** (`[A-Za-z0-9_.-]`, no path, no
   slash, no `..`); the runtime derives the platform file name
-  (`"m"` → `libm.so.6`/`libm.dylib`/msvcrt candidates). On macOS
+  (`"m"` → `libm.so.6`/`libm.dylib` on POSIX; on Windows there is no `m.dll`, so `"m"` resolves to the CRT — `ucrtbase.dll` first, `msvcrt.dll` fallback, with symbol lookup falling back across both since a math symbol may be exported by only one). On macOS
   a base name that is a system framework (`"AppKit"`, `"OpenGL"`,
   `"AudioToolbox"`) resolves to
   `/System/Library/Frameworks/<name>.framework/<name>` first, so
@@ -154,9 +154,19 @@ native fn pcm_writei(pcm: handle, buf: bytes, frames: int) -> int
 ```
 
 - **`handle`** is an opaque C pointer carried as a NOD3 integer:
-  `0` is NULL, `-1` the common error sentinel (`MAP_FAILED`); any
-  other negative, non-integer or >2^53−1 value is a defined runtime
-  error (`native handle argument invalid`), never a cast. NOD3 code
+  `0` is NULL, `-1` the common error sentinel (`MAP_FAILED`). A
+  pointer that fits the exactly-representable integer range
+  (≤2^53−1) is carried raw. A pointer outside it — Windows x64
+  kernel handles (`HWND`, `HDC`) are 32-bit values sign-extended
+  to 64 bits, so one with the top bit set sits at
+  `0xFFFFFFFFxxxxxxxx`, which no double spells exactly — is
+  registered by the runtime and carried as a stable negative id
+  (`-2`, `-3`, …; same pointer, same id, equality preserved);
+  passing it back decodes to the exact pointer bits. The graphics
+  pack's `native_handle`/`native_aux` use the same encoding. An
+  id this process never issued, a non-integer or a value beyond
+  ±(2^53−1) is a defined runtime error
+  (`native handle argument invalid`), never a cast. NOD3 code
   cannot dereference a handle — store it, compare it (`h == 0`),
   pass it back. It is deliberately **not** generation-checked: the
   `native` capability is already arbitrary native code, so a forged

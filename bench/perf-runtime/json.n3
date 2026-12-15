@@ -1,0 +1,35 @@
+# json: build a JSON array of 5000 objects once, then parse_json it
+# argv[0] times. Checksum touches length + two fields of the first
+# and last object only, so the measured cost is the native parser
+# + map/list/string allocation.
+import "std/json.n3";
+
+fn main() -> int {
+    let reps: int = try_parse_int(args()[0])["value"];
+    var parts: list = list();
+    push(parts, "[");
+    var i: int = 0;
+    while (i < 5000) {
+        if (i > 0) { push(parts, ","); }
+        push(parts, "{\"id\":" + str(i) +
+             ",\"name\":\"item" + str(i % 997) +
+             "\",\"price\":" + str(i % 100) + ".25" +
+             ",\"tags\":[\"a\",\"bb\",\"ccc\"]" +
+             ",\"active\":true,\"note\":null}");
+        i = i + 1;
+    }
+    push(parts, "]");
+    let text: str = join(parts, empty_str());
+    var checksum: int = 0;
+    var r: int = 0;
+    while (r < reps) {
+        let parsed: map = parse_json(text);
+        let rows: list = parsed["value"];
+        checksum = checksum + len(rows) + rows[0]["id"] +
+                   rows[len(rows) - 1]["id"] +
+                   len(rows[0]["tags"]);
+        r = r + 1;
+    }
+    print(checksum);
+    return 0;
+}

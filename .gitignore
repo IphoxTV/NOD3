@@ -20,3 +20,11 @@ __pycache__/
 # Test/bench scratch
 .b1tmp/
 parity-report.json
+
+# Local-registry example generated state (registry, key, consumer)
+examples/local-registry/.local/
+
+# Report AVVIA-TEST (generato sul PC, da mandare a Brio)
+REPORT/
+REPORT-ULTIMO.txt
+REPORT-ULTIMO.zip

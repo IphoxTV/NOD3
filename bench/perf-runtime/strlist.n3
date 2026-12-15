@@ -1,0 +1,146 @@
+# String/list app shapes vs Python (strlist.py twin): argv[0] op,
+# argv[1] reps. Prints one checksum line; data generation is once,
+# reps scale the op so generation/startup are a small share.
+# Ops: split join replace contains index_of upper lower trim
+#      starts ends copy take drop reverse count_by group_by
+import "std/idiom.n3";
+
+fn main() -> int {
+    let op: str = args()[0];
+    let reps: int = try_parse_int(args()[1])["value"];
+    var i: int = 0;
+    var r: int = 0;
+    var total: int = 0;
+
+    if (op == "split" or op == "replace" or op == "contains" or
+        op == "upper" or op == "lower") {
+        # ~577k text: 100k short words, comma-joined for split.
+        var words_list: list = [];
+        while (i < 100000) {
+            push(words_list, "w" + str((i * 7919) % 5000));
+            i += 1;
+        }
+        let csv_text: str = join(words_list, ",");
+        let lf_text: str = join(words_list, "\n");
+        if (op == "split") {
+            var out: list = [];
+            while (r < reps) { out = split(csv_text, ","); r += 1; }
+            print(len(out), out[0], out[len(out) - 1]);
+        } else if (op == "replace") {
+            var s: str = "";
+            while (r < reps) { s = replace(lf_text, "w42", "longer42"); r += 1; }
+            print(len(s), slice(s, 0, 8));
+        } else if (op == "contains") {
+            var hit: int = 0;
+            while (r < reps) {
+                if (contains(lf_text, "w4999\nw")) { hit += 1; }
+                if (contains(lf_text, "zzqq")) { hit += 100; }
+                r += 1;
+            }
+            print(hit);
+        } else if (op == "upper") {
+            var s: str = "";
+            while (r < reps) { s = upper(lf_text); r += 1; }
+            print(len(s), slice(s, 0, 8));
+        } else {
+            var s: str = upper(lf_text);
+            while (r < reps) { s = lower(s); r += 1; }
+            print(len(s), slice(s, 0, 8));
+        }
+        return 0;
+    }
+
+    if (op == "join") {
+        var pieces: list = [];
+        while (i < 20000) {
+            push(pieces, "piece-" + str(i % 997) + ";");
+            i += 1;
+        }
+        var s: str = "";
+        while (r < reps) { s = join(pieces, ","); r += 1; }
+        print(len(s), slice(s, 0, 8));
+        return 0;
+    }
+
+    if (op == "trim" or op == "starts" or op == "ends") {
+        var lines_list: list = [];
+        while (i < 50000) {
+            push(lines_list, "  key" + str(i % 5000) + " = value  ");
+            i += 1;
+        }
+        if (op == "trim") {
+            while (r < reps) {
+                for x in lines_list { total = total + len(trim(x)); }
+                r += 1;
+            }
+        } else if (op == "starts") {
+            while (r < reps) {
+                for x in lines_list {
+                    if (starts_with(x, "  key42")) { total += 1; }
+                }
+                r += 1;
+            }
+        } else {
+            while (r < reps) {
+                for x in lines_list {
+                    if (ends_with(x, "value  ")) { total += 1; }
+                }
+                r += 1;
+            }
+        }
+        print(total);
+        return 0;
+    }
+
+    if (op == "index_of") {
+        var xs: list = [];
+        while (i < 100000) { push(xs, "key" + str(i)); i += 1; }
+        while (r < reps) {
+            total = total + index_of(xs, "key99999");
+            total = total + index_of(xs, "absent");
+            r += 1;
+        }
+        print(total);
+        return 0;
+    }
+
+    if (op == "copy" or op == "take" or op == "drop" or
+        op == "reverse") {
+        var big: list = [];
+        while (i < 100000) { push(big, i); i += 1; }
+        var out: list = [];
+        while (r < reps) {
+            if (op == "copy") { out = copy_list(big); }
+            else if (op == "take") { out = take(big, 50000); }
+            else if (op == "drop") { out = drop(big, 50000); }
+            else { out = reverse_list(big); }
+            total = total + len(out) + out[0] + out[len(out) - 1];
+            r += 1;
+        }
+        print(total, len(big), big[0], big[len(big) - 1]);
+        return 0;
+    }
+
+    if (op == "count_by" or op == "group_by") {
+        var words_list: list = [];
+        var grouped: list = [];
+        while (i < 100000) {
+            push(words_list, "w" + str((i * 7919) % 5000));
+            push(grouped, list("g" + str((i * 7919) % 500), i));
+            i += 1;
+        }
+        var om: map = map();
+        if (op == "count_by") {
+            while (r < reps) { om = count_by(words_list); r += 1; }
+            print(len(om), get(om, "w42"));
+        } else {
+            let gf: fn = fn(x: list) -> str { return x[0]; };
+            while (r < reps) { om = group_by(grouped, gf); r += 1; }
+            print(len(om), len(get(om, "g42")));
+        }
+        return 0;
+    }
+
+    print("unknown op");
+    return 1;
+}

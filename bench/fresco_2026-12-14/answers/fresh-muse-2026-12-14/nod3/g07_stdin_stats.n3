@@ -1,0 +1,27 @@
+import idiom;
+import sort;
+capabilities stdin;
+let s = read_stdin();
+let ws = words(s);
+if len(ws) == 0 {
+    print("EMPTY");
+} else {
+    var xs = list();
+    for w in ws {
+        let r = try_parse_int(w);
+        if r["ok"] {
+            push(xs, r["value"]);
+        }
+    }
+    let ys = sort_num(xs);
+    let n = len(ys);
+    var median_x2 = 0;
+    if n % 2 == 1 {
+        let mid = floor(n / 2);
+        median_x2 = ys[mid] * 2;
+    } else {
+        let mid = floor(n / 2);
+        median_x2 = ys[mid - 1] + ys[mid];
+    }
+    print(n, ys[0], ys[n - 1], median_x2);
+}

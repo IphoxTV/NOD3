@@ -137,13 +137,19 @@ a3_gltf_parse(text) -> result
 a3_gltf_parse_buffer(text, buffer0_bytes_or_nil) -> result
 ```
 
-Supportato: `asset.version` 2.x; tutte le
-`meshes[].primitives[]` fuse in un'unica geometria in spazio
-locale mesh; `mode` assente o `4` (TRIANGLES);
-`attributes.POSITION` accessor float32 `VEC3`; `indices`
-opzionale uint8/16/32 `SCALAR` (assente = sequenziale);
-`material` opzionale con
-`pbrMetallicRoughness.baseColorFactor`; `byteStride` nei
+Supportato: `asset.version` 2.x; albero nodi della scena di
+default applicato (`matrix` column-major oppure
+translation/rotation-quaternione/scale composti lungo
+l'albero, istanze mesh fuse in spazio world, winding
+ripristinato per istanze mirrored; documento senza nodi =
+ogni mesh a identità); `mode` assente o `4` (TRIANGLES);
+`attributes.POSITION` accessor float32 `VEC3`, `COLOR_0`
+float `VEC3`/`VEC4` opzionale (mediato per faccia nel colore
+faccia); `indices` opzionale uint8/16/32 `SCALAR` (assente =
+sequenziale); `material` opzionale con
+`pbrMetallicRoughness` (baseColorFactor, metallic/roughness),
+`alphaMode`/`alphaCutoff`, `doubleSided`, `emissiveFactor`
+riportati nei materiali; `byteStride` nei
 bufferView (attributi interleaved). Buffer embedded
 `data:...;base64,`; in alternativa i byte del buffer 0 forniti
 dal chiamante (caso `.bin` esterno, letto con la sua
@@ -156,21 +162,24 @@ Valore:
 ```
 {vertices:[[x,y,z]...],
  faces:[[i,j,k,r,g,b]...],        # pronto per g3_mesh
- materials:[{name, base_color:[r,g,b], alpha,
-             has_base_color_texture}...],
- mesh_count, primitive_count, vertex_count, face_count,
- degenerate_dropped}
+ materials:[{name, base_color:[r,g,b], alpha, alpha_mode,
+             alpha_cutoff, double_sided, metallic, roughness,
+             emissive:[r,g,b], has_base_color_texture}...],
+ mesh_count, node_count, instance_count, primitive_count,
+ vertex_count, face_count, degenerate_dropped}
 ```
 
 Triangoli degeneri (indice ripetuto) scartati e contati, perché
 `g3_mesh` li rifiuta. Primitiva senza materiale: bianco.
 `baseColorTexture` è riportato, non caricato.
 
-Fuori subset, dichiarato: trasformazioni scene/node **non**
-applicate, normali/UV/skin/animazioni/camere ignorate,
-`extensionsRequired` non vuota è errore, accessor sparse o
-normalizzati sono errore, buffer esterni diversi dal buffer 0
-fornito sono errore, GLB binario non supportato.
+Fuori subset, dichiarato: normali/UV/animazioni/camere
+ignorate, alpha riportato ma facce opache (il rasterizzatore
+software non ha alpha), `extensionsRequired` non vuota è
+errore, skin e morph target sono errori definiti
+(`unsupported_skin`, `unsupported_morph_target`), accessor
+sparse o normalizzati sono errore, buffer esterni diversi
+dal buffer 0 fornito sono errore, GLB binario non supportato.
 
 Errori: quelli di `parse_json` passano invariati
 (`invalid_json`, `too_deep`, `unsupported_byte`); poi
@@ -179,8 +188,10 @@ Errori: quelli di `parse_json` passano invariati
 `invalid_base64`, `truncated_buffer`, `invalid_buffer_view`,
 `invalid_accessor`, `unsupported_accessor`,
 `unsupported_primitive_mode`, `invalid_index`,
-`invalid_material`, `invalid_position` (float32 non finito),
-`empty_asset`, `asset_too_large`. Buffer singolo ≤16 MiB.
+`invalid_material`, `invalid_position` (float32 non finito o
+vertice trasformato oltre 1e7), `unsupported_skin`,
+`unsupported_morph_target`, `empty_asset`, `asset_too_large`.
+Buffer singolo ≤16 MiB.
 
 ### PNG subset
 
@@ -195,22 +206,23 @@ validazione IHDR e combinazioni bit-depth/color-type. Valore
 `{width, height, bit_depth, color_type, channels, interlace,
 idat_bytes, chunk_types, has_plte}`.
 
-`a3_png_decode`: pixel solo per il subset 8-bit, color type
-0/2/4/6 (gray, RGB, gray+alpha, RGBA), non interlacciato,
-≤256×256, e stream zlib di blocchi DEFLATE **stored**
-(non compressi) — esattamente il formato dell'encoder PNG del
-pack graphics (`try_gfx_save`), quindi i PNG scritti da NOD3
-fanno round-trip in `g3_texture(width, height, pixels)`. Tutti
-e cinque i filtri scanline sono invertiti; Adler32 verificato.
-Valore `{width, height, channels, color_type,
-pixels:[0xRRGGBB...], alpha:[0..255...]}` (alpha 255 dove il
-formato non ce l'ha; gray espanso a r=g=b).
+`a3_png_decode`: tutti i color type (gray, RGB, palette,
+gray+alpha, RGBA), bit depth 1/2/4 (gray/palette, unpacked,
+gray scalato a 8-bit), 8 e 16 (downconvertito al byte alto),
+≤256×256, con inflate DEFLATE completo (blocchi stored,
+fixed-Huffman e dynamic-Huffman): i PNG esterni ordinari
+decodificano e quelli scritti da NOD3 (`try_gfx_save`) fanno
+round-trip in `g3_texture(width, height, pixels)`. PLTE/tRNS
+onorati. Tutti e cinque i filtri scanline sono invertiti;
+Adler32 verificato e output inflato cappato alla dimensione
+dichiarata dell'immagine. Valore `{width, height, channels,
+color_type, pixels:[0xRRGGBB...], alpha:[0..255...]}` (alpha
+255 dove il formato non ce l'ha; gray espanso a r=g=b).
 
-Confine onesto: IDAT Huffman-coded — la maggior parte dei PNG
-esterni — è l'errore definito `unsupported_png_compression`,
-mai un'immagine sbagliata; `a3_png_info` descrive comunque quei
-file. Non c'è un inflate generale in std e questo subset non
-finge di averlo.
+Confine onesto: interlace Adam7 è l'errore definito
+`unsupported_png_format` e un dizionario preset
+`unsupported_png_compression`, mai un'immagine sbagliata;
+`a3_png_info` descrive comunque quei file.
 
 Errori PNG: `invalid_png`, `truncated_png`, `invalid_png_crc`,
 `unsupported_png_format`, `unsupported_png_compression`,

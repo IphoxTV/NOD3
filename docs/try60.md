@@ -36,9 +36,16 @@ shared machine is visible as such):
    PNG (magic, IHDR size, > 5 KB) are verified, not just printed.
 
 Then `TOTAL … / 60.0s PASS|FAIL`. Over budget in any phase kills
-that phase and exits 1 with the phase named; a missing requirement
-exits 2; a window that fails to open despite a detected display
-exits 1. There is no partial or silent pass.
+that phase and exits 1 with the phase named (and the
+`--budget 180` re-run hint, with wall-vs-CPU throttling named);
+a missing requirement exits 2 with the platform install hint
+(compiler package / `xcode-select --install` / Visual Studio
+Build Tools, SQLite runtime package); a window that fails to
+open despite a detected display exits 1. There is no partial or
+silent pass. On PASS, try60 prints the next steps — screenshot
+and executable paths, running your own program, guided
+examples, `INSTALL.md` — so first contact ends with somewhere
+to go, not just a verdict.
 
 ## Window vs headless
 
@@ -86,10 +93,34 @@ process tree killed — no orphaned `cc1`) — repeated from another
 clean copy at load average 0.64: compiler phase 36.59 s wall for
 11.51 s CPU, i.e. the VM's CPU quota inflates wall ≈3.2× even
 when idle. That is the designed failure behaviour, and the reason
-the CPU column exists. A 60 s wall PASS still needs a measurement
-on an unthrottled machine; the CPU total (~26 s across both C
-compiles and the run, single-threaded phases) is the evidence it
-is reachable there with margin, not proof. Faster-looking
+the CPU column exists.
+
+Clean-copy PASS at the default budget, same VM, 2026-12-14
+(fresh copy without `build_general/`, `--headless`, no
+`--budget` override):
+
+```
+[1/4] preflight                0.01s  python 3.12.3, cc=cc, sqlite=libsqlite3.so.0 (dlopen ok), headless forced by --headless
+[2/4] build compiler          10.56s (cpu 10.53s)  built (was absent: clean copy)
+[3/4] compile Ledger          24.27s (cpu 23.51s)  --no-cache, 850120 bytes
+[4/4] run Ledger headless      0.06s (cpu 0.06s)  backend=headless rows=24 total_cents=96550 hash=f10e93478b6c852b png 960x600
+TOTAL 34.89s / 60.0s, child cpu 34.10s  PASS
+```
+
+A second clean copy the same day measured 36.62 s wall. The
+2026-12-13 failure above and these passes are both real: wall
+clock on this shared VM is load-dependent, child CPU is the
+portable figure. Clean copy again 2026-12-15 (fresh extraction
+of the delivery package, `--headless`, default budget):
+`TOTAL 55.88s / 60.0s, child cpu 20.79s PASS` — compiler
+21.02 s wall / 6.40 s CPU, Ledger compile `--no-cache`
+34.42 s wall / 14.31 s CPU, 757,008 bytes, headless run
+rows=24 total_cents=96550 hash=c65c15d539de66c9. Wall rose
+with VM load while child CPU fell (compile lever), which is
+exactly why both columns exist. Warm re-run on the same VM, 2026-12-14
+(`--headless --budget 300`, compiler reused, Ledger still
+`--no-cache`): `TOTAL 22.71s PASS`, next-steps footer printed.
+That is a warm number, not the clean-copy claim. Faster-looking
 alternatives were measured and deliberately not adopted: Ledger
 `--opt1` compiles in 9.94 s CPU vs 14.20 s at the default `-O2`
 (PCH warm) but ships a slower executable, and `CC=clang` was not
