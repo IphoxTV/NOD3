@@ -54,6 +54,24 @@
 typedef struct n3g_sqlite3 n3g_sqlite3;
 typedef struct n3g_sqlite3_stmt n3g_sqlite3_stmt;
 
+/* Windows ABI: the only SQLite copy this pack ever loads there is
+ * System32 winsqlite3.dll, and Microsoft builds it STDCALL
+ * (SQLITE_STDCALL), unlike upstream sqlite3.dll (cdecl). On x64 the
+ * keywords coincide, which hid this in CI; on x86 (the default
+ * Developer Command Prompt) declaring these pointers cdecl made
+ * caller AND callee clean the argument stack, corrupting the
+ * return address on the first multi-argument call
+ * (sqlite3_open_v2) -- Ledger/probe_sqlite died at sqlite_open
+ * with 0xC0000005 at offset 0 in an unknown module, exactly a
+ * jump through a corrupted/null target. Every API pointer and
+ * the authorizer callback therefore carry the winsqlite3
+ * convention explicitly; POSIX libsqlite3 is plain C. */
+#if defined(_WIN32)
+#define N3G_SQLITE_CALL __stdcall
+#else
+#define N3G_SQLITE_CALL
+#endif
+
 #define N3G_SQLITE_OK 0
 #define N3G_SQLITE_ROW 100
 #define N3G_SQLITE_DONE 101
@@ -73,38 +91,39 @@ typedef struct n3g_sqlite3_stmt n3g_sqlite3_stmt;
 #define N3G_SQLITE_MAX_BLOB 262144
 
 typedef struct {
-    const char* (*libversion)(void);
-    int (*open_v2)(const char*,n3g_sqlite3**,int,const char*);
-    int (*close)(n3g_sqlite3*);
-    int (*prepare_v2)(n3g_sqlite3*,const char*,int,
+    const char* (N3G_SQLITE_CALL *libversion)(void);
+    int (N3G_SQLITE_CALL *initialize)(void);
+    int (N3G_SQLITE_CALL *open_v2)(const char*,n3g_sqlite3**,int,const char*);
+    int (N3G_SQLITE_CALL *close)(n3g_sqlite3*);
+    int (N3G_SQLITE_CALL *prepare_v2)(n3g_sqlite3*,const char*,int,
                       n3g_sqlite3_stmt**,const char**);
-    int (*step)(n3g_sqlite3_stmt*);
-    int (*reset)(n3g_sqlite3_stmt*);
-    int (*clear_bindings)(n3g_sqlite3_stmt*);
-    int (*finalize)(n3g_sqlite3_stmt*);
-    int (*exec)(n3g_sqlite3*,const char*,void*,void*,char**);
-    void (*free_fn)(void*);
-    const char* (*errmsg)(n3g_sqlite3*);
-    int (*busy_timeout)(n3g_sqlite3*,int);
-    int (*set_authorizer)(n3g_sqlite3*,
-        int (*)(void*,int,const char*,const char*,const char*,
+    int (N3G_SQLITE_CALL *step)(n3g_sqlite3_stmt*);
+    int (N3G_SQLITE_CALL *reset)(n3g_sqlite3_stmt*);
+    int (N3G_SQLITE_CALL *clear_bindings)(n3g_sqlite3_stmt*);
+    int (N3G_SQLITE_CALL *finalize)(n3g_sqlite3_stmt*);
+    int (N3G_SQLITE_CALL *exec)(n3g_sqlite3*,const char*,void*,void*,char**);
+    void (N3G_SQLITE_CALL *free_fn)(void*);
+    const char* (N3G_SQLITE_CALL *errmsg)(n3g_sqlite3*);
+    int (N3G_SQLITE_CALL *busy_timeout)(n3g_sqlite3*,int);
+    int (N3G_SQLITE_CALL *set_authorizer)(n3g_sqlite3*,
+        int (N3G_SQLITE_CALL *)(void*,int,const char*,const char*,const char*,
                 const char*),void*);
-    int (*changes)(n3g_sqlite3*);
-    long long (*last_insert_rowid)(n3g_sqlite3*);
-    int (*bind_parameter_count)(n3g_sqlite3_stmt*);
-    int (*bind_null)(n3g_sqlite3_stmt*,int);
-    int (*bind_int64)(n3g_sqlite3_stmt*,int,long long);
-    int (*bind_double)(n3g_sqlite3_stmt*,int,double);
-    int (*bind_text)(n3g_sqlite3_stmt*,int,const char*,int,void*);
-    int (*bind_blob)(n3g_sqlite3_stmt*,int,const void*,int,void*);
-    int (*column_count)(n3g_sqlite3_stmt*);
-    const char* (*column_name)(n3g_sqlite3_stmt*,int);
-    int (*column_type)(n3g_sqlite3_stmt*,int);
-    long long (*column_int64)(n3g_sqlite3_stmt*,int);
-    double (*column_double)(n3g_sqlite3_stmt*,int);
-    const unsigned char* (*column_text)(n3g_sqlite3_stmt*,int);
-    const void* (*column_blob)(n3g_sqlite3_stmt*,int);
-    int (*column_bytes)(n3g_sqlite3_stmt*,int);
+    int (N3G_SQLITE_CALL *changes)(n3g_sqlite3*);
+    long long (N3G_SQLITE_CALL *last_insert_rowid)(n3g_sqlite3*);
+    int (N3G_SQLITE_CALL *bind_parameter_count)(n3g_sqlite3_stmt*);
+    int (N3G_SQLITE_CALL *bind_null)(n3g_sqlite3_stmt*,int);
+    int (N3G_SQLITE_CALL *bind_int64)(n3g_sqlite3_stmt*,int,long long);
+    int (N3G_SQLITE_CALL *bind_double)(n3g_sqlite3_stmt*,int,double);
+    int (N3G_SQLITE_CALL *bind_text)(n3g_sqlite3_stmt*,int,const char*,int,void*);
+    int (N3G_SQLITE_CALL *bind_blob)(n3g_sqlite3_stmt*,int,const void*,int,void*);
+    int (N3G_SQLITE_CALL *column_count)(n3g_sqlite3_stmt*);
+    const char* (N3G_SQLITE_CALL *column_name)(n3g_sqlite3_stmt*,int);
+    int (N3G_SQLITE_CALL *column_type)(n3g_sqlite3_stmt*,int);
+    long long (N3G_SQLITE_CALL *column_int64)(n3g_sqlite3_stmt*,int);
+    double (N3G_SQLITE_CALL *column_double)(n3g_sqlite3_stmt*,int);
+    const unsigned char* (N3G_SQLITE_CALL *column_text)(n3g_sqlite3_stmt*,int);
+    const void* (N3G_SQLITE_CALL *column_blob)(n3g_sqlite3_stmt*,int);
+    int (N3G_SQLITE_CALL *column_bytes)(n3g_sqlite3_stmt*,int);
     int loaded; /* 0 untried, 1 ready, -1 unavailable */
 } N3GSqlite;
 static N3GSqlite n3g_sqlite_api;
@@ -131,6 +150,7 @@ N3G_COLD int n3g_sqlite_load(void){
                 n3g_sqlite_api.loaded=-1;return 0;} \
         memcpy(&n3g_sqlite_api.field,&fn,sizeof(fn)); }while(0)
     N3G_SQLITE_SYM(libversion,"sqlite3_libversion");
+    N3G_SQLITE_SYM(initialize,"sqlite3_initialize");
     N3G_SQLITE_SYM(open_v2,"sqlite3_open_v2");
     N3G_SQLITE_SYM(close,"sqlite3_close");
     N3G_SQLITE_SYM(prepare_v2,"sqlite3_prepare_v2");
@@ -174,15 +194,53 @@ N3G_COLD int n3g_sqlite_load(void){
         n3g_sqlite_api.loaded=-1;
         return 0;
     }
+    /* Explicit initialization, checked: sqlite3_open_v2 would
+     * auto-initialize, but a library whose initialize fails (or
+     * is absent, above) must degrade here, before any handle
+     * exists -- never halfway into Ledger. Idempotent per the
+     * SQLite contract, so a second pack load is harmless. */
+    if(n3g_sqlite_api.initialize()!=N3G_SQLITE_OK){
+        memset(&n3g_sqlite_api,0,sizeof(n3g_sqlite_api));
+        n3g_sqlite_api.loaded=-1;
+        return 0;
+    }
     n3g_sqlite_api.loaded=1;
     return 1;
+}
+
+/* Belt-and-braces guard for every entry point: loaded==1 is only
+ * set after ALL symbols resolved, the version probe passed and
+ * sqlite3_initialize succeeded, and any failure zeroes the whole
+ * table -- but no call site may ever dereference the table on
+ * trust. If this ever returns 0 with a live handle (it cannot by
+ * construction), callers fail defined instead of jumping through
+ * a null pointer (the offset-0 crash shape). */
+static int n3g_sqlite_ready(void){
+    return n3g_sqlite_api.loaded==1&&
+        n3g_sqlite_api.libversion&&n3g_sqlite_api.initialize&&
+        n3g_sqlite_api.open_v2&&n3g_sqlite_api.close&&
+        n3g_sqlite_api.prepare_v2&&n3g_sqlite_api.step&&
+        n3g_sqlite_api.reset&&n3g_sqlite_api.clear_bindings&&
+        n3g_sqlite_api.finalize&&n3g_sqlite_api.exec&&
+        n3g_sqlite_api.free_fn&&n3g_sqlite_api.errmsg&&
+        n3g_sqlite_api.busy_timeout&&
+        n3g_sqlite_api.set_authorizer&&n3g_sqlite_api.changes&&
+        n3g_sqlite_api.last_insert_rowid&&
+        n3g_sqlite_api.bind_parameter_count&&
+        n3g_sqlite_api.bind_null&&n3g_sqlite_api.bind_int64&&
+        n3g_sqlite_api.bind_double&&n3g_sqlite_api.bind_text&&
+        n3g_sqlite_api.bind_blob&&n3g_sqlite_api.column_count&&
+        n3g_sqlite_api.column_name&&n3g_sqlite_api.column_type&&
+        n3g_sqlite_api.column_int64&&n3g_sqlite_api.column_double&&
+        n3g_sqlite_api.column_text&&n3g_sqlite_api.column_blob&&
+        n3g_sqlite_api.column_bytes;
 }
 
 /* Authorizer action codes (sqlite3.h, stable ABI):
  * SQLITE_ATTACH=24, SQLITE_DETACH=25, SQLITE_FUNCTION=31;
  * return SQLITE_DENY=1. ATTACH's first argument is the file
  * name (empty for plain VACUUM's internal attach). */
-static int n3g_sqlite_authorizer(void* unused,int action,
+static int N3G_SQLITE_CALL n3g_sqlite_authorizer(void* unused,int action,
                                  const char* arg1,const char* arg2,
                                  const char* db_name,
                                  const char* trigger){
@@ -220,14 +278,14 @@ N3G_COLD int n3g_sqlite_handle_slot(N3GValue v){
 }
 
 N3G_COLD int n3g_sqlite_available(void){
-    return n3g_sqlite_load();
+    return n3g_sqlite_load()&&n3g_sqlite_ready();
 }
 
 N3G_COLD N3GValue n3g_try_sqlite_open(const char* path){
     if(!path[0]||strlen(path)>1024||
        (strlen(path)>=5&&!strncmp(path,"file:",5)))
         return n3g_io_result(0,n3g_nil(),"invalid_path");
-    if(!n3g_sqlite_load())
+    if(!n3g_sqlite_load()||!n3g_sqlite_ready())
         return n3g_io_result(0,n3g_nil(),"sqlite_unavailable");
     int slot=-1;
     for(int i=0;i<N3G_SQLITE_MAX_CONN;++i)
@@ -259,9 +317,19 @@ N3G_COLD void n3g_sqlite_cache_clear(int slot){
     if(n3g_sqlite_table[slot].cached_stmt&&n3g_sqlite_api.finalize)
         n3g_sqlite_api.finalize(n3g_sqlite_table[slot].cached_stmt);
     n3g_sqlite_table[slot].cached_stmt=NULL;
-    n3g_sqlite_table[slot].cached_sql=NULL; /* GC-owned copy */
+    /* cached_sql is malloc-owned by the pack, never GC memory:
+     * a GC copy here is unrooted (the table holds a bare char*,
+     * invisible to the collector), so the next collection freed
+     * it and the strcmp on the following exec read freed heap --
+     * heap-use-after-free, reproduced under ASan with gc() between
+     * two identical INSERTs; on Windows this was the Ledger
+     * 0xC0000005 (seed inserts + auto-GC + heap reuse). */
+    free(n3g_sqlite_table[slot].cached_sql);
+    n3g_sqlite_table[slot].cached_sql=NULL;
 }
 N3G_COLD N3GValue n3g_try_sqlite_close(N3GValue handle_v){
+    if(!n3g_sqlite_ready())
+        return n3g_io_result(0,n3g_nil(),"sqlite_unavailable");
     int slot=n3g_sqlite_handle_slot(handle_v);
     if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
     n3g_sqlite_cache_clear(slot);
@@ -298,8 +366,8 @@ N3G_COLD const char* n3g_sqlite_bind(n3g_sqlite3_stmt* stmt,
                 rc=n3g_sqlite_api.bind_double(stmt,at,v.as.number);
             break;
         case N3G_STRING:
-            rc=n3g_sqlite_api.bind_text(stmt,at,v.as.str,
-                                        (int)strlen(v.as.str),transient);
+            rc=n3g_sqlite_api.bind_text(stmt,at,n3g_str_flat_c(v.as.str),
+                                        (int)n3g_str_len_c(v.as.str),transient);
             break;
         case N3G_LIST: {
             size_t n=v.as.list->len;
@@ -351,6 +419,8 @@ N3G_COLD N3GValue n3g_sqlite_prepare(n3g_sqlite3* db,const char* sql,
 
 N3G_COLD N3GValue n3g_try_sqlite_exec(N3GValue handle_v,const char* sql,
                                       N3GValue params){
+    if(!n3g_sqlite_ready())
+        return n3g_io_result(0,n3g_nil(),"sqlite_unavailable");
     int slot=n3g_sqlite_handle_slot(handle_v);
     if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
     if(params.kind!=N3G_LIST)
@@ -414,8 +484,19 @@ N3G_COLD N3GValue n3g_try_sqlite_exec(N3GValue handle_v,const char* sql,
             if(!n3g_get(prepared,n3g_str("ok")).as.boolean)
                 return prepared;
             if(!stmt)return n3g_io_result(0,n3g_nil(),"invalid_sql");
+            /* Pack-owned copy (malloc), not n3g_copy: see
+             * n3g_sqlite_cache_clear. On allocation failure the
+             * statement is finalized and the exec fails defined,
+             * never cached with a dangling or missing key. */
+            size_t sql_len=strlen(sql)+1;
+            char* sql_copy=(char*)malloc(sql_len);
+            if(!sql_copy){
+                n3g_sqlite_api.finalize(stmt);
+                return n3g_io_result(0,n3g_nil(),"out_of_memory");
+            }
+            memcpy(sql_copy,sql,sql_len);
             n3g_sqlite_table[slot].cached_stmt=stmt;
-            n3g_sqlite_table[slot].cached_sql=n3g_copy(sql);
+            n3g_sqlite_table[slot].cached_sql=sql_copy;
         }
         const char* bind_error=n3g_sqlite_bind(stmt,params);
         if(bind_error){
@@ -440,6 +521,8 @@ N3G_COLD N3GValue n3g_try_sqlite_exec(N3GValue handle_v,const char* sql,
 
 N3G_COLD N3GValue n3g_try_sqlite_query(N3GValue handle_v,const char* sql,
                                        N3GValue params){
+    if(!n3g_sqlite_ready())
+        return n3g_io_result(0,n3g_nil(),"sqlite_unavailable");
     int slot=n3g_sqlite_handle_slot(handle_v);
     if(slot<0)return n3g_io_result(0,n3g_nil(),"invalid_handle");
     if(params.kind!=N3G_LIST)

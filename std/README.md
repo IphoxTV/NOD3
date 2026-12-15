@@ -67,11 +67,11 @@ imitating std internals.
 | `take` / `drop` | `(list, int) -> list` | new list; counts clamp |
 | `index_of` | `(list, any) -> int` | first `==` index, else `-1` |
 | `copy_list` | `(list) -> list` | shallow copy |
-| `unique` | `(list) -> list` | first occurrences, order kept; sort-based O(n log n) for str/num elements; O(n²) worst case only for lists of collections/fn/records (declared) |
+| `unique` | `(list) -> list` | first occurrences, order kept; O(n) seen-map for str, flat-index radix for num; O(n²) worst case only for mixed lists / collections/fn/records (declared) |
 | `zip_lists` | `(list, list) -> list` | `[[a0,b0],...]`, stops at shorter |
 | `enumerate_list` | `(list) -> list` | `[[0,x0],[1,x1],...]` |
-| `pairs_sort_by_key` | `(list) -> list` | stable merge sort of `[key, payload]` pairs by key (homogeneous num or str); engine of `sort_by`/`unique` |
-| `sort_by` | `(list, fn) -> list` | stable, key `f(x)` (all num or all str) computed once per element, merge sort O(n log n); input untouched |
+| `pairs_sort_by_key` | `(list) -> list` | stable merge sort of `[key, payload]` pairs by key (homogeneous num or str) |
+| `sort_by` | `(list, fn) -> list` | stable, key `f(x)` (all num or all str) computed once per element into a flat key list, native keyed sort (num radix / str merge); input untouched |
 | `sort_desc_by` | `(list, fn) -> list` | stable descending twin of `sort_by`; pre-sort ascending for tie-breaks |
 | `diff_keys` | `(map, map) -> list` | sorted keys differing or missing on either side (watcher change set) |
 | `max_by` / `min_by` | `(list, fn) -> any` | element with largest/smallest numeric key, first on ties; empty: `nil`; O(n) |

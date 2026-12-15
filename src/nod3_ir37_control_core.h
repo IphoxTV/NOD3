@@ -113,7 +113,19 @@ enum {N3B_LIST=1,N3B_MAP,N3B_PUSH,N3B_GET,N3B_SET,
   * has no native blob and refuses it by name in the tagged
   * validator (declared divergence, TARGETS.md); the classic
   * pure-NOD3 s3_render/g3_render_shaded path stays PE64. */
- N3B_RASTER_SHADED};
+ N3B_RASTER_SHADED,
+ /* Keyed sort: internal native stable sort behind std sort_by/
+  * sort_desc (keys,xs,desc). Same append-only rule; value =
+  * argument count (3). General-only: PE64 IR79 has no native
+  * blob and refuses it by name in the tagged validator
+  * (declared divergence, TARGETS.md). */
+ N3B_SORT_KEYED,
+ /* String/list ops: internal native forms behind std/idiom +
+  * std/text + std/list (a,b,c,kind literal; value = kind).
+  * Same append-only rule. General/freestanding only: PE64 IR79
+  * refuses it by name in the tagged validator (declared
+  * divergence, TARGETS.md), the __sort_keyed class. */
+ N3B_STRLIST_OP};
 static const char*n3ir38_builtin_name(int id){
  /* Internal closure primitives: not public builtins, not in the
   * 36-name catalogue below. */
@@ -129,6 +141,8 @@ static const char*n3ir38_builtin_name(int id){
  if(id==N3B_HASH)return "__hash";
  if(id==N3B_CSV_NEXT)return "__csv_next";
  if(id==N3B_RASTER_SHADED)return "__raster_shaded";
+ if(id==N3B_SORT_KEYED)return "__sort_keyed";
+ if(id==N3B_STRLIST_OP)return "__strlist_op";
  static const char*names[]={"","list","map","push","get","set",
   "has","str","type","assert","gc","memory_used","len",
   "print","read_text","write_text","try_read_text","try_write_text",
@@ -161,7 +175,7 @@ static const char*n3ir38_builtin_name(int id){
         ?names[id]:NULL;
 }
 static int n3ir38_builtin_id(const char*name){
- for(int i=N3B_LIST;i<=N3B_RASTER_SHADED;i++){
+ for(int i=N3B_LIST;i<=N3B_STRLIST_OP;i++){
   const char* candidate=n3ir38_builtin_name(i);
   if(candidate&&!strcmp(name,candidate))return i;
  }
@@ -756,6 +770,36 @@ static int n3ir40_atom_base(N3IR31Parser*x){
     for(int i=0;i<argc;i++)(void)n3ir31_pop(x);
     n3ir31_emit(x,I38_BUILTIN,N3T_LIST,N3B_RASTER_SHADED,10);
     n3ir31_push(x,N3T_LIST);return N3T_LIST;
+   }
+   if(!strcmp(name,"__sort_keyed")){
+    int argc=0;
+    if(!gp_is(p,")"))do{
+     if(argc>=GP_MAXARGS)gp_fail(p,"too many arguments");
+     int arg_type=n3ir31_expr(x,1);
+     (void)arg_type;
+     argc++;
+    }while(gp_take(p,","));
+    gp_expect(p,")");
+    if(argc!=3)gp_fail(p,"internal primitive arity");
+    for(int i=0;i<argc;i++)(void)n3ir31_pop(x);
+    n3ir31_emit(x,I38_BUILTIN,N3T_LIST,N3B_SORT_KEYED,3);
+    n3ir31_push(x,N3T_LIST);return N3T_LIST;
+   }
+   if(!strcmp(name,"__strlist_op")){
+    for(int i=0;i<3;i++){
+     int arg_type=n3ir31_expr(x,1);
+     (void)arg_type;
+     gp_expect(p,",");
+    }
+    if(p->ts[p->pos].kind!=GP_NUMBER)
+     gp_fail(p,"internal strlist op expects kind literal");
+    int kind=atoi(p->ts[p->pos].s);
+    if(kind<0||kind>13)gp_fail(p,"internal strlist op kind");
+    p->pos++;
+    gp_expect(p,")");
+    (void)n3ir31_pop(x);(void)n3ir31_pop(x);(void)n3ir31_pop(x);
+    n3ir31_emit(x,I38_BUILTIN,N3T_ANY,N3B_STRLIST_OP,kind);
+    n3ir31_push(x,N3T_ANY);return N3T_ANY;
    }
    if(!strcmp(name,"__hash")){
     int arg_type=n3ir31_expr(x,1);

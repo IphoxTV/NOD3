@@ -73,7 +73,7 @@ static int n3g_thread_copy_inner(N3GValue v,int depth,long long* nodes,
     case N3G_BOOLEAN:*out=n3g_bool(v.as.boolean);return 1;
     case N3G_STRING:
         *out=n3g_str_wrap(n3g_copy_len_interned(
-            v.as.str,n3g_str_len_c(v.as.str)));
+            n3g_str_flat_c(v.as.str),n3g_str_len_c(v.as.str)));
         return 1;
     case N3G_LIST:{
         N3GValue copy=n3g_list_cap(v.as.list->len?v.as.list->len:1);
@@ -96,7 +96,7 @@ static int n3g_thread_copy_inner(N3GValue v,int depth,long long* nodes,
             const char* key=v.as.map->keys[i];
             n3g_set(copy,
                     n3g_str_wrap(n3g_copy_len_interned(
-                        key,n3g_str_len_c(key))),
+                        n3g_str_flat_c(key),n3g_str_len_c(key))),
                     item);
         }
         *out=copy;return 1;
@@ -123,8 +123,8 @@ N3G_COLD N3GValue n3g_thread_args_copy(N3GValue args){
  * embedded arena profile has no thread stack/TLS contract. */
 static int n3g_thread_gc_paused(void){return 0;}
 #if defined(__wasi__)
-static void n3g_thread_gc_roots(void* index,size_t mask,void* queue){
-    (void)index;(void)mask;(void)queue;
+static void n3g_thread_gc_roots(void* queue){
+    (void)queue;
 }
 #endif
 static void n3g_thread_shutdown(void){}
@@ -523,8 +523,7 @@ N3G_COLD N3GValue n3g_try_thread_close(N3GValue channel){
 /* GC roots: pending fn/arg/result copies and queued channel values
  * must survive a collection that runs after workers finish but
  * before join/recv. Called only with no worker alive. */
-static void n3g_thread_gc_roots(void* index,size_t mask,void* queue){
-    (void)index;(void)mask;
+static void n3g_thread_gc_roots(void* queue){
     N3GQueue* q=(N3GQueue*)queue;
     n3g_mutex_lock(&n3g_thread_mutex);
     for(int i=0;i<N3G_THREAD_MAX;++i){

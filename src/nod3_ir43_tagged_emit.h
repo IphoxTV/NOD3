@@ -168,6 +168,18 @@ static int n43_validate(const N3IR31Module*m,char*error,size_t capacity){
        "(raster pack): not available on PE64 IR79");
       return 0;
      }
+     if(o.arg==N3B_SORT_KEYED){
+      snprintf(error,capacity,
+       "internal primitive __sort_keyed is General-only "
+       "(keyed sort): not available on PE64 IR79");
+      return 0;
+     }
+     if(o.arg==N3B_STRLIST_OP){
+      snprintf(error,capacity,
+       "internal primitive __strlist_op is General-only "
+       "(string/list ops): not available on PE64 IR79");
+      return 0;
+     }
      if(o.arg==N3B_TRY_POLL||o.arg==N3B_TRY_HTTPS_REQUEST||
         (o.arg>=N3B_TRY_GFX_OPEN&&o.arg<=N3B_TRY_GFX_CLIPBOARD)||
         o.arg==N3B_TRY_TCP_SEND_BYTES||
@@ -552,6 +564,12 @@ static void n43_emit_builtin(Compiler*c,const N3IR31Module*m,N3IR31Op o,
  case N3B_RASTER_SHADED:
   bad(c,"internal primitive __raster_shaded is General-only "
         "(raster pack): not available on PE64 IR79");break;
+ case N3B_SORT_KEYED:
+  bad(c,"internal primitive __sort_keyed is General-only "
+        "(keyed sort): not available on PE64 IR79");break;
+ case N3B_STRLIST_OP:
+  bad(c,"internal primitive __strlist_op is General-only "
+        "(string/list ops): not available on PE64 IR79");break;
  case N3B_TRY_POLL:case N3B_TRY_HTTPS_REQUEST:
  case N3B_TRY_GFX_OPEN:
  case N3B_TRY_GFX_DRAW:case N3B_TRY_GFX_PRESENT:

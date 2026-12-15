@@ -49,7 +49,7 @@ enum { GP_END, GP_IDENT, GP_NUMBER, GP_STRING, GP_PUNCT };
  * new text. GP_TOKEN_TEXT_MAX preserves the old 1024-byte limit. */
 #define GP_TOKEN_TEXT_MAX 1024
 typedef struct { const char* s; int kind,line,col,file_id,synthetic,local_call; } GPToken;
-typedef struct {char name[64],ret[64],params[GP_MAXARGS][64],types[GP_MAXARGS][64];int nargs,body,local_slots,native_sig;int is_native_decl;char native_lib[64],native_symbol[64],native_known[16];} GPFunc;
+typedef struct {char name[64],ret[64],params[GP_MAXARGS][64],types[GP_MAXARGS][64];int nargs,body,body_end,local_slots,native_sig,env_native,reachable;int is_native_decl;char native_lib[64],native_symbol[64],native_known[16];} GPFunc;
 typedef struct {char name[64],cname[48],type[64];int depth,mutable,native,nonneg;} GPVar; /* native: 0 boxed slot, 1 double (num), 2 bool int, 3 int64 (int) */
 typedef struct {char name[64];int fields;char names[GP_MAXFIELDS][64], types[GP_MAXFIELDS][64];} GPType;
 typedef struct {char alias[64];char path[GP_MAXPATH];N3Module* mod;int inputs;} GPGraph;
@@ -99,6 +99,7 @@ typedef struct {GPToken* ts;int size,pos,tok_cap;GPFunc funcs[GP_MAXFUNC];int nf
  /* Agent intent (unsupervised LLM programs): budgets + host allowlist.
   * Defaults applied by the intent pass when `intent agent` is declared. */
  int agent_declared,agent_seed_set;
+ int has_dispatch1_pair; /* typed int->pair dispatch emitted */
  long long agent_time_ms,agent_ops,agent_memory_kb,agent_output_bytes,agent_seed;
  char agent_hosts[8][128];int agent_nhosts;
  GPNativeDecl native_decls[GP_MAXNATIVE];int n_native_decls;
@@ -1013,6 +1014,7 @@ static void gp_signatures(GPParser* p){
         f->body=p->pos;gp_expect(p,"{");int level=1;
         while(level&&p->ts[p->pos].kind!=GP_END){if(gp_take(p,"{"))level++;else if(gp_take(p,"}"))level--;else p->pos++;}
         if(level)gp_fail(p,"unterminated function body");
+        f->body_end=p->pos;
         f->local_slots=f->nargs;
         for(int t=f->body;t<p->pos;++t)if(p->ts[t].kind==GP_IDENT &&
             (!strcmp(p->ts[t].s,"let") || !strcmp(p->ts[t].s,"var")))f->local_slots++;
@@ -1031,7 +1033,7 @@ static void gp_signatures(GPParser* p){
         GPFunc* f=&p->funcs[p->nf++];memset(f,0,sizeof(*f));
         gp_copy_checked(p,f->name,sizeof(f->name),d->name);
         gp_copy_checked(p,f->ret,sizeof(f->ret),d->ret);
-        f->nargs=d->nargs;f->body=-1;f->local_slots=d->nargs;
+        f->nargs=d->nargs;f->body=-1;f->body_end=-1;f->local_slots=d->nargs;
         f->is_native_decl=1;
         gp_copy_checked(p,f->native_lib,sizeof(f->native_lib),d->lib);
         gp_copy_checked(p,f->native_symbol,sizeof(f->native_symbol),
@@ -1048,7 +1050,23 @@ static void gp_signatures(GPParser* p){
     for(int i=0;i<p->nf;++i){GPFunc* fn=&p->funcs[i];
         fn->native_sig=!fn->is_native_decl &&
             gp_native_kind(fn->ret)!=0 && strcmp(fn->name,"main")!=0;
-        for(int j=0;j<fn->nargs;++j)if(!gp_native_kind(fn->types[j]))fn->native_sig=0;}
+        for(int j=0;j<fn->nargs;++j)if(!gp_native_kind(fn->types[j]))fn->native_sig=0;
+        /* Typed closure entry: a synthetic lambda/ref of shape
+         * (__env:list, x:int)->int gets an unboxed int entry point
+         * (n3g_nfn_*) beside the boxed wrapper, so the typed
+         * dispatch below can call it without boxing the argument
+         * or the result. The body, frame, ticks and checks are
+         * the boxed function's; only the parameter/result
+         * representation changes. */
+        fn->env_native=!fn->is_native_decl && fn->nargs==2 &&
+            (!strncmp(fn->name,"__lambda_",9)||
+             !strncmp(fn->name,"__ref_",6)) &&
+            !strcmp(fn->types[0],"list") &&
+            !strcmp(fn->types[1],"int") && !strcmp(fn->ret,"int");}
+    p->has_dispatch1_pair=gp_findfunc(p,"__fn_dispatch1")!=NULL;
+    if(p->has_dispatch1_pair){int any=0;
+        for(int i=0;i<p->nf;++i)if(p->funcs[i].env_native)any=1;
+        p->has_dispatch1_pair=any;}
     GPFunc* m=gp_findfunc(p,"main");if(!m||m->nargs!=0)gp_fail(p,"required: fn main() with zero parameters");
     if(strcmp(m->ret,"any") && strcmp(m->ret,"num") && strcmp(m->ret,"int") && strcmp(m->ret,"nil"))gp_fail(p,"main return type must be num/int/nil/any");
 }
@@ -1174,6 +1192,8 @@ static const char* gp_known_type(GPParser* p,int begin,int end){
             if(!strcmp(name,"__hash"))return "map";
             if(!strcmp(name,"__csv_next"))return "list";
             if(!strcmp(name,"__raster_shaded"))return "list";
+            if(!strcmp(name,"__sort_keyed"))return "list";
+            if(!strcmp(name,"__strlist_op"))return "any";
             if(!strcmp(name,"__fn_env"))return "list";
             if(!strcmp(name,"__fn_id"))return "int";
         }
@@ -1417,6 +1437,57 @@ static int gp_proven_bound(GPParser* p,const char* list,const char* index){
             return 1;
     return 0;
 }
+/* Known std/text wrapper inline (follow-up 10): a callee whose
+ * signature and body are exactly one of
+ *   fn trim(s: str) -> str { return __strlist_op(s, nil, nil, 7); }
+ *   fn starts_with(s: str, p: str) -> bool
+ *       { return __strlist_op(s, p, nil, 8); }
+ *   fn ends_with(s: str, p: str) -> bool
+ *       { return __strlist_op(s, p, nil, 9); }
+ * (any name, so a qualified Text__trim import qualifies and a
+ * user function with a different body never does; a local
+ * shadowing the name was already lowered to __fn_dispatch by
+ * the closure desugar and never reaches the call path below)
+ * emits the direct runtime form n3g_trim_v / n3g_starts_with_b /
+ * n3g_ends_with_b at the call site instead of the wrapper frame
+ * plus the kind-multiplexed primitive dispatch -- that frame +
+ * dispatch was the floor keeping trim/starts/ends at
+ * 0.41-0.60x Python strip/startswith/endswith on short strings.
+ * The helpers reproduce the wrapper's depth/cancel check,
+ * parameter checks, agent ops tick and the primitive body, in
+ * order; declared shifts are the error-trace wrapper frame and
+ * its GC safepoint (see the runtime comment). Indirect calls
+ * keep the generated wrapper function. Returns the __strlist_op
+ * kind (7/8/9) or 0. */
+static int gp_text_wrapper_kind(GPParser* p,GPFunc* f){
+    if(!f||f->is_native_decl||f->body<0)return 0;
+    int kind=0;
+    if(f->nargs==1&&!strcmp(f->types[0],"str")&&
+       !strcmp(f->ret,"str"))kind=7;
+    else if(f->nargs==2&&!strcmp(f->types[0],"str")&&
+            !strcmp(f->types[1],"str")&&
+            !strcmp(f->ret,"bool"))kind=8;
+    else return 0;
+    /* { return __strlist_op ( p0 , p1|nil , nil , kind ) ; } */
+    int want=14;
+    if(f->body_end-f->body!=want)return 0;
+    const char* fixed[15]={"{" ,"return","__strlist_op","(",
+        NULL,",",NULL,",","nil",",",NULL,")",";","}",NULL};
+    for(int i=0;i<want;++i){
+        GPToken* t=&p->ts[f->body+i];
+        const char* expect=fixed[i];
+        if(i==4)expect=f->params[0];
+        else if(i==6)expect=kind==7?"nil":f->params[1];
+        else if(i==10){
+            if(t->kind!=GP_NUMBER)return 0;
+            int k=atoi(t->s);
+            if(kind==7)return k==7?7:0;
+            return (k==8||k==9)?k:0;
+        }
+        if(!expect||strcmp(t->s,expect))return 0;
+    }
+    return 0;
+}
 static GPExpr gp_primary(GPParser* p,int level);
 static GPExpr gp_primary(GPParser* p,int level){
     if(level>GP_MAXDEPTH)gp_fail(p,"expression nesting limit");
@@ -1482,9 +1553,13 @@ static GPExpr gp_primary(GPParser* p,int level){
                !strcmp(t->s,"__parse_int_or")||
                !strcmp(t->s,"__csv_next")||
                !strcmp(t->s,"__raster_shaded")||
+               !strcmp(t->s,"__sort_keyed")||
+               !strcmp(t->s,"__strlist_op")||
                !strcmp(t->s,"__hash")){
-                const int want=!strcmp(t->s,"__raster_shaded")?10:
-                    !strcmp(t->s,"__fn_new")?3:
+                const int want=!strcmp(t->s,"__strlist_op")?4:
+                    !strcmp(t->s,"__raster_shaded")?10:
+                    (!strcmp(t->s,"__fn_new")||
+                     !strcmp(t->s,"__sort_keyed"))?3:
                     (!strcmp(t->s,"__fn_env")||
                      !strcmp(t->s,"__json_parse")||
                      !strcmp(t->s,"__json_write")||
@@ -1494,7 +1569,8 @@ static GPExpr gp_primary(GPParser* p,int level){
                 /* Blocco D: __check's type literal is compile-time
                    knowledge - do not materialize it into a tmp slot
                    on every captured-variable write. */
-                const int nslots=!strcmp(t->s,"__check")?1:n;
+                const int nslots=!strcmp(t->s,"__check")?1:
+                    !strcmp(t->s,"__strlist_op")?3:n;
                 for(int i=0;i<nslots;++i){slots[i]=gp_slot(p);prefix=gp_fmt(p,"%sn3g_tmp[%d]=%s,",prefix,slots[i],gp_box(p,args[i]));}
                 if(!strcmp(t->s,"__check")){
                     if(arg_end[1]!=arg_start[1]+1||
@@ -1551,6 +1627,17 @@ static GPExpr gp_primary(GPParser* p,int level){
                         prefix,kind==2?"n3g_cap_check_empty_ok"
                                       :"n3g_cap_check",
                         slots[0],root_kind,p->cap_nroots[root_kind]),0,0);
+                }else if(!strcmp(t->s,"__strlist_op")){
+                    if(arg_end[3]!=arg_start[3]+1||
+                       p->ts[arg_start[3]].kind!=GP_NUMBER)
+                        gp_fail(p,"internal strlist op expects kind literal");
+                    int kind=atoi(p->ts[arg_start[3]].s);
+                    if(kind<0||kind>13)
+                        gp_fail(p,"internal strlist op kind");
+                    out=gp_ex(gp_fmt(p,
+                        "%sn3g_strlist_op(n3g_tmp[%d],n3g_tmp[%d],"
+                        "n3g_tmp[%d],%d))",
+                        prefix,slots[0],slots[1],slots[2],kind),0,0);
                 }else if(!strcmp(t->s,"__hash")){
                     if(arg_end[1]!=arg_start[1]+1||
                        p->ts[arg_start[1]].kind!=GP_NUMBER)
@@ -1569,6 +1656,8 @@ static GPExpr gp_primary(GPParser* p,int level){
                         !strcmp(t->s,"__csv_next")?"n3g_csv_next":
                         !strcmp(t->s,"__raster_shaded")?
                             "n3g_raster_shaded":
+                        !strcmp(t->s,"__sort_keyed")?
+                            "n3g_sort_keyed":
                         "n3g_fn_env";
                     char* code=gp_fmt(p,"%s%s(",prefix,fn);
                     for(int i=0;i<n;++i)code=gp_fmt(p,"%s%sn3g_tmp[%d]",code,i?",":"",slots[i]);
@@ -1647,9 +1736,53 @@ static GPExpr gp_primary(GPParser* p,int level){
                     out=gp_ex(gp_fmt(p,"%s%s(%s,%s))",prefix,
                         !strcmp(t->s,"pow")?"n3g_pow_d":"atan2",
                         refs[0],refs[1]),1,0);
+                }else if(!strcmp(t->s,"type")&&n==1){
+                    /* Mark for the type(x)=="str" fusion in gp_expr
+                     * (fused_op 'Y'): the argument is sequenced once
+                     * here, exactly as the generic direct form
+                     * slotted it, so an equality against a kind-name
+                     * literal can compare .kind instead of building
+                     * the type string (literal-cache lookup) and
+                     * string-comparing it per element -- the
+                     * group_by/index_by inner loop shape. */
+                    char* prefix=gp_fmt(p,"(");
+                    char* ref=args[0].simple
+                        ?gp_box(p,args[0])
+                        :gp_sequence(p,&prefix,
+                            gp_ex(gp_box(p,args[0]),0,0));
+                    out=gp_ex(gp_fmt(p,"%sn3g_b_type(%s))",prefix,ref),0,0);
+                    out.fused_op='Y';out.fused_prefix=prefix;
+                    out.fused_a=ref;
                 }else if(!strcmp(t->s,"len")&&n==1){
-                    out=gp_ex_i64(gp_fmt(p,"(N3GI64){n3g_len_i(%s),0,1}",
-                        gp_box(p,args[0])),1,-1);
+                    /* Known-kind len: the slot was checked at
+                     * assignment/parameter entry, so the kind
+                     * branches in n3g_len_i are unreachable; read
+                     * the length field directly (the while
+                     * i<len(xs) guard shape pays this per
+                     * iteration). Unknown kind keeps n3g_len_i
+                     * and its error. */
+                    const char* lt=gp_known_type(p,arg_start[0],
+                                                 arg_end[0]);
+                    if(!strcmp(lt,"list")||!strcmp(lt,"map")||
+                       !strcmp(lt,"str")){
+                        char* prefix=gp_fmt(p,"(");
+                        char* ref=args[0].simple
+                            ?gp_box(p,args[0])
+                            :gp_sequence(p,&prefix,
+                                gp_ex(gp_box(p,args[0]),0,0));
+                        const char* field=!strcmp(lt,"list")
+                            ?"as.list->len":!strcmp(lt,"map")
+                            ?"as.map->len":NULL;
+                        out=gp_ex_i64(field
+                            ?gp_fmt(p,"%s(N3GI64){(long long)(%s).%s,0,1})",
+                                prefix,ref,field)
+                            :gp_fmt(p,"%s(N3GI64){(long long)"
+                                "n3g_str_len_c((%s).as.str),0,1})",
+                                prefix,ref),1,-1);
+                    }else
+                        out=gp_ex_i64(gp_fmt(p,
+                            "(N3GI64){n3g_len_i(%s),0,1}",
+                            gp_box(p,args[0])),1,-1);
                     out.lo=0;out.hi=GP_SAFE_INT;
                 }else if((!strcmp(t->s,"has")||!strcmp(t->s,"contains"))&&n==2){
                     char* prefix=gp_fmt(p,"(");char* refs[2];
@@ -1669,6 +1802,12 @@ static GPExpr gp_primary(GPParser* p,int level){
                         gp_ex(gp_box(p,args[0]),0,0),args[1]);
                     out=gp_ex(gp_fmt(p,"%sn3g_get_i(%s,%s))",
                         prefix,coll,args[1].code),0,0);
+                    /* Mark for int-context fusion like the index
+                     * form below (fused_op 'G'): an int demand
+                     * re-emits the load as n3g_get_i_pair/_int
+                     * instead of boxing the element. */
+                    out.fused_op='G';out.fused_prefix=prefix;
+                    out.fused_a=coll;out.fused_b=args[1].code;
                 }else if(!strcmp(t->s,"get")&&n==2&&
                          (args[1].kind==3||
                           (args[1].kind==1&&args[1].is_int>=1))&&
@@ -1803,7 +1942,29 @@ static GPExpr gp_primary(GPParser* p,int level){
                     else if(f)gp_static_check(p,f->types[i],arg_start[i],arg_end[i]);
                 }
                 if(graph && seeking && !graph->mod->has_seek)gp_fail(p,"graph has no seek declaration");
-                if(f&&f->native_sig){
+                int text_kind=(!record&&!graph&&f)
+                    ?gp_text_wrapper_kind(p,f):0;
+                if(text_kind==7){
+                    /* Known trim wrapper: direct form, argument
+                     * embedded once (no GC runs inside the
+                     * helper, so the in-flight value needs no
+                     * root, as with len/contains). */
+                    out=gp_ex(gp_fmt(p,"n3g_trim_v(%s)",
+                        gp_box(p,args[0])),0,0);
+                }else if(text_kind){
+                    /* Known starts_with/ends_with wrapper:
+                     * direct scalar-bool form; arguments keep
+                     * left-to-right evaluation exactly as the
+                     * boxed call sequenced them. */
+                    char* prefix=gp_fmt(p,"(");char* refs[2];
+                    refs[0]=gp_sequence_left(p,&prefix,
+                        gp_ex(gp_box(p,args[0]),0,0),args[1]);
+                    refs[1]=gp_box(p,args[1]);
+                    out=gp_ex(gp_fmt(p,"%s%s(%s,%s))",prefix,
+                        text_kind==8?"n3g_starts_with_b"
+                                     :"n3g_ends_with_b",
+                        refs[0],refs[1]),2,0);
+                }else if(f&&f->native_sig){
                     /* Scalar call: arguments sequenced left-to-right
                      * into scalar slots, unboxed result. */
                     char* prefix=gp_fmt(p,"(");char* refs[GP_MAXARGS];
@@ -1853,6 +2014,29 @@ static GPExpr gp_primary(GPParser* p,int level){
                         for(int i=0;i<n;++i)code=gp_fmt(p,"%s%sn3g_tmp[%d]",code,i?",":"",slots[i]);
                         code=gp_fmt(p,"%s)",code);}
                     out=gp_ex(gp_fmt(p,"%s)",code),0,0);
+                    /* Typed dispatch candidate (fused_op 'D', like
+                     * the list-load 'L'): an indirect arity-1 call
+                     * with a proved-exact int argument may run
+                     * through n3g_dispatch1_pair when the result
+                     * feeds int arithmetic -- the one context that
+                     * extracts the boxed result with
+                     * n3g_i64_from_number, whose errors and
+                     * past-bound cancellation the pair form
+                     * reproduces exactly. Every other context
+                     * keeps the boxed code above. The callee is
+                     * sequenced into its tmp slot first; the
+                     * argument code embeds after it (its own tmp
+                     * slots were allocated before this call's, so
+                     * it cannot overwrite the callee slot). */
+                    if(p->has_dispatch1_pair &&
+                       !strcmp(t->s,"__fn_dispatch1") && n==2 &&
+                       args[1].kind==3 && args[1].exact){
+                        char* fp=gp_fmt(p,"(n3g_tmp[%d]=%s,",
+                            slots[0],gp_box(p,args[0]));
+                        out.fused_op='D';out.fused_prefix=fp;
+                        out.fused_a=gp_fmt(p,"n3g_tmp[%d]",slots[0]);
+                        out.fused_b=gp_fmt(p,"(%s).i",args[1].code);
+                    }
                 }
             }
         }else {GPVar* v=gp_findvar(p,t->s);if(!v){p->pos=primary_start;
@@ -1926,6 +2110,17 @@ static GPExpr gp_primary(GPParser* p,int level){
                         gp_ex(gp_box(p,out),0,0),idx);
                 out=gp_ex(gp_fmt(p,"%sn3g_get_i(%s,%s))",
                     prefix,coll,idx.code),0,0);
+                /* Fused 'G' (unknown-kind load, the nested
+                 * a[i][k] shape): int arithmetic / an int slot
+                 * re-emits this as n3g_get_i_pair/_int, whose
+                 * list fast path extracts the exact int in
+                 * place and whose fallback is exactly this
+                 * load plus the boxed extraction. Without the
+                 * mark, a[i][k]*b[k][j] stayed on the double
+                 * path (n3g_number x2, finite check, then a
+                 * trunc bound check per iteration). */
+                out.fused_op='G';out.fused_prefix=prefix;
+                out.fused_a=coll;out.fused_b=idx.code;
             }else{
                 char* prefix=gp_fmt(p,"(");
                 char* coll=gp_sequence(p,&prefix,gp_ex(gp_box(p,out),0,0));
@@ -2021,7 +2216,11 @@ static GPExpr gp_expr(GPParser* p,int minprec,int level){
             left=gp_ex(gp_fmt(p,"%sn3g_binary(\"%s\",%s,%s))",prefix,s,a,b),0,0);
             continue;
         }
-        int strings=!strcmp(left_type,"str")&&!strcmp(right_type,"str");
+        /* A concat chain (fused_op 'C') is proved str even though
+         * gp_known_type cannot see through a+b: without this the
+         * chain flattening below never fires past two operands. */
+        int strings=(!strcmp(left_type,"str")||left.fused_op=='C')&&
+            (!strcmp(right_type,"str")||right.fused_op=='C');
         int str_mixed=(!strcmp(left_type,"str")||!strcmp(right_type,"str"))&&
             (!strcmp(left_type,"any")||!strcmp(right_type,"any"));
         if(equality&&left.kind!=0&&right.kind!=0&&left.kind!=right.kind&&
@@ -2044,19 +2243,147 @@ static GPExpr gp_expr(GPParser* p,int minprec,int level){
             left.kind!=1&&left.kind!=3&&right.kind!=1&&right.kind!=3&&
             !gp_known_numeric(left_type)&&!gp_known_numeric(right_type);
         if(!equality&&(strings||str_mixed||needs_boxed)){
-            char* prefix=gp_fmt(p,"(");
-            char* a=gp_sequence_left(p,&prefix,gp_ex(gp_box(p,left),0,0),right);
-            char* b=gp_box(p,right);
             if(strings&&!strcmp(s,"+")){
-                left=gp_ex(gp_fmt(p,"%sn3g_str_concat(%s,%s))",
-                    prefix,a,b),0,0);
-            }else if(strings){
-                left=gp_ex(gp_fmt(p,"%sn3g_str_cmp(%s,%s)%s0)",
-                    prefix,a,b,s),2,0);
+                /* Concat chain flattening: a+b+c+... (f-strings
+                 * desugar to exactly this) used to copy the growing
+                 * prefix at every +. Operand codes are kept in
+                 * fused_a (newline-joined; count in fused_exact,
+                 * per-operand flags in fused_b, sequencing prefix
+                 * in fused_prefix) so a third operand can rebuild
+                 * the expression as one n3g_str_concatN call.
+                 * Complex operands sequence into GC-rooted slots
+                 * in left-to-right order; var reads stay inline
+                 * (slot copies ate the saving at small parts:
+                 * chain8 60 -> 68 ms) and are captured into slots
+                 * only when a later complex operand could modify
+                 * them, preserving evaluation order and error
+                 * precedence. Literals are pure. Two operands keep
+                 * the inline n3g_str_concat. Chains cap at 8
+                 * operands; past that the chain materialises and
+                 * a fresh chain starts from it. */
+                int right_pure=right.simple==2||
+                    !strncmp(gp_box(p,right),"n3g_str(\"",9);
+                if(left.fused_op=='C'&&left.fused_exact<8){
+                    char* cprefix=gp_fmt(p,"%s",left.fused_prefix);
+                    char* ops=left.fused_a;
+                    char* flags=gp_fmt(p,"%s",left.fused_b);
+                    if(!right_pure){
+                        char* rebuilt=gp_fmt(p,"");
+                        const char* cur=ops;
+                        for(int i=0;i<left.fused_exact;++i){
+                            const char* nl=strchr(cur,'\n');
+                            size_t len=nl?(size_t)(nl-cur):strlen(cur);
+                            char* piece=gp_fmt(p,"%.*s",(int)len,cur);
+                            if(flags[i]=='v'){
+                                piece=gp_sequence(p,&cprefix,
+                                    gp_ex(piece,0,0));
+                                flags[i]='s';
+                            }
+                            rebuilt=gp_fmt(p,"%s%s%s",rebuilt,
+                                i?"\n":"",piece);
+                            cur=nl?nl+1:cur+len;
+                        }
+                        ops=rebuilt;
+                    }
+                    char* rop;char rflag;
+                    if(right_pure){
+                        rop=gp_box(p,right);
+                        rflag=right.simple==2?'v':'l';
+                    }else{
+                        rop=gp_sequence(p,&cprefix,
+                            gp_ex(gp_box(p,right),0,0));
+                        rflag='s';
+                    }
+                    ops=gp_fmt(p,"%s\n%s",ops,rop);
+                    flags=gp_fmt(p,"%s%c",flags,rflag);
+                    int count=left.fused_exact+1;
+                    char* call_ops=gp_fmt(p,"");
+                    const char* cur=ops;
+                    for(int i=0;i<count;++i){
+                        const char* nl=strchr(cur,'\n');
+                        size_t len=nl?(size_t)(nl-cur):strlen(cur);
+                        call_ops=gp_fmt(p,"%s%s%.*s",call_ops,
+                            i?",":"",(int)len,cur);
+                        cur=nl?nl+1:cur+len;
+                    }
+                    left=gp_ex(gp_fmt(p,"%sn3g_str_concat%d(%s))",
+                        cprefix,count,call_ops),0,0);
+                    left.fused_op='C';left.fused_exact=count;
+                    left.fused_prefix=cprefix;left.fused_a=ops;
+                    left.fused_b=flags;
+                }else{
+                    char* cprefix=gp_fmt(p,"(");
+                    int left_pure=left.simple==2||
+                        !strncmp(gp_box(p,left),"n3g_str(\"",9);
+                    char* ca;char fa;
+                    if(left_pure&&(right_pure||left.simple!=2)){
+                        ca=gp_box(p,left);
+                        fa=left.simple==2?'v':'l';
+                    }else{
+                        ca=gp_sequence(p,&cprefix,
+                            gp_ex(gp_box(p,left),0,0));
+                        fa='s';
+                    }
+                    char* cb;char fb;
+                    if(right_pure){
+                        cb=gp_box(p,right);
+                        fb=right.simple==2?'v':'l';
+                    }else{
+                        cb=gp_sequence(p,&cprefix,
+                            gp_ex(gp_box(p,right),0,0));
+                        fb='s';
+                    }
+                    left=gp_ex(gp_fmt(p,"%sn3g_str_concat(%s,%s))",
+                        cprefix,ca,cb),0,0);
+                    left.fused_op='C';left.fused_exact=2;
+                    left.fused_prefix=cprefix;
+                    left.fused_a=gp_fmt(p,"%s\n%s",ca,cb);
+                    left.fused_b=gp_fmt(p,"%c%c",fa,fb);
+                }
             }else{
-                left=gp_ex(gp_fmt(p,"%sn3g_binary(\"%s\",%s,%s))",prefix,s,a,b),0,0);
+                char* prefix=gp_fmt(p,"(");
+                char* a=gp_sequence_left(p,&prefix,
+                    gp_ex(gp_box(p,left),0,0),right);
+                char* b=gp_box(p,right);
+                if(strings)
+                    left=gp_ex(gp_fmt(p,"%sn3g_str_cmp(%s,%s)%s0)",
+                        prefix,a,b,s),2,0);
+                else
+                    left=gp_ex(gp_fmt(p,"%sn3g_binary(\"%s\",%s,%s))",
+                        prefix,s,a,b),0,0);
             }
             continue;
+        }
+        if(equality&&
+           ((left.fused_op=='Y'&&right_begin+1==p->pos&&
+             p->ts[right_begin].kind==GP_STRING)||
+            (right.fused_op=='Y'&&left_begin+1==left_end&&
+             p->ts[left_begin].kind==GP_STRING))){
+            /* type(x)=="str" (either order) is a kind compare for
+             * every name type() can return for a non-record value;
+             * a record's type() is its nominal name, which is none
+             * of these literals, and its kind differs from all of
+             * them, so the compare is exact. Other literals
+             * ("int", a nominal name, escapes) keep the string
+             * form below. The literal side is pure, so evaluation
+             * order is the type() argument alone. */
+            const char* lit=left.fused_op=='Y'
+                ?p->ts[right_begin].s:p->ts[left_begin].s;
+            const char* kind=
+                !strcmp(lit,"\"nil\"")?"N3G_NIL":
+                !strcmp(lit,"\"num\"")?"N3G_NUMBER":
+                !strcmp(lit,"\"bool\"")?"N3G_BOOLEAN":
+                !strcmp(lit,"\"str\"")?"N3G_STRING":
+                !strcmp(lit,"\"list\"")?"N3G_LIST":
+                !strcmp(lit,"\"map\"")?"N3G_MAP":
+                !strcmp(lit,"\"fn\"")?"N3G_FUNCTION":NULL;
+            if(kind){
+                GPExpr y=left.fused_op=='Y'?left:right;
+                left=gp_ex(gp_fmt(p,"%s%s((%s).kind==%s))",
+                    y.fused_prefix,!strcmp(s,"!=")?"!":"",
+                    y.fused_a,kind),2,0);
+                continue;
+            }
         }
         if(equality&&strings){
             char* prefix=gp_fmt(p,"(");
@@ -2083,6 +2410,77 @@ static GPExpr gp_expr(GPParser* p,int minprec,int level){
             char* a=gp_sequence_left(p,&prefix,left,right);
             char* b=right.code;
             left=gp_ex(gp_fmt(p,"%sn3g_binary(\"%s\",%s,%s))",prefix,s,a,b),0,0);
+            continue;
+        }
+        /* Unknown-kind load in int arithmetic (a[i][k]*b[k][j],
+         * s + a[i][k], a[i][k] - x): extract pairs inside the
+         * loads, exactly as the known-list 'L' fusion below does
+         * for one boxed side -- extended to load*load, which the
+         * old code left on the double path. Only +,-,* and only
+         * when the other side is a pair (kind 3), another load,
+         * or (for - and *, where the boxed path already demanded
+         * numbers) any boxed value: a G+G or G+any '+' never
+         * reaches here (needs_boxed above keeps string
+         * concatenation), and the guard below keeps it that way.
+         * Left pair is sequenced before the right side runs, so
+         * evaluation order and error precedence match the boxed
+         * form; each load is emitted once (the fused form
+         * replaces, never duplicates, the boxed code). */
+        if((!strcmp(s,"+")||!strcmp(s,"-")||!strcmp(s,"*"))&&
+           ((left.kind==0&&(left.fused_op=='G'||left.fused_op=='L'))||
+            (right.kind==0&&(right.fused_op=='G'||right.fused_op=='L')))&&
+           (left.kind==0||left.kind==3)&&(right.kind==0||right.kind==3)&&
+           !(!strcmp(s,"+")&&
+             ((left.fused_op=='G'&&right.kind==0&&
+               right.fused_op!='G'&&right.fused_op!='L')||
+              (right.fused_op=='G'&&left.kind==0&&
+               left.fused_op!='G'&&left.fused_op!='L')))){
+            if(!strcmp(s,"*")&&left.kind==0&&
+               right.kind==0&&right.fused_op=='G'){
+                /* Load*load multiply (a[i][k]*b[k][j]): sequence
+                 * the left load boxed, as the double path did,
+                 * then one helper loads the right element and
+                 * multiplies -- its small-exact-int fast path
+                 * avoids two pair constructions and the pair
+                 * multiply checks, which measured slower than
+                 * the double path they replaced. Right coll
+                 * sequencing runs after the left load, its
+                 * index inside the helper call, so evaluation
+                 * order is unchanged. No fused form: an int
+                 * demand checks the resulting pair, and the
+                 * common s+product shape fuses at the '+'. */
+                char* prefix=gp_fmt(p,"(");
+                char* lv=gp_sequence_left(p,&prefix,left,right);
+                char* code=gp_fmt(p,"%s%sn3g_mul_boxed_get_i(%s,%s,%s))",
+                    prefix,right.fused_prefix+1,lv,
+                    right.fused_a,right.fused_b);
+                left=gp_ex_i64(code,0,-1);
+                continue;
+            }
+            char* lp=left.kind==3?left.code:
+                left.fused_op=='G'
+                    ?gp_fmt(p,"%sn3g_get_i_pair(%s,%s))",
+                        left.fused_prefix,left.fused_a,left.fused_b):
+                left.fused_op=='L'
+                    ?gp_fmt(p,"%sn3g_list_get_i_pair(%s,%s))",
+                        left.fused_prefix,left.fused_a,left.fused_b):
+                    gp_fmt(p,"n3g_i64_from_number(%s)",left.code);
+            char* rp=right.kind==3?right.code:
+                right.fused_op=='G'
+                    ?gp_fmt(p,"%sn3g_get_i_pair(%s,%s))",
+                        right.fused_prefix,right.fused_a,right.fused_b):
+                right.fused_op=='L'
+                    ?gp_fmt(p,"%sn3g_list_get_i_pair(%s,%s))",
+                        right.fused_prefix,right.fused_a,right.fused_b):
+                    gp_fmt(p,"n3g_i64_from_number(%s)",right.code);
+            char* prefix=gp_fmt(p,"(");
+            GPExpr le=gp_ex_i64(lp,0,-1);le.simple=left.simple;
+            char* a=gp_sequence_left(p,&prefix,le,right);
+            left=gp_ex_i64(gp_fmt(p,"%s%s(%s,%s))",prefix,
+                !strcmp(s,"+")?"n3g_iadd":
+                !strcmp(s,"-")?"n3g_isub":"n3g_imul",a,rp),0,-1);
+            left.fused_op=s[0];left.fused_exact=0;left.fused_boxed=0;
+            left.fused_prefix=prefix;left.fused_a=a;left.fused_b=rp;
             continue;
         }
         /* Scalar numeric/bool path. Boxed operands are sequenced raw
@@ -2179,18 +2577,27 @@ static GPExpr gp_expr(GPParser* p,int minprec,int level){
              * inside the load instead: identical errors/order, no
              * boxed temporary round-trip. */
             int right_boxed=right.kind==0;
-            int load_pair=(right_boxed&&right.fused_op=='L')||
-                          (!right_boxed&&left.fused_op=='L');
+            int load_pair=(right_boxed&&(right.fused_op=='L'||
+                                         right.fused_op=='D'))||
+                          (!right_boxed&&(left.fused_op=='L'||
+                                          left.fused_op=='D'));
             if(load_pair&&!right_boxed){
-                /* Left load: sequence the pair before the right
-                   operand runs, as the boxed load was sequenced. */
-                char* pair=gp_fmt(p,"%sn3g_list_get_i_pair(%s,%s))",
-                    left.fused_prefix,left.fused_a,left.fused_b);
+                /* Left load/dispatch: sequence the pair before the
+                   right operand runs, as the boxed form was
+                   sequenced. */
+                char* pair=left.fused_op=='D'
+                    ?gp_fmt(p,"%sn3g_dispatch1_pair(%s,%s))",
+                        left.fused_prefix,left.fused_a,left.fused_b)
+                    :gp_fmt(p,"%sn3g_list_get_i_pair(%s,%s))",
+                        left.fused_prefix,left.fused_a,left.fused_b);
                 prefix=gp_fmt(p,"(");
                 a=gp_sequence(p,&prefix,gp_ex_i64(pair,0,-1));
             }else if(load_pair){
-                b=gp_fmt(p,"%sn3g_list_get_i_pair(%s,%s))",
-                    right.fused_prefix,right.fused_a,right.fused_b);
+                b=right.fused_op=='D'
+                    ?gp_fmt(p,"%sn3g_dispatch1_pair(%s,%s))",
+                        right.fused_prefix,right.fused_a,right.fused_b)
+                    :gp_fmt(p,"%sn3g_list_get_i_pair(%s,%s))",
+                        right.fused_prefix,right.fused_a,right.fused_b);
             }
             const char* fn=load_pair
                     ?(!strcmp(s,"+")?"n3g_iadd":
@@ -2273,6 +2680,17 @@ static void gp_escape_filename(GPParser* p,int file,char* escaped,
  }
  escaped[n]=0;
 }
+/* Single-descriptor frame: one static const descriptor beside each
+ * function carries name/file/enter-line/root-counts; the enter
+ * stores only its pointer (see N3GFrameDesc in the runtime). */
+static void gp_emit_frame_desc(GPParser* p,const char* fn_name,
+                               const char* suffix,
+                               const char* escaped_file,int line,
+                               int nl,int nt){
+ gp_emit(p,"static const N3GFrameDesc n3g_desc_%s%s="
+           "{\"%s\",\"%s\",%d,%d,%d};\n",
+         fn_name,suffix,fn_name,escaped_file,line,nl,nt);
+}
 static int gp_block(GPParser* p,int level);
 /* Wrap expr with the cheapest correct type enforcement: nothing when the
  * static type already proves the annotation, a direct check when only the
@@ -2336,12 +2754,17 @@ static GPExpr gp_typed_expr(GPParser* p,const char* type,GPExpr expr,const char*
             out=gp_ex_i64(gp_fmt(p,
                 "(N3GI64){(long long)n3g_check_int_d(%s),0,1}",
                 expr.code),1,GP_SAFE_INT);
-        }else if(expr.kind==0&&expr.fused_op=='L'){
-            /* List element load into int: bounds + element check
-               fused, same errors in the same order. */
+        }else if(expr.kind==0&&(expr.fused_op=='L'||
+                                expr.fused_op=='G')){
+            /* Element load into int (known list 'L', unknown
+             * kind 'G'): bounds + element check fused, same
+             * errors in the same order. */
             out=gp_ex_i64(gp_fmt(p,
-                "(N3GI64){%sn3g_list_get_i_int(%s,%s)),0,1}",
-                expr.fused_prefix,expr.fused_a,expr.fused_b),
+                "(N3GI64){%s%s(%s,%s)),0,1}",
+                expr.fused_prefix,
+                expr.fused_op=='L'?"n3g_list_get_i_int"
+                                  :"n3g_get_i_int",
+                expr.fused_a,expr.fused_b),
                 1,GP_SAFE_INT);
         }else{
             out=gp_ex_i64(gp_fmt(p,"(N3GI64){n3g_check_int_i64(%s),0,1}",
@@ -3256,7 +3679,8 @@ static int gp_statement(GPParser* p,int level){
         const char* known=gp_known_type(p,expr_begin,p->pos);
         gp_expect(p,";");
         GPExpr typed=gp_typed_expr(p,ret_type,out,known);
-        if(p->funcs[p->current_function].native_sig){
+        if(p->funcs[p->current_function].native_sig||
+           p->funcs[p->current_function].env_native){
             int rk=gp_native_kind(ret_type);
             gp_emit(p,"return %s(%s);\n",
                 rk==3?"n3g_leave_i64":
@@ -3462,14 +3886,14 @@ static void gp_emit_native_wrapper(GPParser* p,int f){
     /* known encoding: ret ':' param-classes ['.' if variadic] */
     const char* known=fn->native_known[0]?fn->native_known:NULL;
     int variadic=known&&known[strlen(known)-1]=='.';
+    {char escaped[GP_MAXPATH*2+1];
+     gp_escape_filename(p,decl?decl->file_id:-1,escaped,sizeof(escaped));
+     gp_emit_frame_desc(p,fn->name,"",escaped,decl?decl->line:0,0,0);}
     gp_emit(p,"static N3GValue n3g_fn_%s(",fn->name);
     if(!fn->nargs)gp_emit(p,"void");
     for(int j=0;j<fn->nargs;++j)
         gp_emit(p,"%sN3GValue n3g_p_%d_%d",j?",":"",f,j);
-    {char escaped[GP_MAXPATH*2+1];
-     gp_escape_filename(p,decl?decl->file_id:-1,escaped,sizeof(escaped));
-     gp_emit(p,"){\nn3g_enter_native_at(\"%s\",\"%s\",%d);\n",
-             fn->name,escaped,decl?decl->line:0);}
+    gp_emit(p,"){\nn3g_enter_native_desc(&n3g_desc_%s);\n",fn->name);
     if(known){
         gp_emit(p,"typedef %s (*n3g_native_t)(",
                 gp_native_known_ctype(known[0]));
@@ -3565,9 +3989,9 @@ static void gp_emit_native_wrapper(GPParser* p,int f){
             gp_emit(p,cls=='p'?"(void*)n3g_bytes_%d":"n3g_bytes_%d",j);
         }else{ /* str */
             if(cls=='p')
-                gp_emit(p,"(void*)n3g_check_value(n3g_p_%d_%d,\"str\").as.str",f,c);
+                gp_emit(p,"(void*)n3g_string(n3g_check_value(n3g_p_%d_%d,\"str\"))",f,c);
             else
-                gp_emit(p,"n3g_check_value(n3g_p_%d_%d,\"str\").as.str",f,c);
+                gp_emit(p,"n3g_string(n3g_check_value(n3g_p_%d_%d,\"str\"))",f,c);
         }
      }}
     gp_emit(p,");\n");
@@ -3641,18 +4065,203 @@ static int gp_synthetic_fn(const char* name){
            !strncmp(name,"__ref_",6)||
            !strncmp(name,"__fn_dispatch",13);
 }
+static void gp_mark_reachable(GPParser* p){
+    /* Emit pruning: root is main (script top level is wrapped
+     * into main before signatures). A name reference inside a
+     * reachable body keeps the target: direct calls, function
+     * values, thread workers and synthetic lambda/ref/dispatch
+     * names all appear as identifier tokens after desugaring.
+     * Over-approximation is deliberate (a shadowed local or a
+     * same-named field may keep a function); under-approximation
+     * would change semantics. Unreachable bodies are still
+     * parsed and validated by gp_generate, only their C
+     * definitions are discarded, so --check stays strict. */
+    for(int i=0;i<p->nf;++i)
+        if(!strcmp(p->funcs[i].name,"main"))
+            p->funcs[i].reachable=1;
+    int changed=1;
+    while(changed){
+        changed=0;
+        for(int i=0;i<p->nf;++i){
+            GPFunc* fn=&p->funcs[i];
+            if(!fn->reachable||fn->body<0)continue;
+            for(int at=fn->body;at<fn->body_end&&at<p->size;++at){
+                GPToken* t=&p->ts[at];
+                if(t->kind!=GP_IDENT)continue;
+                if(at>0&&!strcmp(p->ts[at-1].s,"."))continue;
+                if(at+1<p->size&&!strcmp(p->ts[at+1].s,":"))continue;
+                GPFunc* target=gp_findfunc(p,t->s);
+                if(target&&!target->reachable){
+                    target->reachable=1;changed=1;
+                }
+            }
+        }
+    }
+}
+
+/* Typed arity-1 dispatch returning an int pair: the C twin of the
+ * generated __fn_dispatch1, emitted only when some arity-1
+ * callable is (int)->int. Frame, statement ticks, kind/arity/env
+ * checks and branch structure mirror the desugared dispatch
+ * statement for statement, so depth, error traces, agent ops
+ * counting and GC safepoints are unchanged; int->int candidates
+ * run through their unboxed entry, every other candidate through
+ * its boxed entry with the result extracted by
+ * n3g_i64_from_number after the dispatch frame pops -- exactly
+ * where the boxed call site extracted it. Callable ids are the
+ * numeric suffix of __lambda_N/__ref_N: the desugar registers
+ * each callable with id == that suffix (one pass over the merged
+ * token stream), and __fn_id decodes top-level refs to it. */
+static int gp_callable_id(const char* name){
+    const char* digits=NULL;
+    if(!strncmp(name,"__lambda_",9))digits=name+9;
+    else if(!strncmp(name,"__ref_",6))digits=name+6;
+    else return -1;
+    if(!*digits)return -1;
+    long id=0;
+    for(const char* c=digits;*c;++c){
+        if(*c<'0'||*c>'9')return -1;
+        id=id*10+(*c-'0');
+        if(id>1000000)return -1;
+    }
+    return (int)id;
+}
+static void gp_emit_dispatch1_leaf(GPParser* p,GPFunc* fn,
+                                   int env_slot,int line){
+    gp_emit(p,"n3g_stmt_tick_at(%d);\n",line);
+    /* No tmp copies of env/arg: both stay rooted in the dispatch
+     * slots for the whole call (the boxed dispatch's tmp copies
+     * were duplicate roots), and the boxed leaf re-boxes the
+     * exact int argument here instead of at dispatch entry. */
+    if(fn->env_native)
+        gp_emit(p,"{long long n3g_r=n3g_nfn_%s(1,n3g_slots[%d],n3g_v_a);"
+                  "n3g_return_fast(n3g_nil());"
+                  "return (N3GI64){n3g_r,0,1};}\n",fn->name,env_slot);
+    else
+        gp_emit(p,"{N3GValue n3g_r=n3g_fn_%s(n3g_slots[%d],"
+                  "n3g_num((double)n3g_v_a));"
+                  "n3g_return_fast(n3g_nil());"
+                  "return n3g_i64_from_number(n3g_r);}\n",
+                fn->name,env_slot);
+}
+static void gp_emit_dispatch1_range(GPParser* p,int* cand,int* ids,
+                                    int lo,int hi,int env_slot,
+                                    int line){
+    /* Agent mode ticks every statement, the branch ifs included;
+     * outside agent mode they are native conditions with no tick,
+     * exactly as in the desugared dispatch. */
+    if(p->agent_declared)gp_emit(p,"n3g_stmt_tick();\n");
+    if(hi-lo==1){
+        gp_emit(p,"if(n3g_id==%d){\n",ids[lo]);
+        gp_emit_dispatch1_leaf(p,&p->funcs[cand[lo]],env_slot,line);
+        gp_emit(p,"}\n");
+        return;
+    }
+    int mid=lo+(hi-lo)/2;
+    gp_emit(p,"if(n3g_id<%d){\n",ids[mid]);
+    gp_emit_dispatch1_range(p,cand,ids,lo,mid,env_slot,line);
+    gp_emit(p,"}else{\n");
+    gp_emit_dispatch1_range(p,cand,ids,mid,hi,env_slot,line);
+    gp_emit(p,"}\n");
+}
+static void gp_emit_dispatch1_pair(GPParser* p){
+    GPFunc* disp=gp_findfunc(p,"__fn_dispatch1");
+    if(!disp||!disp->reachable||!p->has_dispatch1_pair)return;
+    int cand[GP_MAXFUNC],ids[GP_MAXFUNC],ncand=0;
+    for(int i=0;i<p->nf;++i){
+        GPFunc* fn=&p->funcs[i];
+        if(fn->nargs!=2||fn->is_native_decl)continue;
+        int id=gp_callable_id(fn->name);
+        if(id<0)continue;
+        /* The boxed dispatch references every arity-1 callable,
+         * so each candidate is reachable whenever it is; an
+         * unreachable candidate would mean the id mapping above
+         * is not the desugar's, and branching on it could call
+         * the wrong body: fail closed to no typed dispatch is
+         * impossible here (call sites already marked), so this
+         * is a compiler invariant, not a user error. */
+        if(!fn->reachable)
+            gp_fail(p,"internal: unreachable dispatch candidate");
+        int at=ncand++;
+        while(at>0&&ids[at-1]>id){
+            ids[at]=ids[at-1];cand[at]=cand[at-1];--at;}
+        ids[at]=id;cand[at]=i;
+    }
+    if(!ncand)return;
+    const GPToken* body_tok=&p->ts[disp->body];
+    char escaped[GP_MAXPATH*2+1];
+    gp_escape_filename(p,body_tok->file_id,escaped,sizeof(escaped));
+    int env_slot=disp->local_slots-1;
+    gp_emit_frame_desc(p,"__fn_dispatch1","_pair",escaped,body_tok->line,
+                       disp->local_slots,2);
+    gp_emit(p,"static inline N3GI64 n3g_dispatch1_pair"
+              "(N3GValue n3g_p_f,long long n3g_v_a){\n");
+    gp_emit(p,"N3GValue n3g_tmp[2]={0};\n");
+    gp_emit(p,"N3GValue n3g_slots[%d]={0};\n",disp->local_slots);
+    gp_emit(p,"n3g_enter_roots_desc(&n3g_desc___fn_dispatch1_pair,"
+              "n3g_slots,n3g_tmp);\n");
+    gp_emit(p,"n3g_slots[0]=n3g_check_fn(n3g_p_f);\n");
+    /* slots[1] (the boxed argument) stays nil: the argument is an
+     * exact int, re-boxed only on the boxed leaf; a number root
+     * traces nothing either way. __fn_id/__fn_env are inlined:
+     * check_fn above already raised the kind error, so their
+     * kind checks are unreachable and only the arity check (same
+     * message) and the id decode/env load remain. */
+    gp_emit(p,"{\nn3g_stmt_tick();\n");
+    gp_emit(p,"if(n3g_slots[0].as.function->arity!=1)"
+              "n3g_fn_arity_error(n3g_slots[0],n3g_num(1.0));\n");
+    if(ncand>1)
+        gp_emit(p,"long long n3g_id=n3g_slots[0].as.function->id<0"
+                  "?-n3g_slots[0].as.function->id-1"
+                  ":n3g_slots[0].as.function->id;\n");
+    gp_emit(p,"n3g_stmt_tick();\n");
+    gp_emit(p,"n3g_slots[%d]=n3g_slots[0].as.function->env;\n",
+            env_slot);
+    if(ncand==1)
+        gp_emit_dispatch1_leaf(p,&p->funcs[cand[0]],env_slot,
+                               body_tok->line);
+    else
+        gp_emit_dispatch1_range(p,cand,ids,0,ncand,env_slot,
+                                body_tok->line);
+    gp_emit(p,"n3g_stmt_tick();\n");
+    gp_emit(p,"return n3g_i64_from_number("
+              "n3g_return_fast(n3g_nil()));\n}\n}\n\n");
+}
 static void gp_generate(GPParser* p){
+    gp_mark_reachable(p);
     /* M14 capability packs: define only the packs this program uses,
      * so unused packs cost nothing and link nothing. The link marker
      * tells tools/nod3.py to add -ldl on Linux (glibc < 2.34). */
     int pack_native=p->n_native_decls>0,pack_tls=0,pack_sqlite=0,pack_graphics=0,pack_array=0,pack_thread=0;
-    for(int i=0;i<p->size;++i){
-        if(p->ts[i].kind!=GP_IDENT)continue;
-        if(!strcmp(p->ts[i].s,"try_https_request"))pack_tls=1;
-        else if(!strncmp(p->ts[i].s,"try_sqlite_",11))pack_sqlite=1;
-        else if(!strncmp(p->ts[i].s,"try_gfx_",8))pack_graphics=1;
-        else if(!strncmp(p->ts[i].s,"try_arr_",8))pack_array=1;
-        else if(!strncmp(p->ts[i].s,"try_thread_",11))pack_thread=1;
+    /* Thread first: generated main registers __fn_dispatch1,
+     * whose body references every lambda/ref callable (the
+     * creating code only emits __fn_new(id), never the name).
+     * Root the dispatch and re-mark BEFORE the pack scan, or
+     * a worker-only lambda using e.g. try_sqlite_* would be
+     * emitted without its NOD3_PACK_* define. */
+    for(int f=0;f<p->nf&&!pack_thread;++f){
+        GPFunc* fn=&p->funcs[f];
+        if(!fn->reachable||fn->body<0)continue;
+        for(int i=fn->body;i<fn->body_end&&i<p->size;++i)
+            if(p->ts[i].kind==GP_IDENT&&
+               !strncmp(p->ts[i].s,"try_thread_",11)){
+                pack_thread=1;break;}
+    }
+    if(pack_thread){
+        GPFunc* d=gp_findfunc(p,"__fn_dispatch1");
+        if(d&&!d->reachable){d->reachable=1;gp_mark_reachable(p);}
+    }
+    for(int f=0;f<p->nf;++f){
+        GPFunc* fn=&p->funcs[f];
+        if(!fn->reachable||fn->body<0)continue;
+        for(int i=fn->body;i<fn->body_end&&i<p->size;++i){
+            if(p->ts[i].kind!=GP_IDENT)continue;
+            if(!strcmp(p->ts[i].s,"try_https_request"))pack_tls=1;
+            else if(!strncmp(p->ts[i].s,"try_sqlite_",11))pack_sqlite=1;
+            else if(!strncmp(p->ts[i].s,"try_gfx_",8))pack_graphics=1;
+            else if(!strncmp(p->ts[i].s,"try_arr_",8))pack_array=1;
+            else if(!strncmp(p->ts[i].s,"try_thread_",11))pack_thread=1;
+        }
     }
     if(pack_thread&&pack_native){
         /* https/sqlite/graphics/array coexist with threads by
@@ -3718,7 +4327,7 @@ static void gp_generate(GPParser* p){
 "}\n"
 "static N3GValue n3g_cap_check_anchored(N3GValue path,const char*const* roots,int nroots,const char* srcdir){\n"
 " if(path.kind!=N3G_STRING)return path;\n"
-" const char* s=path.as.str;const char* rel=s;\n"
+" const char* s=n3g_str_flat_c(path.as.str);const char* rel=s;\n"
 " if(s[0]=='@')return n3g_nil();\n"
 " if(rel[0]=='.'&&rel[1]=='/')rel+=2;\n"
 " for(int r=0;r<nroots;++r){\n"
@@ -3746,7 +4355,7 @@ static void gp_generate(GPParser* p){
 "__attribute__((unused))\n"
 "#endif\n"
 "static N3GValue n3g_cap_check_anchored_empty_ok(N3GValue path,const char*const* roots,int nroots,const char* srcdir){\n"
-" if(path.kind==N3G_STRING&&!path.as.str[0])return path;\n"
+" if(path.kind==N3G_STRING&&!n3g_str_len_c(path.as.str))return path;\n"
 " return n3g_cap_check_anchored(path,roots,nroots,srcdir);\n"
 "}\n");
     }
@@ -3790,6 +4399,7 @@ static void gp_generate(GPParser* p){
         gp_emit(p,"};\n");
     }
     for(int f=0;f<p->nf;++f){GPFunc* fn=&p->funcs[f];
+        if(!fn->reachable)continue;
         if(fn->native_sig){
             gp_emit(p,"static inline %s n3g_nfn_%s(int n3g_depth",
                     gp_native_ctype_of(gp_native_kind(fn->ret)),fn->name);
@@ -3797,6 +4407,10 @@ static void gp_generate(GPParser* p){
                 gp_emit(p,",%s n3g_v_%d",gp_native_ctype_of(gp_native_kind(fn->types[j])),j);
             gp_emit(p,");\n");
         }
+        if(fn->env_native)
+            gp_emit(p,"static inline long long n3g_nfn_%s"
+                      "(int n3g_enter,N3GValue n3g_p_%d_0,"
+                      "long long n3g_v_1);\n",fn->name,f);
         /* Synthetic closure functions are small and called through
          * the dispatch on every indirect call: let the C compiler
          * inline them (perf; user functions keep external shape for
@@ -3807,9 +4421,15 @@ static void gp_generate(GPParser* p){
         if(!fn->nargs)gp_emit(p,"void");
         for(int j=0;j<fn->nargs;++j)gp_emit(p,"%sN3GValue n3g_p_%d_%d",j?",":"",f,j);
         gp_emit(p,");\n");}
+    if(p->has_dispatch1_pair)
+        gp_emit(p,"static inline N3GI64 n3g_dispatch1_pair"
+                  "(N3GValue,long long);\n");
     gp_emit(p,"\n");
+    gp_emit_dispatch1_pair(p);
     for(int f=0;f<p->nf;++f){GPFunc* fn=&p->funcs[f];
-        if(fn->is_native_decl){gp_emit_native_wrapper(p,f);continue;}
+        if(fn->is_native_decl){
+            if(fn->reachable)gp_emit_native_wrapper(p,f);
+            continue;}
         p->current_function=f;p->pos=fn->body;p->nv=0;p->depth=0;p->loops=0;
         p->slot_used=0;memset(p->slot_native,0,sizeof(p->slot_native));
         p->scalar_count=0;p->temp_count=0;p->fn_uses_boxed=0;
@@ -3827,9 +4447,20 @@ static void gp_generate(GPParser* p){
             if(slot<GP_MAXVAR)p->slot_native[slot]=(unsigned char)native;
             char cname[48],param[48];
             snprintf(param,sizeof(param),"n3g_p_%d_%d",f,j);
-            if(fn->native_sig){
+            if(fn->native_sig||(fn->env_native&&j==1)){
                 snprintf(cname,sizeof(cname),"n3g_v_%d",slot);
                 gp_addvar(p,fn->params[j],cname,fn->types[j],1,native);continue;
+            }
+            if(fn->env_native&&j==0){
+                /* Env is a list by construction on both typed
+                 * entries: the boxed wrapper checked it in the
+                 * original prologue order, the typed dispatch
+                 * loaded it from a checked function value
+                 * (__fn_new only builds list envs). */
+                snprintf(cname,sizeof(cname),"n3g_slots[%d]",slot);
+                gp_emit(p,"%s=%s;\n",cname,param);
+                gp_addvar(p,fn->params[j],cname,fn->types[j],1,native);
+                continue;
             }
             GPExpr typed=gp_typed_expr(p,fn->types[j],
                 gp_ex(gp_fmt(p,"%s",param),0,0),"any");
@@ -3844,16 +4475,35 @@ static void gp_generate(GPParser* p){
             gp_addvar(p,fn->params[j],cname,fn->types[j],1,native);}
         const int already_returned=gp_block(p,0);
         char* body_code=p->out.data;p->out=saved_out;
+        if(!fn->reachable){
+            /* Pruned: body was parsed/validated above exactly
+             * as before, only the C definition is discarded.
+             * No prototype either: a reachable body cannot
+             * reference it (that reference would have marked
+             * it), and discarded body text is never compiled. */
+            free(body_code);continue;
+        }
         int boxed_slots=0;
         for(int i=0;i<p->slot_used&&i<GP_MAXVAR;++i)
             if(!p->slot_native[i])boxed_slots=1;
         int native_only=!p->fn_uses_boxed&&!boxed_slots;
+        {const GPToken* body_tok=&p->ts[fn->body];
+         char escaped[GP_MAXPATH*2+1];
+         gp_escape_filename(p,body_tok->file_id,escaped,sizeof(escaped));
+         gp_emit_frame_desc(p,fn->name,"",escaped,body_tok->line,
+             fn->env_native?fn->local_slots:
+                 (boxed_slots?fn->local_slots:0),
+             p->fn_uses_boxed?p->fn_max_temp:0);}
         if(fn->native_sig){
             gp_emit(p,"static inline %s n3g_nfn_%s(int n3g_depth",
                     gp_native_ctype_of(gp_native_kind(fn->ret)),fn->name);
             for(int j=0;j<fn->nargs;++j)
                 gp_emit(p,",%s n3g_v_%d",gp_native_ctype_of(gp_native_kind(fn->types[j])),j);
             gp_emit(p,"){\n");
+        }else if(fn->env_native){
+            gp_emit(p,"static inline long long n3g_nfn_%s"
+                      "(int n3g_enter,N3GValue n3g_p_%d_0,"
+                      "long long n3g_v_1){\n",fn->name,f);
         }else{
             gp_emit(p,"%s N3GValue n3g_fn_%s(",
                     gp_synthetic_fn(fn->name)?"static inline":"static",
@@ -3875,26 +4525,39 @@ static void gp_generate(GPParser* p){
         {const GPToken* body_tok=&p->ts[fn->body];
          char escaped[GP_MAXPATH*2+1];
          gp_escape_filename(p,body_tok->file_id,escaped,sizeof(escaped));
-         if(fn->native_sig)
-             gp_emit(p,"n3g_enter_depth_at(n3g_depth,\"%s\",\"%s\",%d);",
-                     fn->name,escaped,body_tok->line);
-         else if(native_only)
-             gp_emit(p,"n3g_enter_native_at(\"%s\",\"%s\",%d);",
-                     fn->name,escaped,body_tok->line);
-         else
-             /* Blocco D fused enter+roots (one frame write). */
-             gp_emit(p,"n3g_enter_roots_at(\"%s\",\"%s\",%d,%s,%d,%s,%d);",
-                     fn->name,escaped,body_tok->line,
-                     boxed_slots?"n3g_slots":"NULL",
-                     boxed_slots?fn->local_slots:0,
+         (void)escaped;(void)body_tok;
+         if(fn->env_native)
+             /* Boxed wrapper already pushed this frame (prologue
+              * checks ran inside it, as in the boxed function);
+              * the typed dispatch path pushes it here. Either
+              * way the body's roots are registered before any
+              * statement runs. */
+             gp_emit(p,"if(n3g_enter)"
+                       "n3g_enter_roots_desc(&n3g_desc_%s,"
+                       "n3g_slots,%s);"
+                       "else n3g_roots_register_desc(&n3g_desc_%s,"
+                       "n3g_slots,%s);",
+                     fn->name,
                      p->fn_uses_boxed?"n3g_tmp":"NULL",
-                     p->fn_uses_boxed?p->fn_max_temp:0);}
+                     fn->name,
+                     p->fn_uses_boxed?"n3g_tmp":"NULL");
+         else if(fn->native_sig)
+             gp_emit(p,"n3g_enter_depth_desc(n3g_depth,&n3g_desc_%s);",
+                     fn->name);
+         else if(native_only)
+             gp_emit(p,"n3g_enter_native_desc(&n3g_desc_%s);",
+                     fn->name);
+         else
+             /* Fused enter+roots: locals/temps/descriptor/line. */
+             gp_emit(p,"n3g_enter_roots_desc(&n3g_desc_%s,%s,%s);",
+                     fn->name,
+                     boxed_slots?"n3g_slots":"NULL",
+                     p->fn_uses_boxed?"n3g_tmp":"NULL");}
         if(!native_only&&fn->native_sig)
-            gp_emit(p,"n3g_roots_register(%s,%d,%s,%d);",
+            gp_emit(p,"n3g_roots_register_desc(&n3g_desc_%s,%s,%s);",
+                    fn->name,
                     boxed_slots?"n3g_slots":"NULL",
-                    boxed_slots?fn->local_slots:0,
-                    p->fn_uses_boxed?"n3g_tmp":"NULL",
-                    p->fn_uses_boxed?p->fn_max_temp:0);
+                    p->fn_uses_boxed?"n3g_tmp":"NULL");
         gp_emit(p,"\n");
         if(body_code){
             if(native_only&&fn->native_sig){
@@ -3946,6 +4609,36 @@ static void gp_generate(GPParser* p){
                                         typed));}
             gp_emit(p,"));}\n\n");
         }
+        else if(fn->env_native){
+            if(!already_returned)
+                /* Falling off the end: the boxed function returned
+                 * nil through the int check; same error, same
+                 * frame in the trace. */
+                gp_emit(p,"n3g_tick_at(%d);"
+                          "return n3g_leave_i64("
+                          "n3g_check_int_i64(n3g_nil()));\n}\n",
+                        p->last_stmt_line);
+            else gp_emit(p,"}\n");
+            {const GPToken* body_tok=&p->ts[fn->body];
+             char escaped[GP_MAXPATH*2+1];
+             gp_escape_filename(p,body_tok->file_id,escaped,
+                                sizeof(escaped));
+             /* Boxed wrapper: the original prologue in the
+              * original order (frame, env check, argument check),
+              * then the typed body with the frame already pushed. */
+             gp_emit_frame_desc(p,fn->name,"_wrap",escaped,
+                                body_tok->line,2,0);
+             gp_emit(p,"static inline N3GValue n3g_fn_%s"
+                       "(N3GValue n3g_p_%d_0,N3GValue n3g_p_%d_1){\n"
+                       "N3GValue n3g_slots[2]={n3g_p_%d_0,n3g_p_%d_1};\n"
+                       "n3g_enter_roots_desc(&n3g_desc_%s_wrap,"
+                       "n3g_slots,NULL);\n"
+                       "(void)n3g_check_list(n3g_p_%d_0);\n"
+                       "return n3g_num((double)n3g_nfn_%s(0,n3g_p_%d_0,"
+                       "n3g_check_int_i64(n3g_p_%d_1)));\n}\n\n",
+                     fn->name,f,f,f,f,fn->name,
+                     f,fn->name,f,f);}
+        }
         else if(!already_returned)
             gp_emit(p,"n3g_tick_at(%d);"
                       "return n3g_return(n3g_nil(),\"%s\");\n}\n\n",
@@ -3966,7 +4659,8 @@ static void gp_generate(GPParser* p){
     }
     if(pack_thread)
         gp_emit(p,"n3g_thread_set_dispatch(n3g_fn___fn_dispatch1);\n");
-    for(int f=0;f<p->nf;++f)gp_emit(p,"(void)n3g_fn_%s;\n",p->funcs[f].name);
+    for(int f=0;f<p->nf;++f)if(p->funcs[f].reachable)
+        gp_emit(p,"(void)n3g_fn_%s;\n",p->funcs[f].name);
     for(int ti=0;ti<p->nt;++ti)gp_emit(p,"(void)n3g_record_%d_names;(void)n3g_record_%d_types;\n",ti,ti);
     gp_emit(p,"N3GValue result=n3g_fn_main();int code=0;\n"
               "if(result.kind==N3G_NUMBER){double n=result.as.number;if(n<0||n>255||floor(n)!=n)n3g_error(\"main result must be 0..255 integer\");code=(int)n;}\n"

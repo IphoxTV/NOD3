@@ -34,6 +34,7 @@ typedef struct { GPToken* ts; int n, cap; } GTokBuf;
 typedef struct {
     char name[64]; char ret[64];
     int nargs; char params[GP_MAXARGS][64]; char types[GP_MAXARGS][64];
+    int param_pos[GP_MAXARGS]; /* name token index per param */
     int body_begin, body_end; /* token range inside { } */
     int sig_begin;
 } GTopFunc;
@@ -65,7 +66,20 @@ typedef struct {
     /* transformer scope */
     GBinding binds[4096]; int nb;
     int frames[256]; int nframes;
-    int celled_mode; /* current function/lambda body contains a lambda */
+    /* Precise cells (perf): celled_decl[i] is set by the free-variable
+     * analysis when the var/param declared at token i is captured by
+     * some lambda. Only those declarations become cells; every other
+     * var/param stays plain (native int storage, no cell allocation,
+     * no get/set per access) even in a function that contains a
+     * lambda somewhere. The old rule celled every var/param of such
+     * a function, which also destroyed the for-loop lowering (index
+     * and element cells, one list allocation per iteration) whenever
+     * an unrelated lambda existed in the same function. Captured-let
+     * snapshots and self-recursive cells are unchanged. Observable
+     * shift, same class as a lambda-free function: no cell charge in
+     * memory_used()/agent budget for uncaptured vars, and their
+     * type checks take the plain frontend path. */
+    unsigned char* celled_decl;
     int lambda_depth;
     /* AUDIT2-SEC: recursion guards. This pass runs before the
      * frontend expression/statement limits, and each level copies
@@ -156,32 +170,52 @@ static int g_is_callable_name(GDesugar* d, const char* name) {
            !strcmp(name, "__parse_int_or") || /* leva2 native parse */
            !strcmp(name, "__csv_next") || /* csv streaming */
            !strcmp(name, "__raster_shaded") || /* raster pack */
+           !strcmp(name, "__sort_keyed") || /* keyed sort */
+           !strcmp(name, "__strlist_op") || /* string/list ops */
            !strcmp(name, "__hash"); /* hash-native */
 }
 
 /* ---------- free-variable analysis (scope aware) ---------- */
+typedef struct { char name[64]; int decl_pos; int mutable;
+                 int lambda_depth; } GABinding;
 typedef struct {
     GDesugar* d;
-    char (*names)[64]; int n, cap;      /* bound names stack */
+    GABinding* binds; int n, cap;       /* bound declarations stack */
     int frames[256]; int nframes;
     char (*free_names)[64]; int nfree, capfree;
+    int lambda_depth; /* lambdas enclosing the walk point */
+    int mark_mode;    /* whole-body pass: shadow self-declarations */
 } GAnalyze;
-static void ga_bind(GAnalyze* a, const char* name) {
+static void ga_bind(GAnalyze* a, const char* name, int decl_pos,
+                    int mutable) {
     if (a->n >= a->cap) {
         int cap = a->cap ? a->cap * 2 : 256;
-        char (*next)[64] = (char (*)[64])g_grow(a->d,
-            a->names, (size_t)cap * sizeof(*next));
-        a->names = next; a->cap = cap;
+        GABinding* next = (GABinding*)g_grow(a->d,
+            a->binds, (size_t)cap * sizeof(*next));
+        a->binds = next; a->cap = cap;
     }
-    gp_copy_checked(a->d->p, a->names[a->n++], 64, name);
+    GABinding* b = &a->binds[a->n++];
+    gp_copy_checked(a->d->p, b->name, 64, name);
+    b->decl_pos = decl_pos; b->mutable = mutable;
+    b->lambda_depth = a->lambda_depth;
 }
 static int ga_bound(GAnalyze* a, const char* name) {
     for (int i = a->n - 1; i >= 0; --i)
-        if (!strcmp(a->names[i], name)) return 1;
+        if (!strcmp(a->binds[i].name, name)) return 1;
     return 0;
 }
 static void ga_use(GAnalyze* a, const char* name) {
-    if (ga_bound(a, name)) return;
+    for (int i = a->n - 1; i >= 0; --i) {
+        if (strcmp(a->binds[i].name, name)) continue;
+        /* A use inside a lambda of a mutable declaration made
+         * outside that lambda is a capture: that declaration, and
+         * only that one, needs a shared cell. */
+        if (a->binds[i].mutable && a->binds[i].decl_pos >= 0 &&
+            a->lambda_depth > a->binds[i].lambda_depth &&
+            a->d->celled_decl)
+            a->d->celled_decl[a->binds[i].decl_pos] = 1;
+        return;
+    }
     for (int i = 0; i < a->nfree; ++i)
         if (!strcmp(a->free_names[i], name)) return;
     if (a->nfree >= a->capfree) {
@@ -203,13 +237,15 @@ static void ga_lambda(GAnalyze* a, int* pos) {
     (*pos)++; /* fn */
     g_expect(d, pos, "(");
     int save = a->n;
+    a->lambda_depth++;
     if (!g_is(d, *pos, ")")) do {
-        ga_bind(a, d->in[*pos].s); (*pos)++;
+        ga_bind(a, d->in[*pos].s, *pos, 1); (*pos)++;
         if (g_is(d, *pos, ":")) { (*pos)++; (*pos)++; } /* : type */
     } while (g_is(d, *pos, ",") && ((*pos)++, 1));
     g_expect(d, pos, ")");
     if (g_is(d, *pos, "->")) { (*pos)++; (*pos)++; }
     ga_block(a, pos);
+    a->lambda_depth--;
     a->n = save;
     d->expr_depth = save_expr; d->stmt_depth = save_stmt;
 }
@@ -276,14 +312,23 @@ static void ga_statement_inner(GAnalyze* a, int* pos) {
     GDesugar* d = a->d;
     if (g_is(d, *pos, "{")) { ga_block(a, pos); return; }
     if (g_is(d, *pos, "let") || g_is(d, *pos, "var")) {
+        int mutable = g_is(d, *pos, "var");
         (*pos)++;
         char name[64]; gp_copy_checked(d->p, name, sizeof(name), d->in[*pos].s);
+        int decl_pos = *pos;
         (*pos)++;
         if (g_is(d, *pos, ":")) { (*pos)++; (*pos)++; }
         g_expect(d, pos, "=");
+        /* Mark mode: a lambda in the initializer capturing the
+         * declared name captures the declaration itself (self-
+         * recursion, celled by the transformer), never an outer
+         * same-named var, so shadow it while walking the init.
+         * Capture mode keeps the name free for the transformer. */
+        if (a->mark_mode) ga_bind(a, name, -1, 0);
         ga_expr(a, pos, 1);
         g_expect(d, pos, ";");
-        ga_bind(a, name);
+        if (a->mark_mode) a->n--;
+        ga_bind(a, name, decl_pos, mutable);
         return;
     }
     if (g_is(d, *pos, "if")) {
@@ -443,7 +488,7 @@ static void g_emit_fn_new_close(GDesugar* d, GTokBuf* out, const GPToken* t) {
     g_emit_punct(d, out, t, ")"); g_emit_punct(d, out, t, ")");
 }
 
-typedef struct { char name[64]; char type[64]; } GParam;
+typedef struct { char name[64]; char type[64]; int pos; } GParam;
 static int g_parse_params(GDesugar* d, int* pos, GParam* params) {
     g_expect(d, pos, "(");
     int n = 0;
@@ -454,6 +499,7 @@ static int g_parse_params(GDesugar* d, int* pos, GParam* params) {
             d->p->pos = *pos; gp_fail(d->p, "reserved identifier");
         }
         gp_copy_checked(d->p, params[n].type, 64, "any");
+        params[n].pos = *pos;
         (*pos)++;
         if (g_is(d, *pos, ":")) {
             (*pos)++;
@@ -498,7 +544,8 @@ static void g_lambda(GDesugar* d, GTokBuf* out, int* pos) {
     int body_close = g_match_brace(d, body_open);
     /* free variables of the body given lambda params */
     GAnalyze a; memset(&a, 0, sizeof(a)); a.d = d;
-    for (int i = 0; i < nparams; ++i) ga_bind(&a, params[i].name);
+    for (int i = 0; i < nparams; ++i)
+        ga_bind(&a, params[i].name, params[i].pos, 1);
     int apos = body_open;
     ga_block(&a, &apos);
     /* captures: free names resolving to current bindings */
@@ -515,6 +562,12 @@ static void g_lambda(GDesugar* d, GTokBuf* out, int* pos) {
         gp_copy_checked(d->p, c->name, 64, b->name);
         gp_copy_checked(d->p, c->type, 64, b->type);
         if (b->kind == G_BIND_SELF) d->self_captured = 1;
+        /* Precise cells invariant: a captured mutable binding is
+         * always a cell (the analysis that found this capture is
+         * the one that marks declarations). Fail closed rather
+         * than emit a value where the lambda expects a cell. */
+        if (b->kind == G_BIND_PLAIN)
+            gp_fail(d->p, "internal: captured plain variable");
         c->kind = (b->kind == G_BIND_LET || b->kind == G_BIND_CAP_LET)
                       ? G_BIND_CAP_LET
                   : (b->kind == G_BIND_LET_CELL ||
@@ -526,9 +579,10 @@ static void g_lambda(GDesugar* d, GTokBuf* out, int* pos) {
     char synth_name[64];
     snprintf(synth_name, sizeof(synth_name), "__lambda_%d", d->ncallables);
     int id = g_register_callable(d, synth_name, nparams);
-    /* transform body with captures+params bound */
-    int nested = g_body_has_lambda(d, body_open + 1, body_close);
-    int save_nb = d->nb, save_celled = d->celled_mode;
+    /* transform body with captures+params bound; a param is a
+     * cell only when a nested lambda captures it (marked by the
+     * analysis above / the whole-body pass) */
+    int save_nb = d->nb;
     GTokBuf body = {0};
     body.cap = body_close - body_open + 64;
     body.ts = (GPToken*)gp_temp(d->p, (size_t)body.cap * sizeof(GPToken));
@@ -536,14 +590,14 @@ static void g_lambda(GDesugar* d, GTokBuf* out, int* pos) {
         g_bind(d, caps[i].name, caps[i].type, caps[i].kind, i);
     for (int i = 0; i < nparams; ++i)
         g_bind(d, params[i].name, params[i].type,
-               nested ? G_BIND_CELL : G_BIND_PLAIN, -1);
-    d->celled_mode = nested;
+               d->celled_decl[params[i].pos] ? G_BIND_CELL
+                                             : G_BIND_PLAIN, -1);
     int bpos = body_open;
     int save_expr = d->expr_depth, save_stmt = d->stmt_depth;
     d->expr_depth = 0; d->stmt_depth = 0;
     g_block(d, &body, &bpos);
     d->expr_depth = save_expr; d->stmt_depth = save_stmt;
-    d->nb = save_nb; d->celled_mode = save_celled;
+    d->nb = save_nb;
     *pos = body_close + 1;
     /* synthetic function */
     GTokBuf* s = &d->synth;
@@ -555,7 +609,7 @@ static void g_lambda(GDesugar* d, GTokBuf* out, int* pos) {
     g_emit_ident(d, s, &fn_tok, "list");
     for (int i = 0; i < nparams; ++i) {
         g_emit_punct(d, s, &fn_tok, ",");
-        if (nested) {
+        if (d->celled_decl[params[i].pos]) {
             char renamed[80];
             snprintf(renamed, sizeof(renamed), "__p_%.60s", params[i].name);
             g_emit_ident(d, s, &fn_tok, renamed);
@@ -567,7 +621,7 @@ static void g_lambda(GDesugar* d, GTokBuf* out, int* pos) {
     g_emit_punct(d, s, &fn_tok, "->");
     g_emit_ident(d, s, &fn_tok, ret);
     g_emit_punct(d, s, &fn_tok, "{");
-    if (nested) for (int i = 0; i < nparams; ++i) {
+    for (int i = 0; i < nparams; ++i) if (d->celled_decl[params[i].pos]) {
         char renamed[80];
         snprintf(renamed, sizeof(renamed), "__p_%.60s", params[i].name);
         g_emit_ident(d, s, &fn_tok, "var");
@@ -849,6 +903,7 @@ static void g_statement_inner(GDesugar* d, GTokBuf* out, int* pos) {
         int mutable = g_is(d, *pos, "var");
         (*pos)++;
         char name[64]; gp_copy_checked(d->p, name, sizeof(name), d->in[*pos].s);
+        int decl_pos = *pos;
         /* __forN_s/__forN_i are sugar-desugar synthetics (frontend). */
         if (!strncmp(name, "__", 2) && strncmp(name, "__for", 5)) {
             d->p->pos = *pos; gp_fail(d->p, "reserved identifier");
@@ -902,7 +957,7 @@ static void g_statement_inner(GDesugar* d, GTokBuf* out, int* pos) {
             g_emit_punct(d, out, &t, ";");
             g_bind(d, name, type,
                    mutable ? G_BIND_CELL : G_BIND_LET_CELL, -1);
-        } else if (mutable && d->celled_mode) {
+        } else if (mutable && d->celled_decl[decl_pos]) {
             char quoted[80];
             snprintf(quoted, sizeof(quoted), "\"%.60s\"", type);
             g_emit_ident(d, out, &t, "var");
@@ -1242,6 +1297,9 @@ static void gp_desugar_closures(GPParser* p) {
         eof->synthetic = 0; eof->local_call = 0; eof->s = NULL;
         gp_token_set(p, eof, "<eof>");
     }
+    d->celled_decl = (unsigned char*)gp_temp(p,
+        (size_t)(d->size > 0 ? d->size : 1));
+    memset(d->celled_decl, 0, (size_t)(d->size > 0 ? d->size : 1));
     d->out.cap = d->size + 64;
     d->out.ts = (GPToken*)gp_temp(p, (size_t)d->out.cap * sizeof(GPToken));
     d->out.n = 0;
@@ -1294,6 +1352,7 @@ static void gp_desugar_closures(GPParser* p) {
             for (int i = 0; i < f->nargs; ++i) {
                 gp_copy_checked(p, f->params[i], 64, params[i].name);
                 gp_copy_checked(p, f->types[i], 64, params[i].type);
+                f->param_pos[i] = params[i].pos;
             }
             if (g_is(d, q, "->")) {
                 q++;
@@ -1350,13 +1409,26 @@ static void gp_desugar_closures(GPParser* p) {
         } else if (g_is(d, pos, "fn")) {
             GTopFunc* f = &d->funcs[fn_index++];
             GPToken t = d->in[pos];
-            int has_lambda = g_body_has_lambda(d, f->body_begin + 1, f->body_end);
+            /* Precise cells: one whole-body analysis marks exactly
+             * the var/param declarations some lambda captures.
+             * Skipped when the body has no lambda (nothing to mark,
+             * and the analysis would only re-walk the tokens). */
+            if (g_body_has_lambda(d, f->body_begin + 1, f->body_end)) {
+                GAnalyze a; memset(&a, 0, sizeof(a)); a.d = d;
+                a.mark_mode = 1;
+                for (int i = 0; i < f->nargs; ++i)
+                    ga_bind(&a, f->params[i], f->param_pos[i], 1);
+                int apos = f->body_begin;
+                ga_block(&a, &apos);
+                gp_release_if_tracked(p, a.binds);
+                gp_release_if_tracked(p, a.free_names);
+            }
             g_emit_ident(d, &d->out, &t, "fn");
             g_emit_ident(d, &d->out, &t, f->name);
             g_emit_punct(d, &d->out, &t, "(");
             for (int i = 0; i < f->nargs; ++i) {
                 if (i) g_emit_punct(d, &d->out, &t, ",");
-                if (has_lambda) {
+                if (d->celled_decl[f->param_pos[i]]) {
                     char renamed[80];
                     snprintf(renamed, sizeof(renamed), "__p_%.60s", f->params[i]);
                     g_emit_ident(d, &d->out, &t, renamed);
@@ -1370,15 +1442,17 @@ static void gp_desugar_closures(GPParser* p) {
             d->nb = 0; d->nframes = 0;
             for (int i = 0; i < f->nargs; ++i)
                 g_bind(d, f->params[i], f->types[i],
-                       has_lambda ? G_BIND_CELL : G_BIND_PLAIN, -1);
-            d->celled_mode = has_lambda;
+                       d->celled_decl[f->param_pos[i]] ? G_BIND_CELL
+                                                       : G_BIND_PLAIN,
+                       -1);
             int bpos = f->body_begin;
             GTokBuf body = {0};
             body.cap = f->body_end - f->body_begin + 64;
             body.ts = (GPToken*)gp_temp(p, (size_t)body.cap * sizeof(GPToken));
             g_block(d, &body, &bpos);
             g_emit_punct(d, &d->out, &t, "{");
-            if (has_lambda) for (int i = 0; i < f->nargs; ++i) {
+            for (int i = 0; i < f->nargs; ++i)
+                if (d->celled_decl[f->param_pos[i]]) {
                 char renamed[80];
                 snprintf(renamed, sizeof(renamed), "__p_%.60s", f->params[i]);
                 g_emit_ident(d, &d->out, &t, "var");

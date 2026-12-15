@@ -274,6 +274,21 @@ static int n3ir37_emit_general(const N3IR31Module*m,const char*destination){
              "while(sp>n3base)(void)n3t_pop(s,&sp);s[sp++]=out;}\n",f);
        break;
       }
+      if(o.arg==N3B_SORT_KEYED){
+       if(o.value!=3){fclose(f);remove(temp);return 0;}
+       fputs("{int n3base=sp-3;N3GValue out=n3g_sort_keyed("
+             "s[n3base],s[n3base+1],s[n3base+2]);"
+             "while(sp>n3base)(void)n3t_pop(s,&sp);s[sp++]=out;}\n",f);
+       break;
+      }
+      if(o.arg==N3B_STRLIST_OP){
+       if(o.value<0||o.value>13){fclose(f);remove(temp);return 0;}
+       fprintf(f,"{int n3base=sp-3;N3GValue out=n3g_strlist_op("
+             "s[n3base],s[n3base+1],s[n3base+2],%d);"
+             "while(sp>n3base)(void)n3t_pop(s,&sp);s[sp++]=out;}\n",
+             (int)o.value);
+       break;
+      }
       if(o.arg==N3B_HASH){
        if(o.value<0||o.value>4){fclose(f);remove(temp);return 0;}
        fprintf(f,"s[sp-1]=n3g_hash(s[sp-1],%d);\n",(int)o.value);
