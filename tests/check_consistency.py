@@ -131,7 +131,7 @@ def check_builtins() -> None:
 
 # Internal primitives: enum entries with no public name. Their slots in
 # the names table are "" placeholders (or past its end, for the last
-# two), and n3ir38_builtin_name maps them explicitly.
+# three), and n3ir38_builtin_name maps them explicitly.
 IR37_INTERNAL = {
     "N3B_FN_NEW": "__fn_new", "N3B_FN_ID": "__fn_id",
     "N3B_FN_ENV": "__fn_env", "N3B_CHECK": "__check",
@@ -139,6 +139,8 @@ IR37_INTERNAL = {
     "N3B_HASH": "__hash", "N3B_JSON_WRITE": "__json_write",
     "N3B_UPPER": "__upper", "N3B_PARSE_INT_OR": "__parse_int_or",
     "N3B_CSV_NEXT": "__csv_next", "N3B_RASTER_SHADED": "__raster_shaded",
+    "N3B_SORT_KEYED": "__sort_keyed",
+    "N3B_STRLIST_OP": "__strlist_op",
 }
 
 
@@ -152,7 +154,7 @@ def check_enum_name_order() -> None:
     see that; order can.
     """
     src = read("src/nod3_ir37_control_core.h")
-    enum_m = re.search(r"enum \{N3B_LIST=1,(.*?)N3B_RASTER_SHADED\};",
+    enum_m = re.search(r"enum \{N3B_LIST=1,(.*?)N3B_STRLIST_OP\};",
                        src, re.S)
     names_m = re.search(r"n3ir38_builtin_name.*?names\[\]=\{(.*?)\};",
                         src, re.S)
@@ -161,7 +163,7 @@ def check_enum_name_order() -> None:
                       "names table not found for order check")
         return
     enum = ["N3B_LIST"] + re.findall(r"N3B_[A-Z0-9_]+", enum_m.group(1)) \
-        + ["N3B_RASTER_SHADED"]
+        + ["N3B_STRLIST_OP"]
     # Strip comments first: they contain quoted words that are not names.
     table_src = re.sub(r"/\*.*?\*/", "", names_m.group(1), flags=re.S)
     names = re.findall(r'"([a-z_][a-z0-9_]*)"', table_src)
@@ -297,6 +299,8 @@ EXEMPT_CITATIONS = {
     "examples/app/studio_00.png": "generated app screenshot, excluded from source snapshots, regeneration in examples/app/STUDIO.md",
     "examples/app/studio_01.png": "generated app screenshot, excluded from source snapshots, regeneration in examples/app/STUDIO.md",
     "examples/app/studio_02.png": "generated app screenshot, excluded from source snapshots, regeneration in examples/app/STUDIO.md",
+    "examples/app/island.png": "generated app screenshot, excluded from source snapshots, regeneration in examples/app/ISLAND.md",
+    "examples/app/island.gif": "generated app animation, excluded from source snapshots, regeneration in examples/app/ISLAND.md",
 }
 ROOT_FILE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.(md|n3|c|h|py|bat|sh|json|yml|txt|gbnf|toml)$")
 
@@ -429,6 +433,48 @@ def check_shadow_builtin() -> None:
           "(closure, frontend, capabilities, core+full spec, "
           "grammar, doc)")
 
+# ------------------------------------------------- runtime split TU decls
+def check_runtime_split() -> None:
+    """The declarations-only header is generated from the canonical
+    runtime/pack headers by tools/nod3_runtime_split.py; the split
+    build trusts it byte-for-byte (a stale one falls back to plain
+    at build time, but drift must fail here, not silently). Also
+    anchor the shape: every non-inline function/variable classified,
+    nothing unclassified (the transformer raises), declarations
+    materially smaller than the implementation TU."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "nod3_runtime_split", ROOT / "tools" / "nod3_runtime_split.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        decl, impl, stats = module.generate(ROOT / "include")
+    except Exception as exc:
+        errors.append(f"tools/nod3_runtime_split.py: generate failed: "
+                      f"{exc}")
+        return
+    decls_path = ROOT / "include" / "nod3_general_runtime_decls.h"
+    if not decls_path.exists():
+        errors.append("include/nod3_general_runtime_decls.h: missing; "
+                      "regenerate with tools/nod3_runtime_split.py "
+                      "--write")
+        return
+    if decls_path.read_text(encoding="utf-8") != decl:
+        errors.append("include/nod3_general_runtime_decls.h: stale "
+                      "against canonical runtime/pack headers; "
+                      "regenerate with tools/nod3_runtime_split.py "
+                      "--write")
+    if stats.get("func", 0) < 300 or stats.get("var", 0) < 50 \
+            or stats.get("inline", 0) < 100:
+        errors.append(f"runtime split stats implausible: {stats}")
+    if len(decl) * 2 >= len(impl):
+        errors.append(f"declarations header {len(decl)} bytes is not "
+                      f"materially smaller than implementation "
+                      f"{len(impl)} bytes")
+    print(f"runtime split: decl {len(decl)} bytes vs impl "
+          f"{len(impl)} bytes, {stats}")
+
+
 def main() -> int:
     check_builtins()
     check_coverage_and_bench()
@@ -437,6 +483,7 @@ def main() -> int:
     check_cited_files()
     check_bare_if_while()
     check_shadow_builtin()
+    check_runtime_split()
     for w in warnings:
         print(f"WARN {w}")
     if errors:
@@ -444,7 +491,7 @@ def main() -> int:
         for e in errors:
             print(f"  {e}")
         return 1
-    print("\n[PASS] consistency: builtins, limits, stale counts, cited files, coverage/bench, bare if/while, shadow builtin")
+    print("\n[PASS] consistency: builtins, limits, stale counts, cited files, coverage/bench, bare if/while, shadow builtin, runtime split decls")
     return 0
 
 

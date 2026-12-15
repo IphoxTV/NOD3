@@ -14,14 +14,26 @@
 # ---- METRICS (for screens built on this module, e.g. Studio) ----
 # Font: ["ptext",x,y,size,r,g,b,text] proportional AA, y = top.
 # Body 13, small 11, dialog title 17. Panels/buttons/menus/selected
-# rows are ["rrect",x,y,w,h,radius,r,g,b] (radius 4-8).
+# rows are ["rrect",x,y,w,h,radius,r,g,b] (radius 4-8) and
+# ["rbox",x,y,w,h,radius,thickness,r,g,b] rounded borders:
+# control radius 6, row radius 4, panel radius 8 everywhere.
 #   menubar h=30, items packed label-width+28, dropdown row
-#     h=24, min w 180 (toolbar items stay equal-width)
+#     h=24, min w 180 (toolbar items stay equal-width, labels
+#     centred; the selected item is only highlighted while the
+#     bar is focused/open, never as a permanent toggle)
 #   toolbar h=36, item inset 4, text pad-x 12
 #   statusbar h=26, text pad-x 12, size 11
 #   tree row h=22, indent 18/depth, marker x+10, label x+26+18*depth
-#   table header h=26, row h=22, cell pad-x 10
-#   textarea line h=20, pad 12 x / 10 y, size 13
+#     (branch items get v/> markers, leaves a dot; collapsing a
+#     branch hides its descendants)
+#   table header h=26, row h=22, cell pad-x 10, optional
+#     col_weights, header click sorts (arrow in the header)
+#   textarea line h=20 at size 13 (font_size 9..28 scales the
+#     line), pad 12 x / 10 y; cursor bar and current-line render
+#     when focused, selection stays visible unfocused in panel2;
+#     read_only=true keeps navigation/selection/copy and refuses
+#     edits (cut/paste answer action "readonly")
+#   tree/table/textarea draw a scrollbar thumb on overflow
 #   dialog title bar h=36 (title size 17, pad-x 16), body pad-x 16,
 #     body first line y+48, line h=20, buttons 96x32, gap 8,
 #     margin 12 bottom/right
@@ -63,7 +75,11 @@
 # {ok,value,error}. Invalid layout returns the empty list /
 # ok:false and restores all geometry: errors are
 # "invalid_layout:<id>:children|opts|gap|padding|align|justify|
-# cols|rows|weights|flex|min|max|span|place|overlap|geometry".
+# cols|rows|weights|flex|min|max|span|place|overlap|geometry|
+# depth". Container nesting is capped at 64 levels: deeper (or
+# cyclic) trees are refused whole with that depth error instead
+# of exhausting the recursion budget; dk_a11y_tree/dk_dpi_scale,
+# which return plain lists, return the empty list for them.
 # dk_render/dk_event/dk_a11y_tree/dk_a11y_validate accept
 # containers directly: each container flattens using its own
 # x/y/w/h (set them, or run dk_layout on the screen first).
@@ -89,15 +105,39 @@
 # dk_a11y_announce(state,text,priority) sets the live region
 # (priority "polite"|"assertive", seq increments per announce).
 #
+# dk_menubar_menus(node, menus) gives each menubar title its own
+# dropdown commands: menus is a list (one per title) of command
+# lists; a command is "Label" or "Label\tShortcut" (the shortcut
+# renders right-aligned, the action is menu:Label) and "-" is a
+# separator row. Without menus the dropdown lists the titles
+# themselves (legacy). Clicking the open title closes it, moving
+# the pointer across titles switches the open menu, Up/Down move
+# the command cursor, Left/Right switch menus while open.
+#
 # dk_event(state, nodes, event) -> {ok, action, changed, error};
 # state and nodes mutated in place. Tab/shift-tab traverse
 # focusable enabled leaves depth-first; arrows/Home/End/PageUp/
-# PageDown act on the focused node; menubar dropdown, dialog
-# buttons, toolbar items, split drag, wheel scroll, tree/table
-# drag&drop ("drop:SRC->DST"), application clipboard ctrl+c/x/v
-# on textinput/textarea, Esc closes menu then dialog. Actions:
-# menu:ITEM, toolbar:ITEM, dialog:BUTTON, drop:SRC->DST, copy,
-# cut, paste, changed:ID, pressed:ID, submitted:ID. Invalid
+# PageDown act on the focused node; menubar dropdown (clamped
+# inside the bar, separator hover clears the command cursor),
+# dialog buttons, toolbar items, split drag, wheel scroll
+# (fractional deltas accumulate), tree/table drag&drop
+# ("drop:SRC->DST"), table header sort
+# ("sorted:ID:COL:asc|desc"), tree/table type-ahead, textarea
+# editing with selection (shift+arrows, ctrl+a, drag-select,
+# Up/Down by line, Home/End by line, ctrl+Home/End by
+# document), textinput selection (ctrl+a, shift+arrows, word
+# jumps), application clipboard ctrl+c/x/v on
+# textinput/textarea (selection-aware in both; read-only
+# textarea copies but answers "readonly" to cut/paste), Esc
+# closes menu then dialog. Pointer motion tracks hover: ui
+# widgets via state.ui_hover, dk sub-items (bar titles/items,
+# tree/table rows, dialog buttons, split) via node hover_index;
+# an open menu owns the pointer and clears widget hover, and
+# changed is reported only when hover actually moves. Disabled
+# nodes render muted (no selection fill, no focus/hover ring).
+# Actions: menu:COMMAND, toolbar:ITEM, dialog:BUTTON,
+# drop:SRC->DST, sorted:ID:COL:DIR, copy, cut, paste, readonly,
+# changed:ID, pressed:ID, submitted:ID. Invalid
 # event/state/node/layout is refused whole, nothing mutated.
 #
 # ---- Accessibility ----
@@ -120,7 +160,12 @@
 #
 # dk_dpi_scale(nodes, factor) -> NEW deep-copied list with x/y/w/h
 # (and container gap/padding, recursively) scaled and rounded;
-# factor <= 0 returns the empty list (defined).
+# factor outside 0 < factor <= 16 returns the empty list
+# (defined), as does a tree nested deeper than the cap above.
+# dk_contrast_ratio(a, b) returns 1 (no contrast) when either
+# colour is not a valid [r,g,b] list, never a crash;
+# dk_theme_contrast_errors reports missing/invalid theme colours
+# as "invalid_theme:<key>" instead of skipping the pair.
 import "ui.n3";
 
 # ---- small helpers ----
@@ -214,6 +259,19 @@ fn dk_is_dk(kind: any) -> bool {
            kind == "dk_statusbar" or kind == "dk_textarea" or
            kind == "dk_groupbox";
 }
+fn dk_disabled(n: map) -> bool {
+    return has(n, "disabled") and get(n, "disabled");
+}
+# Pointer-hovered sub-item of a dk node (bar item, tree visible
+# position, table row, dialog button), -1 for none. Written by
+# dk_event_mouse on every mouse event, like menu_cursor.
+fn dk_hover_index(n: map) -> int {
+    if (has(n, "hover_index") and
+        type(get(n, "hover_index")) == "num") {
+        return floor(get(n, "hover_index"));
+    }
+    return -1;
+}
 fn dk_focusable(n: map) -> bool {
     if (has(n, "disabled") and get(n, "disabled")) { return false; }
     if (get(n, "kind") == "dk_dialog" and has(n, "open") and
@@ -247,14 +305,62 @@ fn dk_table_header_h() -> int { return 26; }
 fn dk_menu_row_h() -> int { return 24; }
 fn dk_line_h() -> int { return 20; }
 fn dk_text_width(text: str, size: num) -> num {
+    if (size <= 0) { return 0; }
     return ui_text_width(text, size);
 }
 fn dk_truncate(text: str, size: num, max_w: num) -> str {
+    if (size <= 0 or max_w <= 0) { return ""; }
     return ui_truncate(text, size, max_w);
 }
 fn dk_is_container(kind: any) -> bool {
     return kind == "dk_vbox" or kind == "dk_hbox" or
            kind == "dk_grid";
+}
+# Iterative nesting-depth check over container children (an
+# explicit stack, so a cyclic or absurdly deep tree is measured,
+# not recursed into). Returns "" or "invalid_layout:<id>:depth"
+# for the first container past the 64-level cap. Every public
+# entry point that walks the tree recursively runs this first,
+# so no dk_* call can exhaust the recursion budget on shape.
+fn dk_depth_error(nodes: any) -> str {
+    if (type(nodes) != "list") { return ""; }
+    # Linked-list stack of {node, depth, next} maps: push/pop
+    # stay O(1) however wide the tree is.
+    var stack: any = nil;
+    var i: int = 0;
+    while (i < len(nodes)) {
+        var cell: map = map();
+        set(cell, "node", nodes[i]);
+        set(cell, "depth", 1);
+        set(cell, "next", stack);
+        stack = cell;
+        i = i + 1;
+    }
+    while (type(stack) == "map") {
+        let top: map = stack;
+        stack = get(top, "next");
+        let n: any = get(top, "node");
+        let depth: int = get(top, "depth");
+        if (type(n) == "map" and dk_is_container(get(n, "kind")) and
+            type(get(n, "children")) == "list") {
+            if (depth > 64) {
+                var id: str = "";
+                if (type(get(n, "id")) == "str") { id = get(n, "id"); }
+                return "invalid_layout:" + id + ":depth";
+            }
+            let children: list = get(n, "children");
+            var j: int = 0;
+            while (j < len(children)) {
+                var child_cell: map = map();
+                set(child_cell, "node", children[j]);
+                set(child_cell, "depth", depth + 1);
+                set(child_cell, "next", stack);
+                stack = child_cell;
+                j = j + 1;
+            }
+        }
+    }
+    return "";
 }
 
 # ---- themes ----
@@ -300,6 +406,7 @@ fn dk_theme(name: str) -> map {
     return t;
 }
 fn dk_luminance(c: list) -> num {
+    if (not dk_color_ok(c)) { return 0; }
     var total: num = 0;
     let weights: list = list(0.2126, 0.7152, 0.0722);
     var i: int = 0;
@@ -313,7 +420,11 @@ fn dk_luminance(c: list) -> num {
     return total;
 }
 # WCAG contrast ratio 1..21 between two [r,g,b] colours.
+# An invalid colour (not a 3-list of numbers in 0..255) has no
+# contrast with anything: the defined result is 1, not a crash
+# or a NaN that silently passes a >= 4.5 comparison.
 fn dk_contrast_ratio(a: list, b: list) -> num {
+    if (not dk_color_ok(a) or not dk_color_ok(b)) { return 1; }
     let la: num = dk_luminance(a);
     let lb: num = dk_luminance(b);
     var hi: num = la;
@@ -344,15 +455,25 @@ fn dk_theme_contrast_errors(theme: map) -> list {
     while (i < len(pairs)) {
         let fg_key: str = pairs[i][0];
         let bg_key: str = pairs[i][1];
-        var fg: list = get(theme, fg_key);
+        var fg: any = get(theme, fg_key);
         if (not dk_color_ok(fg)) {
             if (fg_key == "on_sel") { fg = get(theme, "text"); }
             else if (fg_key == "on_accent") {
                 fg = get(theme, "panel");
             }
         }
-        let bg: list = get(theme, bg_key);
-        if (dk_color_ok(fg) and dk_color_ok(bg)) {
+        let bg: any = get(theme, bg_key);
+        if (not dk_color_ok(fg)) {
+            let bad_fg: str = "invalid_theme:" + fg_key;
+            if (not dk_str_in(errors, bad_fg)) {
+                push(errors, bad_fg);
+            }
+        } else if (not dk_color_ok(bg)) {
+            let bad_bg: str = "invalid_theme:" + bg_key;
+            if (not dk_str_in(errors, bad_bg)) {
+                push(errors, bad_bg);
+            }
+        } else {
             let ratio: num = dk_contrast_ratio(fg, bg);
             if (ratio < pairs[i][2]) {
                 push(errors, "low_contrast:" + fg_key + "_on_" +
@@ -367,7 +488,8 @@ fn dk_color_ok(c: any) -> bool {
     if (type(c) != "list" or len(c) != 3) { return false; }
     var i: int = 0;
     while (i < 3) {
-        if (type(c[i]) != "num" or c[i] < 0 or c[i] > 255) {
+        if (type(c[i]) != "num" or c[i] != c[i] or c[i] < 0 or
+            c[i] > 255) {
             return false;
         }
         i = i + 1;
@@ -433,6 +555,24 @@ fn dk_menubar(id: str, x: int, y: int, w: int, items: list) -> map {
     set(n, "items", its);
     if (len(its) > 0) { set(n, "selected", 0); }
     set(n, "open_item", -1);
+    set(n, "menu_cursor", -1);
+    return n;
+}
+# Per-title dropdown commands for a menubar (see header). The
+# lists are copied; a shape mismatch is left for validation to
+# refuse whole at render/event time, like other node fields.
+fn dk_menubar_menus(n: map, menus: list) -> map {
+    var copied: list = list();
+    var i: int = 0;
+    while (i < len(menus)) {
+        if (type(menus[i]) == "list") {
+            push(copied, dk_str_list(menus[i]));
+        } else {
+            push(copied, menus[i]);
+        }
+        i = i + 1;
+    }
+    set(n, "menus", copied);
     return n;
 }
 fn dk_toolbar(id: str, x: int, y: int, w: int, items: list) -> map {
@@ -452,6 +592,11 @@ fn dk_tree(id: str, x: int, y: int, w: int, h: int,
         var label: str = "";
         var depth: int = 0;
         var expanded: bool = false;
+        # branch = has children (folder). Default true keeps the
+        # legacy flat tree (every row a toggle) working; pass
+        # branch:false for leaves so they get no expand marker
+        # and collapsing a branch hides only real descendants.
+        var branch: bool = true;
         if (type(items[i]) == "map") {
             if (type(get(items[i], "label")) == "str") {
                 label = get(items[i], "label");
@@ -463,11 +608,15 @@ fn dk_tree(id: str, x: int, y: int, w: int, h: int,
             if (type(get(items[i], "expanded")) == "bool") {
                 expanded = get(items[i], "expanded");
             }
+            if (type(get(items[i], "branch")) == "bool") {
+                branch = get(items[i], "branch");
+            }
         } else { label = str(items[i]); }
         var item: map = map();
         set(item, "label", label);
         set(item, "depth", depth);
         set(item, "expanded", expanded);
+        set(item, "branch", branch);
         push(its, item);
         push(labels, label);
         i = i + 1;
@@ -506,6 +655,20 @@ fn dk_table(id: str, x: int, y: int, w: int, h: int, cols: list,
     set(n, "cols", cs);
     set(n, "rows", rs);
     if (len(rs) > 0) { set(n, "selected", 0); }
+    set(n, "sort_col", -1);
+    set(n, "sort_dir", 1);
+    return n;
+}
+# Relative column widths for a table (positive numbers, one per
+# column); without it columns stay equal-width.
+fn dk_table_weights(n: map, weights: list) -> map {
+    var copied: list = list();
+    var i: int = 0;
+    while (i < len(weights)) {
+        push(copied, weights[i]);
+        i = i + 1;
+    }
+    set(n, "col_weights", copied);
     return n;
 }
 fn dk_split(id: str, x: int, y: int, w: int, h: int, ratio: num,
@@ -542,6 +705,9 @@ fn dk_textarea(id: str, x: int, y: int, w: int, h: int,
                          dk_min(h, 44), "Text area", true);
     set(n, "text", text);
     set(n, "cursor", len(text));
+    set(n, "sel_anchor", -1);
+    set(n, "font_size", 13);
+    set(n, "read_only", false);
     return n;
 }
 fn dk_groupbox(id: str, x: int, y: int, w: int, h: int,
@@ -677,13 +843,39 @@ fn dk_node_error(n: any) -> str {
     if (type(get(n, "focusable")) != "bool" or
         type(get(n, "open")) != "bool" or
         not dk_field_num(n, "scroll") or get(n, "scroll") < 0 or
-        floor(get(n, "scroll")) != get(n, "scroll")) {
+        floor(get(n, "scroll")) != get(n, "scroll") or
+        (has(n, "hover_index") and
+         (not dk_field_num(n, "hover_index") or
+          floor(get(n, "hover_index")) !=
+              get(n, "hover_index") or
+          get(n, "hover_index") < -1))) {
         return prefix + "state";
     }
     if (kind == "dk_menubar" or kind == "dk_toolbar") {
         if (not dk_str_items_ok(get(n, "items")) or
             not dk_selected_ok(n, len(get(n, "items")))) {
             return prefix + "items";
+        }
+        if (kind == "dk_menubar" and has(n, "menus")) {
+            let menus: any = get(n, "menus");
+            if (type(menus) != "list" or
+                len(menus) != len(get(n, "items"))) {
+                return prefix + "menus";
+            }
+            var mi: int = 0;
+            while (mi < len(menus)) {
+                if (not dk_str_items_ok(menus[mi])) {
+                    return prefix + "menus";
+                }
+                mi = mi + 1;
+            }
+        }
+        if (kind == "dk_menubar" and has(n, "menu_cursor") and
+            (not dk_field_num(n, "menu_cursor") or
+             floor(get(n, "menu_cursor")) !=
+                 get(n, "menu_cursor") or
+             get(n, "menu_cursor") < -1)) {
+            return prefix + "menus";
         }
     } else if (kind == "dk_tree") {
         if (type(get(n, "items")) != "list" or
@@ -697,7 +889,9 @@ fn dk_node_error(n: any) -> str {
                 type(get(item, "label")) != "str" or
                 type(get(item, "depth")) != "num" or
                 get(item, "depth") < 0 or
-                type(get(item, "expanded")) != "bool") {
+                type(get(item, "expanded")) != "bool" or
+                (has(item, "branch") and
+                 type(get(item, "branch")) != "bool")) {
                 return prefix + "items";
             }
             i = i + 1;
@@ -716,6 +910,27 @@ fn dk_node_error(n: any) -> str {
             }
             i2 = i2 + 1;
         }
+        if (has(n, "col_weights")) {
+            let weights: any = get(n, "col_weights");
+            if (type(weights) != "list" or
+                len(weights) != len(get(n, "cols"))) {
+                return prefix + "table";
+            }
+            var wi: int = 0;
+            while (wi < len(weights)) {
+                if (type(weights[wi]) != "num" or
+                    weights[wi] <= 0) {
+                    return prefix + "table";
+                }
+                wi = wi + 1;
+            }
+        }
+        if (has(n, "sort_col") and
+            (not dk_field_num(n, "sort_col") or
+             get(n, "sort_col") < -1 or
+             get(n, "sort_col") >= len(get(n, "cols")))) {
+            return prefix + "table";
+        }
     } else if (kind == "dk_split") {
         if (not dk_field_num(n, "ratio") or get(n, "ratio") < 0 or
             get(n, "ratio") > 1 or
@@ -733,6 +948,22 @@ fn dk_node_error(n: any) -> str {
         if (type(get(n, "text")) != "str" or
             not dk_field_num(n, "cursor") or get(n, "cursor") < 0 or
             get(n, "cursor") > len(get(n, "text"))) {
+            return prefix + "textarea";
+        }
+        if (has(n, "sel_anchor") and
+            (not dk_field_num(n, "sel_anchor") or
+             get(n, "sel_anchor") < -1 or
+             get(n, "sel_anchor") > len(get(n, "text")))) {
+            return prefix + "textarea";
+        }
+        if (has(n, "font_size") and
+            (not dk_field_num(n, "font_size") or
+             get(n, "font_size") < 9 or
+             get(n, "font_size") > 28)) {
+            return prefix + "textarea";
+        }
+        if (has(n, "read_only") and
+            type(get(n, "read_only")) != "bool") {
             return prefix + "textarea";
         }
     } else if (kind == "dk_statusbar") {
@@ -791,36 +1022,198 @@ fn dk_menu_item_at(n: map, px: num) -> int {
     }
     return -1;
 }
+# Commands of the currently open menu (or of title `index`):
+# the per-title list when menus are set, else the titles.
+fn dk_menu_commands(n: map, index: int) -> list {
+    if (has(n, "menus") and type(get(n, "menus")) == "list" and
+        index >= 0 and index < len(get(n, "menus")) and
+        type(get(n, "menus")[index]) == "list") {
+        return get(n, "menus")[index];
+    }
+    return get(n, "items");
+}
+fn dk_command_label(command: str) -> str {
+    let parts: list = split(command, "\t");
+    return parts[0];
+}
+fn dk_command_shortcut(command: str) -> str {
+    let parts: list = split(command, "\t");
+    if (len(parts) > 1) { return parts[1]; }
+    return "";
+}
 fn dk_dropdown_w(n: map) -> int {
     var w: int = 180;
-    if (get(n, "selected") >= 0 and
-        dk_menu_item_w(n, get(n, "selected")) > w) {
-        w = dk_menu_item_w(n, get(n, "selected"));
+    let open_item: int = get(n, "selected");
+    if (open_item >= 0 and
+        dk_menu_item_w(n, open_item) > w) {
+        w = dk_menu_item_w(n, open_item);
+    }
+    let commands: list = dk_menu_commands(n, open_item);
+    var i: int = 0;
+    while (i < len(commands)) {
+        var need: int = floor(dk_text_width(
+            dk_command_label(commands[i]), 13) + 0.5) + 28;
+        let shortcut: str = dk_command_shortcut(commands[i]);
+        if (len(shortcut) > 0) {
+            need = need + floor(dk_text_width(shortcut, 11) +
+                                0.5) + 36;
+        }
+        if (need > w) { w = need; }
+        i = i + 1;
+    }
+    # Never wider than the bar itself (labels truncate instead
+    # of the dropdown running off the right edge).
+    if (w > get(n, "w") and get(n, "w") >= 120) {
+        w = get(n, "w");
     }
     return w;
 }
+# Dropdown left edge: under its title, shifted left when the
+# dropdown would run past the menubar's right edge (the bar
+# spans the window in Studio, so this is the screen edge).
+fn dk_dropdown_x(n: map) -> int {
+    var dx: int = dk_menu_item_x(n, get(n, "selected"));
+    let dw: int = dk_dropdown_w(n);
+    if (dx + dw > get(n, "x") + get(n, "w")) {
+        dx = get(n, "x") + get(n, "w") - dw;
+    }
+    if (dx < get(n, "x")) { dx = get(n, "x"); }
+    return dx;
+}
+# First selectable (non-separator) command index at/after
+# `start`, stepping by `step` (+1/-1) with wrap; -1 if none.
+fn dk_command_step(commands: list, start: int, step: int) -> int {
+    let count: int = len(commands);
+    if (count == 0) { return -1; }
+    var index: int = start;
+    var tried: int = 0;
+    while (tried < count) {
+        if (index < 0) { index = count - 1; }
+        if (index >= count) { index = 0; }
+        if (commands[index] != "-") { return index; }
+        index = index + step;
+        tried = tried + 1;
+    }
+    return -1;
+}
 fn dk_dialog_button_rect(n: map, index: int) -> list {
     let count: int = len(get(n, "buttons"));
-    let bw: int = 96;
+    var bw: int = 96;
     let bh: int = 32;
+    # Many buttons shrink to fit inside the dialog instead of
+    # starting left of its edge.
+    if (count > 0 and
+        count * bw + (count - 1) * 8 > get(n, "w") - 24) {
+        bw = floor((get(n, "w") - 24 - (count - 1) * 8) / count);
+        if (bw < 40) { bw = 40; }
+    }
     let total: int = count * bw + (count - 1) * 8;
-    let x0: int = get(n, "x") + get(n, "w") - 12 - total;
+    var x0: int = get(n, "x") + get(n, "w") - 12 - total;
+    if (x0 < get(n, "x") + 12) { x0 = get(n, "x") + 12; }
     return list(x0 + index * (bw + 8),
                 get(n, "y") + get(n, "h") - 12 - bh, bw, bh);
 }
+fn dk_textarea_font(n: map) -> int {
+    if (has(n, "font_size") and
+        type(get(n, "font_size")) == "num") {
+        return floor(get(n, "font_size"));
+    }
+    return 13;
+}
+fn dk_textarea_line_h(n: map) -> int {
+    let font: int = dk_textarea_font(n);
+    var line_h: int = font + 7;
+    if (line_h < 18) { line_h = 18; }
+    return line_h;
+}
 fn dk_visible_rows(n: map, header: int) -> int {
     var row_h: int = dk_row_h();
-    if (get(n, "kind") == "dk_textarea") { row_h = dk_line_h(); }
+    if (get(n, "kind") == "dk_textarea") {
+        row_h = dk_textarea_line_h(n);
+    }
     var rows: int = floor((get(n, "h") - header) / row_h);
     if (rows < 1) { rows = 1; }
     return rows;
+}
+# Item indices actually shown: descendants of a collapsed
+# branch are hidden. Legacy items without a branch field count
+# as branches, matching the constructor default.
+fn dk_tree_visible(n: map) -> list {
+    var visible: list = list();
+    let items: list = get(n, "items");
+    var hidden_depth: int = -1;
+    var i: int = 0;
+    while (i < len(items)) {
+        let depth: int = get(items[i], "depth");
+        if (hidden_depth >= 0 and depth > hidden_depth) {
+            i = i + 1;
+        } else {
+            hidden_depth = -1;
+            push(visible, i);
+            let branch: bool = not has(items[i], "branch") or
+                get(items[i], "branch");
+            if (branch and not get(items[i], "expanded")) {
+                hidden_depth = depth;
+            }
+            i = i + 1;
+        }
+    }
+    return visible;
+}
+# Position of an item index inside dk_tree_visible, or -1.
+fn dk_tree_visible_pos(n: map, index: int) -> int {
+    let visible: list = dk_tree_visible(n);
+    var i: int = 0;
+    while (i < len(visible)) {
+        if (visible[i] == index) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+# Weighted table columns: x offset and width of column `col`.
+fn dk_table_col_x(n: map, col: int) -> int {
+    let cols: list = get(n, "cols");
+    if (len(cols) == 0) { return get(n, "x"); }
+    if (not has(n, "col_weights")) {
+        return get(n, "x") + col * floor(get(n, "w") /
+                                         len(cols));
+    }
+    let weights: list = get(n, "col_weights");
+    var total: num = 0;
+    var i: int = 0;
+    while (i < len(weights)) { total = total + weights[i];
+        i = i + 1; }
+    var before: num = 0;
+    i = 0;
+    while (i < col) { before = before + weights[i]; i = i + 1; }
+    return get(n, "x") + floor(get(n, "w") * before / total);
+}
+fn dk_table_col_w(n: map, col: int) -> int {
+    let cols: list = get(n, "cols");
+    if (col >= len(cols) - 1) {
+        return get(n, "x") + get(n, "w") -
+            dk_table_col_x(n, col);
+    }
+    return dk_table_col_x(n, col + 1) - dk_table_col_x(n, col);
+}
+fn dk_table_col_at(n: map, px: num) -> int {
+    var col: int = 0;
+    while (col < len(get(n, "cols"))) {
+        if (px >= dk_table_col_x(n, col) and
+            px < dk_table_col_x(n, col) +
+                dk_table_col_w(n, col)) {
+            return col;
+        }
+        col = col + 1;
+    }
+    return -1;
 }
 fn dk_max_scroll(n: map) -> int {
     let kind: str = get(n, "kind");
     var count: int = 0;
     var visible: int = 1;
     if (kind == "dk_tree") {
-        count = len(get(n, "items"));
+        count = len(dk_tree_visible(n));
         visible = dk_visible_rows(n, 0);
     } else if (kind == "dk_table") {
         count = len(get(n, "rows"));
@@ -1501,6 +1894,8 @@ fn dk_layout_checked(nodes: list, x: int, y: int, w: int,
     if (w <= 0 or h <= 0) {
         return ui_err("invalid_layout::geometry");
     }
+    let derr: str = dk_depth_error(nodes);
+    if (len(derr) > 0) { return ui_err(derr); }
     var i: int = 0;
     while (i < len(nodes)) {
         if (type(nodes[i]) != "map") {
@@ -1540,6 +1935,8 @@ fn dk_flatten_checked(nodes: list) -> map {
     if (type(nodes) != "list") {
         return ui_err("invalid_node:not_a_list");
     }
+    let derr: str = dk_depth_error(nodes);
+    if (len(derr) > 0) { return ui_err(derr); }
     var i: int = 0;
     while (i < len(nodes)) {
         if (type(nodes[i]) == "map") {
@@ -1599,10 +1996,10 @@ fn dk_rrect(cmds: list, x: int, y: int, w: int, h: int,
              color[0], color[1], color[2]);
     return nil;
 }
-fn dk_box(cmds: list, x: int, y: int, w: int, h: int, thick: int,
-          color: list) -> nil {
-    push(cmds, list("box", x, y, w, h, thick,
-                    color[0], color[1], color[2]));
+fn dk_rbox(cmds: list, x: int, y: int, w: int, h: int,
+           radius: int, thick: int, color: list) -> nil {
+    ui_rbox(cmds, x, y, w, h, radius, thick,
+            color[0], color[1], color[2]);
     return nil;
 }
 # Proportional text, truncated to max_w (never overflows).
@@ -1612,11 +2009,98 @@ fn dk_ptext(cmds: list, x: int, y: int, size: int, color: list,
              text, max_w);
     return nil;
 }
+# Approximate real glyph advance (Liberation Sans at size 14:
+# space/narrow ~4, m 11.7, w 10.1, capitals ~9.5, digits 7.8,
+# average ~7) for cursor/selection placement. Truncation keeps
+# using the conservative dk_text_width so text never overflows;
+# this one only positions the caret, where the conservative
+# estimate would drift visibly right of the glyphs.
+fn dk_adv_width(text: str, size: int) -> int {
+    var total: num = 0;
+    var i: int = 0;
+    while (i < len(text)) {
+        let ch: str = slice(text, i, i + 1);
+        var w14: num = 7;
+        if (ch == " " or
+            contains("iljtfI.,:;!|'`()[]{}", ch)) {
+            w14 = 4;
+        } else if (ch == "m" or ch == "M") { w14 = 11.7; }
+        else if (ch == "w" or ch == "W") { w14 = 10.1; }
+        else if (contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", ch)) {
+            w14 = 9.5;
+        } else if (contains("0123456789", ch)) { w14 = 7.8; }
+        else if (contains("-_+=<>/\\?#*~^\"$%&@", ch)) {
+            w14 = 8.5;
+        }
+        total = total + w14;
+        i = i + 1;
+    }
+    return floor(total * size / 14 + 0.5);
+}
+# Word-wrap body text to max_w (conservative width), keeping
+# explicit newlines and blank lines. Long words stay whole and
+# are truncated by the ptext call, never split mid-word here.
+fn dk_wrap_text(text: str, size: int, max_w: int) -> list {
+    var out: list = list();
+    let paragraphs: list = split(text, "\n");
+    var pi: int = 0;
+    while (pi < len(paragraphs)) {
+        let words: list = split(paragraphs[pi], " ");
+        var line: str = "";
+        var wi: int = 0;
+        while (wi < len(words)) {
+            var candidate: str = words[wi];
+            if (len(line) > 0) {
+                candidate = line + " " + words[wi];
+            }
+            if (len(line) > 0 and
+                dk_text_width(candidate, size) > max_w) {
+                push(out, line);
+                line = words[wi];
+            } else {
+                line = candidate;
+            }
+            wi = wi + 1;
+        }
+        push(out, line);
+        pi = pi + 1;
+    }
+    return out;
+}
+# Scrollbar track+thumb on the right edge when content
+# overflows; count/visible/scroll in rows, header = px above
+# the scrollable area (table header, textarea padding).
+fn dk_scrollbar(cmds: list, n: map, theme: map, header: int,
+                 count: int, visible: int) -> nil {
+    if (count <= visible) { return nil; }
+    let x: int = get(n, "x");
+    let y: int = get(n, "y");
+    let w: int = get(n, "w");
+    let h: int = get(n, "h");
+    let track_y: int = y + header + 2;
+    let track_h: int = h - header - 4;
+    if (track_h < 12) { return nil; }
+    dk_rrect(cmds, x + w - 8, track_y, 4, track_h, 2,
+             get(theme, "panel2"));
+    var thumb_h: int = floor(track_h * visible / count);
+    if (thumb_h < 18) { thumb_h = 18; }
+    if (thumb_h > track_h) { thumb_h = track_h; }
+    let max_scroll: int = count - visible;
+    var thumb_y: int = track_y;
+    if (max_scroll > 0) {
+        thumb_y = track_y + floor((track_h - thumb_h) *
+            dk_clamp(get(n, "scroll"), 0, max_scroll) /
+            max_scroll);
+    }
+    dk_rrect(cmds, x + w - 8, thumb_y, 4, thumb_h, 2,
+             get(theme, "muted"));
+    return nil;
+}
 fn dk_panel(cmds: list, n: map, theme: map, fill: str) -> nil {
     dk_rrect(cmds, get(n, "x"), get(n, "y"), get(n, "w"),
              get(n, "h"), 8, get(theme, fill));
-    dk_box(cmds, get(n, "x"), get(n, "y"), get(n, "w"), get(n, "h"),
-           1, get(theme, "border"));
+    dk_rbox(cmds, get(n, "x"), get(n, "y"), get(n, "w"),
+            get(n, "h"), 8, 1, get(theme, "border"));
     return nil;
 }
 fn dk_bar(cmds: list, n: map, theme: map) -> nil {
@@ -1626,7 +2110,8 @@ fn dk_bar(cmds: list, n: map, theme: map) -> nil {
             get(n, "w"), 1, get(theme, "border"));
     return nil;
 }
-fn dk_render_node(cmds: list, n: map, theme: map) -> nil {
+fn dk_render_node(cmds: list, n: map, theme: map,
+                  focus: str) -> nil {
     let kind: str = get(n, "kind");
     let x: int = get(n, "x");
     let y: int = get(n, "y");
@@ -1634,18 +2119,28 @@ fn dk_render_node(cmds: list, n: map, theme: map) -> nil {
     let h: int = get(n, "h");
     var text_c: list = get(theme, "text");
     let muted: list = get(theme, "muted");
-    let accent: list = get(theme, "accent");
-    let sel: list = get(theme, "sel");
-    let on_sel: list = dk_theme_color(theme, "on_sel", "text");
-    let on_accent: list = dk_theme_color(theme, "on_accent",
+    var accent: list = get(theme, "accent");
+    var sel: list = get(theme, "sel");
+    var on_sel: list = dk_theme_color(theme, "on_sel", "text");
+    var on_accent: list = dk_theme_color(theme, "on_accent",
                                          "panel");
-    if (has(n, "disabled") and get(n, "disabled")) {
+    if (dk_disabled(n)) {
+        # Disabled chrome is muted throughout: selection and
+        # accent fills drop to panel2/muted instead of staying
+        # at full strength with only the text dimmed.
         text_c = muted;
+        accent = muted;
+        sel = get(theme, "panel2");
+        on_sel = muted;
+        on_accent = muted;
     }
+    let hover_i: int = dk_hover_index(n);
     if (kind == "dk_menubar" or kind == "dk_toolbar") {
         dk_bar(cmds, n, theme);
         let items: list = get(n, "items");
         let iw: int = dk_bar_item_w(n);
+        let focused: bool = len(focus) > 0 and
+            get(n, "id") == focus;
         var i: int = 0;
         while (i < len(items)) {
             var ix: int = x + i * iw;
@@ -1657,48 +2152,99 @@ fn dk_render_node(cmds: list, n: map, theme: map) -> nil {
                 item_w = x + w - ix;
             }
             var item_fg: list = text_c;
-            if (i == get(n, "selected")) {
+            # Highlight only means something while interacting:
+            # the open menu title, or the keyboard cursor of a
+            # focused bar. A closed, unfocused bar highlights
+            # nothing (it is not a toggle showing a state).
+            let active: bool = i == get(n, "selected") and
+                (focused or (kind == "dk_menubar" and
+                             get(n, "open")));
+            if (active) {
                 dk_rrect(cmds, ix + 3, y + 3, item_w - 6, h - 6,
                          6, sel);
                 item_fg = on_sel;
             } else if (kind == "dk_toolbar") {
+                var item_fill: list = get(theme, "panel");
+                if (i == hover_i and not dk_disabled(n)) {
+                    item_fill = get(theme, "panel2");
+                }
                 dk_rrect(cmds, ix + 3, y + 3, item_w - 6, h - 6,
-                         6, get(theme, "panel"));
-                dk_box(cmds, ix + 3, y + 3, item_w - 6, h - 6, 1,
-                       get(theme, "border"));
+                         6, item_fill);
+                dk_rbox(cmds, ix + 3, y + 3, item_w - 6, h - 6,
+                        ui_radius(), 1, get(theme, "border"));
+            } else if (i == hover_i and not dk_disabled(n)) {
+                dk_rrect(cmds, ix + 3, y + 3, item_w - 6, h - 6,
+                         6, get(theme, "panel2"));
             }
-            dk_ptext(cmds, ix + 12, y + floor((h - 13) / 2), 13,
-                     item_fg, items[i], item_w - 20);
+            if (kind == "dk_toolbar") {
+                let shown: str = dk_truncate(items[i], 13,
+                                             item_w - 20);
+                var tx: int = ix + floor((item_w -
+                    dk_adv_width(shown, 13)) / 2);
+                if (tx < ix + 6) { tx = ix + 6; }
+                if (len(shown) > 0) {
+                    push(cmds, list("ptext", tx,
+                                    y + floor((h - 13) / 2), 13,
+                                    item_fg[0], item_fg[1],
+                                    item_fg[2], shown));
+                }
+            } else {
+                dk_ptext(cmds, ix + 12,
+                         y + floor((h - 13) / 2), 13,
+                         item_fg, items[i], item_w - 20);
+            }
             i = i + 1;
         }
     } else if (kind == "dk_tree") {
         dk_panel(cmds, n, theme, "panel");
         let items: list = get(n, "items");
+        let shown_items: list = dk_tree_visible(n);
         let visible: int = dk_visible_rows(n, 0);
+        let overflow: bool = len(shown_items) > visible;
+        var row_w: int = w - 4;
+        if (overflow) { row_w = w - 14; }
         var row: int = 0;
         while (row < visible) {
-            let index: int = get(n, "scroll") + row;
-            if (index < len(items)) {
+            let pos: int = get(n, "scroll") + row;
+            if (pos < len(shown_items)) {
+                let index: int = shown_items[pos];
                 let ry: int = y + row * dk_row_h();
                 var row_fg: list = text_c;
                 if (index == get(n, "selected")) {
-                    dk_rrect(cmds, x + 2, ry + 1, w - 4,
+                    dk_rrect(cmds, x + 2, ry + 1, row_w,
                              dk_row_h() - 2, 4, sel);
                     row_fg = on_sel;
+                } else if (pos == hover_i and
+                           not dk_disabled(n)) {
+                    dk_rbox(cmds, x + 2, ry + 1, row_w,
+                            dk_row_h() - 2, 4, 1, muted);
                 }
                 let depth: int = get(items[index], "depth");
-                var mark: str = ">";
-                if (get(items[index], "expanded")) { mark = "v"; }
+                let branch: bool = not has(items[index],
+                    "branch") or get(items[index], "branch");
+                var mark: str = "·";
+                var mark_c: list = muted;
+                if (branch and get(items[index], "expanded")) {
+                    mark = "v";
+                    mark_c = accent;
+                } else if (branch) {
+                    mark = ">";
+                }
+                if (index == get(n, "selected")) {
+                    mark_c = on_sel;
+                }
                 dk_ptext(cmds, x + 10 + depth * 18,
                          ry + floor((dk_row_h() - 11) / 2), 11,
-                         muted, mark, 12);
+                         mark_c, mark, 24);
                 dk_ptext(cmds, x + 26 + depth * 18,
                          ry + floor((dk_row_h() - 13) / 2), 13,
                          row_fg, get(items[index], "label"),
-                         w - 34 - depth * 18);
+                         row_w - 30 - depth * 18);
             }
             row = row + 1;
         }
+        dk_scrollbar(cmds, n, theme, 0, len(shown_items),
+                     visible);
     } else if (kind == "dk_table") {
         dk_panel(cmds, n, theme, "panel");
         let cols: list = get(n, "cols");
@@ -1708,18 +2254,29 @@ fn dk_render_node(cmds: list, n: map, theme: map) -> nil {
                  get(theme, "panel2"));
         dk_rect(cmds, x + 1, y + header_h - 1, w - 2, 1,
                 get(theme, "border"));
-        var col_w: int = w;
-        if (len(cols) > 0) { col_w = floor(w / len(cols)); }
         var c: int = 0;
         while (c < len(cols)) {
-            var cw: int = col_w;
-            if (c == len(cols) - 1) { cw = x + w - (x + c * col_w); }
-            dk_ptext(cmds, x + c * col_w + 10,
-                     y + floor((header_h - 13) / 2), 13, text_c,
-                     cols[c], cw - 16);
+            let cw: int = dk_table_col_w(n, c);
+            var title: str = cols[c];
+            var title_c: list = muted;
+            if (has(n, "sort_col") and get(n, "sort_col") == c) {
+                title_c = accent;
+                if (has(n, "sort_dir") and
+                    get(n, "sort_dir") < 0) {
+                    title = title + " ↓";
+                } else {
+                    title = title + " ↑";
+                }
+            }
+            dk_ptext(cmds, dk_table_col_x(n, c) + 10,
+                     y + floor((header_h - 11) / 2), 11, title_c,
+                     title, cw - 16);
             c = c + 1;
         }
         let visible: int = dk_visible_rows(n, header_h);
+        let overflow: bool = len(rows) > visible;
+        var row_w: int = w - 4;
+        if (overflow) { row_w = w - 14; }
         var row: int = 0;
         while (row < visible) {
             let index: int = get(n, "scroll") + row;
@@ -1727,21 +2284,27 @@ fn dk_render_node(cmds: list, n: map, theme: map) -> nil {
                 let ry: int = y + header_h + row * dk_row_h();
                 var row_fg: list = text_c;
                 if (index == get(n, "selected")) {
-                    dk_rrect(cmds, x + 2, ry + 1, w - 4,
+                    dk_rrect(cmds, x + 2, ry + 1, row_w,
                              dk_row_h() - 2, 4, sel);
                     row_fg = on_sel;
                 } else if (index % 2 == 1) {
-                    dk_rrect(cmds, x + 2, ry + 1, w - 4,
+                    dk_rrect(cmds, x + 2, ry + 1, row_w,
                              dk_row_h() - 2, 4,
                              get(theme, "panel2"));
                 }
+                if (index == hover_i and
+                    index != get(n, "selected") and
+                    not dk_disabled(n)) {
+                    dk_rbox(cmds, x + 2, ry + 1, row_w,
+                            dk_row_h() - 2, 4, 1, muted);
+                }
                 var c2: int = 0;
                 while (c2 < len(cols)) {
-                    var cw2: int = col_w;
-                    if (c2 == len(cols) - 1) {
-                        cw2 = x + w - (x + c2 * col_w);
+                    var cw2: int = dk_table_col_w(n, c2);
+                    if (overflow and c2 == len(cols) - 1) {
+                        cw2 = cw2 - 10;
                     }
-                    dk_ptext(cmds, x + c2 * col_w + 10,
+                    dk_ptext(cmds, dk_table_col_x(n, c2) + 10,
                              ry + floor((dk_row_h() - 13) / 2),
                              13, row_fg, rows[index][c2],
                              cw2 - 16);
@@ -1750,52 +2313,119 @@ fn dk_render_node(cmds: list, n: map, theme: map) -> nil {
             }
             row = row + 1;
         }
+        dk_scrollbar(cmds, n, theme, header_h, len(rows),
+                     visible);
     } else if (kind == "dk_split") {
-        dk_rect(cmds, x, y, w, h, get(theme, "panel"));
+        # A quiet divider: background, one hairline, grip dots.
+        # Accent only while focused (dragging focuses it), so a
+        # resting separator is not a full-height colour bar.
+        dk_rect(cmds, x, y, w, h, get(theme, "bg"));
+        let focused: bool = len(focus) > 0 and
+            get(n, "id") == focus;
+        var line_c: list = get(theme, "border");
+        if (focused) { line_c = accent; }
+        var grip_c: list = muted;
+        if (hover_i >= 0 and not dk_disabled(n)) {
+            grip_c = text_c;
+            if (not focused) { line_c = muted; }
+        }
         if (get(n, "vertical")) {
             let dx: int = x + floor(w * get(n, "ratio"));
-            dk_rect(cmds, x, y, dx - x, h, get(theme, "panel2"));
-            dk_rrect(cmds, dx - 2, y, 4, h, 2, accent);
+            dk_rect(cmds, dx, y, 1, h, line_c);
+            if (focused) {
+                dk_rect(cmds, dx - 1, y, 1, h, line_c);
+            }
+            var grip: int = -1;
+            while (grip <= 1) {
+                dk_rrect(cmds, dx - 1,
+                         y + floor(h / 2) + grip * 10 - 2,
+                         3, 4, 1, grip_c);
+                grip = grip + 1;
+            }
         } else {
             let dy: int = y + floor(h * get(n, "ratio"));
-            dk_rect(cmds, x, y, w, dy - y, get(theme, "panel2"));
-            dk_rrect(cmds, x, dy - 2, w, 4, 2, accent);
+            dk_rect(cmds, x, dy, w, 1, line_c);
+            if (focused) {
+                dk_rect(cmds, x, dy - 1, w, 1, line_c);
+            }
+            var grip2: int = -1;
+            while (grip2 <= 1) {
+                dk_rrect(cmds, x + floor(w / 2) + grip2 * 10 - 2,
+                         dy - 1, 4, 3, 1, grip_c);
+                grip2 = grip2 + 1;
+            }
         }
-        dk_box(cmds, x, y, w, h, 1, get(theme, "border"));
     } else if (kind == "dk_dialog") {
         if (get(n, "open")) {
+            # Shadow first, then the panel: a modal must read as
+            # floating above the screen, not as another card.
+            # No alpha in the command set, so the shadow is a
+            # solid offset silhouette in the border colour.
+            dk_rrect(cmds, x + 5, y + 7, w, h, 10,
+                     get(theme, "bg"));
             dk_panel(cmds, n, theme, "panel");
-            dk_rrect(cmds, x + 1, y + 1, w - 2, 35, 7, accent);
-            dk_rect(cmds, x + 1, y + 28, w - 2, 8, accent);
+            dk_rrect(cmds, x + 1, y + 1, w - 2, 35, 7,
+                     get(theme, "panel2"));
+            dk_rect(cmds, x + 1, y + 28, w - 2, 8,
+                    get(theme, "panel2"));
+            dk_rrect(cmds, x + 12, y + 35, w - 24, 2, 1, accent);
             dk_ptext(cmds, x + 16, y + floor((36 - 17) / 2), 17,
-                     on_accent, get(n, "title"), w - 32);
-            let lines: list = split(get(n, "body"), "\n");
+                     text_c, get(n, "title"), w - 32);
+            let lines: list = dk_wrap_text(get(n, "body"), 13,
+                                           w - 32);
             var i: int = 0;
             while (i < len(lines) and
                    y + 48 + i * dk_line_h() < y + h - 52) {
+                var body_line: str = lines[i];
+                if (i + 1 < len(lines) and
+                    y + 48 + (i + 1) * dk_line_h() >=
+                        y + h - 52) {
+                    # Body continues past the dialog: say so
+                    # instead of clipping silently.
+                    body_line = dk_truncate(
+                        body_line + " …", 13, w - 32);
+                }
                 dk_ptext(cmds, x + 16, y + 48 + i * dk_line_h(),
-                         13, text_c, lines[i], w - 32);
+                         13, text_c, body_line, w - 32);
                 i = i + 1;
             }
+            let dialog_focused: bool = len(focus) > 0 and
+                get(n, "id") == focus;
             let buttons: list = get(n, "buttons");
             var b: int = 0;
             while (b < len(buttons)) {
                 let rect: list = dk_dialog_button_rect(n, b);
                 var btn_fg: list = text_c;
-                if (b == get(n, "selected")) {
+                if (b == get(n, "selected") and dialog_focused) {
+                    # Accent = the keyboard cursor, only while
+                    # the dialog actually has focus.
                     dk_rrect(cmds, rect[0], rect[1], rect[2],
-                             rect[3], 7, accent);
+                             rect[3], ui_radius(), accent);
                     btn_fg = on_accent;
+                } else if (b == get(n, "selected")) {
+                    dk_rrect(cmds, rect[0], rect[1], rect[2],
+                             rect[3], ui_radius(), sel);
+                    btn_fg = on_sel;
+                    dk_rbox(cmds, rect[0], rect[1], rect[2],
+                            rect[3], ui_radius(), 1,
+                            get(theme, "border"));
                 } else {
                     dk_rrect(cmds, rect[0], rect[1], rect[2],
-                             rect[3], 7, get(theme, "panel2"));
-                    dk_box(cmds, rect[0], rect[1], rect[2],
-                           rect[3], 1, get(theme, "border"));
+                             rect[3], ui_radius(),
+                             get(theme, "panel2"));
+                    dk_rbox(cmds, rect[0], rect[1], rect[2],
+                            rect[3], ui_radius(), 1,
+                            get(theme, "border"));
+                }
+                if (b == hover_i and not dk_disabled(n)) {
+                    dk_rbox(cmds, rect[0] - 1, rect[1] - 1,
+                            rect[2] + 2, rect[3] + 2,
+                            ui_radius() + 1, 1, muted);
                 }
                 let shown: str = dk_truncate(buttons[b], 13,
                                              rect[2] - 16);
                 var tx: int = rect[0] + floor((rect[2] -
-                    dk_text_width(shown, 13)) / 2);
+                    dk_adv_width(shown, 13)) / 2);
                 if (tx < rect[0] + 4) { tx = rect[0] + 4; }
                 if (len(shown) > 0) {
                     push(cmds, list("ptext", tx,
@@ -1814,21 +2444,130 @@ fn dk_render_node(cmds: list, n: map, theme: map) -> nil {
                  get(n, "text"), w - 24);
     } else if (kind == "dk_textarea") {
         dk_panel(cmds, n, theme, "panel");
+        let font: int = dk_textarea_font(n);
+        let line_h: int = dk_textarea_line_h(n);
         let lines: list = split(get(n, "text"), "\n");
         let visible: int = dk_visible_rows(n, 20);
+        let focused: bool = len(focus) > 0 and
+            get(n, "id") == focus and not dk_disabled(n);
+        # Cursor line/column and selection span in offsets.
+        let cursor: int = get(n, "cursor");
+        var cursor_line: int = 0;
+        var line_start: int = 0;
+        var scan: int = 0;
+        while (scan < cursor and scan < len(get(n, "text"))) {
+            if (slice(get(n, "text"), scan, scan + 1) == "\n") {
+                cursor_line = cursor_line + 1;
+                line_start = scan + 1;
+            }
+            scan = scan + 1;
+        }
+        var sel_lo: int = cursor;
+        var sel_hi: int = cursor;
+        if (has(n, "sel_anchor") and get(n, "sel_anchor") >= 0) {
+            if (get(n, "sel_anchor") < cursor) {
+                sel_lo = get(n, "sel_anchor");
+            } else {
+                sel_hi = get(n, "sel_anchor");
+            }
+        }
         var row: int = 0;
         while (row < visible) {
             let index: int = get(n, "scroll") + row;
             if (index < len(lines)) {
-                dk_ptext(cmds, x + 12,
-                         y + 10 + row * dk_line_h(), 13, text_c,
-                         lines[index], w - 24);
+                let ry: int = y + 10 + row * line_h;
+                var line_w: int = w - 4;
+                if (len(lines) > visible) { line_w = w - 14; }
+                if (focused and index == cursor_line) {
+                    dk_rrect(cmds, x + 2, ry - 2, line_w,
+                             line_h, 4, get(theme, "panel2"));
+                }
+                # Selection highlight for the part of this line
+                # inside [sel_lo, sel_hi), glyphs in on_sel:
+                # text_c on the selection fill is unreadable in
+                # high_contrast (white on yellow). Unfocused the
+                # selection stays visible in panel2.
+                var this_start: int = 0;
+                var li: int = 0;
+                while (li < index) {
+                    this_start = this_start +
+                        len(lines[li]) + 1;
+                    li = li + 1;
+                }
+                let this_end: int = this_start +
+                    len(lines[index]);
+                var from_col: int = -1;
+                var to_col: int = -1;
+                if (sel_hi > sel_lo and sel_lo < this_end and
+                    sel_hi > this_start) {
+                    from_col = sel_lo - this_start;
+                    if (from_col < 0) { from_col = 0; }
+                    to_col = sel_hi - this_start;
+                    if (to_col > len(lines[index])) {
+                        to_col = len(lines[index]);
+                    }
+                    var sel_fill: list = sel;
+                    if (not focused) {
+                        sel_fill = get(theme, "panel2");
+                    }
+                    let sel_x: int = x + 12 + dk_adv_width(
+                        slice(lines[index], 0, from_col), font);
+                    var sel_w: int = dk_adv_width(
+                        slice(lines[index], from_col, to_col),
+                        font);
+                    if (sel_w < 3) { sel_w = 3; }
+                    if (sel_x + sel_w > x + w - 4) {
+                        sel_w = x + w - 4 - sel_x;
+                    }
+                    if (sel_w > 0) {
+                        dk_rrect(cmds, sel_x, ry - 2, sel_w,
+                                 line_h, 3, sel_fill);
+                    }
+                }
+                if (from_col >= 0 and to_col > from_col) {
+                    var sel_fg: list = on_sel;
+                    if (not focused) { sel_fg = text_c; }
+                    dk_ptext(cmds, x + 12, ry, font, text_c,
+                             slice(lines[index], 0, from_col),
+                             w - 24);
+                    let sel_tx: int = x + 12 + dk_adv_width(
+                        slice(lines[index], 0, from_col), font);
+                    dk_ptext(cmds, sel_tx, ry, font, sel_fg,
+                             slice(lines[index], from_col,
+                                   to_col),
+                             x + w - 12 - sel_tx);
+                    let after_tx: int = x + 12 + dk_adv_width(
+                        slice(lines[index], 0, to_col), font);
+                    dk_ptext(cmds, after_tx, ry, font, text_c,
+                             slice(lines[index], to_col,
+                                   len(lines[index])),
+                             x + w - 12 - after_tx);
+                } else {
+                    dk_ptext(cmds, x + 12, ry, font, text_c,
+                             lines[index], w - 24);
+                }
             }
             row = row + 1;
         }
+        if (focused and cursor_line >= get(n, "scroll") and
+            cursor_line < get(n, "scroll") + visible) {
+            let crow: int = cursor_line - get(n, "scroll");
+            let prefix: str = slice(get(n, "text"), line_start,
+                                    cursor);
+            var caret_x: int = x + 12 +
+                dk_adv_width(prefix, font);
+            if (caret_x > x + w - 6) { caret_x = x + w - 6; }
+            dk_rect(cmds, caret_x,
+                    y + 10 + crow * line_h - 1, 2, font + 3,
+                    accent);
+        }
+        if (get(n, "focusable")) {
+            dk_scrollbar(cmds, n, theme, 10, len(lines),
+                         visible);
+        }
     } else if (kind == "dk_groupbox") {
         dk_rrect(cmds, x, y + 8, w, h - 8, 8, get(theme, "bg"));
-        dk_box(cmds, x, y + 8, w, h - 8, 1, get(theme, "border"));
+        dk_rbox(cmds, x, y + 8, w, h - 8, 8, 1, get(theme, "border"));
         let title_w: int = floor(dk_text_width(get(n, "title"),
                                                11) + 0.5) + 16;
         dk_rect(cmds, x + 8, y, title_w, 14, get(theme, "bg"));
@@ -1839,37 +2578,142 @@ fn dk_render_node(cmds: list, n: map, theme: map) -> nil {
 }
 # Open menubar dropdowns paint last, above later nodes.
 fn dk_render_dropdown(cmds: list, n: map, theme: map) -> nil {
-    let items: list = get(n, "items");
-    if (not get(n, "open") or len(items) == 0) { return nil; }
-    var text_c: list = get(theme, "text");
-    if (has(n, "disabled") and get(n, "disabled")) {
-        text_c = get(theme, "muted");
+    if (not get(n, "open") or len(get(n, "items")) == 0) {
+        return nil;
     }
-    let on_sel: list = dk_theme_color(theme, "on_sel", "text");
     let open_item: int = get(n, "selected");
-    let dx: int = dk_menu_item_x(n, open_item);
+    let commands: list = dk_menu_commands(n, open_item);
+    if (len(commands) == 0) { return nil; }
+    var text_c: list = get(theme, "text");
+    var sel_c: list = get(theme, "sel");
+    var on_sel: list = dk_theme_color(theme, "on_sel", "text");
+    if (dk_disabled(n)) {
+        text_c = get(theme, "muted");
+        sel_c = get(theme, "panel2");
+        on_sel = get(theme, "muted");
+    }
+    var cursor: int = -1;
+    if (has(n, "menu_cursor")) { cursor = get(n, "menu_cursor"); }
+    let dx: int = dk_dropdown_x(n);
     let dy: int = get(n, "y") + get(n, "h");
     let dw: int = dk_dropdown_w(n);
-    let dh: int = len(items) * dk_menu_row_h() + 8;
+    let dh: int = len(commands) * dk_menu_row_h() + 8;
+    dk_rrect(cmds, dx + 4, dy + 5, dw, dh, 6,
+             get(theme, "bg"));
     dk_rrect(cmds, dx, dy, dw, dh, 6, get(theme, "panel"));
-    dk_box(cmds, dx, dy, dw, dh, 1, get(theme, "border"));
+    dk_rbox(cmds, dx, dy, dw, dh, ui_radius(), 1, get(theme, "border"));
     var j: int = 0;
-    while (j < len(items)) {
+    while (j < len(commands)) {
         let ry: int = dy + 4 + j * dk_menu_row_h();
-        var row_fg: list = text_c;
-        if (j == open_item) {
-            dk_rrect(cmds, dx + 3, ry, dw - 6, dk_menu_row_h(),
-                     4, get(theme, "sel"));
-            row_fg = on_sel;
+        if (commands[j] == "-") {
+            dk_rect(cmds, dx + 10,
+                    ry + floor(dk_menu_row_h() / 2), dw - 20, 1,
+                    get(theme, "border"));
+        } else {
+            var row_fg: list = text_c;
+            var shortcut_c: list = get(theme, "muted");
+            if (j == cursor) {
+                dk_rrect(cmds, dx + 3, ry, dw - 6,
+                         dk_menu_row_h(), 4, sel_c);
+                row_fg = on_sel;
+                shortcut_c = on_sel;
+            }
+            let shortcut: str = dk_command_shortcut(commands[j]);
+            var label_w: int = dw - 24;
+            if (len(shortcut) > 0) {
+                label_w = dw - 36 -
+                    dk_adv_width(shortcut, 11);
+            }
+            dk_ptext(cmds, dx + 12,
+                     ry + floor((dk_menu_row_h() - 13) / 2), 13,
+                     row_fg, dk_command_label(commands[j]),
+                     label_w);
+            if (len(shortcut) > 0) {
+                let sw: int = dk_adv_width(shortcut, 11);
+                dk_ptext(cmds, dx + dw - 12 - sw,
+                         ry + floor((dk_menu_row_h() - 11) / 2),
+                         11, shortcut_c, shortcut, dw);
+            }
         }
-        dk_ptext(cmds, dx + 12,
-                 ry + floor((dk_menu_row_h() - 13) / 2), 13,
-                 row_fg, items[j], dw - 24);
         j = j + 1;
     }
     return nil;
 }
+# Focus indication sized to the thing keyboard input acts on:
+# the selected bar item / row / dialog button, the divider
+# strip, or (text fields) the whole field inset. A box around
+# an entire 900px toolbar or tree says nothing and looks broken.
+fn dk_focus_ring(cmds: list, n: map, theme: map) -> nil {
+    let kind: str = get(n, "kind");
+    let x: int = get(n, "x");
+    let y: int = get(n, "y");
+    let w: int = get(n, "w");
+    let h: int = get(n, "h");
+    let accent: list = get(theme, "accent");
+    if (kind == "dk_menubar" or kind == "dk_toolbar") {
+        let items: list = get(n, "items");
+        let selected: int = get(n, "selected");
+        if (selected < 0 or selected >= len(items)) {
+            return nil;
+        }
+        var ix: int = x + selected * dk_bar_item_w(n);
+        var item_w: int = dk_bar_item_w(n);
+        if (kind == "dk_menubar") {
+            ix = dk_menu_item_x(n, selected);
+            item_w = dk_menu_item_w(n, selected);
+        } else if (selected == len(items) - 1) {
+            item_w = x + w - ix;
+        }
+        dk_rbox(cmds, ix + 2, y + 2, item_w - 4, h - 4,
+                ui_radius() + 1, 2, accent);
+    } else if (kind == "dk_tree" or kind == "dk_table") {
+        var header: int = 0;
+        var pos: int = get(n, "selected");
+        if (kind == "dk_table") {
+            header = dk_table_header_h();
+        } else {
+            pos = dk_tree_visible_pos(n, get(n, "selected"));
+        }
+        let row: int = pos - get(n, "scroll");
+        if (pos < 0 or row < 0 or
+            row >= dk_visible_rows(n, header)) {
+            dk_rbox(cmds, x + 1, y + 1, w - 2, h - 2, 7, 2, accent);
+            return nil;
+        }
+        var ring_w: int = w - 2;
+        if (dk_max_scroll(n) > 0) { ring_w = w - 12; }
+        dk_rbox(cmds, x + 1, y + header + row * dk_row_h(),
+                ring_w, dk_row_h(), 4, 2, accent);
+    } else if (kind == "dk_dialog") {
+        let buttons: list = get(n, "buttons");
+        let selected: int = get(n, "selected");
+        if (selected >= 0 and selected < len(buttons)) {
+            let rect: list = dk_dialog_button_rect(n, selected);
+            dk_rbox(cmds, rect[0] - 2, rect[1] - 2, rect[2] + 4,
+                    rect[3] + 4, ui_radius() + 2, 2, accent);
+        }
+    } else if (kind == "dk_split") {
+        if (get(n, "vertical")) {
+            dk_rbox(cmds, x + floor(w * get(n, "ratio")) - 3, y,
+                    7, h, 3, 2, accent);
+        } else {
+            dk_rbox(cmds, x, y + floor(h * get(n, "ratio")) - 3,
+                    w, 7, 3, 2, accent);
+        }
+    } else {
+        dk_rbox(cmds, x + 1, y + 1, w - 2, h - 2, 7, 2, accent);
+    }
+    return nil;
+}
 fn dk_render(nodes: list, theme: map, focus: str) -> map {
+    return dk_render_state(nodes, theme, focus, "");
+}
+# Hover ring (rounded, same radius family, muted) on the ui
+# node under the mouse; dk chrome tracks hover_index on its
+# own nodes (bar items, tree/table rows, dialog buttons,
+# split grip), written by dk_event_mouse.
+fn dk_render_state(nodes: list, theme: map, focus: str,
+                   hover: str) -> map {
     let terr: str = dk_theme_error(theme);
     if (len(terr) > 0) { return ui_err(terr); }
     let flat_result: map = dk_flatten_checked(nodes);
@@ -1883,11 +2727,11 @@ fn dk_render(nodes: list, theme: map, focus: str) -> map {
     while (i < len(flat)) {
         let n: map = flat[i];
         if (dk_is_dk(get(n, "kind"))) {
-            dk_render_node(cmds, n, theme);
+            dk_render_node(cmds, n, theme, focus);
         } else {
             # Delegate ui nodes in place, themed like the chrome.
             let rendered: map = ui_render_state_pal(list(n), bg,
-                                                    focus, "",
+                                                    focus, hover,
                                                     theme);
             if (not rendered["ok"]) { return rendered; }
             let sub: list = rendered["value"];
@@ -1903,12 +2747,10 @@ fn dk_render(nodes: list, theme: map, focus: str) -> map {
     while (i < len(flat)) {
         let n2: map = flat[i];
         if (len(focus) > 0 and get(n2, "id") == focus and
-            dk_is_dk(get(n2, "kind")) and
+            dk_is_dk(get(n2, "kind")) and not dk_disabled(n2) and
             not (get(n2, "kind") == "dk_dialog" and
                  not get(n2, "open"))) {
-            dk_box(cmds, get(n2, "x") - 2, get(n2, "y") - 2,
-                   get(n2, "w") + 4, get(n2, "h") + 4, 2,
-                   get(theme, "accent"));
+            dk_focus_ring(cmds, n2, theme);
         }
         i = i + 1;
     }
@@ -1937,6 +2779,8 @@ fn dk_state_new() -> map {
     set(state, "live_text", "");
     set(state, "live_priority", "");
     set(state, "live_seq", 0);
+    set(state, "ui_dragging", "");
+    set(state, "ui_hover", "");
     return state;
 }
 # Live region: announce text to assistive tech (application data).
@@ -2005,6 +2849,9 @@ fn dk_close_menus(state: map, nodes: list) -> bool {
             has(n, "open") and get(n, "open")) {
             set(n, "open", false);
             if (has(n, "open_item")) { set(n, "open_item", -1); }
+            if (has(n, "menu_cursor")) {
+                set(n, "menu_cursor", -1);
+            }
             changed = true;
         }
         i = i + 1;
@@ -2034,12 +2881,16 @@ fn dk_hit(nodes: list, x: num, y: num) -> any {
     return nil;
 }
 fn dk_ensure_visible(n: map, header: int) -> nil {
-    let selected: int = get(n, "selected");
+    var pos: int = get(n, "selected");
+    if (get(n, "kind") == "dk_tree") {
+        pos = dk_tree_visible_pos(n, pos);
+        if (pos < 0) { return nil; }
+    }
     let visible: int = dk_visible_rows(n, header);
     var scroll: int = get(n, "scroll");
-    if (selected < scroll) { scroll = selected; }
-    if (selected >= scroll + visible) {
-        scroll = selected - visible + 1;
+    if (pos < scroll) { scroll = pos; }
+    if (pos >= scroll + visible) {
+        scroll = pos - visible + 1;
     }
     let max_s: int = dk_max_scroll(n);
     if (scroll > max_s) { scroll = max_s; }
@@ -2060,30 +2911,135 @@ fn dk_select_move(n: map, index: int, count: int,
     return clamped != before_sel or
            get(n, "scroll") != before_scroll;
 }
+# Move tree selection by visible rows (hidden descendants of a
+# collapsed branch are skipped, like every real tree).
+fn dk_tree_move(n: map, delta: int) -> bool {
+    let visible: list = dk_tree_visible(n);
+    if (len(visible) == 0) { return false; }
+    var pos: int = dk_tree_visible_pos(n, get(n, "selected"));
+    if (pos < 0) { pos = 0; }
+    var next: int = pos + delta;
+    if (next < 0) { next = 0; }
+    if (next >= len(visible)) { next = len(visible) - 1; }
+    let before_sel: int = get(n, "selected");
+    let before_scroll: int = get(n, "scroll");
+    set(n, "selected", visible[next]);
+    dk_ensure_visible(n, 0);
+    return visible[next] != before_sel or
+           get(n, "scroll") != before_scroll;
+}
+fn dk_tree_parent(n: map, index: int) -> int {
+    let items: list = get(n, "items");
+    if (index <= 0 or index >= len(items)) { return -1; }
+    let depth: int = get(items[index], "depth");
+    var i: int = index - 1;
+    while (i >= 0) {
+        if (get(items[i], "depth") < depth) { return i; }
+        i = i - 1;
+    }
+    return -1;
+}
+# After collapsing, a selection hidden under the branch moves
+# to the branch itself; scroll is clamped to the new height.
+fn dk_tree_fix_selection(n: map) -> nil {
+    if (dk_tree_visible_pos(n, get(n, "selected")) < 0) {
+        var index: int = get(n, "selected");
+        while (index >= 0 and
+               dk_tree_visible_pos(n, index) < 0) {
+            index = dk_tree_parent(n, index);
+        }
+        if (index >= 0) { set(n, "selected", index); }
+    }
+    let max_s: int = dk_max_scroll(n);
+    if (get(n, "scroll") > max_s) { set(n, "scroll", max_s); }
+    dk_ensure_visible(n, 0);
+    return nil;
+}
 
 # ---- event: keyboard ----
+# Selection span [lo, hi) of a textarea, empty when no anchor.
+fn dk_sel_span(n: map) -> list {
+    let cursor: int = get(n, "cursor");
+    if (not has(n, "sel_anchor") or get(n, "sel_anchor") < 0 or
+        get(n, "sel_anchor") == cursor) {
+        return list(cursor, cursor);
+    }
+    if (get(n, "sel_anchor") < cursor) {
+        return list(get(n, "sel_anchor"), cursor);
+    }
+    return list(cursor, get(n, "sel_anchor"));
+}
+fn dk_textarea_scroll_to_cursor(n: map) -> nil {
+    let text: str = get(n, "text");
+    let cursor: int = get(n, "cursor");
+    var line: int = 0;
+    var i: int = 0;
+    while (i < cursor and i < len(text)) {
+        if (slice(text, i, i + 1) == "\n") { line = line + 1; }
+        i = i + 1;
+    }
+    let visible: int = dk_visible_rows(n, 20);
+    var scroll: int = get(n, "scroll");
+    if (line < scroll) { scroll = line; }
+    if (line >= scroll + visible) {
+        scroll = line - visible + 1;
+    }
+    let max_s: int = dk_max_scroll(n);
+    if (scroll > max_s) { scroll = max_s; }
+    if (scroll < 0) { scroll = 0; }
+    set(n, "scroll", scroll);
+    return nil;
+}
+fn dk_read_only(n: map) -> bool {
+    return get(n, "kind") == "dk_textarea" and
+        has(n, "read_only") and get(n, "read_only");
+}
 fn dk_clipboard_key(state: map, n: map, verb: str) -> map {
     let text: str = get(n, "text");
+    let is_area: bool = get(n, "kind") == "dk_textarea";
+    if (dk_read_only(n) and verb != "c") {
+        # Copy stays available; cut/paste are refused, declared
+        # as their own action instead of a fake cut/paste.
+        return dk_result(true, "readonly", false, nil);
+    }
+    var lo: int = 0;
+    var hi: int = len(text);
+    var span: list = list(0, 0);
+    if (is_area) { span = dk_sel_span(n); }
+    else { span = ui_sel_span(n); }
+    if (span[1] > span[0]) { lo = span[0]; hi = span[1]; }
+    else if (verb == "v") {
+        # Paste with no selection inserts at the cursor;
+        # only copy/cut fall back to the whole field.
+        lo = get(n, "cursor");
+        hi = lo;
+    }
     if (verb == "c") {
-        let changed: bool = get(state, "clipboard") != text;
-        set(state, "clipboard", text);
+        let copied: str = slice(text, lo, hi);
+        let changed: bool = get(state, "clipboard") != copied;
+        set(state, "clipboard", copied);
         return dk_result(true, "copy", changed, nil);
     }
     if (verb == "x") {
-        set(state, "clipboard", text);
-        set(n, "text", "");
-        set(n, "cursor", 0);
-        if (has(n, "scroll")) { set(n, "scroll", 0); }
-        return dk_result(true, "cut", len(text) > 0, nil);
+        set(state, "clipboard", slice(text, lo, hi));
+        set(n, "text", slice(text, 0, lo) +
+            slice(text, hi, len(text)));
+        set(n, "cursor", lo);
+        set(n, "sel_anchor", -1);
+        if (is_area) {
+            dk_textarea_scroll_to_cursor(n);
+        } else if (has(n, "scroll")) { set(n, "scroll", 0); }
+        return dk_result(true, "cut", hi > lo, nil);
     }
     let clip: str = get(state, "clipboard");
     if (len(clip) == 0) {
         return dk_result(true, "paste", false, nil);
     }
-    let cursor: int = get(n, "cursor");
     var inserted: str = clip;
     if (get(n, "kind") == "textinput") {
-        let room: int = get(n, "max_len") - len(text);
+        # Room accounts for the selection being replaced.
+        let room: int = get(n, "max_len") - len(text) +
+            (hi - lo);
         if (room <= 0) {
             return dk_result(true, "paste", false, nil);
         }
@@ -2091,59 +3047,200 @@ fn dk_clipboard_key(state: map, n: map, verb: str) -> map {
             inserted = slice(inserted, 0, room);
         }
     }
-    set(n, "text", slice(text, 0, cursor) + inserted +
-        slice(text, cursor, len(text)));
-    set(n, "cursor", cursor + len(inserted));
+    set(n, "text", slice(text, 0, lo) + inserted +
+        slice(text, hi, len(text)));
+    set(n, "cursor", lo + len(inserted));
+    set(n, "sel_anchor", -1);
+    if (is_area) {
+        dk_textarea_scroll_to_cursor(n);
+    }
     return dk_result(true, "paste", true, nil);
 }
-fn dk_textarea_key(n: map, key: str) -> bool {
+# Line start/end offsets around an offset, for Home/End and
+# Up/Down column maths.
+fn dk_line_bounds(text: str, offset: int) -> list {
+    var start: int = offset;
+    while (start > 0 and
+           slice(text, start - 1, start) != "\n") {
+        start = start - 1;
+    }
+    var end: int = offset;
+    while (end < len(text) and
+           slice(text, end, end + 1) != "\n") {
+        end = end + 1;
+    }
+    return list(start, end);
+}
+fn dk_textarea_move(n: map, target: int, extend: bool) -> bool {
+    let text: str = get(n, "text");
+    var clamped: int = target;
+    if (clamped < 0) { clamped = 0; }
+    if (clamped > len(text)) { clamped = len(text); }
+    let before: int = get(n, "cursor");
+    if (extend) {
+        if (not has(n, "sel_anchor") or
+            get(n, "sel_anchor") < 0) {
+            set(n, "sel_anchor", before);
+        }
+    } else {
+        set(n, "sel_anchor", -1);
+    }
+    set(n, "cursor", clamped);
+    dk_textarea_scroll_to_cursor(n);
+    return clamped != before;
+}
+fn dk_textarea_delete_selection(n: map) -> bool {
+    let span: list = dk_sel_span(n);
+    if (span[1] <= span[0]) { return false; }
+    let text: str = get(n, "text");
+    set(n, "text", slice(text, 0, span[0]) +
+        slice(text, span[1], len(text)));
+    set(n, "cursor", span[0]);
+    set(n, "sel_anchor", -1);
+    dk_textarea_scroll_to_cursor(n);
+    return true;
+}
+fn dk_textarea_key(n: map, key: str, shift: bool,
+                   ctrl: bool) -> bool {
     let text: str = get(n, "text");
     let cursor: int = get(n, "cursor");
+    let bounds: list = dk_line_bounds(text, cursor);
+    let column: int = cursor - bounds[0];
+    if (ctrl and (key == "a" or key == "A")) {
+        set(n, "sel_anchor", 0);
+        set(n, "cursor", len(text));
+        dk_textarea_scroll_to_cursor(n);
+        return len(text) > 0;
+    }
+    if (dk_read_only(n) and
+        (key == "Return" or key == "Enter" or
+         key == "BackSpace" or key == "Delete" or
+         key == "space" or len(key) == 1)) {
+        # Read-only (output log, gutter): navigation and
+        # selection still work below, editing does not.
+        return false;
+    }
     if (key == "Return" or key == "Enter") {
-        set(n, "text", slice(text, 0, cursor) + "\n" +
-            slice(text, cursor, len(text)));
-        set(n, "cursor", cursor + 1);
+        dk_textarea_delete_selection(n);
+        set(n, "sel_anchor", -1);
+        let now: str = get(n, "text");
+        let at: int = get(n, "cursor");
+        set(n, "text", slice(now, 0, at) + "\n" +
+            slice(now, at, len(now)));
+        set(n, "cursor", at + 1);
+        dk_textarea_scroll_to_cursor(n);
         return true;
     }
     if (key == "BackSpace") {
+        if (dk_textarea_delete_selection(n)) { return true; }
         if (cursor == 0) { return false; }
         set(n, "text", slice(text, 0, cursor - 1) +
             slice(text, cursor, len(text)));
         set(n, "cursor", cursor - 1);
+        set(n, "sel_anchor", -1);
+        dk_textarea_scroll_to_cursor(n);
         return true;
     }
     if (key == "Delete") {
+        if (dk_textarea_delete_selection(n)) { return true; }
         if (cursor >= len(text)) { return false; }
         set(n, "text", slice(text, 0, cursor) +
             slice(text, cursor + 1, len(text)));
+        set(n, "sel_anchor", -1);
         return true;
     }
     if (key == "Left") {
-        if (cursor == 0) { return false; }
-        set(n, "cursor", cursor - 1);
-        return true;
+        let span: list = dk_sel_span(n);
+        if (not shift and span[1] > span[0]) {
+            return dk_textarea_move(n, span[0], false);
+        }
+        return dk_textarea_move(n, cursor - 1, shift);
     }
     if (key == "Right") {
-        if (cursor >= len(text)) { return false; }
-        set(n, "cursor", cursor + 1);
-        return true;
+        let span: list = dk_sel_span(n);
+        if (not shift and span[1] > span[0]) {
+            return dk_textarea_move(n, span[1], false);
+        }
+        return dk_textarea_move(n, cursor + 1, shift);
+    }
+    if (key == "Up" or key == "Down") {
+        var target: int = cursor;
+        if (key == "Up") {
+            if (bounds[0] == 0) { target = 0; }
+            else {
+                let prev: list = dk_line_bounds(text,
+                                                bounds[0] - 1);
+                target = prev[0] + column;
+                if (target > prev[1]) { target = prev[1]; }
+            }
+        } else {
+            if (bounds[1] >= len(text)) {
+                target = len(text);
+            } else {
+                let next: list = dk_line_bounds(text,
+                                                bounds[1] + 1);
+                target = next[0] + column;
+                if (target > next[1]) { target = next[1]; }
+            }
+        }
+        return dk_textarea_move(n, target, shift);
+    }
+    if (key == "PageUp" or key == "PageDown") {
+        let page: int = dk_visible_rows(n, 20);
+        var target: int = cursor;
+        var steps: int = page;
+        while (steps > 0) {
+            let at: list = dk_line_bounds(get(n, "text"),
+                                          target);
+            if (key == "PageUp") {
+                if (at[0] == 0) { target = 0; steps = 0; }
+                else {
+                    let prev: list = dk_line_bounds(
+                        get(n, "text"), at[0] - 1);
+                    target = prev[0] + column;
+                    if (target > prev[1]) { target = prev[1]; }
+                    steps = steps - 1;
+                }
+            } else {
+                if (at[1] >= len(get(n, "text"))) {
+                    target = len(get(n, "text"));
+                    steps = 0;
+                } else {
+                    let next: list = dk_line_bounds(
+                        get(n, "text"), at[1] + 1);
+                    target = next[0] + column;
+                    if (target > next[1]) { target = next[1]; }
+                    steps = steps - 1;
+                }
+            }
+        }
+        return dk_textarea_move(n, target, shift);
     }
     if (key == "Home") {
-        if (cursor == 0) { return false; }
-        set(n, "cursor", 0);
-        return true;
+        if (ctrl) { return dk_textarea_move(n, 0, shift); }
+        return dk_textarea_move(n, bounds[0], shift);
     }
     if (key == "End") {
-        if (cursor == len(text)) { return false; }
-        set(n, "cursor", len(text));
-        return true;
+        if (ctrl) {
+            return dk_textarea_move(n, len(text), shift);
+        }
+        return dk_textarea_move(n, bounds[1], shift);
     }
     if (key == "space" or len(key) == 1) {
+        if (ctrl) { return false; }
         var ch: str = key;
         if (key == "space") { ch = " "; }
-        set(n, "text", slice(text, 0, cursor) + ch +
-            slice(text, cursor, len(text)));
-        set(n, "cursor", cursor + 1);
+        dk_textarea_delete_selection(n);
+        # Same click-armed anchor collapse as ui.n3: an
+        # armed empty selection must not turn the inserted
+        # character into a selection the next key deletes.
+        set(n, "sel_anchor", -1);
+        let now: str = get(n, "text");
+        let at: int = get(n, "cursor");
+        set(n, "text", slice(now, 0, at) + ch +
+            slice(now, at, len(now)));
+        set(n, "cursor", at + 1);
+        dk_textarea_scroll_to_cursor(n);
         return true;
     }
     return false;
@@ -2151,7 +3248,17 @@ fn dk_textarea_key(n: map, key: str) -> bool {
 fn dk_ui_delegate(state: map, nodes: list, event: map) -> map {
     var ui_state: map = ui_input_new();
     set(ui_state, "focus", get(state, "focus"));
+    # Widget drag/hover state must survive between events or a
+    # slider thumb can be clicked but never dragged.
+    if (has(state, "ui_dragging")) {
+        set(ui_state, "dragging", get(state, "ui_dragging"));
+    }
+    if (has(state, "ui_hover")) {
+        set(ui_state, "hover", get(state, "ui_hover"));
+    }
     ui_input_event(ui_state, nodes, event);
+    set(state, "ui_dragging", get(ui_state, "dragging"));
+    set(state, "ui_hover", get(ui_state, "hover"));
     var changed: bool = false;
     if (get(ui_state, "focus") != get(state, "focus")) {
         set(state, "focus", get(ui_state, "focus"));
@@ -2192,6 +3299,52 @@ fn dk_ui_delegate(state: map, nodes: list, event: map) -> map {
         i = i + 1;
     }
     return dk_result(true, action, changed, nil);
+}
+# Type-ahead: jump to the next visible tree item / table row
+# whose label starts with the typed character (wrapping).
+fn dk_type_ahead(n: map, key: str) -> bool {
+    let want: str = lower(key);
+    if (get(n, "kind") == "dk_tree") {
+        let visible: list = dk_tree_visible(n);
+        let pos: int = dk_tree_visible_pos(n,
+                                           get(n, "selected"));
+        var tried: int = 1;
+        while (tried <= len(visible)) {
+            let index: int = visible[(pos + tried) %
+                                     len(visible)];
+            let label: str = get(get(n, "items")[index],
+                                 "label");
+            if (len(label) > 0 and
+                lower(slice(label, 0, 1)) == want) {
+                if (index == get(n, "selected")) {
+                    return false;
+                }
+                set(n, "selected", index);
+                dk_ensure_visible(n, 0);
+                return true;
+            }
+            tried = tried + 1;
+        }
+        return false;
+    }
+    let rows: list = get(n, "rows");
+    if (len(rows) == 0 or len(get(n, "cols")) == 0) {
+        return false;
+    }
+    var tried: int = 1;
+    while (tried <= len(rows)) {
+        let index: int = (get(n, "selected") + tried) %
+            len(rows);
+        let label: str = rows[index][0];
+        if (len(label) > 0 and
+            lower(slice(label, 0, 1)) == want) {
+            if (index == get(n, "selected")) { return false; }
+            return dk_select_move(n, index, len(rows),
+                                  dk_table_header_h());
+        }
+        tried = tried + 1;
+    }
+    return false;
 }
 fn dk_event_key(state: map, nodes: list, event: map) -> map {
     let key: str = get(event, "key");
@@ -2265,49 +3418,89 @@ fn dk_event_key(state: map, nodes: list, event: map) -> map {
     }
     let kind: str = get(focused, "kind");
     if (not dk_is_dk(kind)) {
-        # ui widget / button keys keep ui semantics.
+        # ui widget / button keys keep ui semantics, modifiers
+        # included (dropping ctrl turned Ctrl+A in a textinput
+        # into a typed "a").
         var ui_event: map = map();
         set(ui_event, "kind", "key");
         set(ui_event, "key", key);
         set(ui_event, "down", true);
+        set(ui_event, "ctrl", ctrl);
+        set(ui_event, "shift", shift);
         return dk_ui_delegate(state, nodes, ui_event);
     }
     if (kind == "dk_tree" or kind == "dk_table") {
-        var count: int = 0;
-        var header: int = 0;
-        if (kind == "dk_tree") {
-            count = len(get(focused, "items"));
-        } else {
-            count = len(get(focused, "rows"));
-            header = dk_table_header_h();
-        }
         let selected: int = get(focused, "selected");
         var changed: bool = false;
-        if (key == "Down") {
-            changed = dk_select_move(focused, selected + 1, count,
-                                     header);
-        } else if (key == "Up") {
-            changed = dk_select_move(focused, selected - 1, count,
-                                     header);
-        } else if (key == "PageDown") {
-            changed = dk_select_move(focused, selected + 10, count,
-                                     header);
-        } else if (key == "PageUp") {
-            changed = dk_select_move(focused, selected - 10, count,
-                                     header);
-        } else if (key == "Home") {
-            changed = dk_select_move(focused, 0, count, header);
-        } else if (key == "End") {
-            changed = dk_select_move(focused, count - 1, count,
-                                     header);
-        } else if (kind == "dk_tree" and
-                   (key == "Left" or key == "Right") and
-                   selected >= 0) {
-            let item: map = get(focused, "items")[selected];
-            let want: bool = key == "Right";
-            if (get(item, "expanded") != want) {
-                set(item, "expanded", want);
-                changed = true;
+        if (kind == "dk_tree") {
+            let page: int = dk_visible_rows(focused, 0);
+            if (key == "Down") {
+                changed = dk_tree_move(focused, 1);
+            } else if (key == "Up") {
+                changed = dk_tree_move(focused, -1);
+            } else if (key == "PageDown") {
+                changed = dk_tree_move(focused, page);
+            } else if (key == "PageUp") {
+                changed = dk_tree_move(focused, -page);
+            } else if (key == "Home") {
+                changed = dk_tree_move(focused, -1000000);
+            } else if (key == "End") {
+                changed = dk_tree_move(focused, 1000000);
+            } else if ((key == "Left" or key == "Right") and
+                       selected >= 0) {
+                let item: map = get(focused, "items")[selected];
+                let branch: bool = not has(item, "branch") or
+                    get(item, "branch");
+                if (key == "Right" and branch and
+                    not get(item, "expanded")) {
+                    set(item, "expanded", true);
+                    changed = true;
+                } else if (key == "Right" and branch and
+                           get(item, "expanded")) {
+                    changed = dk_tree_move(focused, 1);
+                } else if (key == "Left" and branch and
+                           get(item, "expanded")) {
+                    set(item, "expanded", false);
+                    dk_tree_fix_selection(focused);
+                    changed = true;
+                } else if (key == "Left") {
+                    let parent: int = dk_tree_parent(focused,
+                                                     selected);
+                    if (parent >= 0) {
+                        set(focused, "selected", parent);
+                        dk_ensure_visible(focused, 0);
+                        changed = true;
+                    }
+                }
+            } else if (len(key) == 1 and not ctrl) {
+                changed = dk_type_ahead(focused, key);
+            }
+        } else {
+            let count: int = len(get(focused, "rows"));
+            let header: int = dk_table_header_h();
+            let page: int = dk_visible_rows(focused, header);
+            if (key == "Down") {
+                changed = dk_select_move(focused, selected + 1,
+                                         count, header);
+            } else if (key == "Up") {
+                changed = dk_select_move(focused, selected - 1,
+                                         count, header);
+            } else if (key == "PageDown") {
+                changed = dk_select_move(focused,
+                                         selected + page,
+                                         count, header);
+            } else if (key == "PageUp") {
+                changed = dk_select_move(focused,
+                                         selected - page,
+                                         count, header);
+            } else if (key == "Home") {
+                changed = dk_select_move(focused, 0, count,
+                                         header);
+            } else if (key == "End") {
+                changed = dk_select_move(focused, count - 1,
+                                         count, header);
+            } else if (len(key) == 1 and not ctrl) {
+                changed = dk_type_ahead(focused, key);
             }
         }
         if (changed) { set(state, "scroll", get(focused, "scroll")); }
@@ -2319,33 +3512,104 @@ fn dk_event_key(state: map, nodes: list, event: map) -> map {
             return dk_result(true, "", false, nil);
         }
         let selected: int = get(focused, "selected");
+        if (kind == "dk_toolbar") {
+            if (key == "Left" or key == "Right" or
+                key == "Home" or key == "End") {
+                var next: int = selected + 1;
+                if (key == "Left") { next = selected - 1; }
+                if (key == "Home") { next = 0; }
+                if (key == "End") { next = len(items) - 1; }
+                if (next < 0) { next = len(items) - 1; }
+                if (next >= len(items)) { next = 0; }
+                set(focused, "selected", next);
+                return dk_result(true, "", next != selected,
+                                 nil);
+            }
+            if (key == "Return" or key == "Enter" or
+                key == "space") {
+                return dk_result(true,
+                                 "toolbar:" + items[selected],
+                                 true, nil);
+            }
+            return dk_result(true, "", false, nil);
+        }
+        # Menubar: selected = title, menu_cursor = command.
+        let commands: list = dk_menu_commands(focused, selected);
+        var cursor: int = -1;
+        if (has(focused, "menu_cursor")) {
+            cursor = get(focused, "menu_cursor");
+        }
         if (key == "Left" or key == "Right" or
-            (kind == "dk_menubar" and get(focused, "open") and
-             (key == "Up" or key == "Down"))) {
+            key == "Home" or key == "End") {
+            if (get(focused, "open") and
+                (key == "Home" or key == "End")) {
+                var target: int = 0;
+                var step: int = 1;
+                if (key == "End") {
+                    target = len(commands) - 1;
+                    step = -1;
+                }
+                let next_cursor: int = dk_command_step(commands,
+                                                       target,
+                                                       step);
+                set(focused, "menu_cursor", next_cursor);
+                return dk_result(true, "",
+                                 next_cursor != cursor, nil);
+            }
             var next: int = selected + 1;
-            if (key == "Left" or key == "Up") { next = selected - 1; }
+            if (key == "Left") { next = selected - 1; }
+            if (key == "Home") { next = 0; }
+            if (key == "End") { next = len(items) - 1; }
             if (next < 0) { next = len(items) - 1; }
             if (next >= len(items)) { next = 0; }
             set(focused, "selected", next);
             if (get(focused, "open")) {
                 set(focused, "open_item", next);
+                set(focused, "menu_cursor", dk_command_step(
+                    dk_menu_commands(focused, next), 0, 1));
             }
             return dk_result(true, "", next != selected, nil);
         }
-        if (key == "Return" or key == "Enter" or key == "space") {
-            if (kind == "dk_toolbar") {
-                return dk_result(true, "toolbar:" + items[selected],
-                                 true, nil);
-            }
+        if (key == "Down" or key == "Up") {
             if (not get(focused, "open")) {
                 set(focused, "open", true);
                 set(focused, "open_item", selected);
                 set(state, "menu_open", get(focused, "id"));
+                var first: int = dk_command_step(commands, 0, 1);
+                if (key == "Up") {
+                    first = dk_command_step(commands,
+                                            len(commands) - 1,
+                                            -1);
+                }
+                set(focused, "menu_cursor", first);
                 return dk_result(true, "", true, nil);
             }
-            let item: str = items[selected];
+            var step: int = 1;
+            if (key == "Up") { step = -1; }
+            let next_cursor: int = dk_command_step(commands,
+                                                   cursor + step,
+                                                   step);
+            set(focused, "menu_cursor", next_cursor);
+            return dk_result(true, "", next_cursor != cursor,
+                             nil);
+        }
+        if (key == "Return" or key == "Enter" or
+            key == "space") {
+            if (not get(focused, "open")) {
+                set(focused, "open", true);
+                set(focused, "open_item", selected);
+                set(state, "menu_open", get(focused, "id"));
+                set(focused, "menu_cursor",
+                    dk_command_step(commands, 0, 1));
+                return dk_result(true, "", true, nil);
+            }
+            if (cursor < 0 or cursor >= len(commands) or
+                commands[cursor] == "-") {
+                return dk_result(true, "", false, nil);
+            }
+            let command: str = dk_command_label(commands[cursor]);
             dk_close_menus(state, nodes);
-            return dk_result(true, "menu:" + item, true, nil);
+            return dk_result(true, "menu:" + command, true, nil);
         }
         return dk_result(true, "", false, nil);
     }
@@ -2383,7 +3647,8 @@ fn dk_event_key(state: map, nodes: list, event: map) -> map {
         return dk_result(true, "", after != before, nil);
     }
     if (kind == "dk_textarea") {
-        let changed: bool = dk_textarea_key(focused, key);
+        let changed: bool = dk_textarea_key(focused, key, shift,
+                                            ctrl);
         return dk_result(true, "", changed, nil);
     }
     return dk_result(true, "", false, nil);
@@ -2396,6 +3661,240 @@ fn dk_split_ratio_from(n: map, x: num, y: num) -> num {
     }
     return dk_clamp((y - get(n, "y")) / get(n, "h"), 0.05, 0.95);
 }
+# Offset in a textarea for a pointer position (line from y,
+# column from the nearest glyph boundary by advance width).
+fn dk_textarea_offset_at(n: map, x: num, y: num) -> int {
+    let lines: list = split(get(n, "text"), "\n");
+    let line_h: int = dk_textarea_line_h(n);
+    var line: int = get(n, "scroll") +
+        floor((y - get(n, "y") - 10) / line_h);
+    if (line < 0) { line = 0; }
+    if (line >= len(lines)) { line = len(lines) - 1; }
+    let rel: num = x - get(n, "x") - 12;
+    var col: int = 0;
+    var best: num = abs(rel);
+    var ci: int = 0;
+    while (ci < len(lines[line])) {
+        let width: int = dk_adv_width(
+            slice(lines[line], 0, ci + 1),
+            dk_textarea_font(n));
+        if (abs(rel - width) < best) {
+            best = abs(rel - width);
+            col = ci + 1;
+        }
+        ci = ci + 1;
+    }
+    var cursor: int = col;
+    var li: int = 0;
+    while (li < line) {
+        cursor = cursor + len(lines[li]) + 1;
+        li = li + 1;
+    }
+    return cursor;
+}
+# Numeric value of a table cell when it parses as a number
+# with an optional decimal comma/dot and B/KB/MB/GB suffix
+# ("12,4 KB" -> 12400); -1 when it does not parse.
+fn dk_digit_value(ch: str) -> int {
+    var i: int = 0;
+    while (i < 10) {
+        if (slice("0123456789", i, i + 1) == ch) { return i; }
+        i = i + 1;
+    }
+    return 0;
+}
+fn dk_cell_number(cell: str) -> num {
+    var i: int = 0;
+    var value: num = 0;
+    var digits: int = 0;
+    while (i < len(cell) and
+           contains("0123456789", slice(cell, i, i + 1))) {
+        value = value * 10 +
+            dk_digit_value(slice(cell, i, i + 1));
+        digits = digits + 1;
+        i = i + 1;
+    }
+    if (digits == 0) { return -1; }
+    if (i < len(cell) and
+        (slice(cell, i, i + 1) == "," or
+         slice(cell, i, i + 1) == ".")) {
+        i = i + 1;
+        var scale: num = 0.1;
+        while (i < len(cell) and
+               contains("0123456789", slice(cell, i, i + 1))) {
+            value = value + scale *
+                dk_digit_value(slice(cell, i, i + 1));
+            scale = scale / 10;
+            i = i + 1;
+        }
+    }
+    while (i < len(cell) and slice(cell, i, i + 1) == " ") {
+        i = i + 1;
+    }
+    let suffix: str = lower(slice(cell, i, len(cell)));
+    if (suffix == "" or suffix == "b") { return value; }
+    if (suffix == "kb") { return value * 1000; }
+    if (suffix == "mb") { return value * 1000000; }
+    if (suffix == "gb") { return value * 1000000000; }
+    return -1;
+}
+fn dk_cell_less(a: str, b: str) -> bool {
+    let na: num = dk_cell_number(a);
+    let nb: num = dk_cell_number(b);
+    if (na >= 0 and nb >= 0) { return na < nb; }
+    return lower(a) < lower(b);
+}
+# Stable sort of table rows by a column; the selected row
+# stays selected. Returns the direction now in effect.
+fn dk_table_sort(n: map, col: int) -> int {
+    var dir: int = 1;
+    if (has(n, "sort_col") and get(n, "sort_col") == col and
+        has(n, "sort_dir") and get(n, "sort_dir") > 0) {
+        dir = -1;
+    }
+    set(n, "sort_col", col);
+    set(n, "sort_dir", dir);
+    let rows: list = get(n, "rows");
+    var order: list = list();
+    var i: int = 0;
+    while (i < len(rows)) { push(order, i); i = i + 1; }
+    i = 1;
+    while (i < len(order)) {
+        let key: int = order[i];
+        var j: int = i - 1;
+        while (j >= 0 and
+               ((dir > 0 and dk_cell_less(rows[key][col],
+                                          rows[order[j]][col])) or
+                (dir < 0 and dk_cell_less(rows[order[j]][col],
+                                          rows[key][col])))) {
+            order[j + 1] = order[j];
+            j = j - 1;
+        }
+        order[j + 1] = key;
+        i = i + 1;
+    }
+    var sorted: list = list();
+    var selected: int = get(n, "selected");
+    i = 0;
+    while (i < len(order)) {
+        push(sorted, rows[order[i]]);
+        if (order[i] == selected) { set(n, "selected", i); }
+        i = i + 1;
+    }
+    set(n, "rows", sorted);
+    dk_ensure_visible(n, dk_table_header_h());
+    return dir;
+}
+# Recompute hover from the pointer position: state.ui_hover for
+# ui nodes, hover_index on dk nodes. Every mouse event runs
+# this, so hover can never go stale on a widget the pointer
+# left (the white ring that stayed on Studio's project-name
+# field while the Vista menu was open). An open menubar menu
+# owns the pointer: no widget hover underneath it. Returns
+# true when anything hover-shaped changed (redraw needed).
+fn dk_hover_update(state: map, nodes: list, x: num,
+                   y: num) -> bool {
+    var menu_open: bool = false;
+    var i: int = 0;
+    while (i < len(nodes)) {
+        if (get(nodes[i], "kind") == "dk_menubar" and
+            get(nodes[i], "open")) {
+            menu_open = true;
+        }
+        i = i + 1;
+    }
+    var want_hover: str = "";
+    var hit: any = nil;
+    if (not menu_open) {
+        hit = dk_hit(nodes, x, y);
+        if (type(hit) == "map" and
+            not dk_is_dk(get(hit, "kind"))) {
+            want_hover = get(hit, "id");
+        }
+    }
+    var changed: bool = false;
+    if (get(state, "ui_hover") != want_hover) {
+        set(state, "ui_hover", want_hover);
+        changed = true;
+    }
+    i = 0;
+    while (i < len(nodes)) {
+        let n: map = nodes[i];
+        var want: int = -1;
+        if (not menu_open and type(hit) == "map" and
+            get(hit, "id") == get(n, "id") and
+            dk_is_dk(get(n, "kind"))) {
+            let kind: str = get(n, "kind");
+            if (kind == "dk_menubar") {
+                want = dk_menu_item_at(n, x);
+            } else if (kind == "dk_toolbar") {
+                let count: int = len(get(n, "items"));
+                if (count > 0) {
+                    want = floor((x - get(n, "x")) /
+                                 dk_bar_item_w(n));
+                    if (want >= count) { want = count - 1; }
+                    if (want < 0) { want = 0; }
+                }
+            } else if (kind == "dk_tree") {
+                let pos: int = get(n, "scroll") +
+                    floor((y - get(n, "y")) / dk_row_h());
+                if (pos >= get(n, "scroll") and
+                    pos < get(n, "scroll") +
+                        dk_visible_rows(n, 0) and
+                    pos < len(dk_tree_visible(n))) {
+                    want = pos;
+                }
+            } else if (kind == "dk_table") {
+                if (y >= get(n, "y") + dk_table_header_h()) {
+                    let index: int = get(n, "scroll") + floor(
+                        (y - get(n, "y") -
+                         dk_table_header_h()) / dk_row_h());
+                    if (index >= get(n, "scroll") and
+                        index < len(get(n, "rows"))) {
+                        want = index;
+                    }
+                }
+            } else if (kind == "dk_dialog") {
+                var b: int = 0;
+                while (b < len(get(n, "buttons"))) {
+                    let rect: list = dk_dialog_button_rect(n, b);
+                    if (x >= rect[0] and
+                        x < rect[0] + rect[2] and
+                        y >= rect[1] and
+                        y < rect[1] + rect[3]) {
+                        want = b;
+                    }
+                    b = b + 1;
+                }
+            } else if (kind == "dk_split") {
+                want = 0;
+            }
+        }
+        if (dk_hover_index(n) != want) {
+            set(n, "hover_index", want);
+            changed = true;
+        }
+        i = i + 1;
+    }
+    return changed;
+}
+# Clear all hover (pointer captured by a drag, modal, ...).
+fn dk_hover_clear(state: map, nodes: list) -> bool {
+    var changed: bool = false;
+    if (len(get(state, "ui_hover")) > 0) {
+        set(state, "ui_hover", "");
+        changed = true;
+    }
+    var i: int = 0;
+    while (i < len(nodes)) {
+        if (dk_hover_index(nodes[i]) >= 0) {
+            set(nodes[i], "hover_index", -1);
+            changed = true;
+        }
+        i = i + 1;
+    }
+    return changed;
+}
 fn dk_event_mouse(state: map, nodes: list, event: map) -> map {
     let x: num = get(event, "x");
     let y: num = get(event, "y");
@@ -2404,10 +3903,124 @@ fn dk_event_mouse(state: map, nodes: list, event: map) -> map {
     if (not down) {
         # Release / motion.
         let drag_id: str = get(state, "drag_id");
+        if (len(drag_id) == 0 and has(state, "ui_dragging") and
+            len(get(state, "ui_dragging")) > 0) {
+            var ui_event: map = map();
+            set(ui_event, "kind", "mouse");
+            set(ui_event, "x", floor(x));
+            set(ui_event, "y", floor(y));
+            set(ui_event, "button", button);
+            set(ui_event, "down", false);
+            set(ui_event, "shift",
+                has(event, "shift") and get(event, "shift"));
+            let delegated: map = dk_ui_delegate(state, nodes,
+                                                ui_event);
+            # dk hover_index cannot survive a ui drag; on
+            # release, hover recomputes from the pointer.
+            var hover_changed: bool = false;
+            if (button == 0) {
+                var hi2: int = 0;
+                while (hi2 < len(nodes)) {
+                    if (dk_hover_index(nodes[hi2]) >= 0) {
+                        set(nodes[hi2], "hover_index", -1);
+                        hover_changed = true;
+                    }
+                    hi2 = hi2 + 1;
+                }
+            } else {
+                hover_changed = dk_hover_update(state, nodes,
+                                                x, y);
+            }
+            if (hover_changed and not delegated["changed"]) {
+                set(delegated, "changed", true);
+            }
+            return delegated;
+        }
         if (len(drag_id) == 0) {
-            return dk_result(true, "", false, nil);
+            # Motion / release with nothing dragging: hover
+            # follows the pointer, and an open menu follows it
+            # across titles and commands.
+            var changed: bool = false;
+            if (button == 0) {
+                var hi: int = 0;
+                while (hi < len(nodes)) {
+                    let menu: map = nodes[hi];
+                    if (get(menu, "kind") == "dk_menubar" and
+                        get(menu, "open")) {
+                        if (y >= get(menu, "y") and
+                            y < get(menu, "y") +
+                                get(menu, "h")) {
+                            let title: int = dk_menu_item_at(
+                                menu, x);
+                            if (title >= 0 and
+                                title != get(menu, "selected")) {
+                                set(menu, "selected", title);
+                                set(menu, "open_item", title);
+                                set(menu, "menu_cursor",
+                                    dk_command_step(
+                                        dk_menu_commands(menu,
+                                                         title),
+                                        0, 1));
+                                changed = true;
+                            }
+                        } else {
+                            let commands: list =
+                                dk_menu_commands(
+                                    menu, get(menu, "selected"));
+                            let dx: int = dk_dropdown_x(menu);
+                            let dy: int = get(menu, "y") +
+                                get(menu, "h");
+                            if (x >= dx and
+                                x < dx + dk_dropdown_w(menu) and
+                                y >= dy and
+                                y < dy + 8 + len(commands) *
+                                    dk_menu_row_h()) {
+                                var row: int = -1;
+                                if (y >= dy + 4 and
+                                    y < dy + 4 + len(commands) *
+                                        dk_menu_row_h()) {
+                                    row = floor((y - dy - 4) /
+                                                dk_menu_row_h());
+                                    if (commands[row] == "-") {
+                                        row = -1;
+                                    }
+                                }
+                                if (get(menu, "menu_cursor") !=
+                                    row) {
+                                    set(menu, "menu_cursor", row);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    hi = hi + 1;
+                }
+            }
+            if (dk_hover_update(state, nodes, x, y)) {
+                changed = true;
+            }
+            return dk_result(true, "", changed, nil);
         }
         let source: any = dk_find(nodes, drag_id);
+        if (type(source) == "map" and
+            get(source, "kind") == "dk_textarea") {
+            # Drag-select inside the textarea, never a drop.
+            let offset: int = dk_textarea_offset_at(source,
+                                                    x, y);
+            var changed: bool = offset !=
+                get(source, "cursor");
+            set(source, "cursor", offset);
+            if (dk_hover_clear(state, nodes)) {
+                changed = true;
+            }
+            if (button != 0) {
+                set(state, "drag_id", "");
+                set(state, "drag_payload", "");
+                dk_hover_update(state, nodes, x, y);
+                changed = true;
+            }
+            return dk_result(true, "", changed, nil);
+        }
         if (type(source) == "map" and
             get(source, "kind") == "dk_split") {
             if (button == 0) {
@@ -2415,19 +4028,29 @@ fn dk_event_mouse(state: map, nodes: list, event: map) -> map {
                 let before: num = get(source, "ratio");
                 let after: num = dk_split_ratio_from(source, x, y);
                 set(source, "ratio", after);
-                return dk_result(true, "", after != before, nil);
+                var split_changed: bool = after != before;
+                if (dk_hover_clear(state, nodes)) {
+                    split_changed = true;
+                }
+                set(source, "hover_index", 0);
+                return dk_result(true, "", split_changed, nil);
             }
             set(state, "drag_id", "");
             set(state, "drag_payload", "");
+            dk_hover_update(state, nodes, x, y);
             return dk_result(true, "", true, nil);
         }
         if (button == 0) {
-            # Motion during a drag: nothing changes until drop.
-            return dk_result(true, "", false, nil);
+            # Motion during a drag: hover clears (pointer is
+            # captured), nothing else changes until drop.
+            let hover_changed: bool =
+                dk_hover_clear(state, nodes);
+            return dk_result(true, "", hover_changed, nil);
         }
         let target: any = dk_hit(nodes, x, y);
         let payload: str = get(state, "drag_payload");
         set(state, "drag_id", "");
+        dk_hover_update(state, nodes, x, y);
         if (type(target) == "map" and
             get(target, "id") != drag_id) {
             return dk_result(true,
@@ -2437,40 +4060,64 @@ fn dk_event_mouse(state: map, nodes: list, event: map) -> map {
         set(state, "drag_payload", "");
         return dk_result(true, "", true, nil);
     }
-    # Mouse down. An open menubar dropdown is hit first: it is
-    # drawn below (outside) the bar's own rectangle.
+    # Mouse down. Hover recomputes from the click point first.
+    # An open menubar dropdown is hit first: it is drawn below
+    # (outside) the bar's own rectangle. A fresh press also
+    # supersedes any drag whose release was never delivered
+    # (pointer released outside the window): without this a
+    # stale ui_dragging resurrects hover on the old widget at
+    # the next motion.
+    set(state, "ui_dragging", "");
+    set(state, "drag_id", "");
+    set(state, "drag_payload", "");
+    let hover_changed: bool = dk_hover_update(state, nodes, x, y);
     var i: int = 0;
     while (i < len(nodes)) {
         let n: map = nodes[i];
         if (get(n, "kind") == "dk_menubar" and get(n, "open") and
             len(get(n, "items")) > 0) {
-            let dx: int = dk_menu_item_x(n, get(n, "selected"));
+            let commands: list = dk_menu_commands(
+                n, get(n, "selected"));
+            let dx: int = dk_dropdown_x(n);
             let dw: int = dk_dropdown_w(n);
             let dy: int = get(n, "y") + get(n, "h");
             if (x >= dx and x < dx + dw and y >= dy + 4 and
-                y < dy + 4 + len(get(n, "items")) *
-                    dk_menu_row_h()) {
+                y < dy + 4 + len(commands) * dk_menu_row_h()) {
                 let index: int = floor((y - dy - 4) /
                                        dk_menu_row_h());
-                let item: str = get(n, "items")[index];
-                set(n, "selected", index);
+                if (commands[index] == "-") {
+                    return dk_result(true, "", hover_changed,
+                                     nil);
+                }
+                let command: str = dk_command_label(
+                    commands[index]);
                 set(state, "focus", get(n, "id"));
                 dk_close_menus(state, nodes);
-                return dk_result(true, "menu:" + item, true, nil);
+                dk_hover_update(state, nodes, x, y);
+                return dk_result(true, "menu:" + command, true,
+                                 nil);
             }
         }
         i = i + 1;
     }
     let hit: any = dk_hit(nodes, x, y);
     if (type(hit) != "map") {
-        let changed: bool = dk_close_menus(state, nodes);
-        return dk_result(true, "", changed, nil);
+        var empty_changed: bool = dk_close_menus(state, nodes);
+        if (hover_changed) { empty_changed = true; }
+        if (dk_hover_update(state, nodes, x, y)) {
+            empty_changed = true;
+        }
+        return dk_result(true, "", empty_changed, nil);
     }
     let kind: str = get(hit, "kind");
-    var changed: bool = false;
+    var changed: bool = hover_changed;
     if (kind != "dk_menubar" and kind != "menu" and
         len(get(state, "menu_open")) > 0) {
-        changed = dk_close_menus(state, nodes);
+        if (dk_close_menus(state, nodes)) { changed = true; }
+        # Menu just closed under the pointer: hover the target.
+        if (dk_hover_update(state, nodes, x, y)) {
+            changed = true;
+        }
     }
     if (dk_focusable(hit) and get(state, "focus") != get(hit, "id")) {
         set(state, "focus", get(hit, "id"));
@@ -2482,6 +4129,10 @@ fn dk_event_mouse(state: map, nodes: list, event: map) -> map {
         set(ui_event, "x", floor(x)); set(ui_event, "y", floor(y));
         set(ui_event, "button", button);
         set(ui_event, "down", true);
+        set(ui_event, "shift",
+            has(event, "shift") and get(event, "shift"));
+        set(ui_event, "ctrl",
+            has(event, "ctrl") and get(event, "ctrl"));
         let delegated: map = dk_ui_delegate(state, nodes, ui_event);
         if (changed and not delegated["changed"]) {
             set(delegated, "changed", true);
@@ -2514,47 +4165,75 @@ fn dk_event_mouse(state: map, nodes: list, event: map) -> map {
             return dk_result(true, "toolbar:" + items[index],
                              true, nil);
         }
-        if (get(hit, "open")) {
-            set(hit, "open_item", index);
+        if (get(hit, "open") and
+            get(hit, "open_item") == index) {
+            # Clicking the open title closes its menu.
+            dk_close_menus(state, nodes);
+            dk_hover_update(state, nodes, x, y);
             return dk_result(true, "", true, nil);
         }
+        dk_hover_clear(state, nodes);
         set(hit, "open", true);
         set(hit, "open_item", index);
+        set(hit, "menu_cursor", dk_command_step(
+            dk_menu_commands(hit, index), 0, 1));
         set(state, "menu_open", get(hit, "id"));
         return dk_result(true, "", true, nil);
     }
     if (kind == "dk_tree" or kind == "dk_table") {
-        var count: int = 0;
+        if (kind == "dk_table" and
+            y < get(hit, "y") + dk_table_header_h()) {
+            # Header click sorts by that column.
+            let col: int = dk_table_col_at(hit, x);
+            if (col < 0 or len(get(hit, "rows")) == 0) {
+                return dk_result(true, "", changed, nil);
+            }
+            let dir: int = dk_table_sort(hit, col);
+            var dir_text: str = "asc";
+            if (dir < 0) { dir_text = "desc"; }
+            return dk_result(true, "sorted:" + get(hit, "id") +
+                             ":" + str(col) + ":" + dir_text,
+                             true, nil);
+        }
         var header: int = 0;
-        if (kind == "dk_tree") {
-            count = len(get(hit, "items"));
-        } else {
-            count = len(get(hit, "rows"));
+        if (kind == "dk_table") {
             header = dk_table_header_h();
         }
-        if (count == 0 or y < get(hit, "y") + header) {
-            return dk_result(true, "", changed, nil);
-        }
-        let row: int = get(hit, "scroll") +
+        let pos: int = get(hit, "scroll") +
             floor((y - get(hit, "y") - header) / dk_row_h());
-        if (row < 0 or row >= count) {
-            return dk_result(true, "", changed, nil);
-        }
-        if (dk_select_move(hit, row, count, header)) {
-            changed = true;
-        }
         if (kind == "dk_tree") {
+            let visible: list = dk_tree_visible(hit);
+            if (pos < 0 or pos >= len(visible)) {
+                return dk_result(true, "", changed, nil);
+            }
+            let row: int = visible[pos];
+            set(hit, "selected", row);
+            dk_ensure_visible(hit, 0);
             let item: map = get(hit, "items")[row];
-            # Clicking the expand marker toggles the item.
-            if (x < get(hit, "x") + 26 + get(item, "depth") * 18) {
+            let branch: bool = not has(item, "branch") or
+                get(item, "branch");
+            # Clicking the expand marker toggles a branch;
+            # leaves have no marker to toggle.
+            if (branch and
+                x < get(hit, "x") + 26 +
+                    get(item, "depth") * 18) {
                 set(item, "expanded", not get(item, "expanded"));
-                changed = true;
+                dk_tree_fix_selection(hit);
             }
             set(state, "drag_payload", get(item, "label"));
-        } else {
-            set(state, "drag_payload",
-                dk_join(get(hit, "rows")[row], ","));
+            set(state, "drag_id", get(hit, "id"));
+            set(state, "scroll", get(hit, "scroll"));
+            return dk_result(true, "", true, nil);
         }
+        let count: int = len(get(hit, "rows"));
+        if (count == 0 or pos < 0 or pos >= count) {
+            return dk_result(true, "", changed, nil);
+        }
+        if (dk_select_move(hit, pos, count, header)) {
+            changed = true;
+        }
+        set(state, "drag_payload",
+            dk_join(get(hit, "rows")[pos], ","));
         set(state, "drag_id", get(hit, "id"));
         set(state, "scroll", get(hit, "scroll"));
         return dk_result(true, "", true, nil);
@@ -2586,36 +4265,24 @@ fn dk_event_mouse(state: map, nodes: list, event: map) -> map {
         return dk_result(true, "", true, nil);
     }
     if (kind == "dk_textarea") {
-        # Place the cursor by line/column, clamped to the text.
-        let lines: list = split(get(hit, "text"), "\n");
-        var line: int = get(hit, "scroll") +
-            floor((y - get(hit, "y") - 10) / dk_line_h());
-        if (line < 0) { line = 0; }
-        if (line >= len(lines)) { line = len(lines) - 1; }
-        let rel: num = x - get(hit, "x") - 12;
-        var col: int = 0;
-        var best: num = abs(rel);
-        var ci: int = 0;
-        while (ci < len(lines[line])) {
-            let width: num = dk_text_width(
-                slice(lines[line], 0, ci + 1), 13);
-            if (abs(rel - width) < best) {
-                best = abs(rel - width);
-                col = ci + 1;
+        let cursor: int = dk_textarea_offset_at(hit, x, y);
+        if (has(event, "shift") and get(event, "shift")) {
+            if (not has(hit, "sel_anchor") or
+                get(hit, "sel_anchor") < 0) {
+                set(hit, "sel_anchor", get(hit, "cursor"));
             }
-            ci = ci + 1;
-        }
-        var cursor: int = col;
-        var li: int = 0;
-        while (li < line) {
-            cursor = cursor + len(lines[li]) + 1;
-            li = li + 1;
+        } else {
+            set(hit, "sel_anchor", cursor);
         }
         if (get(hit, "cursor") != cursor) {
             set(hit, "cursor", cursor);
             changed = true;
         }
-        return dk_result(true, "", changed, nil);
+        # Arm drag-selection; motion extends, release ends it
+        # without ever becoming a drop.
+        set(state, "drag_id", get(hit, "id"));
+        set(state, "drag_payload", "text");
+        return dk_result(true, "", true, nil);
     }
     return dk_result(true, "", changed, nil);
 }
@@ -2624,24 +4291,28 @@ fn dk_event_wheel(state: map, nodes: list, event: map) -> map {
     let y: num = get(event, "y");
     let delta: num = get(event, "delta");
     if (delta == 0) { return dk_result(true, "", false, nil); }
-    var steps: int = floor(abs(delta));
-    if (steps < 1) { steps = 1; }
-    if (delta < 0) { steps = -steps; }
     let hit: any = dk_hit(nodes, x, y);
     if (type(hit) != "map") {
         return dk_result(true, "", false, nil);
     }
     let kind: str = get(hit, "kind");
-    if (kind == "dk_tree" or kind == "dk_table" or
-        kind == "dk_textarea") {
-        let before: int = get(hit, "scroll");
-        var after: int = before + steps;
-        let max_s: int = dk_max_scroll(hit);
-        if (after > max_s) { after = max_s; }
-        if (after < 0) { after = 0; }
-        set(hit, "scroll", after);
-        set(state, "scroll", after);
-        return dk_result(true, "", after != before, nil);
+    if (kind != "dk_tree" and kind != "dk_table" and
+        kind != "dk_textarea" and kind != "listbox") {
+        return dk_result(true, "", false, nil);
+    }
+    # Fractional (trackpad) deltas accumulate on the node until
+    # they make a whole row; a notch of 1.0 still steps one row.
+    var acc: num = delta;
+    if (has(hit, "wheel_acc") and
+        type(get(hit, "wheel_acc")) == "num") {
+        acc = acc + get(hit, "wheel_acc");
+    }
+    var steps: int = floor(abs(acc));
+    if (acc < 0) { steps = -steps; }
+    set(hit, "wheel_acc", acc - steps);
+    if (steps == 0) {
+        let hover_only: bool = dk_hover_update(state, nodes, x, y);
+        return dk_result(true, "", hover_only, nil);
     }
     if (kind == "listbox") {
         let before: int = get(hit, "offset");
@@ -2653,9 +4324,24 @@ fn dk_event_wheel(state: map, nodes: list, event: map) -> map {
         if (after < 0) { after = 0; }
         set(hit, "offset", after);
         set(state, "scroll", after);
-        return dk_result(true, "", after != before, nil);
+        var list_changed: bool = after != before;
+        if (dk_hover_update(state, nodes, x, y)) {
+            list_changed = true;
+        }
+        return dk_result(true, "", list_changed, nil);
     }
-    return dk_result(true, "", false, nil);
+    let before: int = get(hit, "scroll");
+    var after: int = before + steps;
+    let max_s: int = dk_max_scroll(hit);
+    if (after > max_s) { after = max_s; }
+    if (after < 0) { after = 0; }
+    set(hit, "scroll", after);
+    set(state, "scroll", after);
+    var wheel_changed: bool = after != before;
+    if (dk_hover_update(state, nodes, x, y)) {
+        wheel_changed = true;
+    }
+    return dk_result(true, "", wheel_changed, nil);
 }
 fn dk_event(state: map, nodes: list, event: map) -> map {
     if (type(state) != "map") {
@@ -2822,6 +4508,22 @@ fn dk_value_text(n: map) -> str {
         return "row " + str(get(n, "selected") + 1) + " of " +
                str(len(get(n, "rows")));
     }
+    if (kind == "dk_menubar" and has(n, "open") and
+        get(n, "open") and dk_field_num(n, "selected") and
+        get(n, "selected") >= 0 and
+        get(n, "selected") < len(get(n, "items"))) {
+        let commands: list = dk_menu_commands(n,
+                                               get(n, "selected"));
+        var cursor: int = -1;
+        if (has(n, "menu_cursor")) {
+            cursor = get(n, "menu_cursor");
+        }
+        if (cursor >= 0 and cursor < len(commands)) {
+            return get(n, "items")[get(n, "selected")] + ": " +
+                dk_command_label(commands[cursor]);
+        }
+        return get(n, "items")[get(n, "selected")];
+    }
     if ((kind == "dk_menubar" or kind == "dk_toolbar" or
          kind == "listbox" or kind == "menu" or kind == "tabs" or
          kind == "dk_dialog") and
@@ -2939,6 +4641,7 @@ fn dk_a11y_walk(nodes: list, out: list, counter: list) -> nil {
 fn dk_a11y_tree(nodes: list) -> list {
     var out: list = list();
     if (type(nodes) != "list") { return out; }
+    if (len(dk_depth_error(nodes)) > 0) { return out; }
     dk_a11y_walk(nodes, out, list(0));
     return out;
 }
@@ -2971,6 +4674,11 @@ fn dk_a11y_validate(nodes: list) -> list {
     var errors: list = list();
     if (type(nodes) != "list") {
         push(errors, "invalid_node:not_a_list");
+        return errors;
+    }
+    let derr: str = dk_depth_error(nodes);
+    if (len(derr) > 0) {
+        push(errors, derr);
         return errors;
     }
     var flat: list = list();
@@ -3132,8 +4840,50 @@ fn dk_dpi_node(copy: map, factor: num) -> nil {
     }
     return nil;
 }
+# Generic data-depth check for the deep copy below: any map/list
+# nesting (not just containers) past 64 levels, cyclic included,
+# is refused instead of recursing forever in dk_copy_value.
+fn dk_data_too_deep(root: any) -> bool {
+    var stack: any = nil;
+    var first: map = map();
+    set(first, "node", root);
+    set(first, "depth", 1);
+    set(first, "next", nil);
+    stack = first;
+    while (type(stack) == "map") {
+        let top: map = stack;
+        stack = get(top, "next");
+        let n: any = get(top, "node");
+        let depth: int = get(top, "depth");
+        if (depth > 64) { return true; }
+        if (type(n) == "map") {
+            let ks: list = keys(n);
+            var i: int = 0;
+            while (i < len(ks)) {
+                var cell: map = map();
+                set(cell, "node", get(n, ks[i]));
+                set(cell, "depth", depth + 1);
+                set(cell, "next", stack);
+                stack = cell;
+                i = i + 1;
+            }
+        } else if (type(n) == "list") {
+            var j: int = 0;
+            while (j < len(n)) {
+                var cell2: map = map();
+                set(cell2, "node", n[j]);
+                set(cell2, "depth", depth + 1);
+                set(cell2, "next", stack);
+                stack = cell2;
+                j = j + 1;
+            }
+        }
+    }
+    return false;
+}
 fn dk_dpi_scale(nodes: list, factor: num) -> list {
-    if (factor <= 0) { return list(); }
+    if (factor <= 0 or factor > 16) { return list(); }
+    if (dk_data_too_deep(nodes)) { return list(); }
     var out: list = list();
     var i: int = 0;
     while (i < len(nodes)) {

@@ -47,8 +47,10 @@
 #       A software GL renderer, a failed probe, or no probe all
 #       select the deterministic software backend with
 #       fallback:true and a reason naming which case it was
-#       ("gl_is_software_renderer", "gl_unavailable",
-#       "gl_not_probed"): llvmpipe buys no GPU and would give up
+#       ("gl_is_software_renderer", "gl_renderer_unknown" for a
+#       working GL with an empty renderer string,
+#       "gl_unavailable", "gl_not_probed"): llvmpipe buys no
+#       GPU and would give up
 #       gfx3d's bit-identical frames.
 #     Errors: "invalid_backend_request", "invalid_probe"
 #     (probe not a map, or a present field has the wrong type),
@@ -186,10 +188,18 @@ fn scene_backend_select(request: str, probe: any) -> map {
         return scene_selection("software", "gl_unavailable",
                                renderer_class, true);
     }
+    if (renderer_class == "unknown") {
+        # Working GL that would not name its renderer: not
+        # evidence of hardware, and not a software renderer
+        # either -- the reason says exactly that.
+        return scene_selection("software",
+                               "gl_renderer_unknown",
+                               renderer_class, true);
+    }
     if (renderer_class != "hardware_gl_candidate") {
-        # Working GL, but on the CPU (or an unnamed renderer):
-        # the deterministic software rasterizer is the better
-        # default and the reason says why.
+        # Working GL, but on the CPU: the deterministic
+        # software rasterizer is the better default and the
+        # reason says why.
         return scene_selection("software",
                                "gl_is_software_renderer",
                                renderer_class, true);

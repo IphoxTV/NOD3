@@ -131,9 +131,10 @@ fn scenario_theme_render() -> int {
     let cmds: list = frame["value"];
     let ring: list = cmds[len(cmds) - 1];
     f = f + expect("render_focus_ring_visible",
-        ring[0] == "box" and ring[1] == -2 and ring[2] == 58 and
-        ring[3] == 204 and ring[4] == 94 and ring[5] == 2 and
-        ring[6] == 11 and ring[7] == 87 and ring[8] == 208);
+        ring[0] == "rbox" and ring[1] == 1 and ring[2] == 60 and
+        ring[3] == 198 and ring[4] == 22 and ring[5] == 4 and
+        ring[6] == 2 and ring[7] == 11 and ring[8] == 87 and
+        ring[9] == 208);
     let dark_frame: map = dk_render(nodes, dark, "");
     let hc_frame: map = dk_render(nodes, hc, "");
     f = f + expect("render_dark_and_high_contrast_clear",
@@ -261,16 +262,17 @@ fn scenario_menu_toolbar() -> int {
     r = mouse(state, nodes, 110, 87, 1, true);
     f = f + expect("menu_click_dropdown_row_chooses",
         r["action"] == "menu:View" and menu["open"] == false and
-        state["menu_open"] == "" and menu["selected"] == 2);
+        state["menu_open"] == "" and menu["selected"] == 1);
     key(state, nodes, "Return");
     f = f + expect("menu_keyboard_return_opens",
         menu["open"] == true and state["menu_open"] == "menu");
     key(state, nodes, "Down");
-    f = f + expect("menu_keyboard_down_wraps_selection",
-        menu["selected"] == 0 and menu["open"] == true);
+    f = f + expect("menu_keyboard_down_moves_command_cursor",
+        menu["selected"] == 1 and menu["menu_cursor"] == 1 and
+        menu["open"] == true);
     r = key(state, nodes, "Return");
     f = f + expect("menu_keyboard_return_chooses",
-        r["action"] == "menu:File" and menu["open"] == false);
+        r["action"] == "menu:Edit" and menu["open"] == false);
     key(state, nodes, "Return");
     r = key(state, nodes, "Escape");
     f = f + expect("menu_escape_closes_without_action",
@@ -385,11 +387,12 @@ fn scenario_split_tree_table() -> int {
     f = f + expect("table_end_scrolls_selection_visible",
         grid["selected"] == 7 and grid["scroll"] == 5);
     key(state2, nodes2, "PageUp");
-    f = f + expect("table_pageup_clamps_to_first",
-        grid["selected"] == 0 and grid["scroll"] == 0);
-    mouse(state2, nodes2, 250, 10, 1, true);
-    f = f + expect("table_header_click_no_drag",
-        grid["selected"] == 0 and state2["drag_id"] == "");
+    f = f + expect("table_pageup_by_visible_page",
+        grid["selected"] == 4 and grid["scroll"] == 4);
+    var r: map = mouse(state2, nodes2, 250, 10, 1, true);
+    f = f + expect("table_header_click_sorts_no_drag",
+        r["action"] == "sorted:grid:0:asc" and
+        grid["selected"] == 4 and state2["drag_id"] == "");
     return f;
 }
 
@@ -668,6 +671,221 @@ fn scenario_layout_a11y() -> int {
     return f;
 }
 
+fn ux_tree_item(label: str, depth: int, expanded: bool,
+                branch: bool) -> map {
+    var m: map = map();
+    set(m, "label", label);
+    set(m, "depth", depth);
+    set(m, "expanded", expanded);
+    set(m, "branch", branch);
+    return m;
+}
+fn scenario_desktop_ux() -> int {
+    var f: int = 0;
+    # Per-title menu commands with shortcuts and separators.
+    var menu: map = dk_menubar("menu", 0, 0, 400,
+                               list("File", "Edit"));
+    dk_menubar_menus(menu, list(
+        list("New\tCtrl+N", "-", "Open\tCtrl+O"),
+        list("Copy\tCtrl+C", "Paste\tCtrl+V")));
+    var nodes: list = list(menu);
+    var state: map = dk_state_new();
+    mouse(state, nodes, 20, 15, 1, true);
+    f = f + expect("menu_commands_open_cursor_first",
+        menu["open"] == true and menu["menu_cursor"] == 0);
+    key(state, nodes, "Down");
+    f = f + expect("menu_commands_down_skips_separator",
+        menu["menu_cursor"] == 2);
+    var frame: map = dk_render(nodes, dk_theme("dark"), "menu");
+    f = f + expect("menu_commands_render_shortcut",
+        frame["ok"] and has_text_cmd(frame["value"], "Open") and
+        has_text_cmd(frame["value"], "Ctrl+O"));
+    var r: map = key(state, nodes, "Return");
+    f = f + expect("menu_commands_choose_label_only",
+        r["action"] == "menu:Open" and menu["open"] == false);
+    mouse(state, nodes, 20, 15, 1, true);
+    mouse(state, nodes, 80, 15, 0, false);
+    f = f + expect("menu_hover_switches_title",
+        menu["selected"] == 1 and menu["open"] == true);
+    mouse(state, nodes, 80, 15, 1, true);
+    f = f + expect("menu_click_open_title_closes",
+        menu["open"] == false);
+    var bad_menu: map = dk_menubar("bad", 0, 0, 200,
+                                   list("File", "Edit"));
+    dk_menubar_menus(bad_menu, list(list("New")));
+    f = f + expect("menu_commands_invalid_shape_refused",
+        not dk_render(list(bad_menu), dk_theme("dark"),
+                      "")["ok"]);
+    # Tree branches hide descendants; leaves have no toggle.
+    var tree: map = dk_tree("tree", 0, 60, 240, 200, list(
+        ux_tree_item("root", 0, true, true),
+        ux_tree_item("src", 1, true, true),
+        ux_tree_item("main.n3", 2, false, false),
+        ux_tree_item("editor.n3", 2, false, false),
+        ux_tree_item("docs", 1, false, true),
+        ux_tree_item("guide.md", 2, false, false),
+        ux_tree_item("readme.md", 1, false, false)));
+    var tnodes: list = list(tree);
+    var tstate: map = dk_state_new();
+    f = f + expect("tree_collapsed_branch_hides_children",
+        len(dk_tree_visible(tree)) == 6);
+    set(tstate, "focus", "tree");
+    set(tree, "selected", 3);
+    key(tstate, tnodes, "Down");
+    f = f + expect("tree_down_skips_hidden",
+        tree["selected"] == 4);
+    set(tree, "selected", 2);
+    key(tstate, tnodes, "Left");
+    f = f + expect("tree_left_leaf_goes_parent",
+        tree["selected"] == 1);
+    key(tstate, tnodes, "Right");
+    f = f + expect("tree_right_expanded_goes_child",
+        tree["selected"] == 2);
+    mouse(tstate, tnodes, 30, 60 + 33, 1, true);
+    f = f + expect("tree_marker_collapse_hides_and_fixes",
+        tree["items"][1]["expanded"] == false and
+        len(dk_tree_visible(tree)) == 4 and
+        tree["selected"] == 1);
+    key(tstate, tnodes, "e");
+    f = f + expect("tree_type_ahead_skips_hidden",
+        tree["selected"] == 1);
+    # Table weighted columns, numeric sort, type-ahead.
+    var grid: map = dk_table("grid", 0, 300, 400, 110,
+        list("Name", "Size"), list(
+            list("main.n3", "12,4 KB"),
+            list("editor.n3", "18,1 KB"),
+            list("theme.n3", "5,8 KB"),
+            list("ledger.png", "1,7 MB")));
+    dk_table_weights(grid, list(3, 1));
+    f = f + expect("table_weighted_columns",
+        dk_table_col_x(grid, 1) == 300 and
+        dk_table_col_w(grid, 0) == 300);
+    var gnodes: list = list(grid);
+    var gstate: map = dk_state_new();
+    r = mouse(gstate, gnodes, 320, 313, 1, true);
+    f = f + expect("table_sort_numeric_sizes",
+        r["action"] == "sorted:grid:1:asc" and
+        grid["rows"][0][0] == "theme.n3" and
+        grid["rows"][3][0] == "ledger.png");
+    r = mouse(gstate, gnodes, 320, 313, 1, true);
+    f = f + expect("table_sort_toggles_direction",
+        r["action"] == "sorted:grid:1:desc" and
+        grid["rows"][0][0] == "ledger.png");
+    set(gstate, "focus", "grid");
+    key(gstate, gnodes, "e");
+    f = f + expect("table_type_ahead",
+        grid["rows"][grid["selected"]][0] == "editor.n3");
+    # Fractional wheel deltas accumulate to whole rows.
+    set(grid, "scroll", 0);
+    wheel(gstate, gnodes, 100, 360, 0.4);
+    wheel(gstate, gnodes, 100, 360, 0.4);
+    f = f + expect("wheel_fractional_accumulates",
+        grid["scroll"] == 0);
+    wheel(gstate, gnodes, 100, 360, 0.4);
+    f = f + expect("wheel_fractional_steps_at_one",
+        grid["scroll"] == 1);
+    # Textarea selection, line movement, drag-select, caret.
+    var area: map = dk_textarea("area", 0, 500, 300, 110,
+                                "abc\ndefgh\nij");
+    var anodes: list = list(area);
+    var astate: map = dk_state_new();
+    set(astate, "focus", "area");
+    set(area, "cursor", 6);
+    key(astate, anodes, "Up");
+    f = f + expect("textarea_up_keeps_column",
+        area["cursor"] == 2);
+    key(astate, anodes, "Down");
+    key(astate, anodes, "Home");
+    f = f + expect("textarea_home_is_line_start",
+        area["cursor"] == 4);
+    key(astate, anodes, "End");
+    f = f + expect("textarea_end_is_line_end",
+        area["cursor"] == 9);
+    set(area, "cursor", 4);
+    key_shift(astate, anodes, "Right");
+    key_shift(astate, anodes, "Right");
+    r = key_ctrl(astate, anodes, "c");
+    f = f + expect("textarea_copy_selection_only",
+        r["action"] == "copy" and
+        astate["clipboard"] == "de");
+    set(astate, "clipboard", "XY");
+    r = key_ctrl(astate, anodes, "v");
+    f = f + expect("textarea_paste_replaces_selection",
+        area["text"] == "abc\nXYfgh\nij" and
+        area["cursor"] == 6);
+    r = key_ctrl(astate, anodes, "v");
+    f = f + expect("textarea_paste_inserts_at_cursor",
+        area["text"] == "abc\nXYXYfgh\nij");
+    key_ctrl(astate, anodes, "a");
+    f = f + expect("textarea_ctrl_a_selects_all",
+        area["sel_anchor"] == 0 and
+        area["cursor"] == len(area["text"]));
+    key(astate, anodes, "Left");
+    f = f + expect("textarea_left_collapses_selection",
+        area["cursor"] == 0 and area["sel_anchor"] == -1);
+    mouse(astate, anodes, 20, 515, 1, true);
+    mouse(astate, anodes, 45, 515, 0, false);
+    var span: list = dk_sel_span(area);
+    f = f + expect("textarea_drag_selects",
+        span[1] > span[0] and astate["drag_id"] == "area");
+    r = mouse(astate, anodes, 45, 515, 1, false);
+    f = f + expect("textarea_drag_release_is_not_drop",
+        r["action"] == "" and astate["drag_id"] == "");
+    frame = dk_render(anodes, dk_theme("dark"), "area");
+    var caret: bool = false;
+    var ci: int = 0;
+    while (ci < len(frame["value"])) {
+        if (frame["value"][ci][0] == "rect" and
+            frame["value"][ci][3] == 2) { caret = true; }
+        ci = ci + 1;
+    }
+    f = f + expect("textarea_caret_renders_when_focused",
+        frame["ok"] and caret);
+    # Slider drag through ui delegation.
+    var slider: map = ui_slider("vol", 0, 640, 200, 36, "Vol",
+                                10, 0, 20, 1)["value"];
+    var snodes: list = list(slider);
+    var sstate: map = dk_state_new();
+    mouse(sstate, snodes, 50, 658, 1, true);
+    mouse(sstate, snodes, 150, 658, 0, false);
+    f = f + expect("slider_drag_moves_value",
+        slider["value"] >= 14);
+    mouse(sstate, snodes, 150, 658, 1, false);
+    f = f + expect("slider_drag_release_clears",
+        sstate["ui_dragging"] == "");
+    # Focus ring is sized to the toolbar item, not the bar.
+    var tools: map = dk_toolbar("tools", 0, 700, 300,
+                                list("New", "Open", "Save"));
+    frame = dk_render(list(tools), dk_theme("dark"), "tools");
+    var ring_w: int = 0;
+    ci = 0;
+    while (ci < len(frame["value"])) {
+        if (frame["value"][ci][0] == "rbox") {
+            ring_w = frame["value"][ci][3];
+        }
+        ci = ci + 1;
+    }
+    f = f + expect("toolbar_focus_ring_is_item_sized",
+        ring_w > 0 and ring_w < 100);
+    # Dialog body wraps instead of truncating lines.
+    var dlg: map = dk_dialog("dlg", 0, 0, 320, 240, "About",
+        "one two three four five six seven eight nine ten " +
+        "eleven twelve thirteen fourteen fifteen",
+        list("Close"));
+    frame = dk_render(list(dlg), dk_theme("dark"), "dlg");
+    var ptexts: int = 0;
+    ci = 0;
+    while (ci < len(frame["value"])) {
+        if (frame["value"][ci][0] == "ptext") {
+            ptexts = ptexts + 1;
+        }
+        ci = ci + 1;
+    }
+    f = f + expect("dialog_body_wraps",
+        frame["ok"] and ptexts >= 5);
+    return f;
+}
+
 fn main() -> int {
     var failures: int = 0;
     failures = failures + scenario_theme_render();
@@ -682,6 +900,7 @@ fn main() -> int {
     failures = failures + scenario_dpi();
     failures = failures + scenario_ui_mix_and_invalid();
     failures = failures + scenario_layout_a11y();
+    failures = failures + scenario_desktop_ux();
     print("SCENARIOS failures", failures);
     return failures;
 }

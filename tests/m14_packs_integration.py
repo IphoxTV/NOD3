@@ -154,6 +154,28 @@ fn main() -> int { return 0; }
 
 def test_sqlite(tmp: pathlib.Path) -> None:
     print("sqlite:")
+    # Regression (real Windows x86, 2026-12-14): winsqlite3.dll is
+    # STDCALL; cdecl API pointers corrupted the stack at
+    # sqlite3_open_v2 (0xC0000005 offset 0). Every declared pointer
+    # + authorizer must carry N3G_SQLITE_CALL, initialize must be
+    # resolved/called, and entry points must guard the table.
+    pack = (ROOT / "include" / "nod3_pack_sqlite.h").read_text()
+    import re as _re
+    table = pack[pack.index("typedef struct {"):pack.index("} N3GSqlite;")]
+    fields = _re.findall(r"\(\*([a-z0-9_]+)\)", table)
+    check("sqlite winsqlite3 stdcall on every API pointer",
+          fields == [] and pack.count("N3G_SQLITE_CALL *") >= 30
+          and "#define N3G_SQLITE_CALL __stdcall" in pack
+          and "static int N3G_SQLITE_CALL n3g_sqlite_authorizer" in pack,
+          f"cdecl fields left: {fields}")
+    check("sqlite initialize resolved+checked, table guarded",
+          '"sqlite3_initialize"' in pack
+          and "n3g_sqlite_api.initialize()!=N3G_SQLITE_OK" in pack
+          and pack.count("n3g_sqlite_ready()") >= 5)
+    gfx = (ROOT / "include" / "nod3_pack_graphics.h").read_text()
+    check("gfx LoadCursorW wide resource (no LPSTR/LPCWSTR warning)",
+          "LoadCursorW(NULL,MAKEINTRESOURCEW(32512))" in gfx
+          and "LoadCursorW(NULL,IDC_ARROW)" not in gfx)
     rc, out, err = run_program(tmp, "sqlite_ok", """
 import "std/sqlite.n3";
 capabilities file_read, file_write;
@@ -190,6 +212,22 @@ fn main() -> int {
     print("multi", multi["ok"], multi["error"]);
     let params: map = sqlite_query(db, "SELECT ? AS v", list());
     print("params", params["ok"], params["error"]);
+    # Regression (Windows Ledger 0xC0000005): the cached-statement
+    # SQL key was an unrooted GC copy; a collection between two
+    # identical parameterized execs freed it and the next strcmp
+    # read freed heap. gc() between inserts makes it deterministic
+    # (ASan heap-use-after-free before the fix).
+    sqlite_exec(db, "CREATE TABLE g(x INTEGER)", list());
+    var gi: int = 0;
+    var gok: bool = true;
+    while (gi < 50) {
+        let gr: map = sqlite_exec(db, "INSERT INTO g(x) VALUES (?)", list(gi));
+        if (not gr["ok"]) { gok = false; }
+        gc();
+        gi = gi + 1;
+    }
+    let gq: map = sqlite_query(db, "SELECT count(*) AS n FROM g", list());
+    print("gc_cache", gok, gq["value"][0]["n"]);
     print("close", sqlite_close(db)["ok"], sqlite_close(db)["error"]);
     print("version", sqlite_version() != nil);
     return 0;
@@ -206,6 +244,7 @@ fn main() -> int {
         "bad_table false sqlite_error:\n"
         "multi false sqlite_multiple_statements\n"
         "params false invalid_params\n"
+        "gc_cache true 50\n"
         "close true invalid_handle\n"
         "version true\n"
     )

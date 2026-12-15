@@ -72,6 +72,35 @@ fn has_cmd_kind(cmds: list, kind: str) -> bool {
     }
     return false;
 }
+
+fn ev_shift(state: map, nodes: list, key: str) -> map {
+    var e: map = map();
+    set(e, "kind", "key"); set(e, "key", key); set(e, "down", true);
+    set(e, "shift", true);
+    return dk_event(state, nodes, e);
+}
+fn count_rrect_color(cmds: list, color: list) -> int {
+    var n: int = 0;
+    var i: int = 0;
+    while (i < len(cmds)) {
+        if (cmds[i][0] == "rrect" and cmds[i][6] == color[0] and
+            cmds[i][7] == color[1] and cmds[i][8] == color[2]) {
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+fn ptext_color(cmds: list, text: str) -> list {
+    var i: int = 0;
+    while (i < len(cmds)) {
+        if (cmds[i][0] == "ptext" and cmds[i][7] == text) {
+            return list(cmds[i][4], cmds[i][5], cmds[i][6]);
+        }
+        i = i + 1;
+    }
+    return list(-1, -1, -1);
+}
 fn main() -> int {
     var failures: int = 0;
     # ---- themes ----
@@ -102,7 +131,7 @@ fn main() -> int {
     var tree_items: list = list();
     var ti: int = 0;
     while (ti < 12) {
-        push(tree_items, tree_item("node" + str(ti), ti % 3, false));
+        push(tree_items, tree_item("node" + str(ti), ti % 3, true));
         ti += 1;
     }
     let tree: map = dk_tree("tree", 0, 52, 200, 90, tree_items);
@@ -230,11 +259,11 @@ fn main() -> int {
     ev_key(state, nodes, "Down");
     failures += expect("tree arrows", tree["selected"] == 2);
     ev_key(state, nodes, "Right");
-    failures += expect("tree expand",
-        tree["items"][2]["expanded"] == true);
+    failures += expect("tree right expanded goes child",
+        tree["selected"] == 3);
     ev_key(state, nodes, "Left");
     failures += expect("tree collapse",
-        tree["items"][2]["expanded"] == false);
+        tree["items"][3]["expanded"] == false);
     ev_key(state, nodes, "End");
     failures += expect("tree End scrolls",
         tree["selected"] == 11 and tree["scroll"] > 0);
@@ -242,9 +271,10 @@ fn main() -> int {
     ev_key(state, nodes, "Down");
     failures += expect("table arrow", table["selected"] == 1);
     ev_key(state, nodes, "PageDown");
-    failures += expect("table PageDown", table["selected"] == 11);
+    failures += expect("table PageDown by visible page",
+        table["selected"] == 4);
     ev_key(state, nodes, "Up");
-    failures += expect("table Up", table["selected"] == 10);
+    failures += expect("table Up", table["selected"] == 3);
 
     # ---- menu open / choose (mouse dropdown, keyboard, Esc) ----
     r = ev_mouse(state, nodes, 80, 12, 1, true);
@@ -261,9 +291,11 @@ fn main() -> int {
     ev_key(state, nodes, "Return");
     failures += expect("menu keyboard open", menubar["open"]);
     ev_key(state, nodes, "Down");
+    failures += expect("menu keyboard cursor moves command",
+        menubar["menu_cursor"] == 1 and menubar["selected"] == 1);
     r = ev_key(state, nodes, "Return");
-    failures += expect("menu keyboard choose wraps",
-        r["action"] == "menu:File" and not menubar["open"]);
+    failures += expect("menu keyboard choose command",
+        r["action"] == "menu:Edit" and not menubar["open"]);
     ev_mouse(state, nodes, 50, 12, 1, true);
     r = ev_key(state, nodes, "Escape");
     failures += expect("Esc closes menu",
@@ -625,6 +657,183 @@ fn main() -> int {
         len(dk_a11y_validate(dup_shortcut)) == 1 and
         dk_a11y_validate(dup_shortcut)[0] ==
             "duplicate_shortcut:ctrl+s");
+
+
+    # ---- hover, selection, disabled, read-only (audit fixes) ----
+    var h_name: map = ui_textinput("hname", 0, 60, 200, 30,
+                                   "abc def", "Nome", 40)["value"];
+    var h_bar: map = dk_menubar("hbar", 0, 0, 400,
+                                list("File", "Vista", "Aiuto"));
+    dk_menubar_menus(h_bar, list(
+        list("Nuovo\tCtrl+N", "-", "Esci"),
+        list("Tema successivo"),
+        list("Informazioni su NOD3 Studio con un nome lunghissimo\tF1")));
+    var h_nodes: list = list(h_bar, h_name);
+    var h_state: map = dk_state_new();
+    ev_mouse(h_state, h_nodes, 20, 75, 0, false);
+    let hover_on: str = h_state["ui_hover"];
+    ev_mouse(h_state, h_nodes, 20, 15, 0, false);
+    failures += expect("hover motion tracks and clears",
+        hover_on == "hname" and h_state["ui_hover"] == "" and
+        h_bar["hover_index"] == 0);
+    ev_mouse(h_state, h_nodes, 390, 300, 0, false);
+    failures += expect("hover clears on empty area",
+        h_state["ui_hover"] == "" and h_bar["hover_index"] == -1);
+    # Textinput selection: ctrl+a does not type, typing replaces.
+    ev_mouse(h_state, h_nodes, 20, 75, 1, true);
+    ev_mouse(h_state, h_nodes, 20, 75, 1, false);
+    ev_ctrl(h_state, h_nodes, "a");
+    failures += expect("textinput ctrl+a selects all",
+        h_name["text"] == "abc def" and h_name["sel_anchor"] == 0 and
+        h_name["cursor"] == 7);
+    ev_key(h_state, h_nodes, "x");
+    failures += expect("textinput typing replaces selection",
+        h_name["text"] == "x" and h_name["sel_anchor"] == -1);
+    # Click arms sel_anchor == cursor (drag selection); typing
+    # must collapse it, or the first character becomes a
+    # selection the next keystroke deletes (Ledger "-12.50"
+    # lost its minus, 2026-12-15).
+    var h_amt: map = ui_textinput("hamt", 0, 100, 200, 30,
+                                  "", "Importo", 12)["value"];
+    var h_amt_nodes: list = list(h_amt);
+    var h_amt_state: map = dk_state_new();
+    ev_mouse(h_amt_state, h_amt_nodes, 20, 115, 1, true);
+    ev_mouse(h_amt_state, h_amt_nodes, 20, 115, 1, false);
+    ev_key(h_amt_state, h_amt_nodes, "-");
+    ev_key(h_amt_state, h_amt_nodes, "1");
+    ev_key(h_amt_state, h_amt_nodes, "2");
+    ev_key(h_amt_state, h_amt_nodes, ".");
+    ev_key(h_amt_state, h_amt_nodes, "5");
+    ev_key(h_amt_state, h_amt_nodes, "0");
+    failures += expect("textinput click then type keeps first char",
+        h_amt["text"] == "-12.50" and h_amt["sel_anchor"] == -1);
+    var h_area: map = dk_textarea("harea", 0, 140, 300, 80, "");
+    var h_area_nodes: list = list(h_area);
+    var h_area_state: map = dk_state_new();
+    ev_mouse(h_area_state, h_area_nodes, 20, 160, 1, true);
+    ev_mouse(h_area_state, h_area_nodes, 20, 160, 1, false);
+    ev_key(h_area_state, h_area_nodes, "a");
+    ev_key(h_area_state, h_area_nodes, "b");
+    ev_key(h_area_state, h_area_nodes, "Return");
+    ev_key(h_area_state, h_area_nodes, "c");
+    failures += expect("textarea click then type keeps first char",
+        h_area["text"] == "ab\nc" and
+        h_area["sel_anchor"] == -1);
+    ev_ctrl(h_state, h_nodes, "v");
+    failures += expect("textinput paste without selection inserts",
+        h_name["text"] == "x");
+    set(h_state, "clipboard", "ciao mondo");
+    ev_ctrl(h_state, h_nodes, "a");
+    ev_ctrl(h_state, h_nodes, "v");
+    failures += expect("textinput paste replaces selection",
+        h_name["text"] == "ciao mondo");
+    ev_ctrl(h_state, h_nodes, "Left");
+    let word_cursor: int = h_name["cursor"];
+    ev_shift(h_state, h_nodes, "Right");
+    failures += expect("textinput word jump and shift select",
+        word_cursor == 5 and h_name["sel_anchor"] == 5 and
+        h_name["cursor"] == 6);
+    ev_ctrl(h_state, h_nodes, "c");
+    failures += expect("clipboard copy takes textinput selection",
+        h_state["clipboard"] == "m");
+    # Read-only textarea: copy yes, edit/cut/paste refused.
+    var ro: map = dk_textarea("ro", 0, 120, 300, 80, "log riga");
+    set(ro, "read_only", true);
+    var ro_nodes: list = list(ro);
+    var ro_state: map = dk_state_new();
+    ev_mouse(ro_state, ro_nodes, 30, 140, 1, true);
+    ev_mouse(ro_state, ro_nodes, 30, 140, 1, false);
+    ev_ctrl(ro_state, ro_nodes, "a");
+    ev_ctrl(ro_state, ro_nodes, "c");
+    let ro_cut: map = ev_ctrl(ro_state, ro_nodes, "x");
+    ev_key(ro_state, ro_nodes, "z");
+    ev_key(ro_state, ro_nodes, "BackSpace");
+    failures += expect("textarea read-only refuses edits",
+        ro["text"] == "log riga" and
+        ro_state["clipboard"] == "log riga" and
+        ro_cut["action"] == "readonly");
+    # Disabled: no selection fill, no focus ring, muted text.
+    var d_tree: map = dk_tree("dtree", 0, 0, 200, 90,
+        list(tree_item("uno", 0, true), tree_item("due", 0, true)));
+    set(d_tree, "disabled", true);
+    set(d_tree, "selected", 0);
+    let d_cmds: list = dk_render(list(d_tree), dark, "dtree")["value"];
+    failures += expect("disabled tree muted, no sel fill or ring",
+        count_rrect_color(d_cmds, dark["sel"]) == 0 and
+        count_rrect_color(d_cmds, dark["accent"]) == 0);
+    var d_btn: map = ui_label(ui_color(ui_node("button", 0, 0, 120, 34),
+        light["panel2"][0], light["panel2"][1],
+        light["panel2"][2]), "Ok", "dbtn");
+    set(d_btn, "disabled", true);
+    let d_btn_cmds: list = dk_render(list(d_btn), light, "")["value"];
+    var dark_fill: bool = false;
+    var di: int = 0;
+    while (di < len(d_btn_cmds)) {
+        if (d_btn_cmds[di][0] == "rrect" and
+            d_btn_cmds[di][6] < 100) {
+            dark_fill = true;
+        }
+        di = di + 1;
+    }
+    failures += expect("disabled light button not darkened",
+        not dark_fill and
+        ptext_color(d_btn_cmds, "Ok")[0] == light["muted"][0]);
+    # Menu dropdown clamped inside the bar; separator hover
+    # clears the command cursor.
+    var m_state: map = dk_state_new();
+    ev_mouse(m_state, h_nodes, dk_menu_item_x(h_bar, 2) + 10, 15,
+             1, true);
+    failures += expect("menu dropdown clamped to bar",
+        dk_dropdown_x(h_bar) + dk_dropdown_w(h_bar) <= 400 and
+        m_state["ui_hover"] == "");
+    ev_mouse(m_state, h_nodes, dk_menu_item_x(h_bar, 0) + 10, 15,
+             0, false);
+    let sep_y: int = 30 + 4 + dk_menu_row_h() + 12;
+    ev_mouse(m_state, h_nodes, dk_menu_item_x(h_bar, 0) + 30, sep_y,
+             0, false);
+    failures += expect("menu separator hover clears cursor",
+        h_bar["menu_cursor"] == -1);
+    # Dialog selected button: accent only while focused.
+    var dlg2: map = dk_dialog("dlg2", 100, 80, 320, 180, "Titolo",
+                              "Corpo", list("Annulla", "Chiudi"));
+    set(dlg2, "open", true);
+    set(dlg2, "selected", 1);
+    let dlg_unfocused: list = dk_render(list(dlg2), dark,
+                                         "other")["value"];
+    let dlg_focused: list = dk_render(list(dlg2), dark,
+                                       "dlg2")["value"];
+    failures += expect("dialog button accent only when focused",
+        count_rrect_color(dlg_unfocused, dark["accent"]) == 1 and
+        count_rrect_color(dlg_focused, dark["accent"]) == 2);
+    # Progress at 100%: percentage readable on the fill; bright
+    # fills take dark text by real contrast.
+    var full: map = ui_progress("full", 0, 0, 200, 22, "Build",
+                                1.0)["value"];
+    let full_cmds: list = dk_render(list(full), dark, "")["value"];
+    let on_accent: list = ui_on_color(dark["accent"][0], dark["accent"][1], dark["accent"][2]);
+    failures += expect("progress 100% label on fill contrast",
+        ptext_color(full_cmds, "100%")[0] == on_accent[0] and
+        ui_on_color(34, 197, 94)[0] < 100);
+    # Listbox selected row stops before the scrollbar.
+    var lb_items: list = list();
+    var li: int = 0;
+    while (li < 20) { push(lb_items, "item" + str(li)); li += 1; }
+    var lb: map = ui_listbox("lb", 0, 0, 200, 110,
+                             lb_items, 0, 5)["value"];
+    set(lb, "selected", 0);
+    let lb_cmds: list = dk_render(list(lb), dark, "")["value"];
+    var sel_w: int = 0;
+    var lb_i: int = 0;
+    while (lb_i < len(lb_cmds)) {
+        if (lb_cmds[lb_i][0] == "rrect" and
+            lb_cmds[lb_i][6] == dark["sel"][0] and
+            lb_cmds[lb_i][7] == dark["sel"][1]) {
+            sel_w = lb_cmds[lb_i][3];
+        }
+        lb_i = lb_i + 1;
+    }
+    failures += expect("listbox selection clear of scrollbar",
+        sel_w > 0 and sel_w <= 200 - 14);
 
     print("FAILURES", failures);
     return failures;

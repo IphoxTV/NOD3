@@ -14,6 +14,9 @@
 #     ["clear",r,g,b] ["rect",x,y,w,h,r,g,b] ["box",x,y,w,h,t,r,g,b]
 #     ["rrect",x,y,w,h,radius,r,g,b] (filled rounded rect, AA
 #     corners, radius clamps to min(w,h)/2, radius 0 = rect)
+#     ["rbox",x,y,w,h,radius,thickness,r,g,b] (rounded border
+#     ring inside the rrect shape, AA both edges: the border/
+#     focus/hover companion of rrect, never square "box" over it)
 #     ["line",x1,y1,x2,y2,t,r,g,b] ["circle",cx,cy,rad,filled,r,g,b]
 #     ["pixel",x,y,r,g,b] ["text",x,y,scale,r,g,b,"TEXT"] (3x5 font,
 #     uppercase folded) ["ptext",x,y,size,r,g,b,"Text"] (proportional

@@ -39,10 +39,15 @@ fn main() -> int {
     let teapot: map = g3_teapot_simple()["value"];
     let tscene: map = g3_render(teapot, g3_mat_identity(), vp,
         0, 0, 320, 240, list(1, 2, 3), list(0, 0, 0), true);
+    # Teapot anchor re-measured 2026-12-15 after the
+    # g3_lathe outward-winding fix (was 1735171081 with the
+    # lathe body wound inward; culled drawn is now 316 of
+    # 632 faces, the near side, not the far interior).
     failures = failures + expect("teapot hash anchor",
         len(teapot["faces"]) == 632 and
+        tscene["value"]["drawn"] == 316 and
         g3_commands_hash(tscene["value"]["commands"]) ==
-        1735171081);
+        1950101764);
     # ---- homogeneous clipping ----
     let inside: list = g3_clip_triangle(
         list(0, 0, 0, 1, 0, 0), list(0.5, 0, 0, 1, 1, 0),
@@ -195,6 +200,38 @@ fn main() -> int {
         sphere_scene["value"]["pixels"] > 500 and
         color_pixels(sphere_scene["value"]["commands"], 0) > 50 and
         color_pixels(sphere_scene["value"]["commands"], 2) > 50);
+    # Lathe winding lock (2026-12-15): sphere/cone/lathe are
+    # outward CCW, so culling drops only back faces and the
+    # frame is identical to the unculled render. Inward
+    # winding culled the near side instead (hash differed).
+    let lathe_mesh: map = g3_lathe(list(list(0, -0.8),
+        list(0.8, -0.8), list(1, 0), list(0.6, 0.7),
+        list(0, 0.9)), 24, list(90, 120, 220))["value"];
+    let cone_mesh: map = g3_cone(1, 1.6, 24,
+        list(80, 180, 90))["value"];
+    var winding_ok: bool = true;
+    var wi: int = 0;
+    let winding_meshes: list = list(sphere, cone_mesh,
+                                    lathe_mesh);
+    while (wi < len(winding_meshes)) {
+        let wm: map = winding_meshes[wi];
+        let wc: map = g3_render(wm, g3_mat_identity(), vp,
+            0, 0, 320, 240, list(1, 2, 3), list(10, 10, 20),
+            true);
+        let wu: map = g3_render(wm, g3_mat_identity(), vp,
+            0, 0, 320, 240, list(1, 2, 3), list(10, 10, 20),
+            false);
+        if (not wc["ok"] or not wu["ok"] or
+            g3_commands_hash(wc["value"]["commands"]) !=
+                g3_commands_hash(wu["value"]["commands"]) or
+            wc["value"]["drawn"] >= wu["value"]["drawn"]) {
+            winding_ok = false;
+        }
+        wi = wi + 1;
+    }
+    failures = failures + expect(
+        "lathe/sphere/cone outward winding cull==unculled",
+        winding_ok);
     failures = failures + expect("set_uvs length error",
         g3_set_uvs(cube, list(list(0, 0)))["error"] ==
         "invalid_mesh");

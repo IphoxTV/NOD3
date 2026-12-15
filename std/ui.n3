@@ -6,12 +6,21 @@
 # Node: {kind:"rect"|"text"|"button", x,y,w,h, r,g,b, text, id}
 # Text renders as ["ptext",x,y,size,r,g,b,text] (proportional AA
 # font, size 9..28, y = top) and panels/buttons as
-# ["rrect",x,y,w,h,radius,r,g,b]; the old 3x5 "text" command is no
+# ["rrect",x,y,w,h,radius,r,g,b] and rounded borders as
+# ["rbox",x,y,w,h,radius,thickness,r,g,b] (never a square "box"
+# over a rounded fill: its corners stick out); the old 3x5 "text" command is no
 # longer emitted by ui/desktop. Body size 13, small 11, titles
 # 16-18. Recommended widget heights: checkbox/radio 24, slider 36
 # with label (20 without), textinput 30, listbox row 22, menu/tabs
 # 30, progress 22, button 34. Constructors keep their historical
 # minimums so existing screens still build; rendering adapts.
+# State colours come from the theme palette, never hard-coded:
+# focus ring accent 2px, hover ring muted 1px (suppressed under
+# focus and on disabled nodes), disabled widgets mute their text
+# and selection instead of darkening. Textinput has a real
+# selection (sel_anchor): Ctrl+A, shift+arrows/Home/End, word
+# jumps with Ctrl+arrows, drag/shift-click select, typing and
+# paste replace the selection; Ctrl+letter never types.
 # No imports: UI data must not drag file capabilities into a
 # graphics-only program (bytes.n3 wrappers need file_read/write).
 fn ui_ok(value: any) -> map {
@@ -107,6 +116,22 @@ fn ui_rrect(cmds: list, x: int, y: int, w: int, h: int,
     push(cmds, list("rrect", x, y, w, h, rad, r, g, b));
     return nil;
 }
+# One corner radius for every control (button, tab segment,
+# textinput, menu, checkbox...): selected and unselected states
+# share the exact same shape, only fill/border colours change.
+# Rows inside a panel use 4, panels/cards 8 (desktop).
+fn ui_radius() -> int { return 6; }
+fn ui_rbox(cmds: list, x: int, y: int, w: int, h: int,
+           radius: int, thick: int, r: int, g: int,
+           b: int) -> nil {
+    if (w <= 0 or h <= 0 or thick <= 0) { return nil; }
+    var rad: int = radius;
+    if (rad < 0) { rad = 0; }
+    if (rad * 2 > w) { rad = floor(w / 2); }
+    if (rad * 2 > h) { rad = floor(h / 2); }
+    push(cmds, list("rbox", x, y, w, h, rad, thick, r, g, b));
+    return nil;
+}
 # Body size for a widget of height h.
 fn ui_font_for_h(h: int) -> int {
     if (h >= 38) { return 16; }
@@ -114,9 +139,31 @@ fn ui_font_for_h(h: int) -> int {
     if (h >= 20) { return 13; }
     return 11;
 }
+# WCAG relative luminance of an [r,g,b] colour (0..1).
+fn ui_luminance(r: int, g: int, b: int) -> num {
+    let channels: list = list(r, g, b);
+    let weights: list = list(0.2126, 0.7152, 0.0722);
+    var total: num = 0;
+    var i: int = 0;
+    while (i < 3) {
+        var v: num = channels[i] / 255;
+        if (v <= 0.03928) { v = v / 12.92; }
+        else { v = pow((v + 0.055) / 1.055, 2.4); }
+        total = total + weights[i] * v;
+        i = i + 1;
+    }
+    return total;
+}
 fn ui_on_color(r: int, g: int, b: int) -> list {
-    # Readable text colour on a filled surface of colour r/g/b.
-    if (r * 299 + g * 587 + b * 114 > 150000) {
+    # Readable text colour on a filled surface of colour r/g/b:
+    # whichever of near-black / white has the higher WCAG
+    # contrast against the fill. (A luma threshold put white
+    # text on bright green at ~2.2:1; dark text is ~8:1 there.)
+    let lum: num = ui_luminance(r, g, b);
+    let dark_ratio: num = (lum + 0.05) /
+        (ui_luminance(20, 24, 32) + 0.05);
+    let light_ratio: num = 1.05 / (lum + 0.05);
+    if (dark_ratio >= light_ratio) {
         return list(20, 24, 32);
     }
     return list(255, 255, 255);
@@ -138,10 +185,12 @@ fn ui_label(n: map, text: str, id: str) -> map {
 }
 fn ui_button_text(cmds: list, n: map, r: int, g: int,
                    b: int) -> nil {
+    return ui_button_text_fg(cmds, n, ui_on_color(r, g, b));
+}
+fn ui_button_text_fg(cmds: list, n: map, fg: list) -> nil {
     let size: int = ui_font_for_h(get(n, "h"));
     let shown: str = ui_truncate(get(n, "text"), size,
                                  get(n, "w") - 16);
-    let fg: list = ui_on_color(r, g, b);
     var tx: int = get(n, "x") +
         floor((get(n, "w") - ui_text_width(shown, size)) / 2);
     if (tx < get(n, "x") + 4) { tx = get(n, "x") + 4; }
@@ -174,8 +223,15 @@ fn ui_render(nodes: list, bg: list) -> map {
         let kind: str = get(n, "kind");
         if (kind == "rect" or kind == "button") {
             ui_rrect(cmds, get(n, "x"), get(n, "y"), get(n, "w"),
-                     get(n, "h"), 7, get(n, "r"), get(n, "g"),
-                     get(n, "b"));
+                     get(n, "h"), ui_radius(), get(n, "r"),
+                     get(n, "g"), get(n, "b"));
+            if (kind == "button") {
+                ui_rbox(cmds, get(n, "x"), get(n, "y"),
+                        get(n, "w"), get(n, "h"), ui_radius(), 1,
+                        floor(get(n, "r") * 2 / 3),
+                        floor(get(n, "g") * 2 / 3),
+                        floor(get(n, "b") * 2 / 3));
+            }
             if (kind == "button" and len(get(n, "text")) > 0) {
                 ui_button_text(cmds, n, get(n, "r"), get(n, "g"),
                                get(n, "b"));
@@ -338,8 +394,15 @@ fn ui_input_event(state: map, nodes: list, event: map) -> map {
             }
             i2 = i2 - 1;
         }
-        if (type(hit2) == "str") { set(state, "hover", hit2); }
-        else { set(state, "hover", ""); }
+        if (not get(event, "down") and
+            get(event, "button") == 0 and
+            len(get(state, "dragging")) > 0) {
+            # Pointer capture: hover stays on the dragged widget
+            # even when the pointer leaves its rectangle.
+            set(state, "hover", get(state, "dragging"));
+        } else if (type(hit2) == "str") {
+            set(state, "hover", hit2);
+        } else { set(state, "hover", ""); }
         if (get(event, "down") and type(hit2) == "str") {
             set(state, "clicked", hit2);
             if (get(ui_find(nodes, hit2), "kind") != "progress") {
@@ -374,14 +437,23 @@ fn ui_input_event(state: map, nodes: list, event: map) -> map {
         # keys edit a textinput). Tab always traverses, so no
         # widget can trap the keyboard. Old node kinds consume
         # nothing: their behavior below is unchanged.
+        let ctrl: bool = has(event, "ctrl") and get(event, "ctrl");
+        let shift: bool = has(event, "shift") and
+            get(event, "shift");
         if (key != "Tab" and at >= 0) {
             let focused: any = ui_find(nodes, ids[at]);
             if (type(focused) == "map" and
-                ui_widget_key(nodes, focused, state, key)) {
+                ui_widget_key_mod(nodes, focused, state, key,
+                                  ctrl, shift)) {
                 return state;
             }
         }
-        if (key == "Tab" or key == "Down" or key == "Right") {
+        if (key == "Tab" and shift) {
+            var prev_tab: int = at - 1;
+            if (prev_tab < 0) { prev_tab = len(ids) - 1; }
+            set(state, "focus", ids[prev_tab]);
+        } else if (key == "Tab" or key == "Down" or
+                   key == "Right") {
             set(state, "focus", ids[(at + 1) % len(ids)]);
         } else if (key == "Up" or key == "Left") {
             var prev: int = at - 1;
@@ -406,10 +478,11 @@ fn ui_render_focus(nodes: list, bg: list, focus: str) -> map {
     var i: int = 0;
     while (i < len(nodes)) {
         let n: map = nodes[i];
-        if (len(focus) > 0 and get(n, "id") == focus) {
-            push(cmds, list("box", get(n, "x") - 2, get(n, "y") - 2,
-                            get(n, "w") + 4, get(n, "h") + 4,
-                            2, 255, 255, 0));
+        if (len(focus) > 0 and get(n, "id") == focus and
+            not (has(n, "disabled") and get(n, "disabled"))) {
+            ui_rbox(cmds, get(n, "x") - 2, get(n, "y") - 2,
+                    get(n, "w") + 4, get(n, "h") + 4,
+                    ui_radius() + 2, 2, 96, 165, 250);
         }
         i = i + 1;
     }
@@ -417,8 +490,10 @@ fn ui_render_focus(nodes: list, bg: list, focus: str) -> map {
 }
 
 # ---- Refinements (SUPERARE2 blocco 6): disabled, hover, wrap ----
-# A node may carry "disabled": true. Disabled nodes render dimmed
-# (colors halved), never take focus, and clicks/hover pass over
+# A node may carry "disabled": true. Disabled nodes render muted
+# (palette themes: muted text on panel surfaces, never darker
+# than enabled; built-in palette: colours halved), never take
+# focus, and clicks/hover pass over
 # them (hit-testing skips them, so a node below can still win).
 # Input state gains "hover" (id under the mouse, "" for none),
 # updated on every mouse event, down or move. Home/End jump to
@@ -499,17 +574,47 @@ fn ui_render_state_pal(nodes: list, bg: list, focus: str,
         var r: int = get(n, "r");
         var g: int = get(n, "g");
         var b: int = get(n, "b");
-        if (ui_disabled(n)) {
+        if (ui_disabled(n) and type(palette) == "map" and
+            (kind == "rect" or kind == "button")) {
+            # Halving a light fill makes a disabled button DARKER
+            # and more prominent than an enabled one. With a
+            # palette, disabled means panel2 fill + muted text.
+            let fill: list = ui_pal(palette, "panel2", r, g, b,
+                                    false);
+            r = fill[0]; g = fill[1]; b = fill[2];
+        } else if (ui_disabled(n)) {
             r = floor(r / 2); g = floor(g / 2); b = floor(b / 2);
         }
         if (kind == "rect" or kind == "button") {
             ui_rrect(cmds, get(n, "x"), get(n, "y"), get(n, "w"),
-                     get(n, "h"), 7, r, g, b);
+                     get(n, "h"), ui_radius(), r, g, b);
+            if (kind == "button") {
+                let edge: list = ui_pal(palette, "border",
+                                        floor(r * 2 / 3),
+                                        floor(g * 2 / 3),
+                                        floor(b * 2 / 3),
+                                        ui_disabled(n));
+                ui_rbox(cmds, get(n, "x"), get(n, "y"),
+                        get(n, "w"), get(n, "h"), ui_radius(), 1,
+                        edge[0], edge[1], edge[2]);
+            }
             if (kind == "button" and len(get(n, "text")) > 0) {
-                ui_button_text(cmds, n, r, g, b);
+                if (ui_disabled(n) and type(palette) == "map") {
+                    ui_button_text_fg(cmds, n,
+                        ui_pal(palette, "muted", r, g, b, false));
+                } else {
+                    ui_button_text(cmds, n, r, g, b);
+                }
             }
         } else if (kind == "text") {
-            ui_text_node(cmds, n, r, g, b);
+            if (ui_disabled(n) and type(palette) == "map") {
+                let muted_c: list = ui_pal(palette, "muted",
+                                            r, g, b, false);
+                ui_text_node(cmds, n, muted_c[0], muted_c[1],
+                             muted_c[2]);
+            } else {
+                ui_text_node(cmds, n, r, g, b);
+            }
         } else if (ui_is_widget(kind)) {
             let werr: str = ui_widget_cmds_pal(cmds, n, focus,
                                                ui_disabled(n),
@@ -518,19 +623,33 @@ fn ui_render_state_pal(nodes: list, bg: list, focus: str,
         } else { return ui_err("invalid_ui_node:" + kind); }
         i = i + 1;
     }
+    # Hover = thin muted ring, focus = 2px accent ring, both
+    # from the palette when there is one. (Hard white hover was
+    # invisible on the light theme, hard yellow focus was
+    # off-theme everywhere and 1.07:1 on a light panel.) Hover
+    # and focus on the same node draw only the focus ring; a
+    # textinput's accent border + caret already show focus, so
+    # it gets no second concentric ring.
+    let hover_c: list = ui_pal(palette, "muted", 150, 158, 168,
+                               false);
+    let focus_c: list = ui_pal(palette, "accent", 96, 165, 250,
+                               false);
     i = 0;
     while (i < len(nodes)) {
         let n: map = nodes[i];
         if (len(hover) > 0 and get(n, "id") == hover and
-            not ui_disabled(n)) {
-            push(cmds, list("box", get(n, "x") - 1, get(n, "y") - 1,
-                            get(n, "w") + 2, get(n, "h") + 2,
-                            1, 255, 255, 255));
+            hover != focus and not ui_disabled(n)) {
+            ui_rbox(cmds, get(n, "x") - 1, get(n, "y") - 1,
+                    get(n, "w") + 2, get(n, "h") + 2,
+                    ui_radius() + 1, 1,
+                    hover_c[0], hover_c[1], hover_c[2]);
         }
-        if (len(focus) > 0 and get(n, "id") == focus) {
-            push(cmds, list("box", get(n, "x") - 2, get(n, "y") - 2,
-                            get(n, "w") + 4, get(n, "h") + 4,
-                            2, 255, 255, 0));
+        if (len(focus) > 0 and get(n, "id") == focus and
+            not ui_disabled(n) and get(n, "kind") != "textinput") {
+            ui_rbox(cmds, get(n, "x") - 2, get(n, "y") - 2,
+                    get(n, "w") + 4, get(n, "h") + 4,
+                    ui_radius() + 2, 2,
+                    focus_c[0], focus_c[1], focus_c[2]);
         }
         i = i + 1;
     }
@@ -657,7 +776,11 @@ fn ui_widget_check(n: map) -> str {
             len(get(n, "text")) > get(n, "max_len") or
             get(n, "cursor") < 0 or
             get(n, "cursor") > len(get(n, "text")) or
-            type(get(n, "placeholder")) != "str") {
+            type(get(n, "placeholder")) != "str" or
+            (has(n, "sel_anchor") and
+             (not ui_wfield_int(n, "sel_anchor") or
+              get(n, "sel_anchor") < -1 or
+              get(n, "sel_anchor") > len(get(n, "text"))))) {
             return "invalid_widget:" + id + ":textinput";
         }
     } else {
@@ -741,6 +864,7 @@ fn ui_textinput(id: str, x: int, y: int, w: int, h: int,
     set(n, "placeholder", placeholder);
     set(n, "max_len", max_len);
     set(n, "cursor", len(text));
+    set(n, "sel_anchor", -1);
     return ui_ok(n);
 }
 fn ui_listbox(id: str, x: int, y: int, w: int, h: int,
@@ -854,6 +978,7 @@ fn ui_set_text(n: map, text: str) -> map {
     }
     set(n, "text", text);
     set(n, "cursor", len(text));
+    set(n, "sel_anchor", -1);
     return ui_ok(text);
 }
 # The widget's current value: checked / value / text / selected.
@@ -913,30 +1038,93 @@ fn ui_shade(v: int, dim: bool) -> int {
     if (dim) { return floor(v / 2); }
     return v;
 }
-# Palette colour (dk_theme-shaped map) or the built-in default,
-# dimmed for disabled widgets.
+# Palette colour (dk_theme-shaped map) or the built-in default.
+# Disabled (dim) with a palette maps to the theme's muted
+# family instead of halving: halving a light palette makes
+# disabled surfaces darker and text stronger than enabled.
+# Without a palette (built-in dark) halving still dims.
 fn ui_pal(palette: any, key: str, dr: int, dg: int, db: int,
            dim: bool) -> list {
+    var want: str = key;
+    if (dim and type(palette) == "map") {
+        if (key == "text" or key == "on_sel" or
+            key == "on_accent" or key == "accent") {
+            want = "muted";
+        } else if (key == "sel") {
+            want = "panel2";
+        }
+        dim = false;
+    }
     var r: int = dr;
     var g: int = dg;
     var b: int = db;
-    if (type(palette) == "map" and has(palette, key) and
-        type(get(palette, key)) == "list" and
-        len(get(palette, key)) == 3) {
-        r = get(palette, key)[0];
-        g = get(palette, key)[1];
-        b = get(palette, key)[2];
+    if (type(palette) == "map" and has(palette, want) and
+        type(get(palette, want)) == "list" and
+        len(get(palette, want)) == 3) {
+        r = get(palette, want)[0];
+        g = get(palette, want)[1];
+        b = get(palette, want)[2];
     }
     return list(ui_shade(r, dim), ui_shade(g, dim),
                 ui_shade(b, dim));
 }
+# Selection span [lo, hi) of a textinput, empty when no anchor.
+fn ui_sel_span(n: map) -> list {
+    let cursor: int = get(n, "cursor");
+    if (not has(n, "sel_anchor") or get(n, "sel_anchor") < 0 or
+        get(n, "sel_anchor") == cursor) {
+        return list(cursor, cursor);
+    }
+    if (get(n, "sel_anchor") < cursor) {
+        return list(get(n, "sel_anchor"), cursor);
+    }
+    return list(cursor, get(n, "sel_anchor"));
+}
+# Delete the textinput selection; true when there was one.
+fn ui_text_delete_selection(n: map) -> bool {
+    let span: list = ui_sel_span(n);
+    if (span[1] <= span[0]) { return false; }
+    let text: str = get(n, "text");
+    set(n, "text", slice(text, 0, span[0]) +
+        slice(text, span[1], len(text)));
+    set(n, "cursor", span[0]);
+    set(n, "sel_anchor", -1);
+    return true;
+}
+# Word-boundary offset from cursor in direction dir (-1/+1):
+# skip spaces, then skip non-spaces (Ctrl+Left/Right, Ctrl+Del).
+fn ui_word_offset(text: str, cursor: int, dir: int) -> int {
+    var i: int = cursor;
+    if (dir < 0) {
+        while (i > 0 and slice(text, i - 1, i) == " ") {
+            i = i - 1;
+        }
+        while (i > 0 and slice(text, i - 1, i) != " ") {
+            i = i - 1;
+        }
+    } else {
+        while (i < len(text) and slice(text, i, i + 1) == " ") {
+            i = i + 1;
+        }
+        while (i < len(text) and slice(text, i, i + 1) != " ") {
+            i = i + 1;
+        }
+    }
+    return i;
+}
 fn ui_wpanel_pal(cmds: list, x: int, y: int, w: int, h: int,
                  dim: bool, palette: any, fill_key: str) -> nil {
+    return ui_wpanel_pal_r(cmds, x, y, w, h, dim, palette,
+                           fill_key, ui_radius());
+}
+fn ui_wpanel_pal_r(cmds: list, x: int, y: int, w: int, h: int,
+                   dim: bool, palette: any, fill_key: str,
+                   radius: int) -> nil {
     let fill: list = ui_pal(palette, fill_key, 30, 34, 42, dim);
     let edge: list = ui_pal(palette, "border", 130, 140, 150, dim);
-    ui_rrect(cmds, x, y, w, h, 6, fill[0], fill[1], fill[2]);
-    push(cmds, list("box", x, y, w, h, 1,
-                    edge[0], edge[1], edge[2]));
+    ui_rrect(cmds, x, y, w, h, radius, fill[0], fill[1], fill[2]);
+    ui_rbox(cmds, x, y, w, h, radius, 1,
+            edge[0], edge[1], edge[2]);
     return nil;
 }
 fn ui_wpanel(cmds: list, x: int, y: int, w: int, h: int,
@@ -970,24 +1158,32 @@ fn ui_widget_cmds_pal(cmds: list, n: map, focus: str,
     let y: int = get(n, "y");
     let w: int = get(n, "w");
     let h: int = get(n, "h");
-    let ar: int = ui_shade(get(n, "r"), dim);
-    let ag: int = ui_shade(get(n, "g"), dim);
-    let ab: int = ui_shade(get(n, "b"), dim);
+    var ar: int = ui_shade(get(n, "r"), dim);
+    var ag: int = ui_shade(get(n, "g"), dim);
+    var ab: int = ui_shade(get(n, "b"), dim);
+    if (dim and type(palette) == "map") {
+        # Node accent of a disabled widget reads as muted, not
+        # as a halved (in light themes: darkened) accent.
+        let muted_a: list = ui_pal(palette, "muted", ar, ag, ab,
+                                    false);
+        ar = muted_a[0]; ag = muted_a[1]; ab = muted_a[2];
+    }
     let fg: list = ui_pal(palette, "text", 235, 240, 245, dim);
     let muted: list = ui_pal(palette, "muted", 150, 158, 168, dim);
-    var sel: list = ui_pal(palette, "sel", ar, ag, ab, false);
+    var sel: list = ui_pal(palette, "sel", ar, ag, ab, dim);
     if (type(palette) != "map") { sel = list(ar, ag, ab); }
     var on_sel: list = ui_pal(palette, "on_sel", 10, 14, 20, dim);
     if (type(palette) != "map") {
         on_sel = ui_on_color(ar, ag, ab);
     }
     let size: int = ui_font_for_h(h);
-    let focused: bool = len(focus) > 0 and focus == get(n, "id");
+    let focused: bool = len(focus) > 0 and focus == get(n, "id") and
+        not dim;
     if (kind == "checkbox" or kind == "radio") {
         let cy: int = y + floor(h / 2);
         if (kind == "checkbox") {
-            ui_wpanel_pal(cmds, x, cy - 8, 16, 16, dim, palette,
-                          "panel");
+            ui_wpanel_pal_r(cmds, x, cy - 8, 16, 16, dim, palette,
+                            "panel", 4);
             if (get(n, "checked")) {
                 push(cmds, list("line", x + 3, cy, x + 7, cy + 5,
                                 2, ar, ag, ab));
@@ -1029,12 +1225,14 @@ fn ui_widget_cmds_pal(cmds: list, n: map, focus: str,
         let thumb_x: int = x + 7 + fill_w - 6;
         ui_rrect(cmds, thumb_x, track_y - 6, 12, 17, 5,
                  ar, ag, ab);
-        push(cmds, list("box", thumb_x, track_y - 6, 12, 17, 1,
-                        fg[0], fg[1], fg[2]));
+        let thumb_edge: list = ui_pal(palette, "border",
+                                       130, 140, 150, dim);
+        ui_rbox(cmds, thumb_x, track_y - 6, 12, 17, 5, 1,
+                thumb_edge[0], thumb_edge[1], thumb_edge[2]);
     } else if (kind == "textinput") {
         ui_wpanel_pal(cmds, x, y, w, h, dim, palette, "panel");
         if (focused) {
-            push(cmds, list("box", x, y, w, h, 1, ar, ag, ab));
+            ui_rbox(cmds, x, y, w, h, ui_radius(), 1, ar, ag, ab);
         }
         let ty: int = y + floor((h - size) / 2);
         if (len(get(n, "text")) == 0) {
@@ -1043,10 +1241,52 @@ fn ui_widget_cmds_pal(cmds: list, n: map, focus: str,
                      get(n, "placeholder"), w - 20);
         } else {
             let start: int = ui_text_start(n);
-            let shown: str = slice(get(n, "text"), start,
-                                   len(get(n, "text")));
-            ui_ptext(cmds, x + 10, ty, size, fg[0], fg[1], fg[2],
-                     shown, w - 20);
+            let text: str = get(n, "text");
+            let span: list = ui_sel_span(n);
+            if (span[1] > span[0] and span[1] > start) {
+                # Selection highlight + selected glyphs in on_sel
+                # (white text on a yellow high-contrast selection
+                # was unreadable); unfocused it stays visible in
+                # panel2 with normal text colour.
+                var sel_fill: list = sel;
+                var sel_fg: list = on_sel;
+                if (not focused) {
+                    sel_fill = ui_pal(palette, "panel2",
+                                      52, 58, 68, dim);
+                    sel_fg = fg;
+                }
+                var from: int = span[0];
+                if (from < start) { from = start; }
+                let sel_x: int = x + 10 + floor(ui_text_width(
+                    slice(text, start, from), size) + 0.5);
+                var sel_w: int = floor(ui_text_width(
+                    slice(text, from, span[1]), size) + 0.5);
+                if (sel_x + sel_w > x + w - 4) {
+                    sel_w = x + w - 4 - sel_x;
+                }
+                if (sel_w > 0) {
+                    ui_rrect(cmds, sel_x, y + 4, sel_w, h - 8, 3,
+                             sel_fill[0], sel_fill[1],
+                             sel_fill[2]);
+                }
+                ui_ptext(cmds, x + 10, ty, size,
+                         fg[0], fg[1], fg[2],
+                         slice(text, start, from), w - 20);
+                ui_ptext(cmds, sel_x, ty, size,
+                         sel_fg[0], sel_fg[1], sel_fg[2],
+                         slice(text, from, span[1]),
+                         x + w - 10 - sel_x);
+                let after_x: int = x + 10 + floor(ui_text_width(
+                    slice(text, start, span[1]), size) + 0.5);
+                ui_ptext(cmds, after_x, ty, size,
+                         fg[0], fg[1], fg[2],
+                         slice(text, span[1], len(text)),
+                         x + w - 10 - after_x);
+            } else {
+                let shown: str = slice(text, start, len(text));
+                ui_ptext(cmds, x + 10, ty, size,
+                         fg[0], fg[1], fg[2], shown, w - 20);
+            }
         }
         if (focused) {
             let before: str = slice(get(n, "text"),
@@ -1062,6 +1302,10 @@ fn ui_widget_cmds_pal(cmds: list, n: map, focus: str,
         let items: list = get(n, "items");
         let visible: int = get(n, "visible");
         let row_h: int = floor(h / visible);
+        # Selected row stops before the scrollbar track instead
+        # of running underneath its thumb.
+        var row_w: int = w - 4;
+        if (len(items) > visible) { row_w = w - 14; }
         var row: int = 0;
         while (row < visible) {
             let index: int = get(n, "offset") + row;
@@ -1069,7 +1313,7 @@ fn ui_widget_cmds_pal(cmds: list, n: map, focus: str,
                 let ry: int = y + row * row_h;
                 var row_fg: list = fg;
                 if (index == get(n, "selected")) {
-                    ui_rrect(cmds, x + 2, ry + 1, w - 4,
+                    ui_rrect(cmds, x + 2, ry + 1, row_w,
                              row_h - 2, 4,
                              sel[0], sel[1], sel[2]);
                     row_fg = on_sel;
@@ -1077,7 +1321,7 @@ fn ui_widget_cmds_pal(cmds: list, n: map, focus: str,
                 ui_ptext(cmds, x + 10,
                          ry + floor((row_h - 13) / 2), 13,
                          row_fg[0], row_fg[1], row_fg[2],
-                         items[index], w - 24);
+                         items[index], row_w - 20);
             }
             row = row + 1;
         }
@@ -1134,14 +1378,26 @@ fn ui_widget_cmds_pal(cmds: list, n: map, focus: str,
         if (h >= 24) { psize = 13; }
         let pct: str = str(floor(frac * 100 + 0.5)) + "%";
         let pct_w: num = ui_text_width(pct, psize);
+        # Label and percentage switch to the on-fill colour when
+        # the fill actually reaches their midpoint (at 100% the
+        # percentage sits on the accent fill: theme text there
+        # was ~2.3:1).
         var label_fg: list = fg;
-        if (frac > 0.35) { label_fg = ui_on_color(ar, ag, ab); }
+        let label_w: num = ui_text_width(get(n, "text"), psize);
+        if (x + 2 + fill_w > x + 10 + label_w / 2) {
+            label_fg = ui_on_color(ar, ag, ab);
+        }
+        var pct_fg: list = fg;
+        let pct_x: int = x + w - 10 - floor(pct_w + 0.5);
+        if (x + 2 + fill_w > pct_x + pct_w / 2) {
+            pct_fg = ui_on_color(ar, ag, ab);
+        }
         ui_ptext(cmds, x + 10, y + floor((h - psize) / 2), psize,
                  label_fg[0], label_fg[1], label_fg[2],
                  get(n, "text"), w - 24 - pct_w);
-        ui_ptext(cmds, x + w - 10 - floor(pct_w + 0.5),
+        ui_ptext(cmds, pct_x,
                  y + floor((h - psize) / 2), psize,
-                 fg[0], fg[1], fg[2], pct, 48);
+                 pct_fg[0], pct_fg[1], pct_fg[2], pct, 48);
     } else if (kind == "menu") {
         ui_wpanel_pal(cmds, x, y, w, h, dim, palette, "panel");
         ui_ptext(cmds, x + 10, y + floor((h - size) / 2), size,
@@ -1178,13 +1434,25 @@ fn ui_widget_cmds_pal(cmds: list, n: map, focus: str,
             var tw: int = tab_w;
             if (i == len(items) - 1) { tw = x + w - tx; }
             var tab_fg: list = fg;
+            # Segmented control: every segment is the same
+            # inset rounded rect; only fill/border/text colours
+            # mark the selected one. (The old unselected path
+            # drew a full-size square-bordered panel, so
+            # Generale looked rounded and Build/Debug square.)
             if (i == get(n, "selected")) {
-                ui_rrect(cmds, tx + 1, y + 1, tw - 2, h - 2, 6,
-                         sel[0], sel[1], sel[2]);
+                ui_rrect(cmds, tx + 1, y + 1, tw - 2, h - 2,
+                         ui_radius(), sel[0], sel[1], sel[2]);
                 tab_fg = on_sel;
             } else {
-                ui_wpanel_pal(cmds, tx, y, tw, h, dim, palette,
-                              "panel2");
+                let fill: list = ui_pal(palette, "panel2",
+                                        52, 58, 68, dim);
+                let edge: list = ui_pal(palette, "border",
+                                        130, 140, 150, dim);
+                ui_rrect(cmds, tx + 1, y + 1, tw - 2, h - 2,
+                         ui_radius(), fill[0], fill[1], fill[2]);
+                ui_rbox(cmds, tx + 1, y + 1, tw - 2, h - 2,
+                        ui_radius(), 1,
+                        edge[0], edge[1], edge[2]);
             }
             let shown: str = ui_truncate(items[i], size, tw - 16);
             var tx2: int = tx + floor((tw -
@@ -1336,25 +1604,40 @@ fn ui_widget_mouse(nodes: list, n: map, state: map,
             set(state, "changed", get(n, "id"));
         }
     } else if (kind == "textinput") {
-        # Nearest caret position by proportional character widths.
-        let size: int = ui_font_for_h(get(n, "h"));
-        let start: int = ui_text_start(n);
-        let rel: num = mx - get(n, "x") - 10;
-        var cursor: int = start;
-        var best: num = abs(rel);
-        var i: int = start;
-        while (i < len(get(n, "text"))) {
-            let width: num = ui_text_width(
-                slice(get(n, "text"), start, i + 1), size);
-            if (abs(rel - width) < best) {
-                best = abs(rel - width);
-                cursor = i + 1;
+        let cursor: int = ui_text_cursor_at(n, mx);
+        if (has(event, "shift") and get(event, "shift")) {
+            if (not has(n, "sel_anchor") or
+                get(n, "sel_anchor") < 0) {
+                set(n, "sel_anchor", get(n, "cursor"));
             }
-            i = i + 1;
+        } else {
+            set(n, "sel_anchor", cursor);
         }
         set(n, "cursor", cursor);
+        # Arm drag-selection; motion extends, release ends it.
+        set(state, "dragging", get(n, "id"));
     }
     return nil;
+}
+# Nearest caret position for a pointer x, by proportional
+# character widths from the first visible character.
+fn ui_text_cursor_at(n: map, mx: int) -> int {
+    let size: int = ui_font_for_h(get(n, "h"));
+    let start: int = ui_text_start(n);
+    let rel: num = mx - get(n, "x") - 10;
+    var cursor: int = start;
+    var best: num = abs(rel);
+    var i: int = start;
+    while (i < len(get(n, "text"))) {
+        let width: num = ui_text_width(
+            slice(get(n, "text"), start, i + 1), size);
+        if (abs(rel - width) < best) {
+            best = abs(rel - width);
+            cursor = i + 1;
+        }
+        i = i + 1;
+    }
+    return cursor;
 }
 fn ui_widget_drag(n: map, state: map, event: map) -> nil {
     if (get(n, "kind") == "slider") {
@@ -1362,6 +1645,8 @@ fn ui_widget_drag(n: map, state: map, event: map) -> nil {
     } else if (get(n, "kind") == "scrollbar") {
         ui_scroll_from_pos(n, state, get(event, "x"),
                            get(event, "y"));
+    } else if (get(n, "kind") == "textinput") {
+        set(n, "cursor", ui_text_cursor_at(n, get(event, "x")));
     }
     return nil;
 }
@@ -1382,8 +1667,15 @@ fn ui_listbox_select(n: map, state: map, index: int) -> nil {
 # passed here (ui_input_event traverses first).
 fn ui_widget_key(nodes: list, n: map, state: map,
                  key: str) -> bool {
+    return ui_widget_key_mod(nodes, n, state, key, false, false);
+}
+fn ui_widget_key_mod(nodes: list, n: map, state: map,
+                     key: str, ctrl: bool, shift: bool) -> bool {
     let kind: str = get(n, "kind");
     if (not ui_is_widget(kind) or ui_disabled(n)) { return false; }
+    # Ctrl+key is a shortcut, never a widget activation or a
+    # typed letter, except the textinput editing chords below.
+    if (ctrl and kind != "textinput") { return false; }
     if (kind == "checkbox") {
         if (key == "space" or key == "Return") {
             set(n, "checked", not get(n, "checked"));
@@ -1461,39 +1753,98 @@ fn ui_widget_key(nodes: list, n: map, state: map,
     if (kind == "textinput") {
         let text: str = get(n, "text");
         let cursor: int = get(n, "cursor");
-        if (key == "Return") {
+        if (ctrl and (key == "a" or key == "A")) {
+            set(n, "sel_anchor", 0);
+            set(n, "cursor", len(text));
+        } else if (key == "Return" and not ctrl) {
             set(state, "submitted", get(n, "id"));
             set(state, "pressed", get(n, "id"));
         } else if (key == "BackSpace") {
-            if (cursor > 0) {
+            if (ui_text_delete_selection(n)) {
+                set(state, "changed", get(n, "id"));
+            } else if (ctrl) {
+                let target: int = ui_word_offset(text, cursor, -1);
+                if (target < cursor) {
+                    set(n, "text", slice(text, 0, target) +
+                        slice(text, cursor, len(text)));
+                    set(n, "cursor", target);
+                    set(n, "sel_anchor", -1);
+                    set(state, "changed", get(n, "id"));
+                }
+            } else if (cursor > 0) {
                 set(n, "text", slice(text, 0, cursor - 1) +
                     slice(text, cursor, len(text)));
                 set(n, "cursor", cursor - 1);
+                set(n, "sel_anchor", -1);
                 set(state, "changed", get(n, "id"));
             }
         } else if (key == "Delete") {
-            if (cursor < len(text)) {
+            if (ui_text_delete_selection(n)) {
+                set(state, "changed", get(n, "id"));
+            } else if (ctrl) {
+                let target: int = ui_word_offset(text, cursor, 1);
+                if (target > cursor) {
+                    set(n, "text", slice(text, 0, cursor) +
+                        slice(text, target, len(text)));
+                    set(n, "sel_anchor", -1);
+                    set(state, "changed", get(n, "id"));
+                }
+            } else if (cursor < len(text)) {
                 set(n, "text", slice(text, 0, cursor) +
                     slice(text, cursor + 1, len(text)));
+                set(n, "sel_anchor", -1);
                 set(state, "changed", get(n, "id"));
             }
-        } else if (key == "Left") {
-            if (cursor > 0) { set(n, "cursor", cursor - 1); }
-        } else if (key == "Right") {
-            if (cursor < len(text)) {
-                set(n, "cursor", cursor + 1);
+        } else if (key == "Left" or key == "Right" or
+                   key == "Home" or key == "End") {
+            var target: int = cursor;
+            if (key == "Home") { target = 0; }
+            else if (key == "End") { target = len(text); }
+            else if (ctrl and key == "Left") {
+                target = ui_word_offset(text, cursor, -1);
+            } else if (ctrl and key == "Right") {
+                target = ui_word_offset(text, cursor, 1);
+            } else if (key == "Left") {
+                let span: list = ui_sel_span(n);
+                if (not shift and span[1] > span[0]) {
+                    target = span[0];
+                } else if (cursor > 0) {
+                    target = cursor - 1;
+                }
+            } else {
+                let span2: list = ui_sel_span(n);
+                if (not shift and span2[1] > span2[0]) {
+                    target = span2[1];
+                } else if (cursor < len(text)) {
+                    target = cursor + 1;
+                }
             }
-        } else if (key == "Home") {
-            set(n, "cursor", 0);
-        } else if (key == "End") {
-            set(n, "cursor", len(text));
-        } else if (key == "space" or len(key) == 1) {
+            if (shift) {
+                if (not has(n, "sel_anchor") or
+                    get(n, "sel_anchor") < 0) {
+                    set(n, "sel_anchor", cursor);
+                }
+            } else {
+                set(n, "sel_anchor", -1);
+            }
+            set(n, "cursor", target);
+        } else if (not ctrl and
+                   (key == "space" or len(key) == 1)) {
             var ch: str = key;
             if (key == "space") { ch = " "; }
-            if (len(text) < get(n, "max_len")) {
-                set(n, "text", slice(text, 0, cursor) + ch +
-                    slice(text, cursor, len(text)));
-                set(n, "cursor", cursor + 1);
+            ui_text_delete_selection(n);
+            # Collapse the click-armed anchor (sel_anchor ==
+            # cursor, empty span): left armed, the inserted
+            # character becomes a selection and the NEXT
+            # keystroke deletes it (Ledger "-12.50" lost its
+            # minus, 2026-12-15).
+            set(n, "sel_anchor", -1);
+            let now: str = get(n, "text");
+            let at: int = get(n, "cursor");
+            if (len(now) < get(n, "max_len")) {
+                set(n, "text", slice(now, 0, at) + ch +
+                    slice(now, at, len(now)));
+                set(n, "cursor", at + 1);
                 set(state, "changed", get(n, "id"));
             }
         } else { return false; }

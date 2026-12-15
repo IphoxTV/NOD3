@@ -135,18 +135,24 @@ def stored_zlib(raw, bad_adler=False):
 
 
 def make_png(width, height, bit_depth, color_type, raw,
-             compression="stored", plte=None):
+             compression="stored", plte=None, trns=None):
     ihdr = struct.pack(">IIBBBBB", width, height, bit_depth,
                        color_type, 0, 0, 0)
     if compression == "stored":
         idat = stored_zlib(raw)
     elif compression == "bad_adler":
         idat = stored_zlib(raw, bad_adler=True)
+    elif compression == "fixed":
+        comp = zlib.compressobj(9, zlib.DEFLATED, 15, 8,
+                                zlib.Z_FIXED)
+        idat = comp.compress(raw) + comp.flush()
     else:
-        idat = zlib.compress(raw)
+        idat = zlib.compress(raw, 9)
     out = b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr)
     if plte is not None:
         out += png_chunk(b"PLTE", plte)
+    if trns is not None:
+        out += png_chunk(b"tRNS", trns)
     out += png_chunk(b"IDAT", idat) + png_chunk(b"IEND", b"")
     return out
 
@@ -290,6 +296,84 @@ def write_fixtures(tmp):
     (tmp / "bad_crc.png").write_bytes(bytes(corrupt))
     (tmp / "truncated.png").write_bytes(good[:20])
     (tmp / "bad_sig.png").write_bytes(b"NOTAPNG!" + good[8:])
+    # Huffman-coded larger image (dynamic table, backrefs):
+    # 64x64 RGB gradient with a repeating pattern.
+    big_raw = bytearray()
+    for yy in range(64):
+        big_raw.append(0)
+        for xx in range(64):
+            big_raw += bytes([(xx * 4) % 256, (yy * 4) % 256,
+                              ((xx + yy) * 2) % 256])
+    (tmp / "big_huffman.png").write_bytes(
+        make_png(64, 64, 8, 2, bytes(big_raw),
+                 compression="zlib"))
+    (tmp / "fixed_huffman.png").write_bytes(
+        make_png(64, 64, 8, 2, bytes(big_raw),
+                 compression="fixed"))
+    (tmp / "palette_trns.png").write_bytes(make_png(
+        2, 1, 8, 3, b"\x00\x00\x01", compression="zlib",
+        plte=b"\xff\x00\x00\x00\xff\x00",
+        trns=b"\x80"))
+    # 1-bit gray: pixels 1 0 1 1 0 0 1 0 -> 0xB2
+    (tmp / "gray1.png").write_bytes(
+        make_png(8, 1, 1, 0, b"\x00\xb2",
+                 compression="zlib"))
+    # 16-bit RGB: high bytes 0x12, 0xAB, 0xFF
+    (tmp / "rgb16.png").write_bytes(make_png(
+        1, 1, 16, 2, b"\x00\x12\x34\xab\xcd\xff\x00",
+        compression="zlib"))
+    # glTF scene graph: root translates, child rotates 90deg
+    # about Z and scales; same mesh instanced twice, second
+    # instance mirrored (negative scale) via matrix node.
+    nodes_doc, _ = gltf_doc([(0, 0, 0), (1, 0, 0), (0, 1, 0)],
+                            indices=[0, 1, 2])
+    import math as _math
+    q = _math.sqrt(0.5)
+    nodes_doc["nodes"] = [
+        {"translation": [10, 0, 0], "children": [1, 2]},
+        {"mesh": 0, "rotation": [0, 0, q, q],
+         "scale": [2, 2, 2]},
+        {"mesh": 0, "matrix": [-1, 0, 0, 0,
+                               0, 1, 0, 0,
+                               0, 0, 1, 0,
+                               0, 5, 0, 1]},
+    ]
+    nodes_doc["scenes"] = [{"nodes": [0]}]
+    nodes_doc["scene"] = 0
+    (tmp / "nodes.gltf").write_text(json.dumps(nodes_doc))
+    skin_doc = copy.deepcopy(nodes_doc)
+    skin_doc["nodes"][1]["skin"] = 0
+    (tmp / "skin.gltf").write_text(json.dumps(skin_doc))
+    mat_doc, _ = gltf_doc(
+        [(0, 0, 0), (1, 0, 0), (0, 1, 0)], indices=[0, 1, 2],
+        material={"name": "leaf", "alphaMode": "MASK",
+                  "alphaCutoff": 0.25, "doubleSided": True,
+                  "emissiveFactor": [0.1, 0.2, 0.3],
+                  "pbrMetallicRoughness": {
+                      "baseColorFactor": [0, 1, 0, 0.5],
+                      "metallicFactor": 0.25,
+                      "roughnessFactor": 0.75}})
+    (tmp / "material.gltf").write_text(json.dumps(mat_doc))
+    # COLOR_0 float VEC3: red, green, blue corners averaged.
+    color_doc, color_buf = gltf_doc(
+        [(0, 0, 0), (1, 0, 0), (0, 1, 0)], indices=[0, 1, 2])
+    col_bytes = struct.pack("<9f", 1, 0, 0, 0, 1, 0, 0, 0, 1)
+    offset = (len(color_buf) + 3) // 4 * 4
+    color_buf = color_buf.ljust(offset, b"\x00") + col_bytes
+    color_doc["bufferViews"].append(
+        {"buffer": 0, "byteOffset": offset,
+         "byteLength": len(col_bytes)})
+    color_doc["accessors"].append(
+        {"bufferView": 2, "componentType": 5126, "count": 3,
+         "type": "VEC3"})
+    color_doc["meshes"][0]["primitives"][0]["attributes"][
+        "COLOR_0"] = 2
+    color_doc["buffers"][0]["byteLength"] = len(color_buf)
+    color_doc["buffers"][0]["uri"] = (
+        "data:application/octet-stream;base64," +
+        base64.b64encode(color_buf).decode())
+    (tmp / "vertex_color.gltf").write_text(
+        json.dumps(color_doc))
 
 
 def _rewrite_indices(doc, indices):
@@ -414,6 +498,50 @@ fn main() -> int {
         gltf_err("empty.gltf", "empty_asset"));
     failures = failures + expect("gltf inf position",
         gltf_err("inf_position.gltf", "invalid_position"));
+    # Scene graph: child rotated+scaled under translated
+    # root, plus a mirrored matrix instance of the same mesh.
+    let nodes: map = a3_gltf_parse(load_text("nodes.gltf"));
+    failures = failures + expect("gltf nodes ok", nodes["ok"]);
+    if (nodes["ok"]) {
+        let nv: map = nodes["value"];
+        failures = failures + expect("gltf nodes counts",
+            nv["node_count"] == 3 and
+            nv["instance_count"] == 2 and
+            nv["vertex_count"] == 6 and
+            nv["face_count"] == 2);
+        # Instance 1: (1,0,0) -> rotZ90*scale2 -> (0,2,0),
+        # then root +10x. (0,1,0) -> (-2,0,0) -> (8,0,0).
+        failures = failures + expect("gltf nodes transform",
+            abs(nv["vertices"][1][0] - 10) < 0.001 and
+            abs(nv["vertices"][1][1] - 2) < 0.001 and
+            abs(nv["vertices"][2][0] - 8) < 0.001 and
+            abs(nv["vertices"][2][1]) < 0.001);
+        # Instance 2 mirrored matrix: (1,0,0)->(9,5,0) under
+        # root, winding swapped so face is (3,5,4).
+        failures = failures + expect("gltf nodes mirror",
+            abs(nv["vertices"][4][0] - 9) < 0.001 and
+            abs(nv["vertices"][4][1] - 5) < 0.001 and
+            nv["faces"][1][0] == 3 and
+            nv["faces"][1][1] == 5 and
+            nv["faces"][1][2] == 4);
+    }
+    failures = failures + expect("gltf skin refused",
+        gltf_err("skin.gltf", "unsupported_skin"));
+    let mat: map = a3_gltf_parse(load_text("material.gltf"));
+    failures = failures + expect("gltf material fields",
+        mat["ok"] and
+        mat["value"]["materials"][0]["alpha_mode"] == "MASK" and
+        mat["value"]["materials"][0]["alpha_cutoff"] == 0.25 and
+        mat["value"]["materials"][0]["double_sided"] and
+        mat["value"]["materials"][0]["metallic"] == 0.25 and
+        mat["value"]["materials"][0]["roughness"] == 0.75 and
+        mat["value"]["materials"][0]["emissive"][1] == 0.2);
+    let vcol: map =
+        a3_gltf_parse(load_text("vertex_color.gltf"));
+    failures = failures + expect("gltf vertex color averaged",
+        vcol["ok"] and vcol["value"]["faces"][0][3] == 85 and
+        vcol["value"]["faces"][0][4] == 85 and
+        vcol["value"]["faces"][0][5] == 85);
 
     # ---- PNG subset ----
     let info: map = a3_png_info(load_bytes("rgb.png"));
@@ -463,16 +591,55 @@ fn main() -> int {
         a3_png_info(load_bytes("compressed.png"));
     failures = failures + expect("png info compressed ok",
         compressed_info["ok"]);
-    failures = failures + expect("png decode compressed refused",
-        png_decode_err("compressed.png",
-                       "unsupported_png_compression"));
+    let compressed: map =
+        a3_png_decode(load_bytes("compressed.png"));
+    failures = failures + expect("png decode huffman exact",
+        compressed["ok"] and
+        compressed["value"]["pixels"][0] == 16711680 and
+        compressed["value"]["pixels"][3] == 16776960);
+    let big: map = a3_png_decode(load_bytes("big_huffman.png"));
+    failures = failures + expect("png decode dynamic huffman",
+        big["ok"] and len(big["value"]["pixels"]) == 4096 and
+        big["value"]["pixels"][0] == 0 and
+        big["value"]["pixels"][1] == 4 * 65536 + 2 and
+        big["value"]["pixels"][4095] ==
+            252 * 65536 + 252 * 256 + 252);
+    let fixed: map =
+        a3_png_decode(load_bytes("fixed_huffman.png"));
+    failures = failures + expect("png decode fixed huffman",
+        fixed["ok"] and
+        fixed["value"]["pixels"][4095] ==
+            big["value"]["pixels"][4095]);
     let palette_info: map = a3_png_info(load_bytes("palette.png"));
     failures = failures + expect("png info palette",
         palette_info["ok"] and palette_info["value"]["has_plte"]);
-    failures = failures + expect("png decode palette refused",
-        png_decode_err("palette.png", "unsupported_png_format"));
-    failures = failures + expect("png decode 16bit refused",
-        png_decode_err("deep.png", "unsupported_png_format"));
+    let palette: map = a3_png_decode(load_bytes("palette.png"));
+    failures = failures + expect("png decode palette",
+        palette["ok"] and
+        palette["value"]["pixels"][0] == 16711680 and
+        palette["value"]["pixels"][1] == 65280 and
+        palette["value"]["alpha"][0] == 255);
+    let palette_trns: map =
+        a3_png_decode(load_bytes("palette_trns.png"));
+    failures = failures + expect("png decode palette trns",
+        palette_trns["ok"] and
+        palette_trns["value"]["alpha"][0] == 128 and
+        palette_trns["value"]["alpha"][1] == 255);
+    let gray1: map = a3_png_decode(load_bytes("gray1.png"));
+    failures = failures + expect("png decode gray 1bit",
+        gray1["ok"] and
+        gray1["value"]["pixels"][0] == 16777215 and
+        gray1["value"]["pixels"][1] == 0 and
+        gray1["value"]["pixels"][2] == 16777215 and
+        gray1["value"]["pixels"][7] == 0);
+    let rgb16: map = a3_png_decode(load_bytes("rgb16.png"));
+    failures = failures + expect("png decode 16bit high byte",
+        rgb16["ok"] and rgb16["value"]["pixels"][0] ==
+            0x12 * 65536 + 0xab * 256 + 255);
+    let deep: map = a3_png_decode(load_bytes("deep.png"));
+    failures = failures + expect("png decode deep16",
+        deep["ok"] and deep["value"]["pixels"][0] ==
+            0x12 * 65536 + 0x12 * 256 + 0x12);
     failures = failures + expect("png decode wide refused",
         png_decode_err("wide.png", "asset_too_large"));
     failures = failures + expect("png bad adler",

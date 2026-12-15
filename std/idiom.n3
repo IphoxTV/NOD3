@@ -19,10 +19,10 @@ import "sort.n3";
 # --- text -------------------------------------------------------------
 # 1-byte strings of s (bytes, like len/slice). for c in chars(s) { }
 fn chars(s: str) -> list {
-    let out: list = [];
-    var i: int = 0;
-    while (i < len(s)) { push(out, slice(s, i, i + 1)); i += 1; }
-    return out;
+    # Native runtime form (internal primitive __strlist_op kind
+    # 12, no new public builtin): exact-capacity list of the
+    # interned 1-byte strings slice(s, i, i + 1) returned.
+    return __strlist_op(s, nil, nil, 12);
 }
 # Lines of s; a trailing newline does not add an empty last line.
 fn lines(s: str) -> list {
@@ -30,6 +30,10 @@ fn lines(s: str) -> list {
     var parts: list = split(s, "\n");
     if (parts[len(parts) - 1] == "") { parts = pop_list(parts); }
     # CRLF input (Windows logs): drop the trailing CR of each line.
+    # No CR anywhere (the LF-only common case) skips the per-line
+    # scan entirely: one C contains() instead of a slice+compare
+    # per line (audit2 runtime: lines on 100k LF lines).
+    if (not contains(s, "\r")) { return parts; }
     var i: int = 0;
     while (i < len(parts)) {
         let p: str = parts[i];
@@ -110,9 +114,22 @@ fn ints_in(s: str) -> list {
 }
 # join() with str() conversion (join itself requires str elements).
 fn join_str(xs: list, sep: str) -> str {
-    let parts: list = [];
-    for x in xs { push(parts, str(x)); }
-    return join(parts, sep);
+    # All-str input (the report/CSV common case) joins directly:
+    # str(x) on a string copies it, so the conversion form copied
+    # every element once before join copied it again (audit2
+    # runtime: 100k strings 3x). The type scan is the only added
+    # pass on the mixed path, which keeps the exact old form.
+    # type(x) == "str" is exact: nominal record types cannot be
+    # named "str" (reserved identifier).
+    let str_t: str = type("");
+    for x in xs {
+        if (type(x) != str_t) {
+            let parts: list = [];
+            for y in xs { push(parts, str(y)); }
+            return join(parts, sep);
+        }
+    }
+    return join(xs, sep);
 }
 fn parse_int_or(s: str, fallback: int) -> int {
     # Native runtime parse (internal primitive __parse_int_or, no
@@ -209,43 +226,32 @@ fn last(xs: list) -> any {
     return xs[len(xs) - 1];
 }
 # New list without the last element (stack pop: x=last(s); s=pop_list(s)).
+# Native runtime forms (internal primitive __strlist_op, no new
+# public builtin): kind 0 copies a clamped [lo, hi) range in one
+# memcpy (lo > hi copies reversed), kind 1 scans with ==. The
+# interpreted push loops ran 0.26-0.65x Python slices/index.
+# Bounds past the end clamp in the primitive, so take/drop/copy
+# pass an unreachable hi instead of computing len(xs) first;
+# negative counts clamp to the same empty/full results as the
+# loops did. Inputs are never mutated.
 fn pop_list(xs: list) -> list {
-    let out: list = [];
-    var i: int = 0;
-    while (i + 1 < len(xs)) { push(out, xs[i]); i += 1; }
-    return out;
+    return __strlist_op(xs, 0, len(xs) - 1, 0);
 }
 fn take(xs: list, n: int) -> list {
-    let out: list = [];
-    var i: int = 0;
-    while (i < len(xs) and i < n) { push(out, xs[i]); i += 1; }
-    return out;
+    return __strlist_op(xs, 0, n, 0);
 }
 fn drop(xs: list, n: int) -> list {
-    let out: list = [];
-    var i: int = n;
-    if (i < 0) { i = 0; }
-    while (i < len(xs)) { push(out, xs[i]); i += 1; }
-    return out;
+    return __strlist_op(xs, n, 1000000000, 0);
 }
 fn index_of(xs: list, value: any) -> int {
-    var i: int = 0;
-    while (i < len(xs)) {
-        if (xs[i] == value) { return i; }
-        i += 1;
-    }
-    return -1;
+    return __strlist_op(xs, value, nil, 1);
 }
 # Shallow copy: new list, same elements (nested lists/maps shared).
 fn copy_list(xs: list) -> list {
-    let out: list = [];
-    for x in xs { push(out, x); }
-    return out;
+    return __strlist_op(xs, 0, 1000000000, 0);
 }
 # Stable merge sort of [key, payload] pairs by pair[0]; keys must
-# be homogeneous num or str. O(n log n), input untouched. Shared
-# engine of sort_by and unique (runtime maps scan linearly, so a
-# seen-map would still be O(n^2) in C clothing).
+# be homogeneous num or str. O(n log n), input untouched.
 fn pairs_sort_by_key(pairs: list) -> list {
     let n: int = len(pairs);
     var src: list = copy_list(pairs);
@@ -283,57 +289,122 @@ fn pairs_sort_by_key(pairs: list) -> list {
 }
 # First occurrences, order kept. Equality is == (scalars by value,
 # collections/fn/records by identity, so 1, "1" and true are
-# distinct). str and num elements are deduplicated sort-based in
-# O(n log n); bool/nil are O(1) flags; other elements (collections,
-# fn, records) fall back to a linear scan over just those, so a
-# list made only of them is O(n^2) -- declared, not silent.
+# distinct). Audit2 runtime: the old form decorated every str/num
+# element as a [key, index] pair list and merge-sorted the pairs
+# in interpreted loops (100k strings: 14x slower than Python
+# dict.fromkeys). Runtime maps are hash-indexed now, so str
+# elements deduplicate through a seen-map in O(n); num elements
+# go through the native __sort_keyed radix sort on flat index
+# lists (a seen-map would need a str(x) key per element, measured
+# slower). Homogeneous str/num lists (the app-shaped dedup) take
+# a speculative fast path keyed on the first element and restart
+# into the general mixed path on the first foreign element, so
+# wasted work is bounded by that element's position. bool/nil are
+# O(1) flags; other elements (collections, fn, records) fall back
+# to a linear scan over just those, so a list made only of them
+# is O(n^2) -- declared, not silent. -0/+0 are == and collapse to
+# the first of the two, as before. Type names are cached in
+# locals: type(x) returns the same interned string every call,
+# so the compares are pointer compares, and nominal record types
+# cannot collide with them (reserved identifiers).
 fn unique(xs: list) -> list {
     let n: int = len(xs);
-    let keep: list = [];
-    var i: int = 0;
-    while (i < n) { push(keep, false); i += 1; }
-    let str_pairs: list = [];
-    let num_pairs: list = [];
+    if (n == 0) { return []; }
+    let str_t: str = type("");
+    let num_t: str = type(0);
+    let first_t: str = type(xs[0]);
+    if (first_t == str_t) {
+        let seen: map = map();
+        let out: list = [];
+        var i: int = 0;
+        var all_str: bool = true;
+        while (i < n) {
+            let x: any = xs[i];
+            if (type(x) != str_t) { all_str = false; break; }
+            if (get(seen, x) == nil) { seen[x] = true; push(out, x); }
+            i += 1;
+        }
+        if (all_str) { return out; }
+    } else if (first_t == num_t) {
+        let idx: list = [];
+        var i: int = 0;
+        var all_num: bool = true;
+        while (i < n) {
+            if (type(xs[i]) != num_t) { all_num = false; break; }
+            push(idx, i);
+            i += 1;
+        }
+        if (all_num) {
+            # Stable native sort of the indices by value: the
+            # first index of each equal run is the first
+            # occurrence, -0/+0 included (collapsed equal keys).
+            let sorted: list = __sort_keyed(xs, idx, 0);
+            let firsts: list = [];
+            var j: int = 0;
+            while (j < n) {
+                if (j == 0 or xs[sorted[j]] != xs[sorted[j - 1]]) {
+                    push(firsts, sorted[j]);
+                }
+                j += 1;
+            }
+            # Back to first-occurrence order (the scan above walks
+            # in value order).
+            let order: list = __sort_keyed(firsts, firsts, 0);
+            let out: list = [];
+            for at in order { push(out, xs[at]); }
+            return out;
+        }
+    }
+    # General mixed path: first-occurrence indices from every
+    # branch, reordered natively at the end.
+    let bool_t: str = type(true);
+    let nil_t: str = type(nil);
+    let seen_str: map = map();
+    let num_keys: list = [];
+    let num_idx: list = [];
+    let firsts: list = [];
     var seen_true: bool = false;
     var seen_false: bool = false;
     var seen_nil: bool = false;
     let rest: list = [];
-    i = 0;
+    var i: int = 0;
     while (i < n) {
         let x: any = xs[i];
         let t: str = type(x);
-        if (t == "str") { push(str_pairs, list(x, i)); }
-        else if (t == "num") { push(num_pairs, list(x + 0, i)); }
-        else if (t == "bool") {
-            if (x and not seen_true) { seen_true = true; keep[i] = true; }
+        if (t == str_t) {
+            if (get(seen_str, x) == nil) { seen_str[x] = i; }
+        } else if (t == num_t) {
+            push(num_keys, x);
+            push(num_idx, i);
+        } else if (t == bool_t) {
+            if (x and not seen_true) {
+                seen_true = true;
+                push(firsts, i);
+            }
             if (not x and not seen_false) {
                 seen_false = true;
-                keep[i] = true;
+                push(firsts, i);
             }
-        } else if (t == "nil") {
-            if (not seen_nil) { seen_nil = true; keep[i] = true; }
+        } else if (t == nil_t) {
+            if (not seen_nil) { seen_nil = true; push(firsts, i); }
         } else if (index_of(rest, x) < 0) {
             push(rest, x);
-            keep[i] = true;
+            push(firsts, i);
         }
         i += 1;
     }
-    for pairs in list(pairs_sort_by_key(str_pairs),
-                      pairs_sort_by_key(num_pairs)) {
-        var j: int = 0;
-        while (j < len(pairs)) {
-            if (j == 0 or pairs[j][0] != pairs[j - 1][0]) {
-                keep[pairs[j][1]] = true;
-            }
-            j += 1;
+    for k in keys(seen_str) { push(firsts, get(seen_str, k)); }
+    let sorted_num: list = __sort_keyed(num_keys, num_idx, 0);
+    var j: int = 0;
+    while (j < len(sorted_num)) {
+        if (j == 0 or xs[sorted_num[j]] != xs[sorted_num[j - 1]]) {
+            push(firsts, sorted_num[j]);
         }
+        j += 1;
     }
+    let order: list = __sort_keyed(firsts, firsts, 0);
     let out: list = [];
-    i = 0;
-    while (i < n) {
-        if (keep[i]) { push(out, xs[i]); }
-        i += 1;
-    }
+    for idx in order { push(out, xs[idx]); }
     return out;
 }
 fn zip_lists(a: list, b: list) -> list {
@@ -353,20 +424,18 @@ fn enumerate_list(xs: list) -> list {
     return out;
 }
 # Stable sort by key f(x) (all num or all str; mixed keys are a
-# runtime error); input untouched. Keys are
-# computed exactly once per element (decorate-sort-undecorate)
-# and the decorated pairs are merge-sorted, so this is
-# O(n log n) comparisons and n calls to f -- not the old
-# insertion sort that recomputed f at every comparison, O(n^2).
+# runtime error); input untouched. Keys are computed exactly
+# once per element into a flat key list (decorate-sort-
+# undecorate) and the native __sort_keyed primitive sorts flat
+# (key, index) scratch -- numeric keys by radix sort, string
+# keys by merge sort -- so no per-element pair list is ever
+# allocated: the old pair decoration blew the managed-memory
+# budget at 1M elements. n calls to f, O(n) numeric / O(n log n)
+# string comparisons, stable both directions.
 fn sort_by(xs: list, f: fn) -> list {
-    let pairs: list = [];
-    for x in xs {
-        let k: any = f(x);
-        push(pairs, list(k, x));
-    }
-    let out: list = [];
-    for pair in pairs_sort_by_key(pairs) { push(out, pair[1]); }
-    return out;
+    let keys: list = [];
+    for x in xs { push(keys, f(x)); }
+    return __sort_keyed(keys, xs, 0);
 }
 # Element with the largest/smallest numeric key f(x), first one on
 # ties; nil for an empty list. f is called once per element, O(n):
@@ -399,9 +468,7 @@ fn min_by(xs: list, f: fn) -> any {
 
 # New list: a's elements then b's; inputs untouched.
 fn extend_list(a: list, b: list) -> list {
-    let out: list = copy_list(a);
-    for x in b { push(out, x); }
-    return out;
+    return __strlist_op(a, b, nil, 11);
 }
 # First element with f(x) true, else nil (find-or-nil without a
 # hand loop at every call site).
@@ -412,13 +479,23 @@ fn find_by(xs: list, f: fn) -> any {
 # Map str(f(x)) -> x, insertion order; on duplicate keys the last
 # element wins. The index-by-id table in one call.
 fn index_by(xs: list, f: fn) -> map {
-    let out: map = map();
-    for x in xs {
-        let kv: any = f(x);
-        if (type(kv) == "str") { out[kv] = x; }
-        else { out[str(kv)] = x; }
+    # Keys snapshotted flat into a preallocated copy (f once
+    # per element, in order; values are the pre-call snapshot),
+    # map built natively (__strlist_op kind 4): one hash lookup
+    # per element, last wins at the first position. The push-
+    # built decoration measured slower than the loop it replaced
+    # (strlist profile); exact-capacity copies + index stores
+    # are the fast form.
+    let keys: list = copy_list(xs);
+    let vals: list = copy_list(xs);
+    var i: int = 0;
+    while (i < len(xs)) {
+        let kv: any = f(xs[i]);
+        if (type(kv) == "str") { keys[i] = kv; }
+        else { keys[i] = str(kv); }
+        i += 1;
     }
-    return out;
+    return __strlist_op(keys, vals, nil, 4);
 }
 # Comparators for sort_with: -1, 0 or 1.
 fn cmp_num(a: num, b: num) -> int {
@@ -516,22 +593,16 @@ fn add_key(m: map, key: str, delta: num) -> num {
 # mutated; values are shared shallowly. Key order: base order,
 # then override-only keys in override order.
 fn merge_maps(base: map, override: map) -> map {
-    let out: map = map();
-    for k in keys(base) { out[k] = get(base, k); }
-    for k in keys(override) { out[k] = get(override, k); }
-    return out;
+    # Native (__strlist_op kind 5): base entries copied in order,
+    # override applied with one lookup per key.
+    return __strlist_op(base, override, nil, 5);
 }
 # Frequencies as map str(value) -> count, insertion order.
 fn count_by(xs: list) -> map {
-    let out: map = map();
-    for x in xs {
-        var k: str = "";
-        if (type(x) == "str") { k = x; } else { k = str(x); }
-        let v: any = get(out, k);
-        if (v == nil) { out[k] = 1; }
-        else { out[k] = v + 1; }
-    }
-    return out;
+    # Native (__strlist_op kind 2): str(x) key conversion and the
+    # accumulate in one C pass, one hash lookup per element
+    # (the loop form paid get+set, two lookups, per element).
+    return __strlist_op(xs, nil, nil, 2);
 }
 # Result-map unwrap with fallback: ok_or(sha256(s), "").
 fn ok_or(r: map, fallback: any) -> any {
@@ -586,30 +657,47 @@ fn all_ok(rs: list) -> map {
 
 # --- data: rows are lists, columns by index ---------------------------
 # Keys of m sorted ascending (report iteration order).
-fn sorted_keys(m: map) -> list { return sort_str(keys(m)); }
+fn sorted_keys(m: map) -> list {
+    # Native keyed sort instead of sort_str's interpreted merge:
+    # keys are all str by construction, so the primitive's
+    # homogeneous-key error is unreachable, and its byte order is
+    # sort_str's (audit2 runtime: 50k keys 2.5x).
+    let ks: list = keys(m);
+    return __sort_keyed(ks, ks, 0);
+}
 # Sum of row[key] over map rows (the map twin of sum_by).
 # Sum of row[key] over map rows; a missing or non-num field counts
 # as 0 (defined value, never a crash on ragged rows).
 fn sum_field(rows: list, key: str) -> num {
+    # One lookup per row: get() on a missing key is nil, exactly
+    # the row[key] the old form read twice (type probe + sum).
+    let map_t: str = type(map());
+    let num_t: str = type(0);
     var total: num = 0;
     for row in rows {
-        if (type(row) == "map" and type(row[key]) == "num") {
-            total = total + row[key];
+        if (type(row) == map_t) {
+            let v: any = get(row, key);
+            if (type(v) == num_t) { total = total + v; }
         }
     }
     return total;
 }
 # Group elements by str(f(x)) -> list, insertion order of first key.
 fn group_by(xs: list, f: fn) -> map {
-    let out: map = map();
-    for x in xs {
-        let kv: any = f(x);
-        var k: str = "";
-        if (type(kv) == "str") { k = kv; } else { k = str(kv); }
-        if (not has(out, k)) { out[k] = []; }
-        push(out[k], x);
+    # Same flat decoration as index_by (kind 3): f once per
+    # element in order, values the pre-call snapshot, groups
+    # built natively with one hash lookup per element instead
+    # of has+index.
+    let keys: list = copy_list(xs);
+    let vals: list = copy_list(xs);
+    var i: int = 0;
+    while (i < len(xs)) {
+        let kv: any = f(xs[i]);
+        if (type(kv) == "str") { keys[i] = kv; }
+        else { keys[i] = str(kv); }
+        i += 1;
     }
-    return out;
+    return __strlist_op(keys, vals, nil, 3);
 }
 # Elements where f(x) is true, counted (no intermediate list).
 fn count_where(xs: list, f: fn) -> int {
@@ -629,27 +717,27 @@ fn sum_by(rows: list, idx: int) -> num {
 }
 # map str(row[key]) -> sum of row[val], insertion order.
 fn group_sum(rows: list, key_idx: int, val_idx: int) -> map {
-    let out: map = map();
-    for row in rows {
-        let cell: any = row[key_idx];
-        var k: str = "";
-        if (type(cell) == "str") { k = cell; } else { k = str(cell); }
-        if (has(out, k)) { out[k] = out[k] + row[val_idx]; }
-        else { out[k] = row[val_idx]; }
+    # Flat key/value snapshot into preallocated copies, native
+    # fold (__strlist_op kind 6) with the binary + operator, so
+    # string values still concatenate exactly as the loop did.
+    let keys: list = copy_list(rows);
+    let vals: list = copy_list(rows);
+    var i: int = 0;
+    while (i < len(rows)) {
+        let cell: any = rows[i][key_idx];
+        if (type(cell) == "str") { keys[i] = cell; }
+        else { keys[i] = str(cell); }
+        vals[i] = rows[i][val_idx];
+        i += 1;
     }
-    return out;
+    return __strlist_op(keys, vals, nil, 6);
 }
 fn group_count(rows: list, key_idx: int) -> map {
-    let out: map = map();
-    for row in rows {
-        let cell: any = row[key_idx];
-        var k: str = "";
-        if (type(cell) == "str") { k = cell; } else { k = str(cell); }
-        let v: any = get(out, k);
-        if (v == nil) { out[k] = 1; }
-        else { out[k] = v + 1; }
-    }
-    return out;
+    # count_by over the extracted cells: its native str(x) key
+    # conversion is this function's, element for element.
+    let cells: list = [];
+    for row in rows { push(cells, row[key_idx]); }
+    return count_by(cells);
 }
 # [headers, rows] -> list of maps header -> cell.
 fn rows_to_maps(headers: list, rows: list) -> list {
@@ -781,28 +869,18 @@ fn diff_keys(a: map, b: map) -> list {
     for k in keys(a) {
         if (not has(b, k)) { push(out, k); }
     }
-    return sort_str(out);
+    # All-str by construction: native keyed sort, as sorted_keys.
+    return __sort_keyed(out, out, 0);
 }
 # Stable descending twin of sort_by: key f(x) (all num or all
 # str) computed once per element, input untouched. Pre-sort by a
 # secondary key ascending and the stable pass keeps it on ties:
 # sort_desc_by(sort_by(xs, name_fn), mtime_fn).
 fn sort_desc_by(xs: list, f: fn) -> list {
-    let pairs: list = [];
-    for x in xs { push(pairs, list(f(x), x)); }
-    # Ascending stable merge sort of the pairs, then emit equal-key
-    # groups back-to-front, each group in its original order: the
-    # exact stable descending order, without a comparator closure
-    # call at every merge comparison (the old sort_with form).
-    let asc: list = pairs_sort_by_key(pairs);
-    let out: list = [];
-    var i: int = len(asc) - 1;
-    while (i >= 0) {
-        var j: int = i;
-        while (j >= 0 and asc[j][0] == asc[i][0]) { j = j - 1; }
-        var k: int = j + 1;
-        while (k <= i) { push(out, asc[k][1]); k += 1; }
-        i = j;
-    }
-    return out;
+    # Same flat decoration as sort_by; the primitive's descending
+    # order is stable (equal keys keep input order), exactly the
+    # old ascending-sort-then-group-reverse semantics.
+    let keys: list = [];
+    for x in xs { push(keys, f(x)); }
+    return __sort_keyed(keys, xs, 1);
 }

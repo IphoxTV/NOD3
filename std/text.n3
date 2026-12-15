@@ -10,38 +10,33 @@ fn is_space(c: str) -> bool {
 
 # Copy without leading/trailing space, tab, LF, CR.
 fn trim(s: str) -> str {
-    # Fast path: nothing to trim (the common header/token case)
-    # returns s itself instead of a slice copy.
-    if (len(s) == 0 or (not is_space(slice(s, 0, 1)) and
-                        not is_space(slice(s, len(s) - 1, len(s))))) {
-        return s;
-    }
-    var a: int = 0;
-    var b: int = len(s);
-    while (a < b and is_space(slice(s, a, a + 1))) { a = a + 1; }
-    while (b > a and is_space(slice(s, b - 1, b))) { b = b - 1; }
-    return slice(s, a, b);
+    # Native runtime form (internal primitive __strlist_op kind
+    # 7, no new public builtin): nothing to trim returns s
+    # itself, as the former fast path did; the slice+is_space
+    # loop ran 0.21x Python strip() on header-shaped lines.
+    return __strlist_op(s, nil, nil, 7);
 }
 
 fn starts_with(s: str, prefix: str) -> bool {
-    if (len(prefix) > len(s)) { return false; }
-    return slice(s, 0, len(prefix)) == prefix;
+    # Native byte compare (__strlist_op kind 8): the slice form
+    # allocated a copy and scanned it twice (hash + memcmp) per
+    # call. Full-length bytes, NUL included, as slice compared.
+    return __strlist_op(s, prefix, nil, 8);
 }
 
 fn ends_with(s: str, suffix: str) -> bool {
-    if (len(suffix) > len(s)) { return false; }
-    return slice(s, len(s) - len(suffix), len(s)) == suffix;
+    return __strlist_op(s, suffix, nil, 9);
 }
 
 # Every non-overlapping occurrence of `from` replaced by `to`.
 # Empty `from` returns s unchanged.
 fn replace(s: str, from: str, to: str) -> str {
-    if (len(from) == 0) { return s; }
-    if (not contains(s, from)) { return s; }
-    # split keeps empty pieces and join reassembles them, so this
-    # is exactly non-overlapping left-to-right replacement, done
-    # by the C split/join instead of a per-byte NOD3 loop.
-    return join(split(s, from), to);
+    # Native single construction (__strlist_op kind 10): the
+    # contains+split+join composition scanned three times and
+    # allocated a piece list; semantics (C-string horizon,
+    # advance by len(from), no match returns s) are replicated
+    # in the runtime comment.
+    return __strlist_op(s, from, to, 10);
 }
 
 # s repeated n times (n <= 0 gives "").

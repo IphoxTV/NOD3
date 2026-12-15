@@ -78,13 +78,44 @@
 # pure NOD3 and PE64-safe; compiled rendering is
 # General-only. See the compiled-scene section below.
 #
+# Procedural textures and directional shadows are scene data
+# too. A material may carry texture_kind ("checker", "stripes",
+# "waves", "speckle", "radial"), texture_scale, texture_color and
+# texture_strength: the pattern is evaluated at the face
+# centroid in world space and mixed into the albedo before the
+# BRDF, so it is flat per face like the shading itself (mesh
+# uvs are still carried but ignored). A scene may carry
+# "shadows": {"kind": "shadows", "strength": 0..1, "bias": n,
+# "softness": n}; each face then ray-casts toward every
+# directional light from 4 coverage samples spread over the
+# face (centroid + halfway to each vertex; 4 extra taps per
+# sample, offset perpendicular to the light, when softness
+# > 0) against the cast_shadow faces, and the blocked
+# fraction scales that light's direct term only -- ambient,
+# emissive and point lights are never shadowed. Nodes carry
+# cast_shadow / receive_shadow (both default true). The
+# classic path casts per render; the compiled path bakes the
+# factors at s3_compile time (they do not depend on the
+# camera), s3_compiled_set_transform marks them stale in the
+# render value ("shadows_stale") instead of silently
+# pretending, and s3_compiled_rebake_shadows recomputes them
+# from the current buffers. Moving a cast_shadow=false node
+# (the Island's dynamic nodes) never invalidates the bake.
+#
 # Declared boundaries: flat per-face shading only (no
-# per-vertex normals, no textures on materials -- mesh uvs are
-# carried but ignored), no shadows, no transparency/alpha, fog
-# per face not per pixel, two-sided lighting (the face normal
-# flips toward the camera when back-facing, which matters with
-# cull=false), roughness is clamped to at least 0.04 inside the
-# BRDF so the GGX peak stays finite. Caps: 256 nodes, 64
+# per-vertex normals, no image textures), no transparency/
+# alpha, fog per face not per pixel (fog color is
+# display-space, mixed after exposure, like the background
+# clear), two-sided lighting (the face normal flips toward
+# the camera when back-facing, which matters with
+# cull=false). cull=true declares outward CCW winding: back
+# faces are then neither shaded nor rasterized, so a mesh
+# wound inward must render with cull=false until its winding
+# is fixed at the source (gfx3d's g3_lathe/sphere/cone are
+# outward since 2026-12-15; the Island renders culled).
+# Roughness is
+# clamped to at least
+# 0.04 inside the BRDF so the GGX peak stays finite. Caps: 256 nodes, 64
 # lights, 4000 visible faces and 12000 visible vertices per
 # render (the gfx3d rasterizer caps), viewport 16..640 x
 # 16..480. Errors: scene_invalid, scene_too_large,
@@ -372,6 +403,10 @@ fn _s3_validate_material(raw: any, prefix: str,
     set(mat, "metallic", 0);
     set(mat, "emissive", list(0, 0, 0));
     set(mat, "emissive_intensity", 1);
+    set(mat, "texture_kind", "none");
+    set(mat, "texture_scale", 1);
+    set(mat, "texture_color", list(1, 1, 1));
+    set(mat, "texture_strength", 0);
     if (type(raw) != "map") {
         _s3_repair(repairs, prefix, "type:" + type(raw),
             "set material to a map with albedo/roughness/" +
@@ -380,7 +415,9 @@ fn _s3_validate_material(raw: any, prefix: str,
     }
     _s3_unknown(raw, list("kind", "albedo", "roughness",
                           "metallic", "emissive",
-                          "emissive_intensity"),
+                          "emissive_intensity",
+                          "texture_kind", "texture_scale",
+                          "texture_color", "texture_strength"),
                 prefix, repairs);
     _s3_kind(raw, "material", prefix, false, repairs);
     set(mat, "albedo", _s3_vec3_field(raw, "albedo", prefix,
@@ -394,7 +431,60 @@ fn _s3_validate_material(raw: any, prefix: str,
     set(mat, "emissive_intensity",
         _s3_num_field(raw, "emissive_intensity", prefix, false,
                       1, 0, 16, repairs));
+    if (has(raw, "texture_kind")) {
+        let tk: any = raw["texture_kind"];
+        if (type(tk) != "str" or
+            (tk != "none" and tk != "checker" and
+             tk != "stripes" and tk != "waves" and
+             tk != "speckle" and tk != "radial")) {
+            _s3_repair(repairs, prefix + ".texture_kind",
+                "value:" + str(tk),
+                "set texture_kind to \"none\", \"checker\", " +
+                "\"stripes\", \"waves\", \"speckle\" or " +
+                "\"radial\"");
+        } else {
+            set(mat, "texture_kind", tk);
+        }
+    }
+    set(mat, "texture_scale",
+        _s3_num_field(raw, "texture_scale", prefix, false,
+                      1, 0.000001, 1000, repairs));
+    set(mat, "texture_color",
+        _s3_vec3_field(raw, "texture_color", prefix, false,
+                       list(1, 1, 1), 0, 1, repairs));
+    set(mat, "texture_strength",
+        _s3_num_field(raw, "texture_strength", prefix, false,
+                      0, 0, 1, repairs));
     return mat;
+}
+
+# Scene-level shadow config: nil (off, the default) or a map
+# {kind: "shadows", strength, bias, softness}. Canonical form
+# always carries all three numbers.
+fn _s3_validate_shadows(raw: any, prefix: str,
+                        repairs: list) -> any {
+    if (type(raw) == "nil") { return nil; }
+    var sh: map = map();
+    set(sh, "kind", "shadows");
+    set(sh, "strength", 0.6);
+    set(sh, "bias", 0.02);
+    set(sh, "softness", 0);
+    if (type(raw) != "map") {
+        _s3_repair(repairs, prefix, "type:" + type(raw),
+            "set shadows to nil or a shadows map " +
+            "(s3_shadows(strength, bias, softness))");
+        return sh;
+    }
+    _s3_unknown(raw, list("kind", "strength", "bias",
+                          "softness"), prefix, repairs);
+    _s3_kind(raw, "shadows", prefix, false, repairs);
+    set(sh, "strength", _s3_num_field(raw, "strength",
+        prefix, false, 0.6, 0, 1, repairs));
+    set(sh, "bias", _s3_num_field(raw, "bias", prefix,
+        false, 0.02, 0, 10, repairs));
+    set(sh, "softness", _s3_num_field(raw, "softness",
+        prefix, false, 0, 0, 10, repairs));
+    return sh;
 }
 
 fn _s3_validate_light(raw: any, prefix: str,
@@ -679,6 +769,8 @@ fn _s3_validate_node(raw: any, prefix: str, names: list,
         _s3_validate_material(map(), prefix + ".material",
                               list()));
     set(node, "visible", true);
+    set(node, "cast_shadow", true);
+    set(node, "receive_shadow", true);
     set(node, "matrix", g3_mat_identity());
     if (type(raw) != "map") {
         _s3_repair(repairs, prefix, "type:" + type(raw),
@@ -686,8 +778,9 @@ fn _s3_validate_node(raw: any, prefix: str, names: list,
         return node;
     }
     _s3_unknown(raw, list("kind", "name", "mesh", "material",
-                          "visible", "position", "rotation",
-                          "scale", "matrix"),
+                          "visible", "cast_shadow",
+                          "receive_shadow", "position",
+                          "rotation", "scale", "matrix"),
                 prefix, repairs);
     _s3_kind(raw, "node", prefix, false, repairs);
     if (has(raw, "name")) {
@@ -729,6 +822,10 @@ fn _s3_validate_node(raw: any, prefix: str, names: list,
     }
     set(node, "visible",
         _s3_bool_field(raw, "visible", prefix, true, repairs));
+    set(node, "cast_shadow", _s3_bool_field(raw,
+        "cast_shadow", prefix, true, repairs));
+    set(node, "receive_shadow", _s3_bool_field(raw,
+        "receive_shadow", prefix, true, repairs));
     set(node, "matrix", _s3_node_matrix(raw, prefix, repairs));
     return node;
 }
@@ -752,6 +849,8 @@ fn s3_validate(scene: any) -> map {
     set(out, "background", list(0, 0, 0));
     set(out, "fog", nil);
     set(out, "exposure", 1);
+    set(out, "shadows", nil);
+    set(out, "posterize", 0);
     if (type(scene) != "map") {
         _s3_repair(repairs, "scene", "type:" + type(scene),
             "give the scene as a map with kind \"scene3d\"");
@@ -759,7 +858,8 @@ fn s3_validate(scene: any) -> map {
     }
     _s3_unknown(scene, list("kind", "version", "camera",
                             "lights", "nodes", "background",
-                            "fog", "exposure"),
+                            "fog", "exposure", "shadows",
+                            "posterize"),
                 "", repairs);
     _s3_kind(scene, "scene3d", "", true, repairs);
     if (not has(scene, "version")) {
@@ -835,6 +935,22 @@ fn s3_validate(scene: any) -> map {
     if (has(scene, "fog")) {
         set(out, "fog", _s3_validate_fog(scene["fog"], "fog",
                                          repairs));
+    }
+    if (has(scene, "shadows")) {
+        set(out, "shadows", _s3_validate_shadows(
+            scene["shadows"], "shadows", repairs));
+    }
+    if (has(scene, "posterize")) {
+        let pv: any = scene["posterize"];
+        if (not _s3_is_num(pv) or pv != floor(pv) or
+            (pv != 0 and (pv < 2 or pv > 256))) {
+            _s3_repair(repairs, "posterize",
+                "value:" + str(pv),
+                "set posterize to 0 (off) or an integer " +
+                "level count 2..256");
+        } else {
+            set(out, "posterize", pv);
+        }
     }
     if (has(scene, "exposure")) {
         if (not _s3_is_num(scene["exposure"]) or
@@ -951,6 +1067,86 @@ fn s3_mat_emissive(color: list, intensity: num) -> map {
                                 intensity);
 }
 
+# Procedural texture on a material: returns a copy of the
+# material map with the texture fields set (the input map is
+# not mutated). kind is "checker" | "stripes" | "waves" |
+# "speckle" | "radial"; the pattern is evaluated at the face centroid in
+# world space, scale is pattern cells per world unit, and the
+# albedo mixes toward color by strength * pattern(0..1).
+fn s3_mat_textured(material: map, kind: str, scale: num,
+                   color: list, strength: num) -> map {
+    var mat: map = map();
+    let ks: list = keys(material);
+    var i: int = 0;
+    while (i < len(ks)) {
+        set(mat, ks[i], material[ks[i]]);
+        i = i + 1;
+    }
+    set(mat, "kind", "material");
+    set(mat, "texture_kind", kind);
+    set(mat, "texture_scale", scale);
+    set(mat, "texture_color", color);
+    set(mat, "texture_strength", strength);
+    return mat;
+}
+
+# Directional-shadow config as data (scene "shadows" field).
+# strength is how much of a directional light's direct term a
+# fully blocked face loses (0..1); bias lifts the ray origin
+# along the face normal (world units, anti-acne); softness
+# is the XZ offset of the 4 shadow taps (0 = one hard ray).
+fn s3_shadows(strength: num, bias: num,
+              softness: num) -> map {
+    var sh: map = map();
+    set(sh, "kind", "shadows");
+    set(sh, "strength", strength);
+    set(sh, "bias", bias);
+    set(sh, "softness", softness);
+    return sh;
+}
+
+# Set a node's shadow flags in place and return the node, so
+# construction sites read as one expression. Dynamic nodes
+# that move every frame should cast_shadow=false: their
+# shadow would otherwise be baked at the compile-time pose.
+fn s3_node_shadow(node: map, cast: bool,
+                  receive: bool) -> map {
+    set(node, "cast_shadow", cast);
+    set(node, "receive_shadow", receive);
+    return node;
+}
+
+# T * Rz * Ry * Rx * S as one scalar composition (the same
+# transform s3_validate builds from position/rotation/scale,
+# without five 4x4 list multiplies): the per-frame matrix for
+# s3_compiled_set_transform.
+fn s3_trs_matrix(position: list, rotation: list,
+                 scale: list) -> list {
+    let cx: num = cos(rotation[0]);
+    let sx: num = sin(rotation[0]);
+    let cy: num = cos(rotation[1]);
+    let sy: num = sin(rotation[1]);
+    let cz: num = cos(rotation[2]);
+    let sz: num = sin(rotation[2]);
+    # R = Rz * Ry * Rx, then columns scaled by S.
+    let r00: num = cz * cy;
+    let r01: num = cz * sy * sx - sz * cx;
+    let r02: num = cz * sy * cx + sz * sx;
+    let r10: num = sz * cy;
+    let r11: num = sz * sy * sx + cz * cx;
+    let r12: num = sz * sy * cx - cz * sx;
+    let r20: num = 0 - sy;
+    let r21: num = cy * sx;
+    let r22: num = cy * cx;
+    return list(r00 * scale[0], r01 * scale[1],
+                r02 * scale[2], position[0],
+                r10 * scale[0], r11 * scale[1],
+                r12 * scale[2], position[1],
+                r20 * scale[0], r21 * scale[1],
+                r22 * scale[2], position[2],
+                0, 0, 0, 1);
+}
+
 fn s3_node(name: str, mesh: map, material: map,
            position: list, rotation: list,
            scale: list) -> map {
@@ -1009,6 +1205,14 @@ fn s3_scene(camera: map, lights: list, nodes: list,
 fn s3_scene_ex(camera: map, lights: list, nodes: list,
                background: list, fog: any,
                exposure: num) -> map {
+    return s3_scene_full(camera, lights, nodes, background,
+                         fog, exposure, nil);
+}
+
+# s3_scene_ex plus the shadow config (s3_shadows(...) or nil).
+fn s3_scene_full(camera: map, lights: list, nodes: list,
+                 background: list, fog: any,
+                 exposure: num, shadows: any) -> map {
     var scene: map = map();
     set(scene, "kind", "scene3d");
     set(scene, "version", 1);
@@ -1018,6 +1222,7 @@ fn s3_scene_ex(camera: map, lights: list, nodes: list,
     set(scene, "background", background);
     set(scene, "fog", fog);
     set(scene, "exposure", exposure);
+    set(scene, "shadows", shadows);
     return scene;
 }
 
@@ -1117,6 +1322,8 @@ fn s3_grid_node(name: str, size: num, divisions: int,
 # Exact formula (docs/scene3d.md mirrors this; the integration
 # test re-derives it independently in Python):
 #   r = max(roughness, 0.04); alpha = r^2; alpha2 = alpha^2
+#   albedo mixes toward texture_color by
+#     texture_strength * pattern(centroid) when textured
 #   F0 = mix(0.04, albedo, metallic)        (per channel)
 #   diffuse_albedo = albedo * (1 - metallic)
 #   out = emissive * emissive_intensity
@@ -1126,7 +1333,9 @@ fn s3_grid_node(name: str, size: num, divisions: int,
 #     would be black outside direct specular highlights)
 #   N flips toward the camera when dot(N, V) < 0 (two-sided)
 #   per directional/point light, with L toward the light,
-#   radiance = color * intensity * attenuation:
+#   radiance = color * intensity * attenuation (attenuation
+#   is the shadow factor for a directional light when shadows
+#   are on, the range falloff for a point light):
 #     D = alpha2 / (pi * (NdotH^2 * (alpha2 - 1) + 1)^2)
 #     k = (r + 1)^2 / 8;  G1(x) = x / (x * (1 - k) + k)
 #     G = G1(NdotL) * G1(NdotV)
@@ -1137,19 +1346,88 @@ fn s3_grid_node(name: str, size: num, divisions: int,
 # intensity-1 light on a white matte surface reads ~1.0.
 # A zero normal (degenerate face) or a point light exactly at
 # the shading point contributes no direct light.
+#
+# The per-face core is scalar over precomputed flat packs --
+# no list allocation per face beyond the result, no map
+# lookups in the loop. That, not a different formula, is the
+# speed: the classic and compiled paths share this core, so
+# their colors stay bit-identical to each other.
+#   light pack: [ambient r,g,b, direct_count, then stride 10
+#     per direct light: kind (0 directional, 1 point),
+#     x,y,z (unit L, or point position), radiance r,g,b
+#     (color * intensity), range, decay, shadow_ordinal
+#     (index among directional lights, -1 for point)]
+#   material pack (stride 27, one per face in the compiled
+#     buffers): diffuse r,g,b, f0 r,g,b, base r,g,b
+#     (emissive + ambient terms), alpha2, k_smith, metallic,
+#     albedo r,g,b, texture kind code, texture scale,
+#     texture color r,g,b, texture strength,
+#     emissive term r,g,b, ambient r,g,b (the last six let a
+#     textured face rebuild diffuse/f0/base from its pattern)
 # ----------------------------------------------------------------
 
-fn _s3_shade(material: map, lights: list, normal: list,
-             point: list, eye: list) -> list {
-    let albedo: list = material["albedo"];
-    let metallic: num = material["metallic"];
-    var rough: num = material["roughness"];
-    if (rough < 0.04) { rough = 0.04; }
-    let alpha: num = rough * rough;
-    let alpha2: num = alpha * alpha;
-    var diffuse_albedo: list = list();
-    var f0: list = list();
-    var out: list = list();
+fn _s3_texture_code(kind: str) -> int {
+    if (kind == "checker") { return 1; }
+    if (kind == "stripes") { return 2; }
+    if (kind == "waves") { return 3; }
+    if (kind == "speckle") { return 4; }
+    if (kind == "radial") { return 5; }
+    return 0;
+}
+
+# Pattern value 0..1 at a world point. checker/stripes are
+# hard-edged cells/bands, waves is smooth, speckle is a
+# deterministic integer hash of the cell (exact in doubles,
+# no sin-hash platform drift).
+fn _s3_texture_factor(code: int, scale: num,
+                      x: num, y: num, z: num) -> num {
+    if (code == 1) {
+        let p: num = floor(x * scale) + floor(y * scale) +
+            floor(z * scale);
+        return p - 2 * floor(p / 2);
+    }
+    if (code == 2) {
+        let f: num = y * scale;
+        if (f - floor(f) < 0.5) { return 1; }
+        return 0;
+    }
+    if (code == 3) {
+        # Quantized to 5 levels (0, .25, .5, .75, 1) by
+        # rounding: adjacent faces in the same band share a
+        # color and merge into one raster span instead of
+        # fragmenting the framebuffer runs, and the pattern
+        # still reaches the full texture_color at its peak
+        # like checker/stripes/speckle do.
+        let f: num = 0.5 + 0.5 * sin((x * 0.8 + z) * scale +
+                                     sin(z * scale * 0.7) *
+                                     1.3);
+        return floor(f * 4 + 0.5) / 4;
+    }
+    if (code == 5) {
+        # Radial fade from the world origin, 7 quantized
+        # bands by rounding (sea/horizon blending toward a
+        # fog color); reaches 1 at r >= 11/12 so the rim
+        # actually becomes texture_color.
+        var r: num = sqrt(x * x + z * z) * scale;
+        if (r > 1) { r = 1; }
+        return floor(r * 6 + 0.5) / 6;
+    }
+    if (code == 4) {
+        let cx: num = floor(x * scale);
+        let cy: num = floor(y * scale);
+        let cz: num = floor(z * scale);
+        let ax: num = cx - 1024 * floor(cx / 1024);
+        let ay: num = cy - 1024 * floor(cy / 1024);
+        let az: num = cz - 1024 * floor(cz / 1024);
+        let h: num = (ax * 374761 + ay * 668265 +
+                       az * 127412) % 1000;
+        if (h >= 720) { return 1; }
+        return 0;
+    }
+    return 0;
+}
+
+fn _s3_light_pack(lights: list) -> list {
     var ambient: list = list(0, 0, 0);
     var i: int = 0;
     while (i < len(lights)) {
@@ -1164,100 +1442,696 @@ fn _s3_shade(material: map, lights: list, normal: list,
         }
         i = i + 1;
     }
-    i = 0;
-    while (i < 3) {
-        push(diffuse_albedo, albedo[i] * (1 - metallic));
-        push(f0, 0.04 * (1 - metallic) + albedo[i] * metallic);
-        push(out, material["emissive"][i] *
-             material["emissive_intensity"] +
-             (diffuse_albedo[i] + f0[i]) * ambient[i]);
-        i = i + 1;
-    }
-    var n: list = g3_normalize(normal);
-    if (g3_len(n) < 0.5) { return out; }
-    let v: list = g3_normalize(g3_sub(eye, point));
-    if (g3_dot(n, v) < 0) {
-        n = list(0 - n[0], 0 - n[1], 0 - n[2]);
-    }
-    var ndotv: num = g3_dot(n, v);
-    if (ndotv < 0) { ndotv = 0; }
-    let k_smith: num = (rough + 1) * (rough + 1) / 8;
+    var pack: list = list(ambient[0], ambient[1], ambient[2],
+                          0);
+    var direct: int = 0;
+    var shadow_ordinal: int = 0;
     i = 0;
     while (i < len(lights)) {
         let light: map = lights[i];
-        var l: list = list(0, 0, 0);
-        var attenuation: num = 1;
-        var usable: bool = true;
         if (light["kind"] == "directional") {
             let d: list = light["direction"];
-            l = g3_normalize(list(0 - d[0], 0 - d[1],
-                                  0 - d[2]));
-        } else if (light["kind"] == "point") {
-            let to_light: list = g3_sub(light["position"],
-                                        point);
-            let dist: num = g3_len(to_light);
-            if (dist < 0.0000001) {
-                usable = false;
+            var lx: num = 0 - d[0];
+            var ly: num = 0 - d[1];
+            var lz: num = 0 - d[2];
+            let ll: num = sqrt(lx * lx + ly * ly + lz * lz);
+            if (ll < 0.0000001) {
+                lx = 0; ly = 0; lz = 0;
             } else {
-                l = g3_scale_vec(to_light, 1 / dist);
-                if (light["range"] > 0) {
-                    if (dist >= light["range"]) {
-                        attenuation = 0;
-                    } else {
-                        attenuation = pow(
-                            1 - dist / light["range"],
-                            light["decay"]);
-                    }
-                }
+                lx = lx * (1 / ll);
+                ly = ly * (1 / ll);
+                lz = lz * (1 / ll);
             }
-        } else {
-            usable = false;
-        }
-        if (usable and attenuation > 0) {
-            let ndotl: num = g3_dot(n, l);
-            if (ndotl > 0) {
-                let h_raw: list = g3_add(l, v);
-                if (g3_len(h_raw) > 0.0000001) {
-                    let h: list = g3_normalize(h_raw);
-                    var ndoth: num = g3_dot(n, h);
-                    if (ndoth < 0) { ndoth = 0; }
-                    var vdoth: num = g3_dot(v, h);
-                    if (vdoth < 0) { vdoth = 0; }
-                    let denom: num = ndoth * ndoth *
-                        (alpha2 - 1) + 1;
-                    let dist_ggx: num = alpha2 /
-                        (3.141592653589793 * denom * denom);
-                    let g_l: num = ndotl /
-                        (ndotl * (1 - k_smith) + k_smith);
-                    var g_v: num = 0;
-                    if (ndotv > 0) {
-                        g_v = ndotv /
-                            (ndotv * (1 - k_smith) + k_smith);
-                    }
-                    var spec_factor: num = 0;
-                    if (ndotv > 0) {
-                        spec_factor = 3.141592653589793 *
-                            dist_ggx * g_l * g_v /
-                            (4 * ndotl * ndotv);
-                    }
-                    let fresnel_pow: num = pow(1 - vdoth, 5);
-                    var c: int = 0;
-                    while (c < 3) {
-                        let fresnel: num = f0[c] +
-                            (1 - f0[c]) * fresnel_pow;
-                        let radiance: num = light["color"][c] *
-                            light["intensity"] * attenuation;
-                        out[c] = out[c] + radiance * ndotl *
-                            (diffuse_albedo[c] +
-                             spec_factor * fresnel);
-                        c = c + 1;
-                    }
-                }
-            }
+            push(pack, 0);
+            push(pack, lx); push(pack, ly); push(pack, lz);
+            push(pack, light["color"][0] *
+                 light["intensity"]);
+            push(pack, light["color"][1] *
+                 light["intensity"]);
+            push(pack, light["color"][2] *
+                 light["intensity"]);
+            push(pack, 0); push(pack, 0);
+            push(pack, shadow_ordinal);
+            shadow_ordinal = shadow_ordinal + 1;
+            direct = direct + 1;
+        } else if (light["kind"] == "point") {
+            push(pack, 1);
+            push(pack, light["position"][0]);
+            push(pack, light["position"][1]);
+            push(pack, light["position"][2]);
+            push(pack, light["color"][0] *
+                 light["intensity"]);
+            push(pack, light["color"][1] *
+                 light["intensity"]);
+            push(pack, light["color"][2] *
+                 light["intensity"]);
+            push(pack, light["range"]);
+            push(pack, light["decay"]);
+            push(pack, -1);
+            direct = direct + 1;
         }
         i = i + 1;
     }
-    return out;
+    pack[3] = direct;
+    return pack;
+}
+
+# Append one material pack (stride 27) to packs.
+fn _s3_material_pack_into(packs: list, material: map,
+                          ambient: list) -> nil {
+    let albedo: list = material["albedo"];
+    let metallic: num = material["metallic"];
+    var rough: num = material["roughness"];
+    if (rough < 0.04) { rough = 0.04; }
+    let alpha: num = rough * rough;
+    let alpha2: num = alpha * alpha;
+    var c: int = 0;
+    while (c < 3) {
+        push(packs, albedo[c] * (1 - metallic));
+        c = c + 1;
+    }
+    c = 0;
+    while (c < 3) {
+        push(packs, 0.04 * (1 - metallic) +
+             albedo[c] * metallic);
+        c = c + 1;
+    }
+    let base_at: int = len(packs);
+    c = 0;
+    while (c < 3) {
+        # diffuse/f0 were just pushed at base_at-6 / -3.
+        push(packs, material["emissive"][c] *
+             material["emissive_intensity"] +
+             (packs[base_at - 6 + c] +
+              packs[base_at - 3 + c]) * ambient[c]);
+        c = c + 1;
+    }
+    push(packs, alpha2);
+    push(packs, (rough + 1) * (rough + 1) / 8);
+    push(packs, metallic);
+    push(packs, albedo[0]); push(packs, albedo[1]);
+    push(packs, albedo[2]);
+    push(packs, _s3_texture_code(material["texture_kind"]));
+    push(packs, material["texture_scale"]);
+    push(packs, material["texture_color"][0]);
+    push(packs, material["texture_color"][1]);
+    push(packs, material["texture_color"][2]);
+    push(packs, material["texture_strength"]);
+    c = 0;
+    while (c < 3) {
+        push(packs, material["emissive"][c] *
+             material["emissive_intensity"]);
+        c = c + 1;
+    }
+    push(packs, ambient[0]); push(packs, ambient[1]);
+    push(packs, ambient[2]);
+    return nil;
+}
+
+# Scalar shade of one face. (vx, vy, vz) is the UNIT view
+# direction from the face centroid toward the eye (zero when
+# the eye sits on the centroid); the caller computes it once
+# and reuses the same distance for fog. shadow_factors is
+# the flat per-face/per-directional-light factor list (empty
+# = no shadows); shadow_base is this face's offset into it.
+fn _s3_shade_packed(mp: list, mo: int, lp: list,
+                    nx: num, ny: num, nz: num,
+                    px: num, py: num, pz: num,
+                    vx: num, vy: num, vz: num,
+                    shadow_factors: list,
+                    shadow_base: int) -> list {
+    var diff_r: num = mp[mo];
+    var diff_g: num = mp[mo + 1];
+    var diff_b: num = mp[mo + 2];
+    var f0_r: num = mp[mo + 3];
+    var f0_g: num = mp[mo + 4];
+    var f0_b: num = mp[mo + 5];
+    var out_r: num = mp[mo + 6];
+    var out_g: num = mp[mo + 7];
+    var out_b: num = mp[mo + 8];
+    if (mp[mo + 15] != 0 and mp[mo + 20] > 0) {
+        let f: num = _s3_texture_factor(mp[mo + 15],
+            mp[mo + 16], px, py, pz) * mp[mo + 20];
+        if (f > 0) {
+            diff_r = (mp[mo + 12] * (1 - f) +
+                      mp[mo + 17] * f) * (1 - mp[mo + 11]);
+            diff_g = (mp[mo + 13] * (1 - f) +
+                      mp[mo + 18] * f) * (1 - mp[mo + 11]);
+            diff_b = (mp[mo + 14] * (1 - f) +
+                      mp[mo + 19] * f) * (1 - mp[mo + 11]);
+            f0_r = 0.04 * (1 - mp[mo + 11]) +
+                (mp[mo + 12] * (1 - f) + mp[mo + 17] * f) *
+                mp[mo + 11];
+            f0_g = 0.04 * (1 - mp[mo + 11]) +
+                (mp[mo + 13] * (1 - f) + mp[mo + 18] * f) *
+                mp[mo + 11];
+            f0_b = 0.04 * (1 - mp[mo + 11]) +
+                (mp[mo + 14] * (1 - f) + mp[mo + 19] * f) *
+                mp[mo + 11];
+            out_r = mp[mo + 21] + (diff_r + f0_r) * mp[mo + 24];
+            out_g = mp[mo + 22] + (diff_g + f0_g) * mp[mo + 25];
+            out_b = mp[mo + 23] + (diff_b + f0_b) * mp[mo + 26];
+        }
+    }
+    var nl: num = sqrt(nx * nx + ny * ny + nz * nz);
+    if (nl < 0.0000001) {
+        return list(out_r, out_g, out_b);
+    }
+    var ux: num = nx * (1 / nl);
+    var uy: num = ny * (1 / nl);
+    var uz: num = nz * (1 / nl);
+    if (ux * vx + uy * vy + uz * vz < 0) {
+        ux = 0 - ux; uy = 0 - uy; uz = 0 - uz;
+    }
+    var ndotv: num = ux * vx + uy * vy + uz * vz;
+    if (ndotv < 0) { ndotv = 0; }
+    let k_smith: num = mp[mo + 10];
+    var g_v: num = 0;
+    if (ndotv > 0) {
+        g_v = ndotv / (ndotv * (1 - k_smith) + k_smith);
+    }
+    var j: int = 0;
+    while (j < lp[3]) {
+        let lo: int = 4 + j * 10;
+        var lx: num = lp[lo + 1];
+        var ly: num = lp[lo + 2];
+        var lz: num = lp[lo + 3];
+        var attenuation: num = 1;
+        var usable: bool = true;
+        if (lp[lo] == 1) {
+            lx = lx - px;
+            ly = ly - py;
+            lz = lz - pz;
+            nl = sqrt(lx * lx + ly * ly + lz * lz);
+            if (nl < 0.0000001) {
+                usable = false;
+            } else {
+                lx = lx * (1 / nl);
+                ly = ly * (1 / nl);
+                lz = lz * (1 / nl);
+                if (lp[lo + 7] > 0) {
+                    if (nl >= lp[lo + 7]) {
+                        attenuation = 0;
+                    } else if (lp[lo + 8] == 1) {
+                        # The common decay: no libm pow.
+                        attenuation = 1 - nl / lp[lo + 7];
+                    } else if (lp[lo + 8] == 0) {
+                        attenuation = 1;
+                    } else {
+                        attenuation = pow(
+                            1 - nl / lp[lo + 7],
+                            lp[lo + 8]);
+                    }
+                }
+            }
+        } else if (len(shadow_factors) > 0) {
+            attenuation = shadow_factors[shadow_base +
+                                         lp[lo + 9]];
+        }
+        if (usable and attenuation > 0) {
+            let ndotl: num = ux * lx + uy * ly + uz * lz;
+            if (ndotl > 0) {
+                var hx: num = lx + vx;
+                var hy: num = ly + vy;
+                var hz: num = lz + vz;
+                nl = sqrt(hx * hx + hy * hy + hz * hz);
+                if (nl > 0.0000001) {
+                    hx = hx * (1 / nl);
+                    hy = hy * (1 / nl);
+                    hz = hz * (1 / nl);
+                    var ndoth: num = ux * hx + uy * hy +
+                        uz * hz;
+                    if (ndoth < 0) { ndoth = 0; }
+                    var vdoth: num = vx * hx + vy * hy +
+                        vz * hz;
+                    if (vdoth < 0) { vdoth = 0; }
+                    # spec chain in one slot; ndoth is
+                    # reused for the Fresnel power below.
+                    var spec: num = ndoth * ndoth *
+                        (mp[mo + 9] - 1) + 1;
+                    spec = mp[mo + 9] /
+                        (3.141592653589793 * spec * spec);
+                    if (ndotv > 0) {
+                        spec = 3.141592653589793 * spec *
+                            (ndotl / (ndotl *
+                                      (1 - k_smith) +
+                                      k_smith)) *
+                            g_v / (4 * ndotl * ndotv);
+                    } else {
+                        spec = 0;
+                    }
+                    # (1 - VdotH)^5 by multiplication:
+                    # exact-er than libm pow and faster in
+                    # the per-face/per-light inner loop.
+                    ndoth = 1 - vdoth;
+                    ndoth = ndoth * ndoth * ndoth *
+                        ndoth * ndoth;
+                    let scale: num = ndotl * attenuation;
+                    out_r = out_r + lp[lo + 4] * scale *
+                        (diff_r + spec *
+                         (f0_r + (1 - f0_r) * ndoth));
+                    out_g = out_g + lp[lo + 5] * scale *
+                        (diff_g + spec *
+                         (f0_g + (1 - f0_g) * ndoth));
+                    out_b = out_b + lp[lo + 6] * scale *
+                        (diff_b + spec *
+                         (f0_b + (1 - f0_b) * ndoth));
+                }
+            }
+        }
+        j = j + 1;
+    }
+    return list(out_r, out_g, out_b);
+}
+
+# Map-shaped wrapper (s3_shade_point, tests): builds the
+# packs for one call, no shadow geometry.
+fn _s3_shade(material: map, lights: list, normal: list,
+             point: list, eye: list) -> list {
+    let lp: list = _s3_light_pack(lights);
+    var mp: list = list();
+    _s3_material_pack_into(mp, material,
+                           list(lp[0], lp[1], lp[2]));
+    var vx: num = eye[0] - point[0];
+    var vy: num = eye[1] - point[1];
+    var vz: num = eye[2] - point[2];
+    let vl: num = sqrt(vx * vx + vy * vy + vz * vz);
+    if (vl < 0.0000001) {
+        vx = 0; vy = 0; vz = 0;
+    } else {
+        vx = vx * (1 / vl);
+        vy = vy * (1 / vl);
+        vz = vz * (1 / vl);
+    }
+    return _s3_shade_packed(mp, 0, lp,
+        normal[0], normal[1], normal[2],
+        point[0], point[1], point[2],
+        vx, vy, vz, list(), 0);
+}
+
+# ----------------------------------------------------------------
+# Directional shadows: ray-cast per face centroid.
+#
+# Casters go into a uniform XZ grid (cell 2 world units;
+# faces whose XZ footprint spans more than 144 cells -- a
+# ground plane -- go to a short always-tested list). Each
+# receiver ray DDA-walks the grid toward the light, testing
+# each caster at most once (stamp list), with a scalar
+# Moeller-Trumbore test, double-sided. The blocked fraction
+# is averaged over 4 coverage samples spread over the
+# receiver face (centroid + halfway to each vertex), so a
+# shadow covering only part of a large face still lands;
+# softness > 0 additionally casts 4 taps per sample, offset
+# in the plane perpendicular to the light (an XZ offset
+# would push origins inside vertical receivers). Faces
+# that do not face the light, degenerate
+# faces and receive_shadow=false faces get factor 1 (their
+# direct term is zero or opted out anyway).
+# Returns a flat list, face_count * directional_count, or an
+# empty list when shadows are off / there is no directional
+# light. The grid is rebuilt per call: the compiled path
+# calls this once at compile/rebake, never per frame.
+# ----------------------------------------------------------------
+
+fn _s3_ray_tri(verts: list, faces: list, fi: int,
+               ox: num, oy: num, oz: num,
+               lx: num, ly: num, lz: num,
+               t_max: num) -> bool {
+    let at: int = fi * 3;
+    let ia: int = faces[at] * 3;
+    let ib: int = faces[at + 1] * 3;
+    let ic: int = faces[at + 2] * 3;
+    let ax: num = verts[ia];
+    let ay: num = verts[ia + 1];
+    let az: num = verts[ia + 2];
+    let e1x: num = verts[ib] - ax;
+    let e1y: num = verts[ib + 1] - ay;
+    let e1z: num = verts[ib + 2] - az;
+    let e2x: num = verts[ic] - ax;
+    let e2y: num = verts[ic + 1] - ay;
+    let e2z: num = verts[ic + 2] - az;
+    let pvx: num = ly * e2z - lz * e2y;
+    let pvy: num = lz * e2x - lx * e2z;
+    let pvz: num = lx * e2y - ly * e2x;
+    let det: num = e1x * pvx + e1y * pvy + e1z * pvz;
+    if (abs(det) < 0.000000000001) { return false; }
+    let inv: num = 1 / det;
+    let tx: num = ox - ax;
+    let ty: num = oy - ay;
+    let tz: num = oz - az;
+    let u: num = (tx * pvx + ty * pvy + tz * pvz) * inv;
+    if (u < -0.000000001 or u > 1.000000001) {
+        return false;
+    }
+    let qx: num = ty * e1z - tz * e1y;
+    let qy: num = tz * e1x - tx * e1z;
+    let qz: num = tx * e1y - ty * e1x;
+    let v: num = (lx * qx + ly * qy + lz * qz) * inv;
+    if (v < -0.000000001 or u + v > 1.000000001) {
+        return false;
+    }
+    let t: num = (e2x * qx + e2y * qy + e2z * qz) * inv;
+    return t > 0.000001 and t < t_max;
+}
+
+# Caster grid for shadow rays: returns list(grid, big, diag,
+# max_y). Split out of _s3_shadow_factors so each function
+# stays under the PE64 typed frontend's 64 local slots.
+fn _s3_shadow_grid(verts: list, faces: list,
+                   cast_flags: list,
+                   face_count: int) -> list {
+    var min_x: num = verts[0];
+    var max_x: num = verts[0];
+    var min_y: num = verts[1];
+    var max_y: num = verts[1];
+    var min_z: num = verts[2];
+    var max_z: num = verts[2];
+    var i: int = 0;
+    while (i < len(verts)) {
+        if (verts[i] < min_x) { min_x = verts[i]; }
+        if (verts[i] > max_x) { max_x = verts[i]; }
+        if (verts[i + 1] < min_y) { min_y = verts[i + 1]; }
+        if (verts[i + 1] > max_y) { max_y = verts[i + 1]; }
+        if (verts[i + 2] < min_z) { min_z = verts[i + 2]; }
+        if (verts[i + 2] > max_z) { max_z = verts[i + 2]; }
+        i = i + 3;
+    }
+    let diag: num = sqrt((max_x - min_x) * (max_x - min_x) +
+                          (max_y - min_y) * (max_y - min_y) +
+                          (max_z - min_z) * (max_z - min_z)) +
+        1;
+    var grid: map = map();
+    var big: list = list();
+    var fi: int = 0;
+    while (fi < face_count) {
+        if (cast_flags[fi] != 0) {
+            let at: int = fi * 3;
+            var fx0: num = verts[faces[at] * 3];
+            var fx1: num = fx0;
+            var fz0: num = verts[faces[at] * 3 + 2];
+            var fz1: num = fz0;
+            var k: int = 1;
+            while (k < 3) {
+                let vx: num = verts[faces[at + k] * 3];
+                let vz: num = verts[faces[at + k] * 3 + 2];
+                if (vx < fx0) { fx0 = vx; }
+                if (vx > fx1) { fx1 = vx; }
+                if (vz < fz0) { fz0 = vz; }
+                if (vz > fz1) { fz1 = vz; }
+                k = k + 1;
+            }
+            let cx0: int = floor(fx0 / 2);
+            let cx1: int = floor(fx1 / 2);
+            let cz0: int = floor(fz0 / 2);
+            let cz1: int = floor(fz1 / 2);
+            if ((cx1 - cx0 + 1) * (cz1 - cz0 + 1) > 144) {
+                push(big, fi);
+            } else {
+                var cx: int = cx0;
+                while (cx <= cx1) {
+                    var cz: int = cz0;
+                    while (cz <= cz1) {
+                        let key: str = str(cx) + "," +
+                            str(cz);
+                        if (not has(grid, key)) {
+                            set(grid, key, list());
+                        }
+                        push(grid[key], fi);
+                        cz = cz + 1;
+                    }
+                    cx = cx + 1;
+                }
+            }
+        }
+        fi = fi + 1;
+    }
+    return list(grid, big, diag, max_y);
+}
+
+# One shadow ray: big casters first, then a DDA walk over
+# XZ grid cells (cell 2), each caster tested at most once
+# via the stamp list. True when anything blocks the light.
+fn _s3_shadow_ray(grid: map, big: list, stamp: list,
+                  ray_id: int, verts: list, faces: list,
+                  fi: int, ox: num, oy: num, oz: num,
+                  lx: num, ly: num, lz: num,
+                  t_max: num) -> bool {
+    var bi: int = 0;
+    while (bi < len(big)) {
+        if (big[bi] != fi and
+            _s3_ray_tri(verts, faces, big[bi], ox, oy, oz,
+                        lx, ly, lz, t_max)) {
+            return true;
+        }
+        bi = bi + 1;
+    }
+    var cx: int = floor(ox / 2);
+    var cz: int = floor(oz / 2);
+    var step_x: int = 1;
+    var step_z: int = 1;
+    var t_delta_x: num = 1e30;
+    var t_delta_z: num = 1e30;
+    var t_max_x: num = 1e30;
+    var t_max_z: num = 1e30;
+    if (lx > 0.0000001) {
+        t_delta_x = 2 / lx;
+        t_max_x = ((cx + 1) * 2 - ox) / lx;
+    } else if (lx < -0.0000001) {
+        step_x = -1;
+        t_delta_x = 2 / (0 - lx);
+        t_max_x = (ox - cx * 2) / (0 - lx);
+    }
+    if (lz > 0.0000001) {
+        t_delta_z = 2 / lz;
+        t_max_z = ((cz + 1) * 2 - oz) / lz;
+    } else if (lz < -0.0000001) {
+        step_z = -1;
+        t_delta_z = 2 / (0 - lz);
+        t_max_z = (oz - cz * 2) / (0 - lz);
+    }
+    var t: num = 0;
+    var guard: int = 0;
+    while (t <= t_max and guard < 4096) {
+        let key: str = str(cx) + "," + str(cz);
+        if (has(grid, key)) {
+            let cell_faces: list = grid[key];
+            var ci: int = 0;
+            while (ci < len(cell_faces)) {
+                let cand: int = cell_faces[ci];
+                if (cand != fi and stamp[cand] != ray_id) {
+                    stamp[cand] = ray_id;
+                    if (_s3_ray_tri(verts, faces, cand,
+                                    ox, oy, oz,
+                                    lx, ly, lz, t_max)) {
+                        return true;
+                    }
+                }
+                ci = ci + 1;
+            }
+        }
+        if (t_max_x < t_max_z) {
+            t = t_max_x;
+            t_max_x = t_max_x + t_delta_x;
+            cx = cx + step_x;
+        } else {
+            t = t_max_z;
+            t_max_z = t_max_z + t_delta_z;
+            cz = cz + step_z;
+        }
+        guard = guard + 1;
+    }
+    return false;
+}
+
+fn _s3_shadow_factors(verts: list, faces: list,
+                      centroids: list, normals: list,
+                      cast_flags: list,
+                      receive_flags: list,
+                      lights: list, shadows: any) -> list {
+    if (type(shadows) == "nil") { return list(); }
+    var dirs: list = list();
+    var i: int = 0;
+    while (i < len(lights)) {
+        if (lights[i]["kind"] == "directional") {
+            let d: list = lights[i]["direction"];
+            var lx: num = 0 - d[0];
+            var ly: num = 0 - d[1];
+            var lz: num = 0 - d[2];
+            let ll: num = sqrt(lx * lx + ly * ly + lz * lz);
+            if (ll >= 0.0000001) {
+                lx = lx * (1 / ll);
+                ly = ly * (1 / ll);
+                lz = lz * (1 / ll);
+            }
+            push(dirs, lx); push(dirs, ly); push(dirs, lz);
+        }
+        i = i + 1;
+    }
+    let ndir: int = floor(len(dirs) / 3);
+    let face_count: int = floor(len(faces) / 3);
+    if (ndir == 0 or face_count == 0) { return list(); }
+    var factors: list = list();
+    i = 0;
+    while (i < face_count * ndir) {
+        push(factors, 1);
+        i = i + 1;
+    }
+    let built: list = _s3_shadow_grid(verts, faces,
+                                      cast_flags,
+                                      face_count);
+    var stamp: list = list();
+    i = 0;
+    while (i < face_count) { push(stamp, 0); i = i + 1; }
+    var ray_id: int = 0;
+    var di: int = 0;
+    while (di < ndir) {
+        let lx: num = dirs[di * 3];
+        let ly: num = dirs[di * 3 + 1];
+        let lz: num = dirs[di * 3 + 2];
+        # Soft taps offset in the plane PERPENDICULAR to the
+        # light direction, not in world XZ: an XZ offset
+        # pushes the ray origin inside/behind a vertical
+        # receiver (wall facing the sun), which then shadows
+        # itself. Basis u = normalize(L x a), v = L x u.
+        var ax: num = 0;
+        var ay: num = 1;
+        var az: num = 0;
+        if (ly > 0.9 or ly < -0.9) { ax = 1; ay = 0; }
+        var ux: num = ly * az - lz * ay;
+        var uy: num = lz * ax - lx * az;
+        var uz: num = lx * ay - ly * ax;
+        let ul: num = sqrt(ux * ux + uy * uy + uz * uz);
+        if (ul >= 0.0000001) {
+            ux = ux * (1 / ul);
+            uy = uy * (1 / ul);
+            uz = uz * (1 / ul);
+        }
+        let vx: num = ly * uz - lz * uy;
+        let vy: num = lz * ux - lx * uz;
+        let vz: num = lx * uy - ly * ux;
+        var taps: list = list(0, 0, 0);
+        if (shadows["softness"] > 0) {
+            let soft: num = shadows["softness"];
+            taps = list(soft * ux, soft * uy, soft * uz,
+                        0 - soft * ux, 0 - soft * uy,
+                        0 - soft * uz,
+                        soft * vx, soft * vy, soft * vz,
+                        0 - soft * vx, 0 - soft * vy,
+                        0 - soft * vz);
+        }
+        let tap_count: int = floor(len(taps) / 3);
+        var fi: int = 0;
+        while (fi < face_count) {
+            if (receive_flags[fi] != 0) {
+                let at: int = fi * 3;
+                var nx: num = normals[at];
+                var ny: num = normals[at + 1];
+                var nz: num = normals[at + 2];
+                let nl: num = sqrt(nx * nx + ny * ny +
+                                    nz * nz);
+                if (nl >= 0.0000001) {
+                    nx = nx * (1 / nl);
+                    ny = ny * (1 / nl);
+                    nz = nz * (1 / nl);
+                    # Two-sided receivers, like the lighting:
+                    # a face whose geometric normal points
+                    # away from the light can still be the
+                    # visible, lit surface (open surfaces
+                    # seen from behind with cull=false).
+                    # Skipping
+                    # it left such surfaces unshadowed while
+                    # shading lit them. Bias the ray origin
+                    # toward the LIGHT side of the face.
+                    var bias_sign: num = 1;
+                    if (nx * lx + ny * ly + nz * lz < 0) {
+                        bias_sign = -1;
+                    }
+                    # Coverage samples over the face AREA,
+                    # not just its centroid: the centroid
+                    # plus the three points halfway from
+                    # centroid to each vertex. A shadow
+                    # that covers part of a large receiver
+                    # face (tree canopy over a grass ring
+                    # face) used to vanish entirely when
+                    # it missed the centroid.
+                    var blocked: int = 0;
+                    var sample: int = 0;
+                    while (sample < 4) {
+                        var sx: num = centroids[at];
+                        var sy: num = centroids[at + 1];
+                        var sz: num = centroids[at + 2];
+                        if (sample > 0) {
+                            let vi: int =
+                                faces[at + sample - 1] * 3;
+                            sx = (sx + verts[vi]) / 2;
+                            sy = (sy + verts[vi + 1]) / 2;
+                            sz = (sz + verts[vi + 2]) / 2;
+                        }
+                        let ox0: num = sx + bias_sign *
+                            nx * shadows["bias"];
+                        let oy: num = sy + bias_sign *
+                            ny * shadows["bias"];
+                        let oz0: num = sz + bias_sign *
+                            nz * shadows["bias"];
+                        var t_max: num = built[2];
+                        if (ly > 0.01) {
+                            t_max = (built[3] - oy) /
+                                ly + 1;
+                            if (t_max > built[2]) {
+                                t_max = built[2];
+                            }
+                            if (t_max < 0) { t_max = 0; }
+                        }
+                        var tap: int = 0;
+                        while (tap < tap_count) {
+                            ray_id = ray_id + 1;
+                            if (_s3_shadow_ray(
+                                    built[0], built[1],
+                                    stamp, ray_id, verts,
+                                    faces, fi,
+                                    ox0 + taps[tap * 3],
+                                    oy + taps[tap * 3 + 1],
+                                    oz0 + taps[tap * 3 + 2],
+                                    lx, ly, lz, t_max)) {
+                                blocked = blocked + 1;
+                            }
+                            tap = tap + 1;
+                        }
+                        sample = sample + 1;
+                    }
+                    if (blocked > 0) {
+                        factors[fi * ndir + di] =
+                            1 - shadows["strength"] *
+                            blocked / (4 * tap_count);
+                    }
+                }
+            }
+            fi = fi + 1;
+        }
+        di = di + 1;
+    }
+    return factors;
+}
+
+# Count faces whose shadow factor is below 1 (any light).
+fn _s3_shadowed_count(factors: list, ndir: int) -> int {
+    if (ndir <= 0 or len(factors) == 0) { return 0; }
+    var count: int = 0;
+    var fi: int = 0;
+    let face_count: int = floor(len(factors) / ndir);
+    while (fi < face_count) {
+        var di: int = 0;
+        var shaded: bool = false;
+        while (di < ndir) {
+            if (factors[fi * ndir + di] < 1) {
+                shaded = true;
+            }
+            di = di + 1;
+        }
+        if (shaded) { count = count + 1; }
+        fi = fi + 1;
+    }
+    return count;
 }
 
 # Public pure shading: linear RGB (unclamped, emissive and
@@ -1316,6 +2190,204 @@ fn _s3_det3(m: list) -> num {
            m[2] * (m[4] * m[9] - m[5] * m[8]);
 }
 
+fn _s3_dir_count(lights: list) -> int {
+    var n: int = 0;
+    var i: int = 0;
+    while (i < len(lights)) {
+        if (lights[i]["kind"] == "directional") {
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+# Shade every face of the flat buffers to final r,g,b bytes:
+# packed BRDF + shadow factor, then exposure, then fog,
+# then posterize + rounding. Fog color and background are
+# DISPLAY-space colors (the background clear is not exposed
+# either), so fog mixes after exposure: a fully fogged face
+# whose fog color equals the background lands exactly on
+# the clear color at any exposure, instead of leaving a
+# visible silhouette. The classic and compiled paths both
+# call this, which is what keeps their commands
+# bit-identical.
+# Posterize (scene data, default 0 = off): quantize final
+# face bytes to N levels per channel. A declared low-poly
+# style choice that also merges raster span runs wherever
+# neighbouring faces shade alike -- the span cap is the
+# real budget of a per-face-color scene. The background
+# clear byte is posterized the same way (_s3_bg_bytes), so
+# fully fogged faces still match it.
+fn _s3_poster_byte(c: num, posterize: num) -> int {
+    let b: int = _s3_to_byte(c);
+    if (posterize <= 0) { return b; }
+    let step: num = 255 / (posterize - 1);
+    var q: int = floor(floor(b / step + 0.5) * step + 0.5);
+    if (q > 255) { q = 255; }
+    return q;
+}
+
+fn _s3_bg_bytes(background: list, posterize: num) -> list {
+    return list(_s3_poster_byte(background[0], posterize),
+                _s3_poster_byte(background[1], posterize),
+                _s3_poster_byte(background[2], posterize));
+}
+
+fn _s3_face_bytes(normals: list, centroids: list,
+                  material_packs: list, light_pack: list,
+                  shadow_factors: list, ndir: int,
+                  eye: list, fog: any,
+                  exposure: num, posterize: num,
+                  cull: bool) -> list {
+    let face_count: int = floor(len(normals) / 3);
+    var colors: list = list();
+    var fi: int = 0;
+    while (fi < face_count) {
+        let at: int = fi * 3;
+        let px: num = centroids[at];
+        let py: num = centroids[at + 1];
+        let pz: num = centroids[at + 2];
+        # One eye vector per face, shared by the cull test,
+        # the unit view direction and the fog distance.
+        let dx: num = eye[0] - px;
+        let dy: num = eye[1] - py;
+        let dz: num = eye[2] - pz;
+        if (cull and normals[at] * dx + normals[at + 1] * dy +
+                normals[at + 2] * dz <= 0) {
+            # The rasterizer culls this face by screen
+            # winding (the eye is on its back side, which
+            # clipping cannot change); shading it would be
+            # pure waste. Dummy color, never drawn. This
+            # is only valid for outward-wound faces --
+            # exactly what cull=true already declares.
+            push(colors, 0); push(colors, 0); push(colors, 0);
+            fi = fi + 1;
+        } else {
+            let dist: num = sqrt(dx * dx + dy * dy + dz * dz);
+            var vx: num = 0;
+            var vy: num = 0;
+            var vz: num = 0;
+            if (dist >= 0.0000001) {
+                vx = dx * (1 / dist);
+                vy = dy * (1 / dist);
+                vz = dz * (1 / dist);
+            }
+            var color: list = _s3_shade_packed(material_packs,
+                fi * 27, light_pack,
+                normals[at], normals[at + 1], normals[at + 2],
+                px, py, pz, vx, vy, vz,
+                shadow_factors, fi * ndir);
+            let fog_factor: num = _s3_fog_factor(fog, dist);
+            var ch: int = 0;
+            while (ch < 3) {
+                var c: num = color[ch] * exposure;
+                if (fog_factor > 0) {
+                    c = c * (1 - fog_factor) +
+                        fog["color"][ch] * fog_factor;
+                }
+                push(colors, _s3_poster_byte(c, posterize));
+                ch = ch + 1;
+            }
+            fi = fi + 1;
+        }
+    }
+    return colors;
+}
+
+# Merge visible nodes into flat world-space buffers (the
+# same layout s3_compile builds) plus the gfx3d-shaped
+# vertices/faces the classic rasterizer wants. Split out of
+# s3_render_ex for the PE64 typed frontend's 64 local slots.
+fn _s3_merge_classic(s: map, ambient: list) -> map {
+    var vertices: list = list();
+    var faces: list = list();
+    var flat_verts: list = list();
+    var flat_faces: list = list();
+    var normals: list = list();
+    var centroids: list = list();
+    var material_packs: list = list();
+    var cast_flags: list = list();
+    var receive_flags: list = list();
+    var visible_nodes: int = 0;
+    var ni: int = 0;
+    while (ni < len(s["nodes"])) {
+        let node: map = s["nodes"][ni];
+        if (node["visible"]) {
+            visible_nodes = visible_nodes + 1;
+            let mesh: map = node["mesh"];
+            let matrix: list = node["matrix"];
+            let base: int = len(vertices);
+            var world: list = list();
+            var vi: int = 0;
+            while (vi < len(mesh["vertices"])) {
+                let t: list = g3_transform(
+                    matrix, mesh["vertices"][vi]);
+                let wp: list = list(t[0], t[1], t[2]);
+                push(world, wp);
+                push(vertices, wp);
+                push(flat_verts, t[0]);
+                push(flat_verts, t[1]);
+                push(flat_verts, t[2]);
+                vi = vi + 1;
+            }
+            # A mirrored transform (negative determinant)
+            # flips winding; swapping two indices restores
+            # outward faces so culling and normals stay right.
+            let mirrored: bool = _s3_det3(matrix) < 0;
+            var cast_flag: int = 0;
+            var receive_flag: int = 0;
+            if (node["cast_shadow"]) { cast_flag = 1; }
+            if (node["receive_shadow"]) { receive_flag = 1; }
+            var fi: int = 0;
+            while (fi < len(mesh["faces"])) {
+                let face: list = mesh["faces"][fi];
+                var i1: int = face[1];
+                var i2: int = face[2];
+                if (mirrored) { i1 = face[2]; i2 = face[1]; }
+                push(faces, list(base + face[0], base + i1,
+                                 base + i2, 255, 255, 255));
+                push(flat_faces, base + face[0]);
+                push(flat_faces, base + i1);
+                push(flat_faces, base + i2);
+                let a: list = world[face[0]];
+                let b: list = world[i1];
+                let c: list = world[i2];
+                let e1x: num = b[0] - a[0];
+                let e1y: num = b[1] - a[1];
+                let e1z: num = b[2] - a[2];
+                let e2x: num = c[0] - a[0];
+                let e2y: num = c[1] - a[1];
+                let e2z: num = c[2] - a[2];
+                push(normals, e1y * e2z - e1z * e2y);
+                push(normals, e1z * e2x - e1x * e2z);
+                push(normals, e1x * e2y - e1y * e2x);
+                push(centroids, (a[0] + b[0] + c[0]) / 3);
+                push(centroids, (a[1] + b[1] + c[1]) / 3);
+                push(centroids, (a[2] + b[2] + c[2]) / 3);
+                _s3_material_pack_into(material_packs,
+                    node["material"], ambient);
+                push(cast_flags, cast_flag);
+                push(receive_flags, receive_flag);
+                fi = fi + 1;
+            }
+        }
+        ni = ni + 1;
+    }
+    var out: map = map();
+    set(out, "vertices", vertices);
+    set(out, "faces", faces);
+    set(out, "flat_verts", flat_verts);
+    set(out, "flat_faces", flat_faces);
+    set(out, "normals", normals);
+    set(out, "centroids", centroids);
+    set(out, "material_packs", material_packs);
+    set(out, "cast_flags", cast_flags);
+    set(out, "receive_flags", receive_flags);
+    set(out, "visible_nodes", visible_nodes);
+    return out;
+}
+
 # Render a scene into gfx3d rect-span commands over the
 # viewport rect (ox, oy, w, h). Value: {commands, triangles,
 # drawn, spans, pixels, clipped, nodes, nodes_total, lights,
@@ -1354,77 +2426,33 @@ fn s3_render_ex(scene: any, ox: int, oy: int, w: int,
     }
     let view_proj: list = g3_mat_mul(proj["value"],
                                      view["value"]);
-    let bg: list = list(_s3_to_byte(s["background"][0]),
-                        _s3_to_byte(s["background"][1]),
-                        _s3_to_byte(s["background"][2]));
-    # Merge visible nodes into one world-space mesh with a
-    # precomputed final color per face: one z-buffer below
-    # decides occlusion between nodes per pixel.
-    var vertices: list = list();
-    var faces: list = list();
+    let bg: list = _s3_bg_bytes(s["background"],
+                                s["posterize"]);
+    # Merge, cast directional shadows over the buffers, then
+    # shade every face once: one z-buffer below decides
+    # occlusion between nodes per pixel, never painter's
+    # order.
+    let light_pack: list = _s3_light_pack(s["lights"]);
+    let mb: map = _s3_merge_classic(s,
+        list(light_pack[0], light_pack[1], light_pack[2]));
+    let faces: list = mb["faces"];
+    let visible_nodes: int = mb["visible_nodes"];
+    let ndir: int = _s3_dir_count(s["lights"]);
+    let shadow_factors: list = _s3_shadow_factors(
+        mb["flat_verts"], mb["flat_faces"], mb["centroids"],
+        mb["normals"], mb["cast_flags"], mb["receive_flags"],
+        s["lights"], s["shadows"]);
+    let flat_colors: list = _s3_face_bytes(mb["normals"],
+        mb["centroids"], mb["material_packs"], light_pack,
+        shadow_factors, ndir, eye, s["fog"], s["exposure"],
+        s["posterize"], cull);
     var face_colors: list = list();
-    var visible_nodes: int = 0;
-    var ni: int = 0;
-    while (ni < len(s["nodes"])) {
-        let node: map = s["nodes"][ni];
-        if (node["visible"]) {
-            visible_nodes = visible_nodes + 1;
-            let mesh: map = node["mesh"];
-            let matrix: list = node["matrix"];
-            let base: int = len(vertices);
-            var world: list = list();
-            var vi: int = 0;
-            while (vi < len(mesh["vertices"])) {
-                let t: list = g3_transform(
-                    matrix, mesh["vertices"][vi]);
-                let wp: list = list(t[0], t[1], t[2]);
-                push(world, wp);
-                push(vertices, wp);
-                vi = vi + 1;
-            }
-            # A mirrored transform (negative determinant)
-            # flips winding; swapping two indices restores
-            # outward faces so culling and normals stay right.
-            let mirrored: bool = _s3_det3(matrix) < 0;
-            var fi: int = 0;
-            while (fi < len(mesh["faces"])) {
-                let face: list = mesh["faces"][fi];
-                var i1: int = face[1];
-                var i2: int = face[2];
-                if (mirrored) { i1 = face[2]; i2 = face[1]; }
-                push(faces, list(base + face[0], base + i1,
-                                 base + i2, 255, 255, 255));
-                let a: list = world[face[0]];
-                let b: list = world[i1];
-                let c: list = world[i2];
-                let normal: list = g3_cross(g3_sub(b, a),
-                                            g3_sub(c, a));
-                let centroid: list = list(
-                    (a[0] + b[0] + c[0]) / 3,
-                    (a[1] + b[1] + c[1]) / 3,
-                    (a[2] + b[2] + c[2]) / 3);
-                var color: list = _s3_shade(node["material"],
-                    s["lights"], normal, centroid, eye);
-                let dist: num = g3_len(g3_sub(centroid, eye));
-                let fog_factor: num = _s3_fog_factor(
-                    s["fog"], dist);
-                if (fog_factor > 0) {
-                    var ch: int = 0;
-                    while (ch < 3) {
-                        color[ch] = color[ch] *
-                            (1 - fog_factor) +
-                            s["fog"]["color"][ch] * fog_factor;
-                        ch = ch + 1;
-                    }
-                }
-                push(face_colors, list(
-                    _s3_to_byte(color[0] * s["exposure"]),
-                    _s3_to_byte(color[1] * s["exposure"]),
-                    _s3_to_byte(color[2] * s["exposure"])));
-                fi = fi + 1;
-            }
-        }
-        ni = ni + 1;
+    var ci: int = 0;
+    while (ci < len(flat_colors)) {
+        push(face_colors, list(flat_colors[ci],
+                               flat_colors[ci + 1],
+                               flat_colors[ci + 2]));
+        ci = ci + 3;
     }
     var value: map = map();
     if (len(faces) == 0) {
@@ -1438,7 +2466,7 @@ fn s3_render_ex(scene: any, ox: int, oy: int, w: int,
         set(value, "clipped", 0);
         set(value, "hash", g3_commands_hash(commands));
     } else {
-        let merged: map = g3_mesh(vertices, faces);
+        let merged: map = g3_mesh(mb["vertices"], faces);
         if (not merged["ok"]) {
             return _s3_err("scene_too_large",
                 _s3_one_repair("nodes", merged["error"],
@@ -1466,6 +2494,9 @@ fn s3_render_ex(scene: any, ox: int, oy: int, w: int,
     set(value, "nodes_total", len(s["nodes"]));
     set(value, "lights", len(s["lights"]));
     set(value, "background", bg);
+    set(value, "shadowed_faces",
+        _s3_shadowed_count(shadow_factors, ndir));
+    set(value, "shadows_stale", false);
     return _s3_ok(value);
 }
 
@@ -1485,6 +2516,11 @@ fn s3_render_ex(scene: any, ox: int, oy: int, w: int,
 #   centroids flat xyz per face
 #   materials one canonical material map per face (shared
 #             reference per node, not a copy per face)
+#   material_packs / light_pack  the flat shading packs
+#   cast_flags / receive_flags   per face, for shadow rebake
+#   shadow_factors  baked directional shadow factors (empty
+#             when shadows are off); shadows_stale flips true
+#             when a cast/receive node moves after the bake
 # plus the canonical camera/lights/fog/background/exposure
 # and node_ranges: name -> {visible, vertex_start,
 # vertex_count, face_start, face_count, local, matrix,
@@ -1536,6 +2572,12 @@ fn s3_compile(scene: any) -> map {
     var normals: list = list();
     var centroids: list = list();
     var materials: list = list();
+    var material_packs: list = list();
+    var cast_flags: list = list();
+    var receive_flags: list = list();
+    let light_pack: list = _s3_light_pack(s["lights"]);
+    let ambient: list = list(light_pack[0], light_pack[1],
+                              light_pack[2]);
     var ranges: map = map();
     var visible_nodes: int = 0;
     var vertex_total: int = 0;
@@ -1566,6 +2608,33 @@ fn s3_compile(scene: any) -> map {
             }
         }
         set(range, "local", local);
+        set(range, "cast_shadow", node["cast_shadow"]);
+        set(range, "receive_shadow",
+            node["receive_shadow"]);
+        # Local (unswapped-winding) face normals, so a later
+        # set_transform can rotate the normal by the matrix
+        # cofactor instead of recomputing cross products.
+        var local_normals: list = list();
+        if (node["name"] != "" and node["visible"]) {
+            var lfi: int = 0;
+            while (lfi < len(mesh["faces"])) {
+                let lf: list = mesh["faces"][lfi];
+                let la: list = mesh["vertices"][lf[0]];
+                let lb: list = mesh["vertices"][lf[1]];
+                let lc: list = mesh["vertices"][lf[2]];
+                let e1x: num = lb[0] - la[0];
+                let e1y: num = lb[1] - la[1];
+                let e1z: num = lb[2] - la[2];
+                let e2x: num = lc[0] - la[0];
+                let e2y: num = lc[1] - la[1];
+                let e2z: num = lc[2] - la[2];
+                push(local_normals, e1y * e2z - e1z * e2y);
+                push(local_normals, e1z * e2x - e1x * e2z);
+                push(local_normals, e1x * e2y - e1y * e2x);
+                lfi = lfi + 1;
+            }
+        }
+        set(range, "local_normals", local_normals);
         if (node["visible"]) {
             visible_nodes = visible_nodes + 1;
             let base: int = vertex_total;
@@ -1592,15 +2661,29 @@ fn s3_compile(scene: any) -> map {
                 let a: list = world[face[0]];
                 let b: list = world[i1];
                 let c: list = world[i2];
-                let normal: list = g3_cross(g3_sub(b, a),
-                                            g3_sub(c, a));
-                push(normals, normal[0]);
-                push(normals, normal[1]);
-                push(normals, normal[2]);
+                let e1x: num = b[0] - a[0];
+                let e1y: num = b[1] - a[1];
+                let e1z: num = b[2] - a[2];
+                let e2x: num = c[0] - a[0];
+                let e2y: num = c[1] - a[1];
+                let e2z: num = c[2] - a[2];
+                push(normals, e1y * e2z - e1z * e2y);
+                push(normals, e1z * e2x - e1x * e2z);
+                push(normals, e1x * e2y - e1y * e2x);
                 push(centroids, (a[0] + b[0] + c[0]) / 3);
                 push(centroids, (a[1] + b[1] + c[1]) / 3);
                 push(centroids, (a[2] + b[2] + c[2]) / 3);
                 push(materials, node["material"]);
+                _s3_material_pack_into(material_packs,
+                    node["material"], ambient);
+                var cast_flag: int = 0;
+                var receive_flag: int = 0;
+                if (node["cast_shadow"]) { cast_flag = 1; }
+                if (node["receive_shadow"]) {
+                    receive_flag = 1;
+                }
+                push(cast_flags, cast_flag);
+                push(receive_flags, receive_flag);
                 fi = fi + 1;
             }
             set(range, "vertex_count", len(mesh["vertices"]));
@@ -1622,11 +2705,26 @@ fn s3_compile(scene: any) -> map {
     set(compiled, "normals", normals);
     set(compiled, "centroids", centroids);
     set(compiled, "materials", materials);
+    set(compiled, "material_packs", material_packs);
+    set(compiled, "light_pack", light_pack);
+    set(compiled, "cast_flags", cast_flags);
+    set(compiled, "receive_flags", receive_flags);
+    set(compiled, "shadows", s["shadows"]);
+    let ndir: int = _s3_dir_count(s["lights"]);
+    set(compiled, "shadow_dirs", ndir);
+    let shadow_factors: list = _s3_shadow_factors(
+        verts, faces, centroids, normals, cast_flags,
+        receive_flags, s["lights"], s["shadows"]);
+    set(compiled, "shadow_factors", shadow_factors);
+    set(compiled, "shadowed_faces",
+        _s3_shadowed_count(shadow_factors, ndir));
+    set(compiled, "shadows_stale", false);
     set(compiled, "camera", s["camera"]);
     set(compiled, "lights", s["lights"]);
     set(compiled, "fog", s["fog"]);
     set(compiled, "background", s["background"]);
     set(compiled, "exposure", s["exposure"]);
+    set(compiled, "posterize", s["posterize"]);
     set(compiled, "nodes", visible_nodes);
     set(compiled, "nodes_total", len(s["nodes"]));
     set(compiled, "node_ranges", ranges);
@@ -1645,27 +2743,55 @@ fn _s3_compiled_check(compiled: any) -> any {
                not has(compiled, "version") or
                compiled["version"] != 1) {
         bad = true;
-    } else if (type(compiled["verts"]) != "list" or
-               type(compiled["faces"]) != "list" or
-               type(compiled["normals"]) != "list" or
-               type(compiled["centroids"]) != "list" or
-               type(compiled["materials"]) != "list" or
-               type(compiled["lights"]) != "list" or
-               type(compiled["camera"]) != "map" or
-               type(compiled["background"]) != "list" or
-               len(compiled["background"]) != 3 or
-               not _s3_is_num(compiled["exposure"]) or
-               type(compiled["node_ranges"]) != "map") {
-        bad = true;
-    } else if (len(compiled["verts"]) % 3 != 0 or
-               len(compiled["faces"]) % 3 != 0 or
-               len(compiled["normals"]) !=
-                   len(compiled["faces"]) or
-               len(compiled["centroids"]) !=
-                   len(compiled["faces"]) or
-               len(compiled["materials"]) * 3 !=
-                   len(compiled["faces"])) {
-        bad = true;
+    }
+    if (not bad) {
+        if (type(compiled["verts"]) != "list" or
+            type(compiled["faces"]) != "list" or
+            type(compiled["normals"]) != "list" or
+            type(compiled["centroids"]) != "list" or
+            type(compiled["materials"]) != "list" or
+            type(compiled["lights"]) != "list" or
+            type(compiled["camera"]) != "map" or
+            type(compiled["background"]) != "list" or
+            len(compiled["background"]) != 3 or
+            not _s3_is_num(compiled["exposure"]) or
+            type(compiled["node_ranges"]) != "map") {
+            bad = true;
+        }
+    }
+    if (not bad) {
+        if (type(compiled["material_packs"]) != "list" or
+            type(compiled["light_pack"]) != "list" or
+            type(compiled["cast_flags"]) != "list" or
+            type(compiled["receive_flags"]) != "list" or
+            type(compiled["shadow_factors"]) != "list" or
+            not _s3_is_num(compiled["shadow_dirs"]) or
+            type(compiled["shadows_stale"]) != "bool" or
+            not _s3_is_num(compiled["posterize"])) {
+            bad = true;
+        }
+    }
+    if (not bad) {
+        let face_len: int = len(compiled["faces"]);
+        if (len(compiled["verts"]) % 3 != 0 or
+            face_len % 3 != 0 or
+            len(compiled["normals"]) != face_len or
+            len(compiled["centroids"]) != face_len or
+            len(compiled["materials"]) * 3 != face_len) {
+            bad = true;
+        } else if (len(compiled["material_packs"]) !=
+                       face_len * 9 or
+                   len(compiled["cast_flags"]) * 3 !=
+                       face_len or
+                   len(compiled["receive_flags"]) * 3 !=
+                       face_len) {
+            bad = true;
+        } else if (len(compiled["shadow_factors"]) != 0 and
+                   len(compiled["shadow_factors"]) !=
+                       floor(face_len / 3) *
+                       compiled["shadow_dirs"]) {
+            bad = true;
+        }
     }
     if (bad) {
         return _s3_err("compiled_invalid",
@@ -1673,6 +2799,102 @@ fn _s3_compiled_check(compiled: any) -> any {
                 "pass the value s3_compile returned, " +
                 "unmodified except through " +
                 "s3_compiled_set_transform"));
+    }
+    return nil;
+}
+
+# Rewrite one node's world verts/normals/centroids in the
+# compiled buffers under a new matrix. Split out of
+# s3_compiled_set_transform for the PE64 typed frontend's
+# 64 local slots.
+fn _s3_move_node_buffers(compiled: map, range: map,
+                         matrix: list,
+                         mirrored: bool) -> nil {
+    let faces: list = compiled["faces"];
+    let face_start: int = range["face_start"];
+    let face_count: int = range["face_count"];
+    let verts: list = compiled["verts"];
+    let local: list = range["local"];
+    let vertex_start: int = range["vertex_start"];
+    let m0: num = matrix[0];
+    let m1: num = matrix[1];
+    let m2: num = matrix[2];
+    let m3: num = matrix[3];
+    let m4: num = matrix[4];
+    let m5: num = matrix[5];
+    let m6: num = matrix[6];
+    let m7: num = matrix[7];
+    let m8: num = matrix[8];
+    let m9: num = matrix[9];
+    let m10: num = matrix[10];
+    let m11: num = matrix[11];
+    var vi: int = 0;
+    while (vi < range["vertex_count"]) {
+        let lx: num = local[vi * 3];
+        let ly: num = local[vi * 3 + 1];
+        let lz: num = local[vi * 3 + 2];
+        let at: int = (vertex_start + vi) * 3;
+        verts[at] = m0 * lx + m1 * ly + m2 * lz + m3;
+        verts[at + 1] = m4 * lx + m5 * ly + m6 * lz + m7;
+        verts[at + 2] = m8 * lx + m9 * ly + m10 * lz + m11;
+        vi = vi + 1;
+    }
+    # Face normal under an affine map is the cofactor matrix
+    # times the local normal (exactly the cross product of
+    # the transformed edges); a mirrored winding swap negates
+    # it. Scalar, no per-face list allocation.
+    let c00: num = m5 * m10 - m6 * m9;
+    let c01: num = m6 * m8 - m4 * m10;
+    let c02: num = m4 * m9 - m5 * m8;
+    let c10: num = m2 * m9 - m1 * m10;
+    let c11: num = m0 * m10 - m2 * m8;
+    let c12: num = m1 * m8 - m0 * m9;
+    let c20: num = m1 * m6 - m2 * m5;
+    let c21: num = m2 * m4 - m0 * m6;
+    let c22: num = m0 * m5 - m1 * m4;
+    var sign: num = 1;
+    if (mirrored) { sign = -1; }
+    let local_normals: list = range["local_normals"];
+    let normals: list = compiled["normals"];
+    let centroids: list = compiled["centroids"];
+    var fj: int = 0;
+    while (fj < face_count) {
+        let at: int = (face_start + fj) * 3;
+        let ia: int = faces[at] * 3;
+        let ib: int = faces[at + 1] * 3;
+        let ic: int = faces[at + 2] * 3;
+        centroids[at] = (verts[ia] + verts[ib] +
+                         verts[ic]) / 3;
+        centroids[at + 1] = (verts[ia + 1] +
+                             verts[ib + 1] +
+                             verts[ic + 1]) / 3;
+        centroids[at + 2] = (verts[ia + 2] +
+                             verts[ib + 2] +
+                             verts[ic + 2]) / 3;
+        if (len(local_normals) == face_count * 3) {
+            let lnx: num = local_normals[fj * 3];
+            let lny: num = local_normals[fj * 3 + 1];
+            let lnz: num = local_normals[fj * 3 + 2];
+            normals[at] = sign * (c00 * lnx + c01 * lny +
+                                  c02 * lnz);
+            normals[at + 1] = sign * (c10 * lnx +
+                                      c11 * lny +
+                                      c12 * lnz);
+            normals[at + 2] = sign * (c20 * lnx +
+                                      c21 * lny +
+                                      c22 * lnz);
+        } else {
+            let e1x: num = verts[ib] - verts[ia];
+            let e1y: num = verts[ib + 1] - verts[ia + 1];
+            let e1z: num = verts[ib + 2] - verts[ia + 2];
+            let e2x: num = verts[ic] - verts[ia];
+            let e2y: num = verts[ic + 1] - verts[ia + 1];
+            let e2z: num = verts[ic + 2] - verts[ia + 2];
+            normals[at] = e1y * e2z - e1z * e2y;
+            normals[at + 1] = e1z * e2x - e1x * e2z;
+            normals[at + 2] = e1x * e2y - e1y * e2x;
+        }
+        fj = fj + 1;
     }
     return nil;
 }
@@ -1739,43 +2961,39 @@ fn s3_compiled_set_transform(compiled: any, name: any,
         }
         set(range, "mirrored", mirrored);
     }
-    let verts: list = compiled["verts"];
-    let local: list = range["local"];
-    let vertex_start: int = range["vertex_start"];
-    var vi: int = 0;
-    while (vi < range["vertex_count"]) {
-        let t: list = g3_transform(matrix, list(
-            local[vi * 3], local[vi * 3 + 1],
-            local[vi * 3 + 2]));
-        verts[(vertex_start + vi) * 3] = t[0];
-        verts[(vertex_start + vi) * 3 + 1] = t[1];
-        verts[(vertex_start + vi) * 3 + 2] = t[2];
-        vi = vi + 1;
+    _s3_move_node_buffers(compiled, range, matrix,
+                          mirrored);
+    # Baked shadows describe the compile-time pose: moving a
+    # node that casts makes them stale until
+    # s3_compiled_rebake_shadows. Declared in the render
+    # value, never silently wrong. A receive-only node keeps
+    # its per-face factors as it moves (they ride with the
+    # faces), and cast_shadow=false dynamic nodes never
+    # invalidate the bake.
+    if (type(compiled["shadows"]) != "nil" and
+        range["cast_shadow"]) {
+        set(compiled, "shadows_stale", true);
     }
-    let normals: list = compiled["normals"];
-    let centroids: list = compiled["centroids"];
-    var fj: int = 0;
-    while (fj < face_count) {
-        let at: int = (face_start + fj) * 3;
-        let ia: int = faces[at] * 3;
-        let ib: int = faces[at + 1] * 3;
-        let ic: int = faces[at + 2] * 3;
-        let a: list = list(verts[ia], verts[ia + 1],
-                            verts[ia + 2]);
-        let b: list = list(verts[ib], verts[ib + 1],
-                            verts[ib + 2]);
-        let c: list = list(verts[ic], verts[ic + 1],
-                            verts[ic + 2]);
-        let normal: list = g3_cross(g3_sub(b, a),
-                                    g3_sub(c, a));
-        normals[at] = normal[0];
-        normals[at + 1] = normal[1];
-        normals[at + 2] = normal[2];
-        centroids[at] = (a[0] + b[0] + c[0]) / 3;
-        centroids[at + 1] = (a[1] + b[1] + c[1]) / 3;
-        centroids[at + 2] = (a[2] + b[2] + c[2]) / 3;
-        fj = fj + 1;
-    }
+    return _s3_ok(compiled);
+}
+
+# Recompute the baked directional shadow factors from the
+# compiled buffers as they are now (after set_transform
+# moves) and clear shadows_stale. A no-op success when
+# shadows are off. Cost is one shadow cast, like compile.
+fn s3_compiled_rebake_shadows(compiled: any) -> map {
+    let shape_err: any = _s3_compiled_check(compiled);
+    if (type(shape_err) != "nil") { return shape_err; }
+    let factors: list = _s3_shadow_factors(
+        compiled["verts"], compiled["faces"],
+        compiled["centroids"], compiled["normals"],
+        compiled["cast_flags"], compiled["receive_flags"],
+        compiled["lights"], compiled["shadows"]);
+    set(compiled, "shadow_factors", factors);
+    set(compiled, "shadowed_faces",
+        _s3_shadowed_count(factors,
+                           compiled["shadow_dirs"]));
+    set(compiled, "shadows_stale", false);
     return _s3_ok(compiled);
 }
 
@@ -1820,10 +3038,8 @@ fn s3_render_compiled(compiled: any, camera_or_nil: any,
     # by identity, which is exact in doubles).
     let view_proj: list = g3_mat_mul(proj["value"],
                                      view["value"]);
-    let bg: list = list(
-        _s3_to_byte(compiled["background"][0]),
-        _s3_to_byte(compiled["background"][1]),
-        _s3_to_byte(compiled["background"][2]));
+    let bg: list = _s3_bg_bytes(compiled["background"],
+                                compiled["posterize"]);
     let faces: list = compiled["faces"];
     let face_count: int = floor(len(faces) / 3);
     var value: map = map();
@@ -1838,38 +3054,14 @@ fn s3_render_compiled(compiled: any, camera_or_nil: any,
         set(value, "clipped", 0);
         set(value, "hash", g3_commands_hash(commands));
     } else {
-        let normals: list = compiled["normals"];
-        let centroids: list = compiled["centroids"];
-        let materials: list = compiled["materials"];
-        let lights: list = compiled["lights"];
-        let fog: any = compiled["fog"];
-        let exposure: num = compiled["exposure"];
-        var colors: list = list();
-        var fi: int = 0;
-        while (fi < face_count) {
-            let at: int = fi * 3;
-            let centroid: list = list(centroids[at],
-                centroids[at + 1], centroids[at + 2]);
-            var color: list = _s3_shade(materials[fi], lights,
-                list(normals[at], normals[at + 1],
-                     normals[at + 2]),
-                centroid, eye);
-            let dist: num = g3_len(g3_sub(centroid, eye));
-            let fog_factor: num = _s3_fog_factor(fog, dist);
-            if (fog_factor > 0) {
-                var ch: int = 0;
-                while (ch < 3) {
-                    color[ch] = color[ch] *
-                        (1 - fog_factor) +
-                        fog["color"][ch] * fog_factor;
-                    ch = ch + 1;
-                }
-            }
-            push(colors, _s3_to_byte(color[0] * exposure));
-            push(colors, _s3_to_byte(color[1] * exposure));
-            push(colors, _s3_to_byte(color[2] * exposure));
-            fi = fi + 1;
-        }
+        let colors: list = _s3_face_bytes(
+            compiled["normals"], compiled["centroids"],
+            compiled["material_packs"],
+            compiled["light_pack"],
+            compiled["shadow_factors"],
+            compiled["shadow_dirs"], eye,
+            compiled["fog"], compiled["exposure"],
+            compiled["posterize"], cull);
         var cull_int: int = 0;
         if (cull) { cull_int = 1; }
         let raster: list = __raster_shaded(
@@ -1900,6 +3092,8 @@ fn s3_render_compiled(compiled: any, camera_or_nil: any,
     set(value, "nodes_total", compiled["nodes_total"]);
     set(value, "lights", len(compiled["lights"]));
     set(value, "background", bg);
+    set(value, "shadowed_faces", compiled["shadowed_faces"]);
+    set(value, "shadows_stale", compiled["shadows_stale"]);
     return _s3_ok(value);
 }
 

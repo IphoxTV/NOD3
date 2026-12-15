@@ -525,6 +525,90 @@ def main():
                  f"{proc.returncode} output: "
                  f"{(proc.stdout + proc.stderr).strip()[:300]!r}")
 
+            # ---- app audit regressions (2026-12-14) -----------------
+            # Unwritable PNG: preflight fails before the scripted
+            # insert, so the fresh DB holds only the 23 seed rows.
+            proc, _ = run_cmd(
+                "unwritable-png",
+                [exe, "headless", "nodir.db", "missing/out.png"],
+                cwd=exe_dir, timeout=EXE_TIMEOUT,
+                env=headless_env(drop_nod3_home=True))
+            check("unwritable png exits nonzero",
+                  proc.returncode != 0, tail(proc))
+            con = sqlite3.connect(exe_dir / "nodir.db")
+            nodir_rows = con.execute(
+                "SELECT COUNT(*) FROM transactions").fetchone()[0]
+            con.close()
+            check("unwritable png inserted no row", nodir_rows == 23,
+                  f"rows={nodir_rows}")
+            # Invalid stored day is a defined error, never copied
+            # into new entries.
+            bad_db = exe_dir / "badday.db"
+            con = sqlite3.connect(bad_db)
+            con.execute(
+                "CREATE TABLE transactions(id INTEGER PRIMARY KEY,"
+                " day TEXT NOT NULL, category TEXT NOT NULL,"
+                " note TEXT NOT NULL, cents INTEGER NOT NULL)")
+            con.execute(
+                "INSERT INTO transactions(day,category,note,cents)"
+                " VALUES('9999-99-99','FOOD','x',-100)")
+            con.commit(); con.close()
+            proc, _ = run_cmd(
+                "invalid-day",
+                [exe, "headless", "badday.db", "badday.png"],
+                cwd=exe_dir, timeout=EXE_TIMEOUT,
+                env=headless_env(drop_nod3_home=True))
+            check("invalid day exits nonzero",
+                  proc.returncode != 0 and "invalid_db_row" in proc.stdout
+                  and ":day" in proc.stdout, tail(proc))
+            # Symlink alias: png resolving to the DB itself is
+            # refused and the database is not overwritten.
+            if os.name != "nt":
+                real_db = exe_dir / "real.db"
+                for link in ("link.db", "link.png"):
+                    try:
+                        (exe_dir / link).symlink_to(real_db.name)
+                    except OSError:
+                        pass
+                if (exe_dir / "link.png").is_symlink():
+                    proc, _ = run_cmd(
+                        "symlink-collision",
+                        [exe, "headless", "link.db", "link.png"],
+                        cwd=exe_dir, timeout=EXE_TIMEOUT,
+                        env=headless_env(drop_nod3_home=True))
+                    check("symlink png==db refused",
+                          proc.returncode == 2, tail(proc))
+                    check("symlink target still SQLite",
+                          real_db.read_bytes()[:16]
+                          == b"SQLite format 3\x00", str(real_db))
+                else:
+                    skip("symlink collision", "symlink creation failed")
+            else:
+                skip("symlink collision", "Windows symlink privileges")
+            # Parallel first runs seed exactly once: 23 seed + 2
+            # scripted adds = 25, never a double seed (48).
+            race_db = exe_dir / "race.db"
+            if race_db.exists():
+                race_db.unlink()
+            procs = [
+                subprocess.Popen(
+                    [str(exe), "headless", "race.db", f"race{i}.png"],
+                    cwd=exe_dir, env=headless_env(drop_nod3_home=True),
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True)
+                for i in (1, 2)]
+            race_out = [pr.communicate(timeout=EXE_TIMEOUT)[0]
+                        for pr in procs]
+            check("parallel first runs exit 0",
+                  all(pr.returncode == 0 for pr in procs),
+                  "\n".join(race_out))
+            con = sqlite3.connect(race_db)
+            race_rows = con.execute(
+                "SELECT COUNT(*) FROM transactions").fetchone()[0]
+            con.close()
+            check("parallel seed exactly once", race_rows == 25,
+                  f"rows={race_rows}")
+
             print(f"app_ledger: PASS {CHECKS} checks, {SKIPS} skips, "
                   f"backend={s1['backend']} rows={s1['rows']} "
                   f"total_cents={s1['total_cents']} added={s1['added_raw']} "

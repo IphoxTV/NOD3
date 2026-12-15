@@ -442,14 +442,20 @@ fn g3_lathe(profile: list, segments: int, color: list) -> map {
             let b: int = p * stride + seg + 1;
             let c: int = (p + 1) * stride + seg + 1;
             let d: int = (p + 1) * stride + seg;
+            # Outward CCW winding seen from outside (profile
+            # bottom to top, angle increasing around Y): the
+            # quad runs a,d,c,b, so g3_quad emits a,d,c and
+            # a,c,b. The naive a,b,c,d order winds inward --
+            # cull=true then drops the near side and shading
+            # normals point into the solid (audit 2026-12-15).
             # Degenerate ring (r=0) collapses to triangles; the
             # quad helper would emit a repeated-index face.
             if (profile[p][0] == 0) {
-                push(faces, g3_face(a, c, d, color));
+                push(faces, g3_face(a, d, c, color));
             } else if (profile[p + 1][0] == 0) {
-                push(faces, g3_face(a, b, c, color));
+                push(faces, g3_face(a, c, b, color));
             } else {
-                g3_quad(faces, a, b, c, d, color);
+                g3_quad(faces, a, d, c, b, color);
             }
             seg = seg + 1;
         }
