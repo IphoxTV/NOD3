@@ -6,7 +6,7 @@ compiler configured via $NOD3_UNIFIED or build_general/unified/nod3c_unified.exe
 otherwise every case is native=SKIPPED (never a fake PASS).
 
 Parity = stdout (CRLF-normalized), exit code, declared output files.
-Error message text is NOT part of parity (see TARGETS.md).
+Error message text is NOT part of parity (see docs/TARGETS.md).
 
 Usage:
     python3 tests/parity/run_parity.py [--json PATH] [--manifest PATH]
@@ -35,7 +35,7 @@ TIMEOUT = int(os.environ.get("NOD3_PARITY_TIMEOUT", "60"))
 # CI #22: pin std lookup to the repo root for compiler subprocesses
 # (program runs keep their own env via execute()).
 COMPILE_ENV = {**os.environ, "NOD3_HOME": str(ROOT)}
-# Official native profile (TARGETS.md): IR79 combined auto-GC + ASLR + unwind.
+# Official native profile (docs/TARGETS.md): IR79 combined auto-GC + ASLR + unwind.
 NATIVE_FLAG = "--ir79-native-auto-gc-aslr-unwind"
 
 

@@ -1,6 +1,6 @@
 # Parity corpus: General C11 vs PE64 IR79
 
-Differential test for the contract in [`TARGETS.md`](../../TARGETS.md):
+Differential test for the contract in [`docs/TARGETS.md`](../../docs/TARGETS.md):
 same program, both backends, compare stdout (CRLF-normalized), exit code
 and declared output files. Error text is not compared.
 
@@ -25,12 +25,12 @@ the native side ran and an undeclared divergence appeared.
 ## Run in CI (Windows job)
 
 ```bat
-BUILD_NOD3_UNIFIED_WINDOWS.bat
+tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat
 set NOD3_UNIFIED=build_general\unified\nod3c_unified.exe
 python tests\parity\run_parity.py --json parity-report.json
 ```
 
-(That is where `BUILD_NOD3_UNIFIED_WINDOWS.bat` leaves it, and the
+(That is where `tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat` leaves it, and the
 harness default, so the env var can actually be omitted.)
 Per case the harness compiles the native side with the official IR79
 profile, exactly:
@@ -74,7 +74,7 @@ manifest is the oracle record, General is the reference implementation.
 
 ## Adding a case
 
-1. Write the `.n3` (keep within IR79 ceilings in `TARGETS.md` unless the
+1. Write the `.n3` (keep within IR79 ceilings in `docs/TARGETS.md` unless the
    case is *about* a ceiling — then it must be `declared_divergence`).
 2. Run it through General, confirm the output is what the language
    *should* produce (not just what it does), add the manifest entry.

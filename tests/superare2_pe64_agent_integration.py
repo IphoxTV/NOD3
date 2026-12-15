@@ -12,7 +12,7 @@ final files against the General backend running the same program
 with the same seed files, env, args and stdin.
 
 This is emulator evidence only: it does not prove execution on real
-Windows (declared in docs/agent.md and TARGETS.md).
+Windows (declared in docs/agent.md and docs/TARGETS.md).
 
 Run: PYTHONNOUSERSITE=0 python3 tests/superare2_pe64_agent_integration.py
 (Unicorn lives in the user site-packages in this workspace.)

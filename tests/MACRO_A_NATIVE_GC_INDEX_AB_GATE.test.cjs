@@ -40,8 +40,8 @@ test("N3TIR57 exact-address index vs forced linear fallback, cyclic deep heap, s
    fs.mkdirSync(dest,{recursive:true});
    fs.cpSync(path.join(root,"src"),path.join(dest,"src"),{recursive:true});
    fs.cpSync(path.join(root,"include"),path.join(dest,"include"),{recursive:true});
-   fs.copyFileSync(path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat"),
-    path.join(dest,"BUILD_NOD3_UNIFIED_WINDOWS.bat"));
+   fs.copyFileSync(path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"),
+    path.join(dest,"tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"));
    if(linear){
     const h=path.join(dest,"src","nod3_ir57_gc_index.h");
     let s=fs.readFileSync(h,"utf8");
@@ -54,7 +54,7 @@ test("N3TIR57 exact-address index vs forced linear fallback, cyclic deep heap, s
    const script=path.join(dest,"bootstrap.cmd");
    fs.writeFileSync(script,["@echo off",'call "'+vc+'" >NUL',
     "if errorlevel 1 exit /b 41",
-    'call "'+path.join(dest,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+    'call "'+path.join(dest,"tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
     "exit /b %errorlevel%"].join("\r\n")+"\r\n");
    const r=run("cmd.exe",["/d","/c",script],dest,29000);
    assert.equal(r.status,0,name+" compiler "+r.stdout+"\n"+r.stderr);

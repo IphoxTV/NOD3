@@ -22,8 +22,8 @@ assert c.returncode==0,(c.stdout,c.stderr)
 assert sample.stat().st_size<20000
 
 files=[
- "BUILD_GP36_WINDOWS.bat","README.md","docs/history/PROJECT_CURRENT_STATUS.md",
- "docs/history/GP36_RELEASE_REPORT.md","GENERAL_LANGUAGE.md","docs/history/GENERAL_RELEASE_SCOPE.md",
+ "tools/legacy-windows/BUILD_GP36_WINDOWS.bat","README.md","docs/history/PROJECT_CURRENT_STATUS.md",
+ "docs/history/GP36_RELEASE_REPORT.md","docs/GENERAL_LANGUAGE.md","docs/history/GENERAL_RELEASE_SCOPE.md",
  "docs/history/GP33_REALITY_AUDIT_2026-11-16.md",
  "src/nod3c.c","src/nod3c_gp36_entry.c",
  "src/nod3_general_frontend.h","src/nod3_native_pe64_gp29.c",

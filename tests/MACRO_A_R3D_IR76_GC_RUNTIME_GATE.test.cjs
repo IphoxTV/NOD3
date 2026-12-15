@@ -11,7 +11,7 @@ test("R3D IR76 GC helper: source-code canonical frame metadata, real GC runtime 
  try{
   const bat=path.join(work,"boot.cmd");
   fs.writeFileSync(bat,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 42",
-   'call "'+path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
+   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bat],root,29000);
   assert.equal(r.status,0,"compiler rebuild "+r.stdout+"\n"+r.stderr);
   const current=sha(cc),legacy=path.join(work,"tagged.exe"),native=path.join(work,"unwind.exe");

@@ -16,7 +16,7 @@ the installed layout (INSTALL.md) into
                                 bin/nod3c, std/ and include/ under
                                 its own root lib/nod3/)
     <top>/lib/nod3/{std,include,tools,spec,demo,examples,docs,grammar}/
-    <top>/README.md INSTALL.md BUILDING.md PACKAGES.md GENERAL_LANGUAGE.md
+    <top>/README.md INSTALL.md BUILDING.md docs/PACKAGES.md docs/GENERAL_LANGUAGE.md
     <top>/LICENSE NOTICE        Apache-2.0 text + attribution
     <top>/MANIFEST.json         versions, platform, signing status
     <top>/SHA256SUMS            sha256 of every other file in <top>
@@ -151,8 +151,8 @@ COPY_RULES: list[tuple[str, Path]] = [
     ("docs/*.md", LIB / "docs"),
     ("grammar/*.gbnf", LIB / "grammar"),
 ]
-ROOT_DOCS = ["README.md", "INSTALL.md", "BUILDING.md", "PACKAGES.md",
-             "GENERAL_LANGUAGE.md", "LICENSE", "NOTICE"]
+ROOT_DOCS = ["README.md", "INSTALL.md", "BUILDING.md", "docs/PACKAGES.md",
+             "docs/GENERAL_LANGUAGE.md", "LICENSE", "NOTICE"]
 COPY_TREES: list[tuple[Path, Path]] = [
     (Path("examples/general"), LIB / "examples" / "general"),
     (Path("demo/logvault"), LIB / "demo" / "logvault"),

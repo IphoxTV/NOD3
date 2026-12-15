@@ -2,7 +2,7 @@
 # Transcendental results are rounded to 12 decimal digits in the
 # program: General uses the C library, IR79 uses x87 instructions,
 # and last-ulp differences between libm implementations are a
-# declared divergence (TARGETS.md). Known values: sin(pi/2)=1,
+# declared divergence (docs/TARGETS.md). Known values: sin(pi/2)=1,
 # cos(pi)=-1, asin(0.5)=pi/6, log(e)=1, log10(1000)=3, pow exact
 # for integer exponents within the squaring path.
 fn r12(x: num) -> num { return floor(x * 1000000000000 + 0.5) / 1000000000000; }

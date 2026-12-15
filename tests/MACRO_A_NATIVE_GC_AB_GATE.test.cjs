@@ -41,8 +41,8 @@ test("N3TIR56 A/B isolated old/current GC emitters, identical graph results and 
    const dir=path.join(temp,name);fs.mkdirSync(dir,{recursive:true});
    fs.cpSync(path.join(root,"src"),path.join(dir,"src"),{recursive:true});
    fs.cpSync(path.join(root,"include"),path.join(dir,"include"),{recursive:true});
-   fs.copyFileSync(path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat"),
-    path.join(dir,"BUILD_NOD3_UNIFIED_WINDOWS.bat"));
+   fs.copyFileSync(path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"),
+    path.join(dir,"tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"));
    /* Disable the later N3TIR57 index in BOTH isolated variants so this
     * remains a clean A/B of the N3TIR56 visited-once bit only. */
    const idx=path.join(dir,"src","nod3_ir57_gc_index.h");
@@ -58,7 +58,7 @@ test("N3TIR56 A/B isolated old/current GC emitters, identical graph results and 
    const batch=path.join(dir,"bootstrap.cmd");
    fs.writeFileSync(batch,["@echo off",'call "'+vc+'" >NUL',
     "if errorlevel 1 exit /b 41",'call "'+
-    path.join(dir,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+    path.join(dir,"tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
     "exit /b %errorlevel%"].join("\r\n")+"\r\n");
    const r=run("cmd.exe",["/d","/c",batch],dir,29000);
    assert.equal(r.status,0,name+" compiler build "+r.stdout+"\n"+r.stderr);

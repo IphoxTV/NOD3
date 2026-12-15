@@ -34,7 +34,7 @@ test("N3TIR42: generated PE64 executable uses native SSE2 IEEE754 arithmetic, di
   const bootstrap=path.join(work,"bootstrap.cmd");
   fs.writeFileSync(bootstrap,["@echo off",'call "'+vc+'" >NUL',
     "if errorlevel 1 exit /b 41",
-    'call "'+path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+    'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
     "exit /b %errorlevel%"
   ].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bootstrap],root,27000);
@@ -54,7 +54,7 @@ test("N3TIR42: generated PE64 executable uses native SSE2 IEEE754 arithmetic, di
   assert.equal(r.status,0,"direct native PE emit "+r.stdout+"\n"+r.stderr);
   const byBatch=path.join(work,"batch_numeric.exe");
   r=run("cmd.exe",["/d","/c",path.join(root,
-    "BUILD_NOD3_NUMERIC_PE_WINDOWS.bat"),fixture,byBatch],work,18000);
+    "tools/legacy-windows/BUILD_NOD3_NUMERIC_PE_WINDOWS.bat"),fixture,byBatch],work,18000);
   assert.equal(r.status,0,"linker-free batch build "+r.stdout+"\n"+r.stderr);
   assert.equal(hash(byBatch),hash(pe),"batch and CLI generated PE must be byte-identical");
   const nativeSize=fs.statSync(pe).size;

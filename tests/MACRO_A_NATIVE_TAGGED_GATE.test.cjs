@@ -38,7 +38,7 @@ test("N3TIR43 tagged NaN-box ABI: string heap concat, nil/bool/num/str/any and n
   const buildScript=path.join(dir,"bootstrap.cmd");
   fs.writeFileSync(buildScript,["@echo off",'call "'+vc+'" >NUL',
     "if errorlevel 1 exit /b 41",
-    'call "'+path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+    'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
     "exit /b %errorlevel%"
   ].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",buildScript],root,28000);

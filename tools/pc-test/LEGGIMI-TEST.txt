@@ -1,0 +1,24 @@
+NOD3 - COME LAVORIAMO DA ORA IN POI
+====================================
+
+1. In Download CANCELLA la vecchia cartella nod3-attuale (tutta).
+   Non estrarre mai lo zip dentro la cartella esistente: crea una copia
+   annidata nod3-attuale\nod3-attuale con pezzi vecchi e nuovi mescolati.
+2. Estrai nod3-attuale.zip direttamente in Download.
+   Risultato corretto: UNA sola cartella Download\nod3-attuale, e dentro
+   subito README.md, tools, tests, examples.
+   Se dentro nod3-attuale vedi un'altra cartella nod3-attuale, hai
+   estratto nel posto sbagliato: cancella tutto e riparti dal punto 1.
+   (Lo script sa comunque trovare la root interna, ma la cartella deve
+   restare una sola e pulita.)
+3. Apri Download\nod3-attuale\tools\pc-test e fai doppio click su AVVIA-TEST.bat.
+4. Aspetta che finisca (qualche minuto). Si aprono e si chiudono da sole
+   alcune finestre di prova: e' normale, non toccare niente.
+5. Alla fine nella cartella trovi REPORT-ULTIMO.zip.
+   Caricalo su Drive (o mandalo in chat) e dimmi "report caricato".
+6. Brio legge il report, sistema tutto in locale e ti rimanda UN solo
+   pacchetto aggiornato nod3-attuale.zip. Si riparte dal punto 1.
+
+Niente micropatch, niente pezzi qua e la'.
+Non serve aprire Visual Studio, terminali o VS Code.
+Non cancellare REPORT-ULTIMO.zip finche Brio non lo ha scaricato.

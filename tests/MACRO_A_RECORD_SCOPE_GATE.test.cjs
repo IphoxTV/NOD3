@@ -25,7 +25,7 @@ test("N3TIR39: nominal records, GC scope clearing and frozen native baseline",()
   fs.copyFileSync(path.join(root,"examples","general_ir","records_and_gc.n3"),source);
   const bootstrap=path.join(work,"bootstrap.cmd");
   fs.writeFileSync(bootstrap,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 41",
-   'call "'+path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"
+   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"
   ].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bootstrap],root,25000);
   assert.equal(r.status,0,"compiler build "+r.stdout+"\n"+r.stderr);

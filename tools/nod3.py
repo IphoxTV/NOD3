@@ -9,7 +9,7 @@ One command on Linux, macOS and Windows:
     python tools/nod3.py test  [file-or-dir ...] [-k substr] [--timeout sec] [-v]
     python tools/nod3.py fmt   program.n3 [--check|--diff|--write]   # '-' = stdin
     python tools/nod3.py wasm  program.n3 [-o out.wasm]
-    python tools/nod3.py pkg   ...            # packages: see PACKAGES.md
+    python tools/nod3.py pkg   ...            # packages: see docs/PACKAGES.md
     python tools/nod3.py --version            # compiler version
     python tools/nod3.py --help [command]
 
@@ -190,7 +190,7 @@ HELP = {
            "the diff, --write rewrites in place, '-' reads stdin.",
     "wasm": "usage: nod3.py wasm <program.n3> [-o <output.wasm>]\n"
             "General C11 -> WebAssembly/WASI (needs emcc or clang+wasi-libc).",
-    "pkg": "usage: nod3.py pkg ...   (see PACKAGES.md; 'nod3.py pkg --help')",
+    "pkg": "usage: nod3.py pkg ...   (see docs/PACKAGES.md; 'nod3.py pkg --help')",
 }
 
 

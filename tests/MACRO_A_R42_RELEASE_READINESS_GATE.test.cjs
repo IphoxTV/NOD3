@@ -1,6 +1,6 @@
 "use strict";
 /* R4.2 active receipt-only acceptance. Do not confuse with a replay:
- * RUN_NOD3_PREVIEW_ACCEPTANCE_WINDOWS.bat replays selected gates.
+ * tools/legacy-windows/RUN_NOD3_PREVIEW_ACCEPTANCE_WINDOWS.bat replays selected gates.
  * R4.1 matrix is historical and intentionally kept immutable. */
 const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),
  path=require("node:path"),crypto=require("node:crypto"),cp=require("node:child_process");

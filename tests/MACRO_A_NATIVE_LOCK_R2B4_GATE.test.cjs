@@ -13,7 +13,7 @@ test("N3TIR70 lock: one claim per process, file stays intact, 2 General C11, fro
  fs.mkdirSync(dir,{recursive:true});
  try{
   const boot=path.join(dir,"boot.cmd");
-  fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 42",'call "'+path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
+  fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 42",'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",boot],root,30000);
   assert.equal(r.status,0,"bootstrap "+r.stdout+"\n"+r.stderr);
   const current=sha(cc),native=path.join(dir,"native.exe"),golden="true\ntrue\nnil\nfalse\nlock_already_held\nfalse\nfalse\n";

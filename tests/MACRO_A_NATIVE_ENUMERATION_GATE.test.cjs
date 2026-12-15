@@ -27,7 +27,7 @@ test("N3TIR52 native map key enumeration: insertion order, 140+ entries, GC, 2 G
   fs.copyFileSync(path.join(root,"examples","general_ir","native_map_enumeration_gc.n3"),input);
   const bootstrap=path.join(work,"bootstrap.cmd");
   fs.writeFileSync(bootstrap,["@echo off",'call "'+vc+'" >NUL',
-   "if errorlevel 1 exit /b 41",'call "'+path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   "if errorlevel 1 exit /b 41",'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bootstrap],root,29000);
   assert.equal(r.status,0,"compiler bootstrap "+r.stdout+"\n"+r.stderr);

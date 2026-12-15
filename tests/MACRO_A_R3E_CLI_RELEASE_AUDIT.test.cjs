@@ -4,7 +4,7 @@ test("NOD3 release readiness factual CLI/source audit",()=>{
  const run=args=>cp.spawnSync(cc,args,{cwd:root,encoding:"utf8",windowsHide:true,timeout:5000,maxBuffer:300000});
  const version=run(["--version"]),help=run(["--help"]);
  const files=["package.json","CMakeLists.txt",".github","LICENSE","LICENSE.md","tests/general_regression.py",
-  "BUILD_GENERAL_WINDOWS_MSVC.bat","RUN_GENERAL_LINUX.sh","NOD3_GP36_HEAP_STRINGS_WINDOWS.zip",
+  "BUILD_GENERAL_WINDOWS_MSVC.bat","tools/legacy-windows/RUN_GENERAL_LINUX.sh","NOD3_GP36_HEAP_STRINGS_WINDOWS.zip",
   "build_general/unified/nod3c_unified.exe"].map(f=>({file:f,exists:fs.existsSync(path.join(root,f))}));
  const source=fs.readdirSync(path.join(root,"src")).filter(f=>/\.(c|h)$/.test(f));
  const tests=fs.readdirSync(path.join(root,"tests")).filter(f=>/\.test\.(?:cjs|mjs|js)$/.test(f));

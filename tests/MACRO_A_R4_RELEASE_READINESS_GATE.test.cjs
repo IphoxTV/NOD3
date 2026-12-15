@@ -1,6 +1,6 @@
 "use strict";
 /* Lightweight receipt integrity gate, NOT a substitute for rerunning its
- * constituent tests. RUN_NOD3_PREVIEW_ACCEPTANCE_WINDOWS.bat performs the replay. */
+ * constituent tests. tools/legacy-windows/RUN_NOD3_PREVIEW_ACCEPTANCE_WINDOWS.bat performs the replay. */
 const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),
  path=require("node:path"),cp=require("node:child_process"),crypto=require("node:crypto");
 const root=path.resolve(__dirname,".."),build=path.join(root,"build_general","unified");

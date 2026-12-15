@@ -44,7 +44,7 @@ errors as {"ok": false, "error": {code, message, repair, detail}}).
 Install scripts are never executed: package files are data, the only
 code that runs is NOD3 modules the program imports.
 
-Format and rules: PACKAGES.md. In short: a package is a directory (or a
+Format and rules: docs/PACKAGES.md. In short: a package is a directory (or a
 zip archive with the .nod3pkg suffix) containing nod3-package.json
 (name, semver version, entry module, dependencies with version
 constraints) plus its files; the packed manifest records a SHA-256 per
@@ -1234,7 +1234,7 @@ def _verify_project(project: Path, vendor: bool) -> int:
 # the graph before installing anything; the compiler then re-verifies
 # module hashes against manifest+lockfile at import time. The key is
 # a local file: this authenticates the registry to whoever holds the
-# key, it is not a public PKI (declared in PACKAGES.md).
+# key, it is not a public PKI (declared in docs/PACKAGES.md).
 
 IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}\Z")
 GEN_RESERVED = {"fn", "let", "var", "if", "else", "while", "return",
@@ -1279,7 +1279,7 @@ def _sign_index(index: dict, key: bytes) -> str:
     return hmac.new(key, _canonical(body), hashlib.sha256).hexdigest()
 
 
-# Trust model (declared, PACKAGES.md): the index is canonical JSON;
+# Trust model (declared, docs/PACKAGES.md): the index is canonical JSON;
 # its signature covers every entry incl. yank/deprecate flags, and
 # each entry pins archive SHA-256 + per-file hashes + a graph hash
 # over exact dependency versions. Two signature algorithms:

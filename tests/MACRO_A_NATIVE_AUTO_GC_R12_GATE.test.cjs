@@ -14,7 +14,7 @@ const run=(exe,args,cwd,timeout=20000)=>cp.spawnSync(exe,args,{cwd,encoding:"utf
 const bootstrap=(dir,rootToBuild)=>{
  const batch=path.join(dir,"boot.cmd");
  fs.writeFileSync(batch,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 42",
- 'call "'+path.join(rootToBuild,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
+ 'call "'+path.join(rootToBuild,"tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
  return run("cmd.exe",["/d","/c",batch],rootToBuild,30000);
 };
 test("R1.2 native auto GC: malformed stack IR rejected and old outputs untouched",()=>{
@@ -38,8 +38,8 @@ test("R1.2 native auto GC: malformed stack IR rejected and old outputs untouched
   const clone=path.join(dir,"mutant");fs.mkdirSync(clone,{recursive:true});
   fs.cpSync(path.join(root,"src"),path.join(clone,"src"),{recursive:true});
   fs.cpSync(path.join(root,"include"),path.join(clone,"include"),{recursive:true});
-  fs.copyFileSync(path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat"),
-    path.join(clone,"BUILD_NOD3_UNIFIED_WINDOWS.bat"));
+  fs.copyFileSync(path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"),
+    path.join(clone,"tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"));
   const parser=path.join(clone,"src","nod3_ir37_control_core.h");
   let body=fs.readFileSync(parser,"utf8");
   const needle="if(n3ir59_auto_gc_frontend)x->ir->ops[at].value=1;";

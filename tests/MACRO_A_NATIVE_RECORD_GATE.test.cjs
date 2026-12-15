@@ -37,7 +37,7 @@ test("N3TIR47: nominal records in native PE64, GC across records/lists/maps/cycl
   const bootstrap=path.join(work,"bootstrap.cmd");
   fs.writeFileSync(bootstrap,["@echo off",'call "'+vc+'" >NUL',
     "if errorlevel 1 exit /b 41",
-    'call "'+path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+    'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
     "exit /b %errorlevel%"
   ].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bootstrap],root,30000);
@@ -59,7 +59,7 @@ test("N3TIR47: nominal records in native PE64, GC across records/lists/maps/cycl
   assert.equal(r.status,0,"native PE record emit "+r.stdout+"\n"+r.stderr);
   const batchPE=path.join(work,"record_from_batch.exe");
   r=run("cmd.exe",["/d","/c",
-    path.join(root,"BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),source,batchPE],work,17000);
+    path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),source,batchPE],work,17000);
   assert.equal(r.status,0,"direct PE batch build "+r.stdout+"\n"+r.stderr);
   assert.equal(sha(batchPE),sha(native),"batch vs CLI native records differ");
   const binary=fs.readFileSync(native);

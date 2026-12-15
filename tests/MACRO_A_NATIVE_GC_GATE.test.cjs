@@ -38,7 +38,7 @@ test("N3TIR44 native GC: traced heap strings, retained roots, released allocatio
   const bootstrap=path.join(work,"bootstrap.cmd");
   fs.writeFileSync(bootstrap,["@echo off",'call "'+vc+'" >NUL',
     "if errorlevel 1 exit /b 41",
-    'call "'+path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+    'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
     "exit /b %errorlevel%"
   ].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bootstrap],root,30000);
@@ -53,7 +53,7 @@ test("N3TIR44 native GC: traced heap strings, retained roots, released allocatio
   assert.equal(r.status,0,"tagged PE64 GC emit "+r.stdout+"\n"+r.stderr);
   const fromBatch=path.join(work,"tagged_by_batch.exe");
   r=run("cmd.exe",["/d","/c",path.join(root,
-    "BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),input,fromBatch],work,18000);
+    "tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),input,fromBatch],work,18000);
   assert.equal(r.status,0,"linker-free tagged batch "+r.stdout+"\n"+r.stderr);
   assert.equal(hash(fromBatch),hash(pe),"batch/CLI tagged PE differs");
   assert.ok(fs.statSync(pe).size<40000,"native tagged GC code image exceeded expected size");

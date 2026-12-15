@@ -5,7 +5,7 @@
     python3 tools/optimize_png.py --check examples/app/ledger.png
 
 The NOD3 graphics pack writes stored (uncompressed) DEFLATE PNGs --
-a declared limit (COVERAGE.md) -- so a 960x600 frame is 1.7 MB and
+a declared limit (docs/COVERAGE.md) -- so a 960x600 frame is 1.7 MB and
 a Studio frame 3.7-5.8 MB even though the pixels are mostly flat
 colour. The copies kept in the repository are recompressed with
 this tool: the IDAT payload is decompressed and re-deflated at

@@ -30,8 +30,8 @@ test("N3TIR57 indexed temporary GC vs forced linear fallback, 2 compiler builds,
    const dest=path.join(work,name);fs.mkdirSync(dest,{recursive:true});
    fs.cpSync(path.join(root,"src"),path.join(dest,"src"),{recursive:true});
    fs.cpSync(path.join(root,"include"),path.join(dest,"include"),{recursive:true});
-   fs.copyFileSync(path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat"),
-     path.join(dest,"BUILD_NOD3_UNIFIED_WINDOWS.bat"));
+   fs.copyFileSync(path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"),
+     path.join(dest,"tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"));
    if(!enabled){
     const file=path.join(dest,"src","nod3_ir57_gc_index.h");
     const content=fs.readFileSync(file,"utf8");
@@ -43,7 +43,7 @@ test("N3TIR57 indexed temporary GC vs forced linear fallback, 2 compiler builds,
    const boot=path.join(dest,"bootstrap.cmd");
    fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',
     "if errorlevel 1 exit /b 41",
-    'call "'+path.join(dest,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+    'call "'+path.join(dest,"tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
     "exit /b %errorlevel%"].join("\r\n")+"\r\n");
    const r=run("cmd.exe",["/d","/c",boot],dest,29000);
    assert.equal(r.status,0,name+" compiler build "+r.stdout+"\n"+r.stderr);

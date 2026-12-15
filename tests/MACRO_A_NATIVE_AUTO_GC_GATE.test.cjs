@@ -34,7 +34,7 @@ test("N3TIR59 certified-label auto GC: 88k lists, no explicit gc, legacy tagged 
   fs.copyFileSync(path.join(root,"examples","general_ir","native_auto_gc_pressure.n3"),src);
   const boot=path.join(temp,"boot.cmd");
   fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',
-   "if errorlevel 1 exit /b 41",'call "'+path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   "if errorlevel 1 exit /b 41",'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",boot],root,29000);
   assert.equal(r.status,0,"compiler bootstrap "+r.stdout+"\n"+r.stderr);
@@ -51,7 +51,7 @@ test("N3TIR59 certified-label auto GC: 88k lists, no explicit gc, legacy tagged 
   assert.ok(b.length<90000,"autogc image excessive");
   const demo=path.join(build,"nod3_auto_gc_demo.exe");
   const batchDemo=run("cmd.exe",["/d","/c",
-   path.join(root,"BUILD_NOD3_AUTO_GC_WINDOWS.bat")],root,15000);
+   path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_AUTO_GC_WINDOWS.bat")],root,15000);
   assert.equal(batchDemo.status,0,"standalone opt-in batch failed "+
    batchDemo.stdout+"\n"+batchDemo.stderr);
   assert.equal(sha(demo),sha(auto),

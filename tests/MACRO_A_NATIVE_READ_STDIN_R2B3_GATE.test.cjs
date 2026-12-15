@@ -10,7 +10,7 @@ test("N3TIR67 read_stdin: Win64 pipe exact 1MiB, UTF8, repeated EOF, binary and 
  const frozen={gp:sha(gp),zip:sha(zip)},dir=path.join(build,"macro_a_r2b3_stdin");fs.mkdirSync(dir,{recursive:true});
  try{
   const boot=path.join(dir,"boot.cmd");
-  fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 41",'call "'+path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
+  fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 41",'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",boot],root,{timeout:30000});
   assert.equal(r.status,0,"compiler bootstrap "+r.stdout+"\n"+r.stderr);
   const compilerHash=sha(cc),native=path.join(dir,"native.exe");

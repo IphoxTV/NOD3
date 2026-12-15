@@ -6,7 +6,7 @@ Builds parity-corpus programs through the General C11 backend to
 them under wasmtime/wasmer/Node WASI, comparing stdout, exit code and
 declared output files against tests/parity/manifest.json.
 
-Cases excluded, with reasons (declared in TARGETS.md): network/HTTP
+Cases excluded, with reasons (declared in docs/TARGETS.md): network/HTTP
 fixture cases and system_run (WASI preview 1 has no sockets/process:
 try_tcp_* = network_unsupported, try_run = process_unsupported), and
 unicode_filename (host-filesystem encoding case), and

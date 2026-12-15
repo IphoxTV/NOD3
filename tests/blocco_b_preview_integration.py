@@ -53,10 +53,10 @@ def main() -> int:
     check("version is a -dev preview string, not final",
           version.endswith("-dev") and "rc" in version, version)
     for rel in ("src/nod3c.c", "README.md", "CHANGELOG.md",
-                "STABILITY.md", "docs/preview-proposal.md"):
+                "docs/STABILITY.md", "docs/preview-proposal.md"):
         check(f"version {version} cited in {rel}",
               version in read(rel))
-    stability = read("STABILITY.md")
+    stability = read("docs/STABILITY.md")
     proposal = read("docs/preview-proposal.md")
     for phrase in ("untagged", "not final", "not a 1.0",
                    "maintainer"):
@@ -71,7 +71,7 @@ def main() -> int:
                    "Deprecation", "explicitly not promised",
                    "No public/central package registry",
                    "legacy full access", "Apache-2.0"):
-        check(f"STABILITY.md covers {phrase!r}", phrase in stability)
+        check(f"docs/STABILITY.md covers {phrase!r}", phrase in stability)
 
     # 3. Local registry ecosystem, end to end in a temp dir.
     with tempfile.TemporaryDirectory(prefix="nod3_blocco_b_") as tmp:
@@ -123,16 +123,16 @@ def main() -> int:
           and "Python is 3.3–4.1× faster and uses far less"
           not in readme)
     check("README links stability/preview/audit/local-registry",
-          all(s in readme for s in ("STABILITY.md",
+          all(s in readme for s in ("docs/STABILITY.md",
               "docs/preview-proposal.md",
               "docs/product-audit-2026-12-14.md",
               "examples/local-registry/")))
     check("hash re-verification drift fixed",
-          "does not re-verify" not in read("TARGETS.md")
-          and "does not re-verify" not in read("RELEASE_GATE.md"))
+          "does not re-verify" not in read("docs/TARGETS.md")
+          and "does not re-verify" not in read("docs/RELEASE_GATE.md"))
     check("COVERAGE ML/desktop drift fixed",
-          "PE64 rejects `try_arr_*`" not in read("COVERAGE.md")
-          and "app-state clipboard" not in read("COVERAGE.md"))
+          "PE64 rejects `try_arr_*`" not in read("docs/COVERAGE.md")
+          and "app-state clipboard" not in read("docs/COVERAGE.md"))
 
     # Manifest hashes match the tree.
     manifest_path = ROOT / "bench" / "blocco_b_preview" / "MANIFEST.json"

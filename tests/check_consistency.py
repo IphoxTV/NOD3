@@ -3,7 +3,7 @@
 
 Verifies, with file:line diagnostics, that the three builtin lists
 (General frontend, IR37 native lowering, LLM_SPEC.md) agree, that the
-limits declared in TARGETS.md match the code constants they cite, that
+limits declared in docs/TARGETS.md match the code constants they cite, that
 current-facing docs/help do not claim a wrong builtin count
 (recounted M6: 36 names; M9 system builtins bring it to 50;
 M10 network builtins bring it to 54; M13 binary-I/O and
@@ -17,7 +17,7 @@ source files cited in README/ROADMAP/TARGETS/BUILDING exist.
 
 Historical reports (MACRO_A_*, PROJECT_CURRENT_STATUS, release gates)
 intentionally keep their dated builtin accounting and are NOT checked:
-history is not renumbered (see TARGETS.md).
+history is not renumbered (see docs/TARGETS.md).
 
 Generated paths cited in docs (build_general/, build/, *.exe, release
 zips, gate receipt JSON) are reported as warnings, not failures: they
@@ -203,7 +203,7 @@ def define_int(rel: str, name: str) -> int | None:
 
 
 def check_limits() -> None:
-    targets = read("TARGETS.md")
+    targets = read("docs/TARGETS.md")
     checks: list[tuple[str, int | None, str]] = [
         ("GP_MAXFUNC", define_int("src/nod3_general_frontend.h", "GP_MAXFUNC"),
          r"\| Functions \| 1024 \| 1024"),
@@ -223,9 +223,9 @@ def check_limits() -> None:
                 "GP_MAXTYPE": 256, "GP_MAXGRAPH": 12, "N3IR31_MAX_FUNCTIONS": 1024}
     for name, value, row in checks:
         if value != expected[name]:
-            errors.append(f"code: {name}={value}, TARGETS.md declares {expected[name]}")
+            errors.append(f"code: {name}={value}, docs/TARGETS.md declares {expected[name]}")
         if not re.search(row, targets):
-            errors.append(f"TARGETS.md:{line_of(targets, '| Limit |')}: "
+            errors.append(f"docs/TARGETS.md:{line_of(targets, '| Limit |')}: "
                           f"limits row for {name} missing/changed (pattern {row!r})")
     # Native ceilings that live in strings/constants, not #defines.
     evidence = [
@@ -249,23 +249,23 @@ def check_limits() -> None:
     for rel, needle, label in evidence:
         if needle not in read(rel):
             errors.append(f"{rel}:1: evidence for {label} not found ({needle!r}); "
-                          "TARGETS.md may be stale")
+                          "docs/TARGETS.md may be stale")
     for row in (r"\| File read / text ops \| 4 MiB \| 4 MiB",
                 r"\| Recursion \| explicit cap 256",
                 r"\| Heap budget \| 64 MiB \| 64 MiB \|",
                 r"\| Builtins \| 100 \| same 100 names"):
         if not re.search(row, targets):
-            errors.append(f"TARGETS.md: limits row missing/changed (pattern {row!r})")
+            errors.append(f"docs/TARGETS.md: limits row missing/changed (pattern {row!r})")
     print(f"limits: {len(checks)} #define checks + {len(evidence)} code-evidence "
-          "checks against TARGETS.md table")
+          "checks against docs/TARGETS.md table")
 
 
 # ------------------------------------------------------- stale builtin count
 def check_stale_counts() -> None:
     # Current-facing surfaces only. Dated reports keep historical counts.
-    current = ["src/nod3c_unified_entry.c", "src/nod3c.c", "TARGETS.md",
-               "LLM_SPEC.md", "BUILDING.md", "ROADMAP.md", "COVERAGE.md",
-               "RELEASE_GATE.md", "PACKAGES.md", "std/README.md",
+    current = ["src/nod3c_unified_entry.c", "src/nod3c.c", "docs/TARGETS.md",
+               "LLM_SPEC.md", "BUILDING.md", "docs/ROADMAP.md", "docs/COVERAGE.md",
+               "docs/RELEASE_GATE.md", "docs/PACKAGES.md", "std/README.md",
                "bench/llm/README.md"]
     stale = re.compile(r"\b37\s*(?:/\s*37\s*)?(?:General\s+)?builtins?\b|37/37|37 names|37th")
     for rel in current:
@@ -306,8 +306,8 @@ ROOT_FILE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.(md|n3|c|h|py|bat|sh|json
 
 
 def check_cited_files() -> None:
-    docs = ["README.md", "ROADMAP.md", "TARGETS.md", "BUILDING.md",
-            "COVERAGE.md", "RELEASE_GATE.md", "PACKAGES.md",
+    docs = ["README.md", "docs/ROADMAP.md", "docs/TARGETS.md", "BUILDING.md",
+            "docs/COVERAGE.md", "docs/RELEASE_GATE.md", "docs/PACKAGES.md",
             "std/README.md", "bench/llm/README.md"]
     checked = generated = 0
     for doc in docs:
@@ -339,7 +339,7 @@ def check_cited_files() -> None:
 
 def check_coverage_and_bench() -> None:
     """M12: coverage matrix honesty anchors + bench task count."""
-    coverage = read("COVERAGE.md")
+    coverage = read("docs/COVERAGE.md")
     for needle in ("| TLS / HTTPS / crypto | partial",
                    "| SQLite | partial",
                    "| WebAssembly | partial",
@@ -349,22 +349,22 @@ def check_coverage_and_bench() -> None:
                    # exe+APK proven, device run/iOS still open.
                    "| Mobile (iOS/Android) | partial"):
         if needle not in coverage:
-            errors.append(f"COVERAGE.md: honesty anchor missing: {needle!r}")
+            errors.append(f"docs/COVERAGE.md: honesty anchor missing: {needle!r}")
     rows = [ln for ln in coverage.splitlines()
             if ln.startswith("| ") and any(
                 f"| {st}" in ln or f"| **{st}**" in ln
                 for st in ("covered", "partial", "not covered", "blocked"))]
     if len(rows) < 25:
-        errors.append(f"COVERAGE.md: only {len(rows)} matrix rows, expected >=25")
+        errors.append(f"docs/COVERAGE.md: only {len(rows)} matrix rows, expected >=25")
     import json as _json
     tasks = _json.loads(read("bench/llm/tasks_m12.json"))["tasks"]
     if len(tasks) != 15:
         errors.append(f"bench/llm/tasks_m12.json: {len(tasks)} tasks, expected 15")
-    gate = read("RELEASE_GATE.md")
+    gate = read("docs/RELEASE_GATE.md")
     for needle in ("no decision taken", "IR80", "License",
                    "Clean-Windows", "SKIP with evidence"):
         if needle not in gate:
-            errors.append(f"RELEASE_GATE.md: section anchor missing: {needle!r}")
+            errors.append(f"docs/RELEASE_GATE.md: section anchor missing: {needle!r}")
     print(f"coverage/bench: {len(rows)} matrix rows, {len(tasks)} M12 bench "
           f"tasks, release-gate anchors present")
 
@@ -390,7 +390,7 @@ def check_bare_if_while() -> None:
         ("grammar/nod3_general.gbnf",
          'while-stmt ::= "while" ws ( "(" ws expr ws ")" | expr ) ws block',
          "grammar bare while"),
-        ("GENERAL_LANGUAGE.md", "parentheses around the condition are optional",
+        ("docs/GENERAL_LANGUAGE.md", "parentheses around the condition are optional",
          "language doc bare if/while"),
     ]
     for rel, needle, label in evidence:
@@ -422,7 +422,7 @@ def check_shadow_builtin() -> None:
         ("grammar/nod3_general.gbnf",
          "Builtin names may be shadowed by locals/params/for",
          "grammar shadowing note"),
-        ("GENERAL_LANGUAGE.md",
+        ("docs/GENERAL_LANGUAGE.md",
          "Builtin names may be shadowed by locals, parameters",
          "language doc shadowing rule"),
     ]

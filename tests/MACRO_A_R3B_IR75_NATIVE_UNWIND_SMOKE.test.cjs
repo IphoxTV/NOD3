@@ -8,7 +8,7 @@ test("IR75 first real PE .pdata/.xdata generated, runtime and fail-closed unsupp
  const d=path.join(build,"macro_a_r3b_ir75_smoke");fs.mkdirSync(d,{recursive:true});
  try{
   const boot=path.join(d,"boot.cmd");
-  fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 42",'call "'+path.join(root,"BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
+  fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 42",'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",boot],root,30000);assert.equal(r.status,0,"boot "+r.stdout+"\n"+r.stderr);
   const src=path.join(d,"main.n3"),exe=path.join(d,"main.exe");
   fs.writeFileSync(src,'fn main()->int { let x: int = 3; let y: int = 7; print("IR75"); return x+y; }\n');
