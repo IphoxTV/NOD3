@@ -51,7 +51,7 @@ test("N3TIR76 single PE64 simultaneously ASLR-rebased and RtlVirtualUnwind-safe 
   const c2=path.join(root,"tests","fixtures","ir76_graph_rebased_real_exception_probe.c");
   const cl=c=> 'cl /nologo /O2 /W4 /WX /D_CRT_SECURE_NO_WARNINGS /Fe:"'+(c===c1?probe:deep)+'" "'+c+'" /link /Brepro';
   fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 42",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "if errorlevel 1 exit /b 43",cl(c1),"if errorlevel 1 exit /b 44",
    cl(c2),"exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",boot],root,37000);

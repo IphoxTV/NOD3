@@ -32,7 +32,7 @@ test("N3TIR54 native range and explicit GC, signed boundaries, General-IR/legacy
   const bootstrap=path.join(dir,"bootstrap.cmd");
   fs.writeFileSync(bootstrap,["@echo off",'call "'+vc+'" >NUL',
    "if errorlevel 1 exit /b 41",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bootstrap],root,29000);
   assert.equal(r.status,0,"NOD3 compiler bootstrap "+r.stdout+"\n"+r.stderr);

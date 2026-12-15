@@ -20,7 +20,7 @@ test("R2.A3 native str() exact15: PE64, dual C11, all value types, error preserv
  try{
   const boot=path.join(dir,"boot.cmd");
   fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 41",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",boot],root,29000);
   assert.equal(r.status,0,"compiler bootstrap "+r.stdout+"\n"+r.stderr);

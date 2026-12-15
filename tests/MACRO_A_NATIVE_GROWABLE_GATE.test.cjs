@@ -38,7 +38,7 @@ test("N3TIR48 growable list/map segments: PE64 native, alias, transitive GC, ful
   const bootstrap=path.join(dir,"bootstrap.cmd");
   fs.writeFileSync(bootstrap,["@echo off",'call "'+vc+'" >NUL',
    "if errorlevel 1 exit /b 41",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"
   ].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bootstrap],root,29000);
@@ -55,7 +55,7 @@ test("N3TIR48 growable list/map segments: PE64 native, alias, transitive GC, ful
   assert.equal(r.status,0,"native PE build "+r.stdout+"\n"+r.stderr);
   const batchPE=path.join(dir,"growable_from_batch.exe");
   r=run("cmd.exe",["/d","/c",
-    path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),input,batchPE],dir,17000);
+    path.join(root,"tools","legacy-windows","BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),input,batchPE],dir,17000);
   assert.equal(r.status,0,"linker-free growable batch "+r.stdout+"\n"+r.stderr);
   assert.equal(sha(batchPE),sha(pe),"batch and CLI PE binaries differ");
   const data=fs.readFileSync(pe);

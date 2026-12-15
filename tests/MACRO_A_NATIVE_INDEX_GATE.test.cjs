@@ -41,7 +41,7 @@ test("N3TIR51 indexed PE64 map: collision chains, exact UTF-8 string equality, G
   const bootstrap=path.join(dir,"bootstrap.cmd");
   fs.writeFileSync(bootstrap,["@echo off",'call "'+vc+'" >NUL',
    "if errorlevel 1 exit /b 41",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"
   ].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bootstrap],root,29000);
@@ -65,7 +65,7 @@ test("N3TIR51 indexed PE64 map: collision chains, exact UTF-8 string equality, G
   assert.equal(r.status,0,"direct AMD64 PE64 emission "+r.stderr);
   const fromBatch=path.join(dir,"batch.exe");
   r=run("cmd.exe",["/d","/c",
-    path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),src,fromBatch],dir,15000);
+    path.join(root,"tools","legacy-windows","BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),src,fromBatch],dir,15000);
   assert.equal(r.status,0,"batch native emit "+r.stdout+"\n"+r.stderr);
   assert.equal(sha(native),sha(fromBatch),"batch must generate byte-identical native PE");
   const pe=fs.readFileSync(native);

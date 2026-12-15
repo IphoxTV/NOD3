@@ -11,7 +11,7 @@ test("R4.2 rebuild unified compiler from checked-in source and preserve GP36 wit
  const dir=path.join(build,"macro_a_r42_bootstrap");fs.mkdirSync(dir,{recursive:true});
  try{
   const batch=path.join(dir,"rebuild.cmd");fs.writeFileSync(batch,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 42",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
   const r=cp.spawnSync("cmd.exe",["/d","/c",batch],{cwd:root,encoding:"utf8",windowsHide:true,timeout:39500,maxBuffer:1000000});
   assert.equal(r.status,0,"Windows C11 compiler build: "+r.stdout+" "+r.stderr+" signal="+r.signal+" error="+r.error);
   assert.equal(sha(gp),prev.gp);assert.equal(sha(zip),prev.zip);

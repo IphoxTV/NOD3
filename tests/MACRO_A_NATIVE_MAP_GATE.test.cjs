@@ -34,7 +34,7 @@ test("N3TIR46 native maps: string key equality, overwrite, alias, cycles and tra
   const bootstrap=path.join(dir,"bootstrap.cmd");
   fs.writeFileSync(bootstrap,["@echo off",'call "'+vc+'" >NUL',
     "if errorlevel 1 exit /b 41",
-    'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+    'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
     "exit /b %errorlevel%"
   ].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bootstrap],root,30000);
@@ -55,7 +55,7 @@ test("N3TIR46 native maps: string key equality, overwrite, alias, cycles and tra
   assert.equal(r.status,0,"native PE map compilation "+r.stdout+"\n"+r.stderr);
   const byBatch=path.join(dir,"native_by_batch.exe");
   r=run("cmd.exe",["/d","/c",
-    path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),source,byBatch],dir,17000);
+    path.join(root,"tools","legacy-windows","BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),source,byBatch],dir,17000);
   assert.equal(r.status,0,"linker-free tagged map batch "+r.stdout+"\n"+r.stderr);
   assert.equal(sha(byBatch),sha(native),"batch PE differs from CLI PE");
   const binary=fs.readFileSync(native);

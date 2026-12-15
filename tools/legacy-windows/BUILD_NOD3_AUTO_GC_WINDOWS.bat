@@ -3,7 +3,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 rem N3TIR59 experimental opt-in GC: only parser-verified IR label safepoints.
 rem This does not change --ir43-native-tagged or the frozen GP36 compiler.
 rem Usage: BUILD_NOD3_AUTO_GC_WINDOWS.bat [source.n3] [output.exe]
-set "ROOT=%~dp0"
+set "ROOT=%~dp0..\..\"
 set "NOD3=%ROOT%build_general\unified\nod3c_unified.exe"
 if not exist "%NOD3%" (
   echo [NOD3 auto-GC] Missing unified compiler: "%NOD3%"

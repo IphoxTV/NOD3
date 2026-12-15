@@ -35,7 +35,7 @@ test("N3TIR55 integrated native tagged PE64: map-index/range/keys/record/print/G
   const buildCompiler=path.join(tmp,"bootstrap.cmd");
   fs.writeFileSync(buildCompiler,["@echo off",'call "'+vc+'" >NUL',
    "if errorlevel 1 exit /b 41",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",buildCompiler],root,29000);
   assert.equal(r.status,0,"compiler bootstrap "+r.stdout+"\n"+r.stderr);
@@ -51,12 +51,12 @@ test("N3TIR55 integrated native tagged PE64: map-index/range/keys/record/print/G
   assert.equal(r.status,0,"native tagged PE64 emission "+r.stderr);
   const batch=path.join(tmp,"by_batch.exe");
   r=run("cmd.exe",["/d","/c",
-   path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),input,batch],tmp);
+   path.join(root,"tools","legacy-windows","BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),input,batch],tmp);
   assert.equal(r.status,0,"batch direct PE64 emission "+r.stdout+"\n"+r.stderr);
   assert.equal(sha(batch),sha(pe),"CLI and batch executables differ");
   const defaultPE=path.join(build,"nod3_tagged_integrated_demo.exe");
   r=run("cmd.exe",["/d","/c",
-   path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat")],root,14000);
+   path.join(root,"tools","legacy-windows","BUILD_NOD3_TAGGED_PE_WINDOWS.bat")],root,14000);
   assert.equal(r.status,0,"default batch without args "+r.stdout+"\n"+r.stderr);
   assert.equal(sha(defaultPE),sha(pe),
    "default batch binary differs from direct CLI binary");

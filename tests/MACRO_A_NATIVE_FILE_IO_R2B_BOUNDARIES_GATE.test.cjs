@@ -21,7 +21,7 @@ test("R2.B WinAPI file boundary/failure semantics: no truncation, no success on 
  try{
   const boot=path.join(dir,"bootstrap.cmd");
   fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 41",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let b=run("cmd.exe",["/d","/c",boot],root,30000);
   assert.equal(b.status,0,"compiler bootstrap "+b.stdout+"\n"+b.stderr);

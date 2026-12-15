@@ -48,7 +48,7 @@ test("N3TIR40 36 General builtins, 23 funcs and 24 args: tagged vs historical Ge
   const bootstrap=path.join(work,"bootstrap.cmd");
   fs.writeFileSync(bootstrap,["@echo off",'call "'+vc+'" >NUL',
    "if errorlevel 1 exit /b 41",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"
   ].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bootstrap],root,27000);

@@ -25,7 +25,7 @@ import sort;                       // short form = std/sort.n3
 import "std/text.n3" as Text;      // qualified: Text.trim(...)
 ```
 
-Demo (repo root): `python3 tools/nod3.py run std_demo.n3`
+Demo (repo root): `python3 tools/nod3.py run examples/std_demo.n3`
 
 Note the native ceilings when importing several modules at once:
 IR79 allows 1024 functions total (tree-shaken to those reachable
@@ -35,7 +35,7 @@ is real there: a small CLI importing cli+fs+path+idiom+json+
 datetime+format is ~170 functions and seconds of C compile; import
 once, in one form (plain+alias of the same module duplicates it).
 The M8 data modules below each import the shared `bytes.n3`
-foundation (12 functions). `std_demo.n3` imports everything and is
+foundation (12 functions). `examples/std_demo.n3` imports everything and is
 therefore a General-only program.
 
 ## Modules
@@ -702,7 +702,7 @@ declared ownership rules. Mini-spec: `docs/plan.md`.
 
 ## Tests
 
-- `std_demo.n3` (repo root) exercises every function and prints
+- `examples/std_demo.n3` (repo root) exercises every function and prints
   deterministic output.
 - `std/parity_list_case.n3` is the `std_list_map_filter` parity case
   (map/filter with capturing lambdas on both backends).

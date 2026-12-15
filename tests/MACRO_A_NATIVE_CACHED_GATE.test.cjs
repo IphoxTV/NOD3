@@ -38,7 +38,7 @@ test("N3TIR49 O(1) list append/len, O(1) map len and cached stable root, GC and 
   const bootstrap=path.join(dir,"bootstrap.cmd");
   fs.writeFileSync(bootstrap,["@echo off",'call "'+vc+'" >NUL',
    "if errorlevel 1 exit /b 41",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"
   ].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bootstrap],root,29000);
@@ -57,7 +57,7 @@ test("N3TIR49 O(1) list append/len, O(1) map len and cached stable root, GC and 
   assert.equal(r.status,0,"native tagged code emission "+r.stderr);
   const batchPE=path.join(dir,"by_batch.exe");
   r=run("cmd.exe",["/d","/c",
-   path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),source,batchPE],dir,15000);
+   path.join(root,"tools","legacy-windows","BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),source,batchPE],dir,15000);
   assert.equal(r.status,0,"linker-free PE batch "+r.stdout+"\n"+r.stderr);
   assert.equal(sha(pe),sha(batchPE),"batch/CLI PE differs");
   const binary=fs.readFileSync(pe);

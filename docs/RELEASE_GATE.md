@@ -188,7 +188,7 @@ stock install, recording versions and timings:
    `tests/general_regression.py`.
 3. Run `tests/parity/run_parity.py` (General vs PE64 IR79) and keep
    the JSON; expect only declared divergences.
-4. Compile and run `std_demo.n3` and one program per zone (JSON,
+4. Compile and run `examples/std_demo.n3` and one program per zone (JSON,
    HTTP against a local server, package import from a packed
    `.nod3pkg`) using only `BUILDING.md`/`PACKAGES.md` instructions.
 5. Verify a produced `.exe` runs on the same clean machine with no

@@ -41,7 +41,7 @@ test("N3TIR45: native list get/set/push/alias/cycle and transitive GC vs both Ge
   const bootstrap=path.join(work,"bootstrap.cmd");
   fs.writeFileSync(bootstrap,["@echo off",'call "'+vc+'" >NUL',
    "if errorlevel 1 exit /b 41",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"
   ].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bootstrap],root,30000);
@@ -61,7 +61,7 @@ test("N3TIR45: native list get/set/push/alias/cycle and transitive GC vs both Ge
   assert.equal(r.status,0,"native list emitter "+r.stderr);
   const batchPE=path.join(work,"from_tagged_batch.exe");
   r=run("cmd.exe",["/d","/c",
-    path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),input,batchPE],work,18000);
+    path.join(root,"tools","legacy-windows","BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),input,batchPE],work,18000);
   assert.equal(r.status,0,"batch native list "+r.stdout+"\n"+r.stderr);
   assert.equal(hash(batchPE),hash(pe),"batch must emit byte-identical PE64");
   const binary=fs.readFileSync(pe);

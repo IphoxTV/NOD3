@@ -476,7 +476,7 @@ as external-model performance yet.
   on PE64 IR79 since Fronte C, emulator-verified, real Windows
   unverified; HTTPS/graphics stay General-only). Module map:
   `../std/README.md`. Demo of everything:
-  `python3 ../tools/nod3.py run std_demo.n3` (General backend only,
+  `python3 tools/nod3.py run examples/std_demo.n3` (General backend only,
   it imports the General-only packs too).
 - **Tooling**: runner (`../tools/nod3.py`), formatter, REPL
   (`../tools/nod3repl.py`), minimal LSP, lint, package tool. Tooling
@@ -565,7 +565,7 @@ README still applies.
 Historical checkpoint reports live in `history/`; secondary
 documents live in `docs/`, legacy Windows scripts in
 `tools/legacy-windows/`, so the root keeps only the README,
-license, build entry points, the spec and `std_demo.n3` (its
+license, build entry points, the spec and `examples/std_demo.n3` (its
 `std/...` imports resolve from the root).
 
 ## Documentation map

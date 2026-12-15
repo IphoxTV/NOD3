@@ -22,7 +22,7 @@ test("Macro A: same typed IR => native PE64 / C11; strings, functions, I/O, cont
  const cmd=path.join(build,"macro_a_toolchain.cmd");
  fs.writeFileSync(cmd,[
   "@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 40",
-  'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+  'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
   "exit /b %errorlevel%"].join("\r\n")+"\r\n");
  const boot=run("cmd.exe",["/d","/c",cmd],root,null,35000);
  assert.equal(boot.status,0,"unified compiler bootstrap failed: "+boot.stdout+"\n"+boot.stderr);

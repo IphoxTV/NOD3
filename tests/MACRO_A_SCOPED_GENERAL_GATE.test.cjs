@@ -36,7 +36,7 @@ test("NOD3 Macro A single typed IR feeding four execution paths and GC profile",
                   path.join(workspace,"helpers.n3"));
   fs.writeFileSync(bootstrap,[
    "@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 41",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "if errorlevel 1 exit /b 42",
    'cl /nologo /O2 /std:c11 /W4 /WX /wd4505 /wd4702 /I"'+path.join(root,"include")+
     '" /Fe:"'+typed+'" "'+outputC+'" /link /Brepro',
@@ -52,7 +52,7 @@ test("NOD3 Macro A single typed IR feeding four execution paths and GC profile",
   const buildCompiler=path.join(workspace,"compiler.cmd");
   fs.writeFileSync(buildCompiler,[
    "@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 41",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"
   ].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",buildCompiler],root,25000);

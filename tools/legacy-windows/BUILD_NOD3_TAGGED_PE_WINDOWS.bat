@@ -3,7 +3,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 rem NOD3 N3TIR55: integrated native tagged PE64 (hash maps, keys, range, GC).
 rem No C compiler, assembler or linker needed after unified compiler is built.
 rem Usage: BUILD_NOD3_TAGGED_PE_WINDOWS.bat [source.n3] [output.exe]
-set "ROOT=%~dp0"
+set "ROOT=%~dp0..\..\"
 set "NOD3=%ROOT%build_general\unified\nod3c_unified.exe"
 if not exist "%NOD3%" (
   echo [NOD3 tagged] Missing compiler: "%NOD3%"

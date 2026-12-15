@@ -1,13 +1,13 @@
 @echo off
 setlocal EnableExtensions
-cd /d "%~dp0"
+cd /d "%~dp0..\.."
 where node.exe >NUL 2>&1
 if errorlevel 1 (
- echo [NOD3 R4.2 NO-GO] Node.js is required to replay acceptance gates.
+ echo [NOD3 public preview NO-GO] Node.js is required to replay acceptance gates.
  exit /b 2
 )
-echo [NOD3 R4.2] Current compiler + private Unicode-safe IR79 preview.
-echo [NOD3 R4.2] Stable version 1.0 remains NO-GO.
+echo [NOD3 public preview] Current compiler + public preview (Unicode-safe IR79).
+echo [NOD3 public preview] Stable version 1.0 remains NO-GO.
 if /I "%~1"=="--verify" (
  call :gate "tests\MACRO_A_R42_RELEASE_READINESS_GATE.test.cjs" || exit /b 21
  exit /b 0
@@ -19,7 +19,7 @@ call :gate "tests\MACRO_A_R2D_NATIVE_GENERAL_10_RUNTIME_GATE.test.cjs" || exit /
 call :gate "tests\MACRO_A_R42_PREVIEW_PACKAGE_GATE.test.cjs" || exit /b 14
 if /I "%~1"=="--quick" (
  call :gate "tests\MACRO_A_R42_RELEASE_READINESS_GATE.test.cjs" || exit /b 22
- echo [NOD3 R4.2] PASS quick smoke. Stable 1.0 NO-GO.
+ echo [NOD3 public preview] PASS quick smoke. Stable 1.0 NO-GO.
  exit /b 0
 )
 call :gate "tests\MACRO_A_NATIVE_TRY_FILE_R2B2_BOUNDARIES_GATE.test.cjs" || exit /b 15
@@ -34,8 +34,8 @@ if /I "%~1"=="--deep" (
  call :gate "tests\MACRO_A_NATIVE_AUTO_GC_CFG_GATE.test.cjs" || exit /b 25
 )
 call :gate "tests\MACRO_A_R42_RELEASE_READINESS_GATE.test.cjs" || exit /b 26
-echo [NOD3 R4.2] PASS selected acceptance. NOD3 stable 1.0 is NOT released.
-echo [NOD3 R4.2] See build_general\unified\NOD3_R42_RELEASE_READINESS_MATRIX.json
+echo [NOD3 public preview] PASS selected acceptance. NOD3 stable 1.0 is NOT released.
+echo [NOD3 public preview] See build_general\unified\NOD3_R42_RELEASE_READINESS_MATRIX.json
 exit /b 0
 
 :gate

@@ -36,7 +36,7 @@ test("GP36 integrated native heap: MSVC /W4 /WX build, immutable strings across 
  assert.ok(vc,"MSVC x64 unavailable");fs.mkdirSync(out,{recursive:true});
  const bat=path.join(out,"gp36_bootstrap.cmd");
  fs.writeFileSync(bat,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 6",
-  'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_GP36_WINDOWS.bat")+'"',
+  'call "'+path.join(root,"tools","legacy-windows","BUILD_GP36_WINDOWS.bat")+'"',
   "exit /b %errorlevel%"].join("\r\n")+"\r\n");
  const build=run("cmd.exe",["/d","/c",bat],root,35000);
  assert.equal(build.status,0,"GP36 strict compiler build failed:\n"+build.stdout+"\n"+build.stderr);

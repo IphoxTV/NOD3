@@ -16,7 +16,7 @@ test("N3TIR78 dynamic unwind PE sections >512 bytes each with 54 native records,
  try{
   const batch=path.join(dir,"boot.cmd"),probe=path.join(dir,"probe.exe"),c=path.join(root,"tests","fixtures","ir78_dynamic_loader_probe.c");
   fs.writeFileSync(batch,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 42",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"if errorlevel 1 exit /b 43",
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"if errorlevel 1 exit /b 43",
    'cl /nologo /O2 /W4 /WX /D_CRT_SECURE_NO_WARNINGS /Fe:"'+probe+'" "'+c+'" /link /Brepro',
    "exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",batch],root,33000);

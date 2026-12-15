@@ -38,7 +38,7 @@ test("R1.2 native auto GC: malformed stack IR rejected and old outputs untouched
   const clone=path.join(dir,"mutant");fs.mkdirSync(clone,{recursive:true});
   fs.cpSync(path.join(root,"src"),path.join(clone,"src"),{recursive:true});
   fs.cpSync(path.join(root,"include"),path.join(clone,"include"),{recursive:true});
-  fs.copyFileSync(path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"),
+  fs.copyFileSync(path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat"),
     path.join(clone,"tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"));
   const parser=path.join(clone,"src","nod3_ir37_control_core.h");
   let body=fs.readFileSync(parser,"utf8");

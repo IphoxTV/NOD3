@@ -1,6 +1,6 @@
-# Demo of the std/ library. Lives at repo root because imports cannot
-# use ../ : from here "std/sort.n3" etc. resolve. Run:
-#   python3 tools/nod3.py run std_demo.n3
+# Demo of the std/ library. Lives in examples/; run from the repo root so imports
+# resolve against the checkout's std/ directory. Run:
+#   python3 tools/nod3.py run examples/std_demo.n3
 import "std/sort.n3";
 import "std/text.n3";
 import "std/list.n3";

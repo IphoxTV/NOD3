@@ -41,7 +41,7 @@ test("N3TIR56 A/B isolated old/current GC emitters, identical graph results and 
    const dir=path.join(temp,name);fs.mkdirSync(dir,{recursive:true});
    fs.cpSync(path.join(root,"src"),path.join(dir,"src"),{recursive:true});
    fs.cpSync(path.join(root,"include"),path.join(dir,"include"),{recursive:true});
-   fs.copyFileSync(path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"),
+   fs.copyFileSync(path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat"),
     path.join(dir,"tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat"));
    /* Disable the later N3TIR57 index in BOTH isolated variants so this
     * remains a clean A/B of the N3TIR56 visited-once bit only. */

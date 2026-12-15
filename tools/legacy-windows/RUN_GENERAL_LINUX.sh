@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../.."
 source_file="${1:-examples/general/mod_main.n3}"
 mkdir -p build_general
 gcc -O2 -std=c11 -Wall -Wextra -Werror -Iinclude src/nod3c.c -lm -o build_general/nod3c

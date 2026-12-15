@@ -32,7 +32,7 @@ test("N3TIR53 native print(list/map) incl empty/dynamic/multisegment/GC; General
   const script=path.join(temp,"bootstrap.cmd");
   fs.writeFileSync(script,["@echo off",'call "'+vc+'" >NUL',
    "if errorlevel 1 exit /b 41",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let result=run("cmd.exe",["/d","/c",script],root,29000);
   assert.equal(result.status,0,"bootstrap compiler "+result.stdout+"\n"+result.stderr);
@@ -65,7 +65,7 @@ test("N3TIR53 native print(list/map) incl empty/dynamic/multisegment/GC; General
    assert.equal(out.stdout.replace(/\r\n/g,"\n"),expected,exe+" output differs");
   }
   const scriptPE=path.join(temp,"batch.exe");
-  result=run("cmd.exe",["/d","/c",path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),src,scriptPE],temp);
+  result=run("cmd.exe",["/d","/c",path.join(root,"tools","legacy-windows","BUILD_NOD3_TAGGED_PE_WINDOWS.bat"),src,scriptPE],temp);
   assert.equal(result.status,0,"batch PE emission "+result.stdout+"\n"+result.stderr);
   assert.equal(sha(pe),sha(scriptPE),"CLI and batch PE bytes differ");
   assert.equal(sha(gp36),oldGP,"GP36 compiler changed");

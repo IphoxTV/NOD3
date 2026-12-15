@@ -19,7 +19,7 @@ test("R3B IR75 native graph/thunk runtime and Windows RtlVirtualUnwind compared 
   assert.equal(r.status,0,"probe build "+r.stdout+"\n"+r.stderr);
   const compilerBoot=path.join(work,"compile_nod3.cmd");
   fs.writeFileSync(compilerBoot,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 42",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',
    "exit /b %errorlevel%"].join("\r\n")+"\r\n");
   r=run("cmd.exe",["/d","/c",compilerBoot],root,30000);
   assert.equal(r.status,0,"NOD3 compiler rebuild "+r.stdout+"\n"+r.stderr);

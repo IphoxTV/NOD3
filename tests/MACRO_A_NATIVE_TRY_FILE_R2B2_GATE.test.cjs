@@ -15,7 +15,7 @@ test("N3TIR65 native try_read/write: structured maps, side effects, 2 C11 oracle
  const dir=path.join(build,"macro_a_r2b2_try_io");fs.mkdirSync(dir,{recursive:true});
  try{
   const boot=path.join(dir,"bootstrap.cmd");
-  fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 41",'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
+  fs.writeFileSync(boot,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 41",'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",boot],root,29000);
   assert.equal(r.status,0,"bootstrap "+r.stdout+"\n"+r.stderr);
   const compiler=sha(cc),native=path.join(dir,"native.exe");

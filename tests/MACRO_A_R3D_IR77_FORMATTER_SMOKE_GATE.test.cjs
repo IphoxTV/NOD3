@@ -12,7 +12,7 @@ test("IR77 real tagged/IR76 formatter PE runtime with original COFF 19 function 
  try{
   const bat=path.join(d,"boot.cmd");
   fs.writeFileSync(bat,["@echo off",'call "'+vc+'" >NUL',"if errorlevel 1 exit /b 42",
-   'call "'+path.join(root,"tools","legacy-windows","tools/legacy-windows/BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
+   'call "'+path.join(root,"tools","legacy-windows","BUILD_NOD3_UNIFIED_WINDOWS.bat")+'"',"exit /b %errorlevel%"].join("\r\n")+"\r\n");
   let r=run("cmd.exe",["/d","/c",bat],root,29000);
   assert.equal(r.status,0,"compiler build "+r.stdout+"\n"+r.stderr);
   const stable=path.join(d,"stable.exe"),out=path.join(d,"ir77.exe");
