@@ -112,7 +112,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: cmd
         run: |
-          call BUILD_NOD3_UNIFIED_WINDOWS.bat
+          call tools\legacy-windows\BUILD_NOD3_UNIFIED_WINDOWS.bat
           build_general\unified\nod3c_unified.exe --help
 
       - name: General vs PE64 IR79 parity (Windows)
