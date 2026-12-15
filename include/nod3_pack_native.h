@@ -71,8 +71,22 @@ N3G_COLD void* n3g_native_open(const char* lib){
         if(!strcmp(n3g_native_libs[i].name,lib))
             return n3g_native_libs[i].handle;
     void* handle=NULL;
-    if(!strcmp(lib,"c")){
-        /* The C library itself: symbols already in the process. */
+    if(!strcmp(lib,"c")
+#if defined(_WIN32)
+       ||!strcmp(lib,"m")
+#endif
+       ){
+        /* The C library itself: symbols already in the process.
+         * On Windows libm is the same place: there is no m.dll,
+         * the math functions live in the CRT (ucrtbase.dll, with
+         * msvcrt.dll as the legacy fallback), exactly as
+         * docs/native.md promises ("m" -> msvcrt candidates).
+         * Trying m.dll/libm.dll here made every `from "m"`
+         * declaration native_library_unavailable on Windows
+         * (frame-descriptor gate, PC 2026-12-14: hypot). Symbol
+         * lookup falls back across both CRT DLLs in
+         * n3g_native_try_resolve, since a given math symbol may
+         * be exported by only one of them. */
 #if defined(_WIN32)
         handle=n3g_native_open_candidate("ucrtbase.dll");
         if(!handle)handle=n3g_native_open_candidate("msvcrt.dll");
@@ -193,6 +207,21 @@ N3G_COLD void* n3g_native_try_resolve(const char* lib,const char* symbol,
     void* handle=n3g_native_open(lib);
     if(!handle){*error="native_library_unavailable";return NULL;}
     void* fn=n3g_native_sym(handle,symbol);
+#if defined(_WIN32)
+    if(!fn&&(!strcmp(lib,"c")||!strcmp(lib,"m"))){
+        /* CRT split: a libc/libm symbol may be exported by
+         * ucrtbase.dll only or by msvcrt.dll only. The cached
+         * handle is whichever opened first; try the other CRT
+         * DLL before declaring the symbol unavailable. Both are
+         * system CRTs loaded through the restricted search, so
+         * this widens nothing user-controlled. */
+        const char* crt[]={"ucrtbase.dll","msvcrt.dll",NULL};
+        for(int i=0;crt[i]&&!fn;++i){
+            void* other=n3g_native_open_candidate(crt[i]);
+            if(other&&other!=handle)fn=n3g_native_sym(other,symbol);
+        }
+    }
+#endif
     if(!fn){*error="native_symbol_unavailable";return NULL;}
     return fn;
 }
@@ -360,15 +389,26 @@ N3G_COLD unsigned int n3g_native_u32(double v){
 /* FFI front (handle / bytes / out handle, docs/native.md).
  *
  * handle: an opaque C pointer carried as a NOD3 integer. 0 is NULL,
- * -1 is the common error sentinel (MAP_FAILED); any other negative,
- * non-integer or >2^53-1 value is a defined error, never a cast.
- * NOD3 code cannot dereference a handle; it can only store it,
- * compare it and pass it back. The pointer is NOT generation-checked:
- * native capability is already arbitrary native code (trusted FFI),
- * so a forged integer is the declarer's own promise, exactly like a
- * wrong declared signature in an unknown library. What validation
- * buys is catching type confusion (str/list/float in a handle slot)
- * before the call instead of inside foreign code.
+ * -1 is the common error sentinel (MAP_FAILED). A pointer whose
+ * unsigned value fits the exactly-representable integer range
+ * (<=2^53-1) is carried raw, so equality and h==0 keep their plain
+ * meaning. A pointer outside that range -- the Windows x64 case
+ * that forced this: kernel handles (HWND/HDC) are 32-bit values
+ * sign-extended to 64 bits, so a handle with the top bit set is
+ * 0xFFFFFFFFxxxxxxxx, neither a small positive integer nor a
+ * negative one a double can spell exactly -- is registered here
+ * and carried as a stable negative id (-2, -3, ...; same pointer,
+ * same id, so equality still holds). Passing the id back decodes
+ * to the exact pointer bits. Any other negative value (an id this
+ * process never issued), a non-integer or >2^53-1 is a defined
+ * error, never a cast. NOD3 code cannot dereference a handle; it
+ * can only store it, compare it and pass it back. The pointer is
+ * NOT generation-checked: native capability is already arbitrary
+ * native code (trusted FFI), so a forged integer is the
+ * declarer's own promise, exactly like a wrong declared signature
+ * in an unknown library. What validation buys is catching type
+ * confusion (str/list/float in a handle slot) before the call
+ * instead of inside foreign code.
  *
  * bytes: a NOD3 list of integers 0..255 copied into a temporary C
  * buffer (const unsigned char*) for the duration of the call, then
@@ -382,22 +422,51 @@ N3G_COLD unsigned int n3g_native_u32(double v){
  * stored pointer to NOD3 after the call (see the frontend emitter
  * for the result shape). The local starts NULL, so a callee that
  * fails without storing yields handle 0, never garbage. */
+static void** n3g_native_handle_registry=NULL;
+static size_t n3g_native_handle_count=0;
+static size_t n3g_native_handle_cap=0;
+N3G_COLD double n3g_native_handle_encode(void* p){
+    uintptr_t u=(uintptr_t)p;
+    if(u<=9007199254740991ULL)return (double)u;
+    for(size_t i=0;i<n3g_native_handle_count;++i)
+        if(n3g_native_handle_registry[i]==p)
+            return -(double)(i+2);
+    if(n3g_native_handle_count>=n3g_native_handle_cap){
+        size_t cap=n3g_native_handle_cap?n3g_native_handle_cap*2:16;
+        void** grown=(void**)realloc(n3g_native_handle_registry,
+                                     cap*sizeof(void*));
+        if(!grown)n3g_error("native handle registry: out of memory");
+        n3g_native_handle_registry=grown;
+        n3g_native_handle_cap=cap;
+    }
+    n3g_native_handle_registry[n3g_native_handle_count]=p;
+    return -(double)(n3g_native_handle_count++ + 2);
+}
 N3G_COLD void* n3g_native_handle_arg(N3GValue v,const char* name){
     if(v.kind!=N3G_NUMBER||floor(v.as.number)!=v.as.number||
-       v.as.number<-1.0||v.as.number>9007199254740991.0){
+       v.as.number<-9007199254740991.0||
+       v.as.number>9007199254740991.0){
         char buf[192];
         snprintf(buf,sizeof(buf),
                  "native handle argument invalid: %.100s "
                  "(expected integer pointer, 0=NULL)",name);
         n3g_error(buf);
     }
+    if(v.as.number<=-2.0){
+        size_t index=(size_t)(-(long long)v.as.number-2);
+        if(index>=n3g_native_handle_count){
+            char buf[192];
+            snprintf(buf,sizeof(buf),
+                     "native handle argument invalid: %.100s "
+                     "(unknown handle id, 0=NULL)",name);
+            n3g_error(buf);
+        }
+        return n3g_native_handle_registry[index];
+    }
     return (void*)(intptr_t)(long long)v.as.number;
 }
 N3G_COLD N3GValue n3g_native_handle_return(void* p){
-    long long v=(long long)(intptr_t)p;
-    if(v>9007199254740991LL||v<-9007199254740991LL)
-        n3g_error("native handle return out of range");
-    return n3g_num((double)v);
+    return n3g_num(n3g_native_handle_encode(p));
 }
 #define N3G_NATIVE_BYTES_MAX (16u*1024u*1024u)
 N3G_COLD unsigned char* n3g_native_bytes_arg(N3GValue v,

@@ -419,67 +419,107 @@ static void n3g_gfx_rrect(N3Gfx* g,int x,int y,int w,int h,
         }
     }
 }
-/* Validate one command; on success fill args[8] and *text. */
-static int n3g_gfx_validate(N3GValue cmd,int args[8],const char** text,
+
+/* Rounded-rect outline (border ring inside the rrect shape):
+ * signed distance d to the boundary, coverage where
+ * -thickness <= d <= 0, anti-aliased on both edges. This is
+ * the border/focus/hover companion of rrect: a square "box"
+ * over a rounded fill leaves square corners sticking out. */
+static void n3g_gfx_rbox(N3Gfx* g,int x,int y,int w,int h,
+                         int radius,int thickness,
+                         int r,int gg,int b){
+    if(w<=0||h<=0||thickness<=0)return;
+    int max_rad=(w<h?w:h)/2;
+    if(radius>max_rad)radius=max_rad;
+    if(radius<0)radius=0;
+    double cx=x+w/2.0,cy=y+h/2.0;
+    double hx=w/2.0-radius,hy=h/2.0-radius;
+    int x0=x<0?0:x,x1=x+w>g->w?g->w:x+w;
+    int y0=y<0?0:y,y1=y+h>g->h?g->h:y+h;
+    for(int py=y0;py<y1;++py){
+        double dy=py+0.5-cy;
+        double qy=(dy<0?-dy:dy)-hy;
+        for(int px=x0;px<x1;++px){
+            double dx=px+0.5-cx;
+            double qx=(dx<0?-dx:dx)-hx;
+            double ax=qx>0?qx:0,ay=qy>0?qy:0;
+            double m=qx>qy?qx:qy;
+            double d=n3g_gfx_sqrt(ax*ax+ay*ay)
+                     +(m<0?m:0)-radius;
+            double inner=d+thickness;
+            double cov=(-d<inner?-d:inner)+0.5;
+            if(cov>0)
+                n3g_gfx_blend(g,px,py,cov>1?1:cov,r,gg,b);
+        }
+    }
+}
+/* Validate one command; on success fill args[9] and *text. */
+static int n3g_gfx_validate(N3GValue cmd,int args[9],const char** text,
                             const char** kind){
     *text=NULL;
     if(cmd.kind!=N3G_LIST||cmd.as.list->len<1)return 0;
     N3GValue name=cmd.as.list->data[0];
     if(name.kind!=N3G_STRING)return 0;
-    *kind=name.as.str;
-    struct {const char* name;int nargs;int lo[8];int hi[8];} spec;
+    *kind=n3g_str_flat_c(name.as.str);
+    struct {const char* name;int nargs;int lo[9];int hi[9];} spec;
     memset(&spec,0,sizeof(spec));
-    if(!strcmp(name.as.str,"clear")){spec.nargs=3;
+    if(!strcmp(n3g_str_flat_c(name.as.str),"clear")){spec.nargs=3;
         for(int i=0;i<3;++i){spec.lo[i]=0;spec.hi[i]=255;}}
-    else if(!strcmp(name.as.str,"pixel")){spec.nargs=5;
+    else if(!strcmp(n3g_str_flat_c(name.as.str),"pixel")){spec.nargs=5;
         spec.lo[0]=spec.lo[1]=-10000;spec.hi[0]=spec.hi[1]=10000;
         for(int i=2;i<5;++i){spec.lo[i]=0;spec.hi[i]=255;}}
-    else if(!strcmp(name.as.str,"rect")||!strcmp(name.as.str,"box")){
-        spec.nargs=!strcmp(name.as.str,"rect")?7:8;
+    else if(!strcmp(n3g_str_flat_c(name.as.str),"rect")||!strcmp(n3g_str_flat_c(name.as.str),"box")){
+        spec.nargs=!strcmp(n3g_str_flat_c(name.as.str),"rect")?7:8;
         spec.lo[0]=spec.lo[1]=-10000;spec.hi[0]=spec.hi[1]=10000;
         spec.lo[2]=spec.lo[3]=0;spec.hi[2]=spec.hi[3]=10000;
         int c=spec.nargs-3;
         if(spec.nargs==8){spec.lo[4]=1;spec.hi[4]=64;}
         for(int i=c;i<spec.nargs;++i){spec.lo[i]=0;spec.hi[i]=255;}}
-    else if(!strcmp(name.as.str,"line")){spec.nargs=8;
+    else if(!strcmp(n3g_str_flat_c(name.as.str),"line")){spec.nargs=8;
         for(int i=0;i<4;++i){spec.lo[i]=-10000;spec.hi[i]=10000;}
         spec.lo[4]=1;spec.hi[4]=64;
         for(int i=5;i<8;++i){spec.lo[i]=0;spec.hi[i]=255;}}
-    else if(!strcmp(name.as.str,"circle")){spec.nargs=7;
+    else if(!strcmp(n3g_str_flat_c(name.as.str),"circle")){spec.nargs=7;
         spec.lo[0]=spec.lo[1]=-10000;spec.hi[0]=spec.hi[1]=10000;
         spec.lo[2]=0;spec.hi[2]=10000;spec.lo[3]=0;spec.hi[3]=1;
         for(int i=4;i<7;++i){spec.lo[i]=0;spec.hi[i]=255;}}
-    else if(!strcmp(name.as.str,"text")){spec.nargs=6;
+    else if(!strcmp(n3g_str_flat_c(name.as.str),"text")){spec.nargs=6;
         spec.lo[0]=spec.lo[1]=-10000;spec.hi[0]=spec.hi[1]=10000;
         spec.lo[2]=1;spec.hi[2]=16;
         for(int i=3;i<6;++i){spec.lo[i]=0;spec.hi[i]=255;}
         if(cmd.as.list->len!=8)return 0;
         N3GValue t=cmd.as.list->data[7];
-        if(t.kind!=N3G_STRING||strlen(t.as.str)>256)return 0;
-        *text=t.as.str;}
-    else if(!strcmp(name.as.str,"ptext")){spec.nargs=6;
+        if(t.kind!=N3G_STRING||n3g_str_len_c(t.as.str)>256)return 0;
+        *text=n3g_str_flat_c(t.as.str);}
+    else if(!strcmp(n3g_str_flat_c(name.as.str),"ptext")){spec.nargs=6;
         spec.lo[0]=spec.lo[1]=-10000;spec.hi[0]=spec.hi[1]=10000;
         spec.lo[2]=9;spec.hi[2]=28;
         for(int i=3;i<6;++i){spec.lo[i]=0;spec.hi[i]=255;}
         if(cmd.as.list->len!=8)return 0;
         N3GValue t=cmd.as.list->data[7];
-        if(t.kind!=N3G_STRING||strlen(t.as.str)>1024)return 0;
-        *text=t.as.str;}
-    else if(!strcmp(name.as.str,"rrect")){spec.nargs=8;
+        if(t.kind!=N3G_STRING||n3g_str_len_c(t.as.str)>1024)return 0;
+        *text=n3g_str_flat_c(t.as.str);}
+    else if(!strcmp(n3g_str_flat_c(name.as.str),"rrect")){spec.nargs=8;
         spec.lo[0]=spec.lo[1]=-10000;spec.hi[0]=spec.hi[1]=10000;
         spec.lo[2]=spec.lo[3]=0;spec.hi[2]=spec.hi[3]=10000;
         spec.lo[4]=0;spec.hi[4]=10000;
         for(int i=5;i<8;++i){spec.lo[i]=0;spec.hi[i]=255;}}
+    else if(!strcmp(n3g_str_flat_c(name.as.str),"rbox")){spec.nargs=9;
+        spec.lo[0]=spec.lo[1]=-10000;spec.hi[0]=spec.hi[1]=10000;
+        spec.lo[2]=spec.lo[3]=0;spec.hi[2]=spec.hi[3]=10000;
+        spec.lo[4]=0;spec.hi[4]=10000;
+        spec.lo[5]=1;spec.hi[5]=64;
+        for(int i=6;i<9;++i){spec.lo[i]=0;spec.hi[i]=255;}}
     else return 0;
-    if((int)cmd.as.list->len!=spec.nargs+1&&strcmp(name.as.str,"text")&&
-       strcmp(name.as.str,"ptext"))
+    if((int)cmd.as.list->len!=spec.nargs+1&&strcmp(n3g_str_flat_c(name.as.str),"text")&&
+       strcmp(n3g_str_flat_c(name.as.str),"ptext"))
         return 0;
     for(int i=0;i<spec.nargs;++i)
         if(!n3g_gfx_int(cmd.as.list->data[i+1],spec.lo[i],spec.hi[i],
                         &args[i]))return 0;
     return 1;
 }
-static void n3g_gfx_apply(N3Gfx* g,const char* kind,int a[8],
+static void n3g_gfx_apply(N3Gfx* g,const char* kind,int a[9],
                           const char* text){
     if(!strcmp(kind,"clear"))n3g_gfx_rect(g,0,0,g->w,g->h,a[0],a[1],a[2]);
     else if(!strcmp(kind,"pixel"))n3g_gfx_pixel(g,a[0],a[1],a[2],a[3],a[4]);
@@ -515,6 +555,8 @@ static void n3g_gfx_apply(N3Gfx* g,const char* kind,int a[8],
         n3g_gfx_ptext(g,a[0],a[1],a[2],a[3],a[4],a[5],text);
     else if(!strcmp(kind,"rrect"))
         n3g_gfx_rrect(g,a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]);
+    else if(!strcmp(kind,"rbox"))
+        n3g_gfx_rbox(g,a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8]);
 }
 static uint64_t n3g_gfx_hash(N3Gfx* g){
     /* SUPERARE blocco 7: word-wise FNV-1a. The byte-wise chain
@@ -1721,7 +1763,7 @@ static int n3g_gfx_backend_open(N3Gfx* g,const char* title){
         wc.style=CS_OWNDC;
         wc.lpfnWndProc=n3g_gfx_win_proc;
         wc.hInstance=inst;
-        wc.hCursor=LoadCursorW(NULL,IDC_ARROW);
+        wc.hCursor=LoadCursorW(NULL,MAKEINTRESOURCEW(32512)); /* IDC_ARROW: the generic macro is LPSTR, LoadCursorW wants LPCWSTR (MSVC C4133) */
         wc.hbrBackground=(HBRUSH)GetStockObject(BLACK_BRUSH);
         wc.lpszClassName=L"Nod3GfxWindow";
         if(!RegisterClassW(&wc))return 0;
@@ -1929,16 +1971,21 @@ N3G_COLD N3GValue n3g_try_gfx_open(N3GValue w_v,N3GValue h_v,
        a program can declare e.g. WGL/NSOpenGL/GLX through typed
        native declarations against the real window; the pack
        still owns the window's lifetime (gfx_close). */
+    /* Encoded like every native handle: raw when exactly
+       representable, a stable registered id otherwise (Windows
+       x64 HWNDs are sign-extended 32-bit values and can sit at
+       0xFFFFFFFFxxxxxxxx, which no double spells). */
     double native_handle=0,native_aux=0;
     if(g->window){
 #if defined(_WIN32)
-        native_handle=(double)(uintptr_t)g->hwnd;
+        native_handle=n3g_native_handle_encode((void*)g->hwnd);
 #elif defined(__APPLE__)&&!defined(__wasi__)
-        native_handle=(double)(uintptr_t)g->ns_window;
-        native_aux=(double)(uintptr_t)g->ns_view;
+        native_handle=n3g_native_handle_encode((void*)g->ns_window);
+        native_aux=n3g_native_handle_encode((void*)g->ns_view);
 #elif !defined(__wasi__)
-        native_handle=(double)g->win;
-        native_aux=(double)(uintptr_t)g->display;
+        native_handle=n3g_native_handle_encode(
+            (void*)(uintptr_t)g->win);
+        native_aux=n3g_native_handle_encode((void*)g->display);
 #endif
     }
     n3g_set(value,n3g_str("native_handle"),n3g_num(native_handle));
@@ -1953,12 +2000,12 @@ N3G_COLD N3GValue n3g_try_gfx_draw(N3GValue handle_v,N3GValue commands){
         return n3g_io_result(0,n3g_nil(),"invalid_command");
     /* Validate everything first: a bad batch draws nothing. */
     for(size_t i=0;i<commands.as.list->len;++i){
-        int args[8];const char* text;const char* kind;
+        int args[9];const char* text;const char* kind;
         if(!n3g_gfx_validate(commands.as.list->data[i],args,&text,&kind))
             return n3g_io_result(0,n3g_nil(),"invalid_command");
     }
     for(size_t i=0;i<commands.as.list->len;++i){
-        int args[8];const char* text;const char* kind;
+        int args[9];const char* text;const char* kind;
         (void)n3g_gfx_validate(commands.as.list->data[i],args,&text,&kind);
         n3g_gfx_apply(g,kind,args,text);
     }

@@ -2136,11 +2136,11 @@ N3G_COLD N3GValue n3g_try_arr_create(N3GValue rows_v,N3GValue cols_v,
         if(!isfinite(data_v.as.number))
             return n3g_io_result(0,n3g_nil(),"invalid_data");
         fill=data_v.as.number;mode=1;
-    }else if(data_v.kind==N3G_STRING&&!strcmp(data_v.as.str,"pattern")){
+    }else if(data_v.kind==N3G_STRING&&!strcmp(n3g_str_flat_c(data_v.as.str),"pattern")){
         mode=2;
     }else if(data_v.kind==N3G_STRING&&
-             !strncmp(data_v.as.str,"seq:",4)){
-        const char* q=data_v.as.str+4; long long vals[3];
+             !strncmp(n3g_str_flat_c(data_v.as.str),"seq:",4)){
+        const char* q=n3g_str_flat_c(data_v.as.str)+4; long long vals[3];
         for(int k=0;k<3;++k){
             if(*q<'0'||*q>'9')
                 return n3g_io_result(0,n3g_nil(),"invalid_data");
@@ -2178,7 +2178,7 @@ N3G_COLD N3GValue n3g_try_arr_create(N3GValue rows_v,N3GValue cols_v,
         N3GValue dict=n3g_list();
         int next_code=0;
         for(size_t i=0;i<n;++i){
-            const char* label=data_v.as.list->data[i].as.str;
+            const char* label=n3g_str_flat_c(data_v.as.list->data[i].as.str);
             unsigned long long h=1469598103934665603ull;
             for(const unsigned char* q=(const unsigned char*)label;
                 *q;++q){h^=*q;h*=1099511628211ull;}

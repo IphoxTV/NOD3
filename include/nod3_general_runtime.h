@@ -110,6 +110,15 @@
 #else
 #define N3G_HOT static inline
 #endif
+/* Branch hint for hot fast paths: without it GCC lays the
+ * list_get_i fast return out as a cold split and the closure
+ * env-capture load doubles (262 vs 124 ms CPU, 10M calls,
+ * measured 2026-12-14); MSVC has no equivalent, plain test. */
+#if defined(__GNUC__) || defined(__clang__)
+#define N3G_LIKELY(x) __builtin_expect(!!(x),1)
+#else
+#define N3G_LIKELY(x) (x)
+#endif
 /* ---- Thread pack support (docs/thread.md) --------------------------
  * Defined only when the frontend saw try_thread_* and emitted
  * NOD3_PACK_THREAD: programs without threads compile the exact
@@ -200,7 +209,7 @@ static N3G_TLS int n3g_in_worker=0;
 static void n3g_cancel_check(void); /* defined after n3g_error */
 /* Implemented in nod3_pack_thread.h (included at the pack point). */
 static int n3g_thread_gc_paused(void);
-static void n3g_thread_gc_roots(void* index,size_t mask,void* queue);
+static void n3g_thread_gc_roots(void* queue);
 static void n3g_thread_shutdown(void);
 #define N3G_STATE_TLS N3G_TLS
 #else
@@ -289,19 +298,36 @@ static inline void* n3g_alloc_body(const N3GAlloc* h){
  * collector scratch like the index: not charged to the managed
  * budget, capacity retained at the high-water mark. The embedded
  * arena profile never traces, so it never appends. */
+/* Perf-runtime: every managed block carries this anchor in the
+ * header's reserved field, so the collector can validate and mark
+ * a body pointer directly (header = body-16) instead of building
+ * a pointer->header hash index per collection. Static/singleton
+ * storage never carries it. */
+static const char n3g_alloc_magic = 0;
 #ifndef N3G_EMBEDDED_ARENA_BYTES
 static N3GAlloc** n3g_allocs = NULL;
 static size_t n3g_allocs_len = 0, n3g_allocs_cap = 0;
 #endif
 static uint32_t n3g_gc_gen = 0;
-/* 32-byte frame: power-of-two stride keeps the per-call name store
- * addressing a single shift. nl/nt are bounded by the frontend
- * (<=2048 locals, <=88 temps), int is plenty. */
-/* Maturita2 A: file is set once at enter (constant per function),
-   line is stored by the statement tick (tick_at): runtime errors
-   print file:line per frame. */
-typedef struct N3GFrame { N3GValue *locals,*temps; int nl,nt; const char* name;
-                          const char* file; } N3GFrame;
+/* Single-descriptor frame (2026-12-14): everything constant per
+ * function -- name, file, enter line, GC root counts -- lives in
+ * one static const descriptor the frontend emits beside the
+ * function; an activation stores only the descriptor pointer
+ * (plus its stack root arrays). Enter used to write name+file+
+ * line (+nl+nt boxed) per call: fib paid 4 frame stores, boxed
+ * calls 8; now 3 and 5. The frame is 32 bytes (was 40), a
+ * power-of-two stride, so frames[depth] addressing is a shift.
+ * Statement lines still live apart (n3g_frame_line, tick_at):
+ * the tick store is one int at base+depth*4. Legacy enter_at
+ * callers (pre-descriptor generated C) fill a per-depth legacy
+ * descriptor slot instead; semantics identical. */
+typedef struct N3GFrameDesc { const char* name; const char* file;
+                              int line; int nl; int nt; } N3GFrameDesc;
+typedef struct N3GFrame { N3GValue *locals,*temps;
+                          const N3GFrameDesc* desc;
+                          void* reserved; } N3GFrame;
+_Static_assert(sizeof(N3GFrame)==32,"N3GFrame must stay 32 bytes");
+static N3G_STATE_TLS N3GFrameDesc n3g_legacy_desc[256];
 /* Statement lines live apart from the frames: the tick_at store is
    one int store at base+depth*4, no 48-byte stride multiply in hot
    native loops. */
@@ -357,11 +383,18 @@ static N3G_STATE_TLS int n3g_tick_slow=0;
  * collections malloc kept extending the arena instead of reusing
  * hot freed blocks (parse+dispatch micro: ~107 us/op at 32 MiB,
  * ~25 at 4 MiB, ~14 at 512 KiB). The adaptive gap in
- * n3g_tmps_reset grows the trigger with live heap (live/4, at
- * least 512 KiB), so a program with a large live set is not
- * rescanned constantly. Observable effect: memory_used() drops
- * earlier (garbage is reclaimed sooner); the 64 MiB cap and
- * gc() semantics are unchanged. */
+ * n3g_tmps_reset grows the trigger with live heap (live/2, at
+ * least 512 KiB; was live/4 until the 2026-12-14 general perf
+ * pass measured the rescan of a large live set dominating churn
+ * shapes: group_by -21%, trim -13%, csv -7% median CPU for the
+ * wider gap, json neutral), so a program with a large live set
+ * is not rescanned constantly. The minimum is unchanged, so
+ * small-live server shapes collect exactly as before. Declared
+ * price: up to live/2 of dead blocks (was live/4) stay charged
+ * between collections, so memory_used() drops later and peak
+ * charged heap is ~1.5x live instead of ~1.25x; the 64 MiB cap,
+ * its ceiling clamp on the trigger, and gc() semantics are
+ * unchanged. */
 #define N3G_AUTOGC_THRESHOLD (N3G_MAX_ALLOC / 128u)
 #endif
 #ifdef N3G_EMBEDDED_ARENA_BYTES
@@ -472,19 +505,78 @@ N3G_COLD_NORETURN void n3g_error(const char* message) {
        (the generated main-type check): its last statement line is
        still in the frame, returns clear only GC roots. */
     int top=n3g_call_depth;
-    if(top==0&&n3g_frames[0].name)top=1;
+    if(top==0&&n3g_frames[0].desc)top=1;
     for(int i=top-1;i>=0&&i>=top-12;--i){
-        if(i>=256||!n3g_frames[i].name)continue;
-        if(n3g_frames[i].file&&n3g_frame_line[i]>0)
-            fprintf(stderr,"  at %s() (%s:%d)\n",n3g_frames[i].name,
-                    n3g_frames[i].file,n3g_frame_line[i]);
+        if(i>=256||!n3g_frames[i].desc||!n3g_frames[i].desc->name)continue;
+        if(n3g_frames[i].desc->file&&n3g_frame_line[i]>0)
+            fprintf(stderr,"  at %s() (%s:%d)\n",n3g_frames[i].desc->name,
+                    n3g_frames[i].desc->file,n3g_frame_line[i]);
         else
-            fprintf(stderr,"  at %s()\n",n3g_frames[i].name);
+            fprintf(stderr,"  at %s()\n",n3g_frames[i].desc->name);
     }
     if(top>12)fprintf(stderr,"  ... (%d frames total)\n",top);
     exit(2);
 }
-N3G_COLD void* n3g_malloc(size_t count) {
+#ifndef N3G_EMBEDDED_ARENA_BYTES
+/* Perf-runtime follow-up 11: small-block freelist. Churn shapes
+ * (trim/split/csv/json: millions of same-size strings, rows and
+ * step lists) paid a malloc/free pair per object even though the
+ * collector had just freed a block of the same size; CPython's
+ * allocator reuse is most of its remaining lead there. Dead
+ * blocks of charged size <= 512 now go on a per-size-class
+ * freelist in the sweep instead of free(), and n3g_malloc pops
+ * one before calling malloc. The class is a pure function of
+ * the charged size stored in the header, so no extra per-block
+ * state exists; the physical block is the class size, the
+ * charged bytes (memory_used, agent budget, gc() freed count,
+ * the 64 MiB cap) are exactly as before. Declared price: up to
+ * N3G_FREELIST_MAX_BYTES of dead blocks stay resident for reuse
+ * (the same retention class as the libc arena, now bounded and
+ * named) instead of returning to the OS at collection time;
+ * n3g_cleanup frees them. A reused block is indistinguishable
+ * from a malloc-reused one: the sweep only lists unreachable
+ * blocks, and the header is rewritten on allocation. Thread
+ * builds pop/push under the allocator lock (slow path) and the
+ * sweep already runs only with no worker alive. The embedded
+ * arena never frees, so it has no freelist. The state lives
+ * here, after the hot frame/tick globals: declaring it beside
+ * the registry shifted those globals and cost closure dispatch
+ * +12% (measured, layout only -- the freelist is not on that
+ * path), the same class as the follow-up 2 branch hint. */
+#ifndef N3G_FREELIST_MAX_BYTES
+#define N3G_FREELIST_MAX_BYTES (4u*1024u*1024u)
+#endif
+static const uint16_t n3g_alloc_class_sizes[16]={
+    32,48,64,80,96,112,128,144,160,192,224,256,320,384,448,512};
+static N3GAlloc* n3g_free_list[16];
+static size_t n3g_free_retained=0;
+/* Class index for a charged size, or -1 above the largest class. */
+static inline int n3g_alloc_class(size_t charged){
+    if(charged<=128u)return (int)((charged+15u)/16u)-2;
+    if(charged<=160u)return charged<=144u?7:8;
+    if(charged<=256u)return charged<=192u?9:(charged<=224u?10:11);
+    if(charged<=512u)return charged<=320u?12:
+        (charged<=384u?13:(charged<=448u?14:15));
+    return -1;
+}
+/* One physical block for `charged` bytes: freelist pop when the
+ * class has a dead block, else malloc of the class size (or the
+ * exact charged size above the largest class). NULL on OOM. */
+static inline N3GAlloc* n3g_block_alloc(size_t charged){
+    int cls=n3g_alloc_class(charged);
+    if(cls>=0){
+        N3GAlloc* h=n3g_free_list[cls];
+        if(h){
+            n3g_free_list[cls]=*(N3GAlloc**)(void*)h;
+            n3g_free_retained-=n3g_alloc_class_sizes[cls];
+            return h;
+        }
+        return (N3GAlloc*)malloc(n3g_alloc_class_sizes[cls]);
+    }
+    return (N3GAlloc*)malloc(charged);
+}
+#endif
+N3G_COLD void* n3g_malloc_slow(size_t count) {
 #if defined(NOD3_PACK_THREAD)
     n3g_alloc_lock();
 #endif
@@ -523,18 +615,50 @@ N3G_COLD void* n3g_malloc(size_t count) {
         if(!grown)n3g_error("out of memory");
         n3g_allocs=grown;n3g_allocs_cap=cap;
     }
-    N3GAlloc* h = (N3GAlloc*)malloc(header + count);
+    (void)header;
+    N3GAlloc* h = n3g_block_alloc(charged);
     if (!h) n3g_error("out of memory");
     void* p = (char*)h + header;
     n3g_allocs[n3g_allocs_len++]=h;
 #endif
-    h->bytes=(uint32_t)charged; h->mark=0; h->reserved=NULL;
+    h->bytes=(uint32_t)charged; h->mark=0;
+    h->reserved=(void*)&n3g_alloc_magic;
     n3g_total_allocation += charged;
     if(n3g_total_allocation>=n3g_next_autogc)n3g_tick_slow=1;
 #if defined(NOD3_PACK_THREAD)
     n3g_alloc_unlock();
 #endif
     return p;
+}
+/* Perf-runtime: inline allocator fast path. The common case
+ * (valid size, no agent budget, registry room, malloc succeeds)
+ * avoids the out-of-line call at every string/list/map creation
+ * (csv/json churn: millions of calls); every other case --
+ * errors, agent budget, registry growth, thread lock, arena --
+ * takes the exact slow path above, so charges, errors and
+ * tick_slow transitions are identical. */
+static inline void* n3g_malloc(size_t count){
+#if defined(NOD3_PACK_THREAD)||defined(N3G_EMBEDDED_ARENA_BYTES)
+    return n3g_malloc_slow(count);
+#else
+    if(count&&count<=N3G_MAX_ALLOC-sizeof(N3GAlloc)&&!n3g_agent_on){
+        const size_t charged=count+sizeof(N3GAlloc);
+        if(n3g_total_allocation+charged<=N3G_MAX_ALLOC&&
+           n3g_allocs_len<n3g_allocs_cap){
+            N3GAlloc* h=n3g_block_alloc(charged);
+            if(h){
+                h->bytes=(uint32_t)charged;h->mark=0;
+                h->reserved=(void*)&n3g_alloc_magic;
+                n3g_allocs[n3g_allocs_len++]=h;
+                n3g_total_allocation+=charged;
+                if(n3g_total_allocation>=n3g_next_autogc)
+                    n3g_tick_slow=1;
+                return (char*)h+sizeof(N3GAlloc);
+            }
+        }
+    }
+    return n3g_malloc_slow(count);
+#endif
 }
 /* Locked snapshot of the charged total for budget pre-checks
  * outside the allocator (try_read_text / try_read_bytes reserve
@@ -560,23 +684,49 @@ static inline size_t n3g_total_allocation_snapshot(void){
 /* Maturita2 A: stored-length strings. Every N3G_STRING value points
    at bytes preceded by this 8-byte header in the same allocation:
    len is O(1), hash is computed lazily once and cached (map keys).
-   as.str stays a plain NUL-terminated char*, so packs and generated
-   code are untouched. n3g_str() is the only public constructor and
+   Rope (2026-12-14): a concat whose total reaches
+   N3G_ROPE_MIN_BYTES may instead be a weight-balanced rope node --
+   the header len carries N3G_STR_ROPE and the body is an N3GRope
+   (left/right/flat/depth), not bytes. len stays O(1) and concat
+   stops copying the accumulated prefix (s=s+chunk was quadratic:
+   100k x 16B took 45 s vs Python += 7 ms). Every consumer that
+   needs bytes goes through n3g_str_flat_c()/n3g_string(), which
+   materialises once and caches the flat string in the node; the
+   GC marks children + cached flat. Values, equality, order, hash
+   and errors are unchanged; observable differences are the same
+   declared class as the singletons: memory_used()/agent budget
+   charge rope nodes instead of prefix copies, and a flatten
+   charges the flat copy when first needed. Below the threshold
+   as.str stays a plain NUL-terminated char* exactly as before.
+   n3g_str() is the only public constructor and
    copies foreign buffers (C literals, pack buffers) into headed
    storage; internal constructors wrap headed storage directly.
    Repeated literals hit a pointer cache whose entries are GC
    roots, so a literal in a loop allocates once, not per
    evaluation. */
 #define N3G_STR_MAGIC 0x4e334753u /* "N3GS", top bit clear */
+#define N3G_STR_ROPE 0x80000000u /* top bit of len: body is N3GRope */
+#define N3G_ROPE_MIN_BYTES 8192u
 typedef struct { uint32_t len; uint32_t hash; } N3GStrHead;
+typedef struct { const char* left; const char* right;
+                 const char* flat; uint32_t depth; uint32_t pad; }
+    N3GRope;
 static inline N3GStrHead* n3g_str_head(const char* s){
     return (N3GStrHead*)(void*)(s-sizeof(N3GStrHead));
 }
 static inline size_t n3g_str_len_c(const char* s){
-    return (size_t)n3g_str_head(s)->len;
+    return (size_t)(n3g_str_head(s)->len&~N3G_STR_ROPE);
 }
+static inline int n3g_str_is_rope(const char* s){
+    return (n3g_str_head(s)->len&N3G_STR_ROPE)!=0;
+}
+static const char* n3g_str_flat_c(const char* s);
 static inline uint32_t n3g_str_hash_c(const char* s){
     N3GStrHead* h=n3g_str_head(s);
+    if((h->len&N3G_STR_ROPE)&&h->hash==N3G_STR_MAGIC)
+        (void)n3g_str_flat_c(s); /* bytes below read the flat cache */
+    const char* bytes=(h->len&N3G_STR_ROPE)
+        ? ((const N3GRope*)(const void*)s)->flat : s;
 #if defined(NOD3_PACK_THREAD)
     /* The cached hash is a write into a possibly shared string
      * header (literal cache): serialize compute+store so two
@@ -590,9 +740,10 @@ static inline uint32_t n3g_str_hash_c(const char* s){
     }
 #endif
     if(h->hash!=N3G_STR_MAGIC)return h->hash&0x7fffffffu;
-    uint32_t x=2166136261u^(uint32_t)h->len;
-    const unsigned char* q=(const unsigned char*)s;
-    for(uint32_t i=0;i<h->len;++i){x^=q[i];x*=16777619u;}
+    uint32_t n=h->len&~N3G_STR_ROPE;
+    uint32_t x=2166136261u^n;
+    const unsigned char* q=(const unsigned char*)bytes;
+    for(uint32_t i=0;i<n;++i){x^=q[i];x*=16777619u;}
     x^=x>>16;x*=0x7feb352du;x^=x>>15;
     h->hash=(x&0x7fffffffu)|0x80000000u;
 #if defined(NOD3_PACK_THREAD)
@@ -669,6 +820,132 @@ static inline const char* n3g_copy_len_interned(const char* s,size_t n){
     if(n==1)return n3g_singleton((unsigned char)s[0]);
     return n3g_copy_len(s,n);
 }
+
+/* Rope nodes (see the stored-length comment above). Weight is the
+ * byte length; join keeps the tree height-balanced (AVL-style)
+ * so depth stays O(log leaves) even for the left-leaning
+ * s=s+chunk accumulation, and each append allocates O(depth) small
+ * nodes instead of copying the whole prefix. Old nodes on the
+ * rotated path become garbage for the collector. Flattening walks
+ * leaves left-to-right with an explicit stack and caches the flat
+ * headed string in the node; the cache store is double-checked
+ * under the hash mutex in thread builds (allocation + copy happen
+ * outside the lock, a losing duplicate is simply unreferenced
+ * garbage). No GC runs inside flatten, so the partially built
+ * flat string in a C local needs no root. */
+static inline const N3GRope* n3g_rope_of(const char* s){
+    return (const N3GRope*)(const void*)s;
+}
+static inline uint32_t n3g_rope_depth(const char* s){
+    return n3g_str_is_rope(s)?n3g_rope_of(s)->depth:0;
+}
+N3G_COLD const char* n3g_rope_node(const char* l,const char* r){
+    size_t total=n3g_str_len_c(l)+n3g_str_len_c(r);
+    char* base=(char*)n3g_malloc(sizeof(N3GStrHead)+sizeof(N3GRope));
+    N3GStrHead* h=(N3GStrHead*)(void*)base;
+    h->len=(uint32_t)total|N3G_STR_ROPE;h->hash=N3G_STR_MAGIC;
+    N3GRope* node=(N3GRope*)(void*)(base+sizeof(N3GStrHead));
+    uint32_t dl=n3g_rope_depth(l),dr=n3g_rope_depth(r);
+    node->left=l;node->right=r;node->flat=NULL;
+    node->depth=(dl>dr?dl:dr)+1;node->pad=0;
+    return base+sizeof(N3GStrHead);
+}
+/* AVL-style join by height: weight-by-length balancing cannot
+ * hold its invariant when one leaf is 8192 bytes and the next
+ * is 16 (any tree over those leaves has a heavy side), and the
+ * first implementation degenerated to depth ~n on the
+ * accumulation loop (measured 199489 at 200k appends). Height
+ * balancing bounds depth by O(log leaves) regardless of leaf
+ * sizes; each append allocates O(depth) nodes on the spine. */
+N3G_COLD const char* n3g_rope_join(const char* l,const char* r){
+    uint32_t dl=n3g_rope_depth(l),dr=n3g_rope_depth(r);
+    if(dl>dr+1){
+        const N3GRope* ln=n3g_rope_of(l);
+        const char* t=n3g_rope_join(ln->right,r);
+        if(n3g_rope_depth(t)<=n3g_rope_depth(ln->left)+1)
+            return n3g_rope_node(ln->left,t);
+        const N3GRope* tn=n3g_rope_of(t);
+        return n3g_rope_node(n3g_rope_node(ln->left,tn->left),
+                             tn->right);
+    }
+    if(dr>dl+1){
+        const N3GRope* rn=n3g_rope_of(r);
+        const char* t=n3g_rope_join(l,rn->left);
+        if(n3g_rope_depth(t)<=n3g_rope_depth(rn->right)+1)
+            return n3g_rope_node(t,rn->right);
+        const N3GRope* tn=n3g_rope_of(t);
+        return n3g_rope_node(tn->left,
+                             n3g_rope_node(tn->right,rn->right));
+    }
+    return n3g_rope_node(l,r);
+}
+N3G_COLD const char* n3g_str_flat_c(const char* s){
+    if(!n3g_str_is_rope(s))return s;
+    const N3GRope* node=n3g_rope_of(s);
+    if(node->flat)return node->flat;
+    size_t total=n3g_str_len_c(s);
+    char* out=n3g_str_alloc(total);
+    /* Explicit stack: depth is O(log total) by construction, but
+       the walk must not trust that for stack safety. */
+    const char* stack_fixed[128];
+    const char** stack=stack_fixed;
+    size_t cap=128,sp=0,pos=0;
+    stack[sp++]=s;
+    while(sp){
+        const char* cur=stack[--sp];
+        if(!n3g_str_is_rope(cur)){
+            size_t n=n3g_str_len_c(cur);
+            memcpy(out+pos,cur,n);pos+=n;continue;
+        }
+        const N3GRope* cn=n3g_rope_of(cur);
+        if(cn->flat){
+            size_t n=n3g_str_len_c(cur);
+            memcpy(out+pos,cn->flat,n);pos+=n;continue;
+        }
+        if(sp+2>cap){
+            size_t ncap=cap*2;
+            const char** next=(const char**)malloc(
+                ncap*sizeof(const char*));
+            if(!next){
+                if(stack!=stack_fixed)free(stack);
+                n3g_error("out of memory flattening string");
+            }
+            memcpy(next,stack,sp*sizeof(const char*));
+            if(stack!=stack_fixed)free(stack);
+            stack=next;cap=ncap;
+        }
+        stack[sp++]=cn->right;
+        stack[sp++]=cn->left;
+    }
+    if(stack!=stack_fixed)free(stack);
+#if defined(NOD3_PACK_THREAD)
+    n3g_mutex_lock(&n3g_hash_mutex);n3g_hash_lock_depth++;
+    if(!node->flat)((N3GRope*)(void*)s)->flat=out;
+    const char* flat=node->flat;
+    n3g_hash_lock_depth--;n3g_mutex_unlock(&n3g_hash_mutex);
+    return flat;
+#else
+    ((N3GRope*)(void*)s)->flat=out;
+    return out;
+#endif
+}
+/* One concat implementation for n3g_binary and n3g_str_concat:
+ * empty operand is the identity (strings are immutable and
+ * already shared by map keys / literal cache / singletons, so
+ * aliasing is unobservable except memory accounting), small
+ * totals copy flat, large totals join as a rope. */
+N3G_COLD const char* n3g_concat2_c(const char* a,const char* b){
+    size_t x=n3g_str_len_c(a),y=n3g_str_len_c(b);
+    if(!x)return b;
+    if(!y)return a;
+    if(x+y<=1)return n3g_singleton((unsigned char)(x?a[0]:b[0]));
+    if(x>SIZE_MAX-y-1||x+y>0xffffff00u)n3g_error("string too large");
+    if(x+y>=N3G_ROPE_MIN_BYTES)return n3g_rope_join(a,b);
+    const char* fa=n3g_str_flat_c(a),*fb=n3g_str_flat_c(b);
+    char* p=n3g_str_alloc(x+y);
+    memcpy(p,fa,x);memcpy(p+x,fb,y);
+    return p;
+}
 #define N3G_STR_CACHE_SIZE 2048
 #define N3G_STR_CACHE_WAYS 4
 typedef struct { const char* src; const char* headed; } N3GStrCacheEntry;
@@ -687,6 +964,12 @@ N3G_COLD void n3g_cleanup(void) {
     n3g_arena_used=0; n3g_total_allocation=0;
 #else
     for(size_t i=0;i<n3g_allocs_len;++i)free(n3g_allocs[i]);
+    for(int c=0;c<16;++c){
+        N3GAlloc* h=n3g_free_list[c];
+        while(h){N3GAlloc* next=*(N3GAlloc**)(void*)h;free(h);h=next;}
+        n3g_free_list[c]=NULL;
+    }
+    n3g_free_retained=0;
     free(n3g_allocs);n3g_allocs=NULL;
     n3g_allocs_len=0;n3g_allocs_cap=0;n3g_total_allocation=0;
 #endif
@@ -748,7 +1031,7 @@ static inline N3GValue n3g_str(const char* s){
    past the inline capacity allocates separate arrays exactly as
    before and the inline space is simply abandoned inside the
    block (freed with it). Interior data/keys/values pointers are
-   not found by the collector's exact-pointer lookup, so they are
+   not marked by the collector (callers skip fused interiors), so they are
    neither marked nor freed separately. Declared price: a list or
    map that stays empty charges its inline capacity (88/128 bytes
    instead of 24/32). cap is a hint; len starts at 0. */
@@ -779,28 +1062,59 @@ static inline N3GValue n3g_map_cap(size_t cap) {
 static inline N3GValue n3g_list(void) { return n3g_list_cap(4); }
 static inline N3GValue n3g_map(void) { return n3g_map_cap(4); }
 N3G_HOT double n3g_number(N3GValue a) { if(a.kind != N3G_NUMBER) n3g_error("expected a number");return a.as.number; }
-static inline const char* n3g_string(N3GValue a) { if(a.kind != N3G_STRING) n3g_error("expected a string");return a.as.str; }
+static inline const char* n3g_string(N3GValue a) { if(a.kind != N3G_STRING) n3g_error("expected a string");return n3g_str_flat_c(a.as.str); }
 static inline int n3g_truth(N3GValue a) { if(a.kind!=N3G_BOOLEAN)n3g_error("condition must be bool");
     return a.as.boolean; }
 static inline size_t n3g_index(N3GValue a) {
     double n=n3g_number(a); if(n<0 || n>10000000 || floor(n)!=n) n3g_error("invalid index");return (size_t)n;
 }
-N3G_HOT void n3g_enter_at(const char* name,const char* file,int line){
+/* Inline audit (Ledger/ui, 2026-12-14): per-call/rare helpers
+ * (enter_at, enter_native_at, check_int_d, iadd_checked_boxed)
+ * are plain static inline, not always_inline: the C compiler
+ * still inlines them into small callers, but no longer expands
+ * them into every huge generated UI function. Per-statement,
+ * per-index and closure-dispatch helpers keep N3G_HOT: demoting
+ * all of them measured +52% on closure dispatch, and demoting
+ * iadd +90% on the int loop. Semantics unchanged. */
+static inline void n3g_enter_at(const char* name,const char* file,int line){
 #if defined(NOD3_PACK_THREAD)
     n3g_cancel_check();
 #endif
     if(n3g_call_depth>=256)n3g_error("recursion depth exceeded");
-    n3g_frames[n3g_call_depth]=(N3GFrame){0,0,0,0,name,file};
+    n3g_legacy_desc[n3g_call_depth]=(N3GFrameDesc){name,file,line,0,0};
+    n3g_frames[n3g_call_depth]=(N3GFrame){0,0,
+        &n3g_legacy_desc[n3g_call_depth],0};
     n3g_frame_line[n3g_call_depth]=line;
     n3g_call_depth++;
 }
 static inline void n3g_enter(const char* name){n3g_enter_at(name,NULL,0);}
+static inline void n3g_enter_desc(const N3GFrameDesc* desc){
+#if defined(NOD3_PACK_THREAD)
+    n3g_cancel_check();
+#endif
+    if(n3g_call_depth>=256)n3g_error("recursion depth exceeded");
+    n3g_frames[n3g_call_depth]=(N3GFrame){0,0,desc,0};
+    n3g_frame_line[n3g_call_depth]=desc->line;
+    n3g_call_depth++;
+}
 /* Blocco D: fused enter+roots for boxed functions. The frontend
  * used to emit n3g_enter_at (whole-frame write incl. zeroed roots)
  * then n3g_roots_register (rewriting the same four fields): every
  * boxed call - closure dispatch and lambda alike - paid both.
  * Same frame state, each field written once. */
-N3G_HOT void n3g_enter_roots_at(const char* name,
+N3G_HOT void n3g_enter_roots_desc(const N3GFrameDesc* desc,
+                                      N3GValue* locals,
+                                      N3GValue* temps){
+#if defined(NOD3_PACK_THREAD)
+    n3g_cancel_check();
+#endif
+    if(n3g_call_depth>=256)n3g_error("recursion depth exceeded");
+    N3GFrame* fr=&n3g_frames[n3g_call_depth];
+    fr->locals=locals;fr->temps=temps;fr->desc=desc;
+    n3g_frame_line[n3g_call_depth]=desc->line;
+    n3g_call_depth++;
+}
+static inline void n3g_enter_roots_at(const char* name,
                                       const char* file,int line,
                                       N3GValue* locals,size_t nl,
                                       N3GValue* temps,size_t nt){
@@ -808,10 +1122,11 @@ N3G_HOT void n3g_enter_roots_at(const char* name,
     n3g_cancel_check();
 #endif
     if(n3g_call_depth>=256)n3g_error("recursion depth exceeded");
+    n3g_legacy_desc[n3g_call_depth]=
+        (N3GFrameDesc){name,file,line,(int)nl,(int)nt};
     N3GFrame* fr=&n3g_frames[n3g_call_depth];
     fr->locals=locals;fr->temps=temps;
-    fr->nl=(int)nl;fr->nt=(int)nt;
-    fr->name=name;fr->file=file;
+    fr->desc=&n3g_legacy_desc[n3g_call_depth];
     n3g_frame_line[n3g_call_depth]=line;
     n3g_call_depth++;
 }
@@ -842,7 +1157,7 @@ static inline void n3g_tmps_reset(N3GValue* values,size_t n){
         /* Grow the next trigger with reachable memory; avoid repeated scans
            at every instruction when a large live heap cannot be reclaimed. */
         size_t live=n3g_total_allocation;
-        size_t gap=live/4u;
+        size_t gap=live/2u;
         size_t minimum=N3G_MAX_ALLOC/128u;
         if(minimum<4096u)minimum=4096u;
         if(gap<minimum)gap=minimum;
@@ -858,10 +1173,26 @@ static inline void n3g_tmps_reset(N3GValue* values,size_t n){
  * frame's expression temporaries (roots) then collects, exactly
  * as n3g_tmps_reset did with the frame's own arrays. Agent mode
  * ticks the ops budget on every call, unchanged. */
+/* Inline audit: the tick slow path (frame lookup + tmps_reset,
+ * itself a large inline with the GC/agent machinery) used to be
+ * always_inline-expanded at every statement boundary (983 sites
+ * in Ledger, most inside huge ui functions), although it runs
+ * only when n3g_tick_slow is set. Outline it once; the hot shell
+ * keeps the exact fast path (single load+branch, plus the line
+ * store in _at) and the slow path is byte-for-byte the old body.
+ * Ledger: text -7%, C compile -9%, runtime neutral (closure/
+ * matmul/map-get/fib within A/A noise). */
+N3G_COLD void n3g_stmt_tick_slow(void){
+    N3GFrame* fr=n3g_call_depth>0?&n3g_frames[n3g_call_depth-1]:NULL;
+    n3g_tmps_reset(fr?fr->temps:NULL,fr&&fr->temps&&fr->desc?(size_t)fr->desc->nt:0);
+}
+N3G_COLD void n3g_stmt_tick_slow_depth(int depth){
+    N3GFrame* fr=&n3g_frames[depth];
+    n3g_tmps_reset(fr->temps,fr->temps&&fr->desc?(size_t)fr->desc->nt:0);
+}
 N3G_HOT void n3g_stmt_tick(void){
     if(!n3g_tick_slow)return;
-    N3GFrame* fr=n3g_call_depth>0?&n3g_frames[n3g_call_depth-1]:NULL;
-    n3g_tmps_reset(fr?fr->temps:NULL,fr&&fr->temps?(size_t)fr->nt:0);
+    n3g_stmt_tick_slow();
 }
 /* Maturita2 A tick_at: the frontend emits the statement line at
    every statement boundary. Boxed/agent statements keep the exact
@@ -872,8 +1203,7 @@ N3G_HOT void n3g_stmt_tick(void){
 N3G_HOT void n3g_stmt_tick_at(int line){
     if(n3g_call_depth>0)n3g_frame_line[n3g_call_depth-1]=line;
     if(!n3g_tick_slow)return;
-    {N3GFrame* fr=n3g_call_depth>0?&n3g_frames[n3g_call_depth-1]:NULL;
-     n3g_tmps_reset(fr?fr->temps:NULL,fr&&fr->temps?(size_t)fr->nt:0);}
+    n3g_stmt_tick_slow();
 }
 N3G_HOT void n3g_tick_at(int line){
 #if defined(NOD3_PACK_THREAD)
@@ -890,8 +1220,7 @@ N3G_HOT void n3g_tick_at_depth(int depth,int line){
 static inline void n3g_stmt_tick_at_depth(int depth,int line){
     n3g_frame_line[depth]=line;
     if(!n3g_tick_slow)return;
-    {N3GFrame* fr=&n3g_frames[depth];
-     n3g_tmps_reset(fr->temps,fr->temps?(size_t)fr->nt:0);}
+    n3g_stmt_tick_slow_depth(depth);
 }
 /* Blocco A2: GC/agent tick without the line store, for a
    statement whose line is already stored in the frame (same
@@ -899,35 +1228,58 @@ static inline void n3g_stmt_tick_at_depth(int depth,int line){
    error. Agent ops counting is identical: the tick still runs. */
 static inline void n3g_stmt_tick_depth(int depth){
     if(!n3g_tick_slow)return;
-    {N3GFrame* fr=&n3g_frames[depth];
-     n3g_tmps_reset(fr->temps,fr->temps?(size_t)fr->nt:0);}
+    n3g_stmt_tick_slow_depth(depth);
 }
-/* Enter for native-only functions: no GC roots. Only the name is
- * stored (error traces); the GC scan and the statement tick skip
- * frames whose locals pointer is NULL, and that invariant holds
- * here because frame slots start zeroed, boxed functions clear
- * their GC roots on every return path (name/file/line stay for
- * the error trace), and native-only functions never write
- * locals/temps. */
-N3G_HOT void n3g_enter_native_at(const char* name,
+/* Enter for native-only functions: no GC roots. Only the
+ * descriptor is stored (error traces; its nl/nt are 0, so the
+ * GC scan and statement tick touch no roots even if locals/temps
+ * hold stale pointers from a previous boxed activation -- boxed
+ * functions also clear them on every return path, descriptor and
+ * line stay for the error trace). */
+static inline void n3g_enter_native_desc(const N3GFrameDesc* desc){
+#if defined(NOD3_PACK_THREAD)
+    n3g_cancel_check();
+#endif
+    if(n3g_call_depth>=256)n3g_error("recursion depth exceeded");
+    n3g_frames[n3g_call_depth].desc=desc;
+    n3g_frame_line[n3g_call_depth]=desc->line;
+    n3g_call_depth++;
+}
+static inline void n3g_enter_native_at(const char* name,
                                        const char* file,int line){
 #if defined(NOD3_PACK_THREAD)
     n3g_cancel_check();
 #endif
     if(n3g_call_depth>=256)n3g_error("recursion depth exceeded");
-    N3GFrame* fr=&n3g_frames[n3g_call_depth];
-    fr->name=name;fr->file=file;n3g_frame_line[n3g_call_depth]=line;
+    n3g_legacy_desc[n3g_call_depth]=(N3GFrameDesc){name,file,line,0,0};
+    n3g_frames[n3g_call_depth].desc=&n3g_legacy_desc[n3g_call_depth];
+    n3g_frame_line[n3g_call_depth]=line;
     n3g_call_depth++;
 }
 static inline void n3g_enter_native(const char* name){
     n3g_enter_native_at(name,NULL,0);
 }
+static inline void n3g_roots_register_desc(const N3GFrameDesc* desc,
+                                           N3GValue* locals,
+                                           N3GValue* temps){
+    if(n3g_call_depth<=0)n3g_error("GC roots outside function");
+    N3GFrame* fr=&n3g_frames[n3g_call_depth-1];
+    fr->locals=locals;fr->temps=temps;fr->desc=desc;
+}
 static inline void n3g_roots_register(N3GValue* locals,size_t nl,N3GValue* temps,size_t nt){
     if(n3g_call_depth<=0)n3g_error("GC roots outside function");
-    n3g_frames[n3g_call_depth-1].locals=locals;
-    n3g_frames[n3g_call_depth-1].temps=temps;
-    n3g_frames[n3g_call_depth-1].nl=(int)nl;
-    n3g_frames[n3g_call_depth-1].nt=(int)nt;
+    N3GFrame* fr=&n3g_frames[n3g_call_depth-1];
+    fr->locals=locals;fr->temps=temps;
+    /* Root counts live in the descriptor now. A legacy frame's
+     * descriptor is its per-depth mutable slot, so update it; a
+     * const frontend descriptor must already carry these counts
+     * (the frontend emits roots_register_desc there), anything
+     * else is a defined mismatch, never a const write. */
+    if(fr->desc>=&n3g_legacy_desc[0]&&fr->desc<&n3g_legacy_desc[256]){
+        N3GFrameDesc* d=(N3GFrameDesc*)fr->desc;
+        d->nl=(int)nl;d->nt=(int)nt;
+    }else if(!fr->desc||fr->desc->nl!=(int)nl||fr->desc->nt!=(int)nt)
+        n3g_error("GC roots descriptor mismatch");
 }
 N3G_COLD N3GValue n3g_return(N3GValue v,const char* type);
 N3G_COLD N3GValue n3g_typed(N3GValue v, const char* type) {
@@ -935,7 +1287,7 @@ N3G_COLD N3GValue n3g_typed(N3GValue v, const char* type) {
     int ok=(!strcmp(type,"num") && v.kind==N3G_NUMBER) || (!strcmp(type,"int") && v.kind==N3G_NUMBER && floor(v.as.number)==v.as.number && fabs(v.as.number)<=9007199254740991.0)
         || (!strcmp(type,"bool") && v.kind==N3G_BOOLEAN) || (!strcmp(type,"str") && v.kind==N3G_STRING)
         || (!strcmp(type,"list") && v.kind==N3G_LIST) || (!strcmp(type,"map") && v.kind==N3G_MAP)
-        || (!strcmp(type,"handle") && v.kind==N3G_NUMBER && floor(v.as.number)==v.as.number && v.as.number>=-1.0 && v.as.number<=9007199254740991.0)
+        || (!strcmp(type,"handle") && v.kind==N3G_NUMBER && floor(v.as.number)==v.as.number && v.as.number>=-9007199254740991.0 && v.as.number<=9007199254740991.0)
         || (!strcmp(type,"bytes") && v.kind==N3G_LIST)
         || (!strcmp(type,"i32") && v.kind==N3G_NUMBER && floor(v.as.number)==v.as.number && v.as.number>=-2147483648.0 && v.as.number<=2147483647.0)
         || (!strcmp(type,"f32") && v.kind==N3G_NUMBER)
@@ -948,7 +1300,7 @@ N3G_COLD N3GValue n3g_return(N3GValue v,const char* type){
     N3GValue result=n3g_typed(v,type);
     if(n3g_call_depth<=0)n3g_error("return outside function");
     {N3GFrame* fr=&n3g_frames[--n3g_call_depth];
-     fr->locals=NULL;fr->temps=NULL;fr->nl=0;fr->nt=0;}
+     fr->locals=NULL;fr->temps=NULL;}
     return result;
 }
 /* Fast typed checks: emitted when the frontend knows the expected type
@@ -989,7 +1341,7 @@ static inline N3GValue n3g_check_nil(N3GValue v){
 N3G_HOT N3GValue n3g_return_fast(N3GValue v){
     if(n3g_call_depth<=0)n3g_error("return outside function");
     {N3GFrame* fr=&n3g_frames[--n3g_call_depth];
-     fr->locals=NULL;fr->temps=NULL;fr->nl=0;fr->nt=0;}
+     fr->locals=NULL;fr->temps=NULL;}
     return v;
 }
 static inline N3GValue n3g_return_int(N3GValue v){
@@ -1000,13 +1352,13 @@ static inline N3GValue n3g_return_int(N3GValue v){
 static inline double n3g_leave_double(double v){
     if(n3g_call_depth<=0)n3g_error("return outside function");
     {N3GFrame* fr=&n3g_frames[--n3g_call_depth];
-     fr->locals=NULL;fr->temps=NULL;fr->nl=0;fr->nt=0;}
+     fr->locals=NULL;fr->temps=NULL;}
     return v;
 }
 static inline int n3g_leave_bool(int v){
     if(n3g_call_depth<=0)n3g_error("return outside function");
     {N3GFrame* fr=&n3g_frames[--n3g_call_depth];
-     fr->locals=NULL;fr->temps=NULL;fr->nl=0;fr->nt=0;}
+     fr->locals=NULL;fr->temps=NULL;}
     return !!v;
 }
 static inline double n3g_div_fast(double x,double y){
@@ -1039,7 +1391,7 @@ static inline double n3g_int_bound_d(double x){
         n3g_error("type mismatch: expected int");
     return x;
 }
-N3G_HOT double n3g_check_int_d(double x){
+static inline double n3g_check_int_d(double x){
     if(trunc(x)!=x||!(fabs(x)<=9007199254740991.0))
         n3g_error("type mismatch: expected int");
     return x;
@@ -1068,9 +1420,17 @@ static inline N3GI64 n3g_i64_exact(long long i){
     N3GI64 v;v.i=i;v.d=0;v.exact=1;return v;
 }
 static inline N3GI64 n3g_i64_wrap(double d){
+    /* Fast exact path: |d|<=2^53-1 by one unsigned compare on the
+     * IEEE bits (as n3g_int_bound_d), then integer-valued iff the
+     * int64 round-trip is the identity. Fractional in-bound,
+     * past-bound, inf and NaN all fall through to the exact
+     * previous semantics below. */
+    unsigned long long bits;memcpy(&bits,&d,sizeof(bits));
+    if((bits&0x7fffffffffffffffull)<=0x433fffffffffffffull){
+        long long i=(long long)d;
+        if((double)i==d)return n3g_i64_exact(i);
+    }
     if(!isfinite(d))n3g_error("non-finite numeric result");
-    if(d<=(double)N3G_SAFE_INT&&d>=-(double)N3G_SAFE_INT&&trunc(d)==d)
-        return n3g_i64_exact((long long)d);
     N3GI64 v;v.i=0;v.d=d;v.exact=0;return v;
 }
 static inline double n3g_i64_double(N3GI64 v){
@@ -1120,6 +1480,14 @@ N3G_COLD N3GI64 n3g_imul_slow(N3GI64 a,N3GI64 b){
     return n3g_i64_wrap(n3g_i64_double(a)*n3g_i64_double(b));
 }
 N3G_HOT N3GI64 n3g_imul(N3GI64 a,N3GI64 b){
+    /* Small operands: product provably inside the safe bound,
+     * plain int64 multiply instead of the __int128 widening
+     * check (measured on matmul's pair path). Larger exact
+     * operands take the exact previous path below. */
+    if(a.exact&&b.exact&&
+       (unsigned long long)(a.i+94906265LL)<=189812530ULL&&
+       (unsigned long long)(b.i+94906265LL)<=189812530ULL)
+        return n3g_i64_exact(a.i*b.i);
     if(a.exact&&b.exact){
 #if defined(__SIZEOF_INT128__)
         __int128 r=(__int128)a.i*(__int128)b.i;
@@ -1296,7 +1664,7 @@ static inline N3GI64 n3g_iadd_boxed_r(N3GValue a,N3GI64 b){
 static inline N3GI64 n3g_imul_boxed_r(N3GValue a,N3GI64 b){
     return n3g_imul(n3g_i64_from_number(a),b);
 }
-N3G_HOT long long n3g_iadd_checked_boxed(N3GI64 a,N3GValue b){
+static inline long long n3g_iadd_checked_boxed(N3GI64 a,N3GValue b){
     return n3g_iadd_checked(a,n3g_i64_from_number(b));
 }
 static inline long long n3g_isub_checked_boxed(N3GI64 a,N3GValue b){
@@ -1320,14 +1688,24 @@ static inline long long n3g_imul_checked_boxed_r(N3GValue a,N3GI64 b){
  * chain through n3g_call_depth on recursive calls. The global is
  * still stored on enter/leave so boxed callees, GC frame scans and
  * error traces see exactly the same state as before. */
-N3G_HOT void n3g_enter_depth_at(int depth,const char* name,
+N3G_HOT void n3g_enter_depth_desc(int depth,
+                                      const N3GFrameDesc* desc){
+#if defined(NOD3_PACK_THREAD)
+    n3g_cancel_check();
+#endif
+    if(depth>=256)n3g_error("recursion depth exceeded");
+    n3g_frames[depth].desc=desc;
+    n3g_frame_line[depth]=desc->line;
+    n3g_call_depth=depth+1;
+}
+static inline void n3g_enter_depth_at(int depth,const char* name,
                                       const char* file,int line){
 #if defined(NOD3_PACK_THREAD)
     n3g_cancel_check();
 #endif
     if(depth>=256)n3g_error("recursion depth exceeded");
-    n3g_frames[depth].name=name;
-    n3g_frames[depth].file=file;
+    n3g_legacy_desc[depth]=(N3GFrameDesc){name,file,line,0,0};
+    n3g_frames[depth].desc=&n3g_legacy_desc[depth];
     n3g_frame_line[depth]=line;
     n3g_call_depth=depth+1;
 }
@@ -1346,7 +1724,7 @@ static inline int n3g_leave_bool_depth(int depth,int v){
 static inline long long n3g_leave_i64(long long v){
     if(n3g_call_depth<=0)n3g_error("return outside function");
     {N3GFrame* fr=&n3g_frames[--n3g_call_depth];
-     fr->locals=NULL;fr->temps=NULL;fr->nl=0;fr->nt=0;}
+     fr->locals=NULL;fr->temps=NULL;}
     return v;
 }
 static inline long long n3g_leave_i64_fast(long long v){
@@ -1470,14 +1848,18 @@ N3G_COLD N3GValue n3g_fn_new(N3GValue id,N3GValue arity,N3GValue env){
     v.as.function->arity=(int)arity.as.number;
     v.as.function->env=env;return v;
 }
+/* Inline audit: arity-error formatting outlined; the dispatch
+ * fast path below is unchanged, the error text identical. */
+N3G_COLD_NORETURN void n3g_fn_arity_error(N3GValue f,N3GValue argc){
+    char buf[128];snprintf(buf,sizeof(buf),
+        "function arity mismatch: expected %d argument(s), got %d",
+        f.as.function->arity,argc.kind==N3G_NUMBER?(int)argc.as.number:-1);
+    n3g_error(buf);
+}
 N3G_HOT N3GValue n3g_fn_id(N3GValue f,N3GValue argc){
     if(f.kind!=N3G_FUNCTION)n3g_error("call requires a function value");
-    if(argc.kind!=N3G_NUMBER||(int)argc.as.number!=f.as.function->arity){
-        char buf[128];snprintf(buf,sizeof(buf),
-            "function arity mismatch: expected %d argument(s), got %d",
-            f.as.function->arity,argc.kind==N3G_NUMBER?(int)argc.as.number:-1);
-        n3g_error(buf);
-    }
+    if(argc.kind!=N3G_NUMBER||(int)argc.as.number!=f.as.function->arity)
+        n3g_fn_arity_error(f,argc);
     /* Negative id = top-level reference; decode for dispatch. */
     return n3g_num(f.as.function->id<0?-f.as.function->id-1
                                       :f.as.function->id);
@@ -1493,12 +1875,12 @@ static inline const char* n3g_type(N3GValue v) { const char* names[]={"nil","num
     return v.kind==N3G_RECORD?v.as.record->nominal_type:names[v.kind]; }
 N3G_COLD void n3g_printvalue(N3GValue v) {
     switch(v.kind) {case N3G_NIL: fputs("nil",stdout);break;case N3G_NUMBER:printf("%.15g",v.as.number);break;
-    case N3G_BOOLEAN:fputs(v.as.boolean?"true":"false",stdout);break;case N3G_STRING:fwrite(v.as.str,1,n3g_str_len_c(v.as.str),stdout);break;
+    case N3G_BOOLEAN:fputs(v.as.boolean?"true":"false",stdout);break;case N3G_STRING:fwrite(n3g_str_flat_c(v.as.str),1,n3g_str_len_c(v.as.str),stdout);break;
     case N3G_LIST:printf("<list:%zu>",v.as.list->len);break;case N3G_MAP:printf("<map:%u>",v.as.map->len);break;
     case N3G_RECORD:printf("<%s>",v.as.record->nominal_type);break;case N3G_FUNCTION:fputs("<fn>",stdout);break;}
 }
 N3G_COLD char* n3g_text(N3GValue v) {
-    if(v.kind==N3G_STRING) return (char*)n3g_copy_len_interned(v.as.str,n3g_str_len_c(v.as.str));
+    if(v.kind==N3G_STRING) return (char*)n3g_copy_len_interned(n3g_str_flat_c(v.as.str),n3g_str_len_c(v.as.str));
     char buf[96];
     if(v.kind==N3G_NUMBER) snprintf(buf,sizeof(buf),"%.15g",v.as.number);
     else if(v.kind==N3G_BOOLEAN) snprintf(buf,sizeof(buf),"%s",v.as.boolean?"true":"false");
@@ -1509,7 +1891,7 @@ N3G_COLD char* n3g_text(N3GValue v) {
 N3G_COLD int n3g_equal(N3GValue a,N3GValue b) {
     if(a.kind!=b.kind)return 0;
     switch(a.kind) {case N3G_NIL:return 1;case N3G_NUMBER:return a.as.number==b.as.number;case N3G_BOOLEAN:return a.as.boolean==b.as.boolean;
-    case N3G_STRING:return a.as.str==b.as.str||(n3g_str_len_c(a.as.str)==n3g_str_len_c(b.as.str)&&!memcmp(a.as.str,b.as.str,n3g_str_len_c(a.as.str)));case N3G_LIST:return a.as.list==b.as.list;case N3G_MAP:return a.as.map==b.as.map;
+    case N3G_STRING:return a.as.str==b.as.str||(n3g_str_len_c(a.as.str)==n3g_str_len_c(b.as.str)&&!memcmp(n3g_str_flat_c(a.as.str),n3g_str_flat_c(b.as.str),n3g_str_len_c(a.as.str)));case N3G_LIST:return a.as.list==b.as.list;case N3G_MAP:return a.as.map==b.as.map;
     case N3G_RECORD:return a.as.record==b.as.record;
     case N3G_FUNCTION:return a.as.function==b.as.function||
         (a.as.function->id<0&&a.as.function->id==b.as.function->id);}
@@ -1523,15 +1905,11 @@ N3G_COLD N3GValue n3g_unary(const char* op,N3GValue a) {
 N3G_COLD N3GValue n3g_binary(const char* op,N3GValue a,N3GValue b) {
     if(!strcmp(op,"=="))return n3g_bool(n3g_equal(a,b));
     if(!strcmp(op,"!="))return n3g_bool(!n3g_equal(a,b));
-    if(!strcmp(op,"+") && a.kind==N3G_STRING && b.kind==N3G_STRING) {
-        size_t x=n3g_str_len_c(a.as.str),y=n3g_str_len_c(b.as.str);
-        if(x+y<=1)return n3g_str_wrap(x+y?n3g_singleton((unsigned char)(x?a.as.str[0]:b.as.str[0])):n3g_empty_string());
-        if(x>SIZE_MAX-y-1)n3g_error("string size overflow");
-        char* p=n3g_str_alloc(x+y);memcpy(p,a.as.str,x);memcpy(p+x,b.as.str,y);return n3g_str_wrap(p);
-    }
+    if(!strcmp(op,"+") && a.kind==N3G_STRING && b.kind==N3G_STRING)
+        return n3g_str_wrap(n3g_concat2_c(a.as.str,b.as.str));
     if((!strcmp(op,"<")||!strcmp(op,"<=")||!strcmp(op,">")||!strcmp(op,">="))&&a.kind==N3G_STRING&&b.kind==N3G_STRING) {
         size_t la=n3g_str_len_c(a.as.str),lb=n3g_str_len_c(b.as.str);
-        int c=memcmp(a.as.str,b.as.str,la<lb?la:lb);
+        int c=memcmp(n3g_str_flat_c(a.as.str),n3g_str_flat_c(b.as.str),la<lb?la:lb);
         if(!c)c=la<lb?-1:la>lb?1:0;
         return n3g_bool(!strcmp(op,"<")?c<0:!strcmp(op,"<=")?c<=0:!strcmp(op,">")?c>0:c>=0);
     }
@@ -1569,7 +1947,8 @@ static inline int n3g_key_equal(const char* a,const char* b){
         for(size_t i=0;i<n;++i)if(a[i]!=b[i])return 0;
         return 1;
     }
-    return n3g_str_hash_c(a)==n3g_str_hash_c(b)&&!memcmp(a,b,n);
+    return n3g_str_hash_c(a)==n3g_str_hash_c(b)&&
+        !memcmp(n3g_str_flat_c(a),n3g_str_flat_c(b),n);
 }
 /* Returns entry index or -1. */
 static inline long n3g_map_find(N3GMap* m,const char* k){
@@ -1598,6 +1977,29 @@ N3G_COLD void n3g_map_reindex(N3GMap* m,size_t icap){
     }
     m->index=index;m->icap=(uint32_t)icap;
 }
+/* Map with the hash index pre-sized for cap entries: the
+ * __strlist_op accumulators know an upper bound on distinct keys
+ * up front, and growing the index 32->64->...->1024 through
+ * repeated reindex (alloc + memset + rehash of every key so far)
+ * was pure churn on the way to a size the caller already knew.
+ * Declared accounting shift: the index block is charged at
+ * creation, sized for cap rather than for the final key count
+ * (at most one doubling larger than the growth path's). */
+static inline N3GValue n3g_map_cap_indexed(size_t cap){
+    N3GValue out=n3g_map_cap(cap);
+    if(cap>=N3G_MAP_INDEX_MIN){
+        /* icap = cap rounded up to a power of two, not cap/0.7:
+         * the growth path's final index for the common key count
+         * below cap is that size, and a larger, sparser index
+         * measured slower on group_by (probes spread over twice
+         * the cache footprint). Past 0.7 load the append path
+         * reindexes exactly as before. */
+        size_t icap=32;
+        while(icap<cap)icap*=2;
+        n3g_map_reindex(out.as.map,icap);
+    }
+    return out;
+}
 N3G_HOT N3GValue n3g_get(N3GValue collection,N3GValue key) {
     if(collection.kind==N3G_LIST) {size_t i=n3g_index(key);if(i>=collection.as.list->len)n3g_error("list index out of bounds");
     return collection.as.list->data[i];}
@@ -1606,14 +2008,28 @@ N3G_HOT N3GValue n3g_get(N3GValue collection,N3GValue key) {
         return at<0?n3g_nil():collection.as.map->values[at];}
     n3g_error("indexing requires list or map");
 }
-static inline void n3g_set(N3GValue collection,N3GValue key,N3GValue value) {
-    if(collection.kind==N3G_LIST) {size_t i=n3g_index(key);if(i>=collection.as.list->len)n3g_error("list index out of bounds");collection.as.list->data[i]=value;return;}
-    if(collection.kind==N3G_MAP) {
-        const char* k=n3g_string(key);N3GMap* m=collection.as.map;
-        long at=n3g_map_find(m,k);
-        if(at>=0){m->values[at]=value;return;}
+/* Append a key known absent (n3g_set's insert half, shared with
+ * the __strlist_op map accumulators so insertion order, growth,
+ * index maintenance and the map cap are one implementation). */
+static inline void n3g_map_append(N3GMap* m,const char* k,
+                                  N3GValue value){
         if(m->len>=1000000u)n3g_error("map too large");
-        if(m->len==m->cap) {size_t cap=m->cap?m->cap*2:8;if(cap>1000000u)cap=1000000u;const char** ks=(const char**)n3g_malloc(cap*sizeof(const char*));N3GValue* vs=(N3GValue*)n3g_malloc(cap*sizeof(N3GValue));if(m->len){memcpy(ks,m->keys,m->len*sizeof(char*));memcpy(vs,m->values,m->len*sizeof(N3GValue));}m->keys=ks;m->values=vs;m->cap=(uint32_t)cap;}
+        if(m->len==m->cap) {size_t cap=m->cap?m->cap*2:8;if(cap>1000000u)cap=1000000u;
+            /* Perf-runtime follow-up 11: growth storage is one fused
+               block [keys|values] like the initial map_cap block,
+               not two allocations: a 6-key JSON object (cap 4 -> 8)
+               paid 3 allocations and 2 allocator headers per map.
+               The collector marks m->keys (the block head); its
+               m->values probe reads an interior word, never the
+               magic anchor, and is ignored exactly as a fused
+               interior pointer always was. Charged bytes drop by
+               one 16-byte header per growth (declared accounting
+               class); order/cap/values unchanged. */
+            char* block=(char*)n3g_malloc(cap*sizeof(const char*)+
+                                          cap*sizeof(N3GValue));
+            const char** ks=(const char**)block;
+            N3GValue* vs=(N3GValue*)(block+cap*sizeof(const char*));
+            if(m->len){memcpy(ks,m->keys,m->len*sizeof(char*));memcpy(vs,m->values,m->len*sizeof(N3GValue));}m->keys=ks;m->values=vs;m->cap=(uint32_t)cap;}
         /* No key copy: strings are immutable and the GC marks
            map keys, so the shared pointer stays alive exactly as
            long as the map does (keys() already shared it). This
@@ -1634,6 +2050,14 @@ static inline void n3g_set(N3GValue collection,N3GValue key,N3GValue value) {
             while(m->len*10>icap*7)icap*=2;
             n3g_map_reindex(m,icap);
         }
+}
+static inline void n3g_set(N3GValue collection,N3GValue key,N3GValue value) {
+    if(collection.kind==N3G_LIST) {size_t i=n3g_index(key);if(i>=collection.as.list->len)n3g_error("list index out of bounds");collection.as.list->data[i]=value;return;}
+    if(collection.kind==N3G_MAP) {
+        const char* k=n3g_string(key);N3GMap* m=collection.as.map;
+        long at=n3g_map_find(m,k);
+        if(at>=0){m->values[at]=value;return;}
+        n3g_map_append(m,k,value);
         return;
     }
     n3g_error("set requires list or map");
@@ -1678,12 +2102,62 @@ N3G_HOT N3GValue n3g_list_get_d(N3GValue collection,double index){
     return collection.as.list->data[(size_t)index];
 }
 N3G_HOT N3GValue n3g_list_get_i(N3GValue collection,N3GI64 index){
+    /* Fast path: exact index, list, in bounds -- the unsigned
+     * compare folds the negative check into the bounds check
+     * (a negative i is a huge size_t), and i<len with the
+     * 1e6 list-length cap keeps i inside the 1e7 valid domain
+     * (a separate i<=1e7 conjunct measured +29% on matmul:
+     * it defeats the compiler's hoisting of the row load).
+     * Every miss replays the original checks in the original
+     * order, so each error message and its precedence (kind,
+     * then invalid index, then bounds) are unchanged. */
+    if(N3G_LIKELY(index.exact&&collection.kind==N3G_LIST&&
+       (size_t)index.i<collection.as.list->len))
+        return collection.as.list->data[(size_t)index.i];
     if(!index.exact)return n3g_list_get_d(collection,index.d);
     if(collection.kind!=N3G_LIST)n3g_error("indexing requires list or map");
     if(index.i<0||index.i>10000000)n3g_error("invalid index");
-    if((size_t)index.i>=collection.as.list->len)
-        n3g_error("list index out of bounds");
-    return collection.as.list->data[(size_t)index.i];
+    n3g_error("list index out of bounds");
+}
+/* Exact-int element extraction without the pair wrap: the bits
+ * compare is n3g_int_bound_d's (one unsigned compare proves
+ * |d|<=2^53-1 and finite, so the int64 conversion cannot be UB),
+ * and the round-trip compare proves integrality -- together
+ * exactly the values n3g_i64_wrap/n3g_check_int accept as exact.
+ * Returns 0 for anything else; callers then replay the original
+ * boxed extraction, which raises the original error or flows
+ * the fractional/past-bound value through as a double. */
+N3G_HOT int n3g_value_exact_i64(N3GValue v,long long* out){
+    if(v.kind!=N3G_NUMBER)return 0;
+    double d=v.as.number;
+    unsigned long long bits;
+    memcpy(&bits,&d,sizeof(bits));
+    /* |d|<=2^51 (bits of 2^51): inside this bound adding
+     * 1.5*2^52 rounds to the nearest integer (IEEE round-to-
+     * nearest, the same assumption n3g_int_bound_d's bits
+     * compare already makes), so the round trip is an exact
+     * integrality test and the conversion cannot be UB.
+     * Above it the magic round trip has false positives
+     * (negative fractional doubles past 2^51), so larger
+     * exact ints simply miss here and the caller replays
+     * the original extraction. Measured on matmul: this
+     * add/sub/compare beats cvtt+cvtsi+compare per element. */
+    if((bits&0x7fffffffffffffffull)>0x4320000000000000ull)return 0;
+    if((d+6755399441055744.0)-6755399441055744.0!=d)return 0;
+    *out=(long long)d;return 1;
+}
+/* Small exact int whose square stays inside the safe bound
+ * (94906265^2<=2^53-1<94906266^2): a product of two of these
+ * is exact in int64 with no overflow check at all. Same
+ * magic integrality test, far inside its safe bound. */
+N3G_HOT int n3g_value_small_i64(N3GValue v,long long* out){
+    if(v.kind!=N3G_NUMBER)return 0;
+    double d=v.as.number;
+    unsigned long long bits;
+    memcpy(&bits,&d,sizeof(bits));
+    if((bits&0x7fffffffffffffffull)>0x4196a09e64000000ull)return 0;
+    if((d+6755399441055744.0)-6755399441055744.0!=d)return 0;
+    *out=(long long)d;return 1;
 }
 /* Perf residui follow-up: element load straight into an int context
  * (var aik: int = A[i]) or into int arithmetic (C[i] + aik*B[j]).
@@ -1694,10 +2168,20 @@ N3G_HOT N3GValue n3g_list_get_i(N3GValue collection,N3GI64 index){
  * first, element-type errors second. */
 static inline long long n3g_list_get_i_int(N3GValue collection,
                                            N3GI64 index){
+    long long i;
+    if(index.exact&&collection.kind==N3G_LIST&&
+       (size_t)index.i<collection.as.list->len&&
+       n3g_value_exact_i64(collection.as.list->data[(size_t)index.i],&i))
+        return i;
     return n3g_check_int_i64(n3g_list_get_i(collection,index));
 }
 N3G_HOT N3GI64 n3g_list_get_i_pair(N3GValue collection,
                                          N3GI64 index){
+    long long i;
+    if(index.exact&&collection.kind==N3G_LIST&&
+       (size_t)index.i<collection.as.list->len&&
+       n3g_value_exact_i64(collection.as.list->data[(size_t)index.i],&i))
+        return n3g_i64_exact(i);
     return n3g_i64_from_number(n3g_list_get_i(collection,index));
 }
 /* Blocco D: get/set with a proved-integer index on a collection of
@@ -1707,10 +2191,69 @@ N3G_HOT N3GI64 n3g_list_get_i_pair(N3GValue collection,
  * n3g_set; any other kind falls back to the generic helpers, so
  * map keys and every error message are unchanged. */
 N3G_HOT N3GValue n3g_get_i(N3GValue collection,N3GI64 index){
+    /* Nested list-of-lists shape (a[i][k]): after the first index
+     * the element kind is unknown, so this is the inner load.
+     * Same single unsigned bounds compare as n3g_list_get_i;
+     * any miss (map, non-exact, invalid, out of bounds) takes
+     * the exact previous path. */
+    if(index.exact&&collection.kind==N3G_LIST&&
+       (size_t)index.i<collection.as.list->len)
+        return collection.as.list->data[(size_t)index.i];
     if(collection.kind==N3G_LIST)
         return n3g_list_get_i(collection,index);
     return n3g_get(collection,
                    n3g_num(index.exact?(double)index.i:index.d));
+}
+/* Unknown-kind load straight into int arithmetic / an int slot
+ * (the a[i][k]*b[k][j] inner loop, var x: int = a[i][k]): the
+ * list-of-exact-ints case extracts in place; every other shape
+ * replays n3g_get_i plus the original extraction, so map keys,
+ * fractional/past-bound flow-through and all error messages
+ * and precedence are identical to the boxed path. */
+N3G_HOT N3GI64 n3g_get_i_pair(N3GValue collection,N3GI64 index){
+    long long i;
+    if(index.exact&&collection.kind==N3G_LIST&&
+       (size_t)index.i<collection.as.list->len&&
+       n3g_value_exact_i64(collection.as.list->data[(size_t)index.i],&i))
+        return n3g_i64_exact(i);
+    return n3g_i64_from_number(n3g_get_i(collection,index));
+}
+static inline long long n3g_get_i_int(N3GValue collection,
+                                      N3GI64 index){
+    long long i;
+    if(index.exact&&collection.kind==N3G_LIST&&
+       (size_t)index.i<collection.as.list->len&&
+       n3g_value_exact_i64(collection.as.list->data[(size_t)index.i],&i))
+        return i;
+    return n3g_check_int_i64(n3g_get_i(collection,index));
+}
+/* Boxed left operand times an unknown-kind load (the
+ * a[i][k]*b[k][j] inner loop: the frontend sequences the left
+ * load boxed first, exactly as the double path did, then this
+ * helper loads the right element). Fast path: right is a list,
+ * index in bounds, both elements small exact ints -- plain
+ * int64 product, no pair construction, no __int128 check.
+ * Every miss loads the right element and only then extracts
+ * both sides through n3g_i64_from_number + n3g_imul, so
+ * error messages and their precedence match the boxed
+ * double path this replaces (left load and its type check,
+ * then the right load, then the right element type). */
+N3G_HOT N3GI64 n3g_mul_boxed_get_i(N3GValue left,
+                                   N3GValue collection,
+                                   N3GI64 index){
+    long long x,y;
+    /* Left element type first, as the boxed path's
+     * n3g_number(left) preceded the right load: a non-number
+     * left element errors before a right bounds/kind error. */
+    if(left.kind!=N3G_NUMBER)n3g_error("expected a number");
+    if(index.exact&&collection.kind==N3G_LIST&&
+       (size_t)index.i<collection.as.list->len&&
+       n3g_value_small_i64(left,&x)&&
+       n3g_value_small_i64(collection.as.list->data[(size_t)index.i],&y))
+        return n3g_i64_exact(x*y);
+    N3GValue right=n3g_get_i(collection,index);
+    return n3g_imul(n3g_i64_from_number(left),
+                    n3g_i64_from_number(right));
 }
 static inline N3GValue n3g_b_set_i(N3GValue collection,N3GI64 index,
                                    N3GValue value){
@@ -1779,7 +2322,18 @@ static inline int n3g_has_b(N3GValue map,N3GValue key){
     return n3g_map_find(map.as.map,n3g_string(key))>=0;
 }
 static inline int n3g_contains_b(N3GValue a,N3GValue b){
-    return strstr(n3g_string(a),n3g_string(b))!=NULL;
+    const char* hay=n3g_string(a);const char* needle=n3g_string(b);
+    /* 1-byte needle: memchr inside the same C-string horizon
+       strstr searched (before the first NUL byte), vectorised
+       where strstr's generic path is not. Every other needle
+       keeps strstr, embedded-NUL truncation included. */
+    if(n3g_str_len_c(needle)==1&&needle[0]){
+        size_t n=n3g_str_len_c(hay);
+        const char* nul=(const char*)memchr(hay,0,n);
+        size_t horizon=nul?(size_t)(nul-hay):n;
+        return memchr(hay,needle[0],horizon)!=NULL;
+    }
+    return strstr(hay,needle)!=NULL;
 }
 N3G_COLD N3GValue n3g_record_create(const char* nominal,int count,const char*const* names,const char*const* types,const N3GValue* values){
     if(count<1||count>24)n3g_error("invalid record constructor size");
@@ -1805,7 +2359,16 @@ N3G_COLD N3GValue n3g_record_create(const char* nominal,int count,const char*con
 }
 N3G_COLD size_t n3g_record_index(N3GValue v,const char* field){
     if(v.kind!=N3G_RECORD)n3g_error("field access requires record");
-    for(size_t i=0;i<v.as.record->len;++i)if(!strcmp(v.as.record->fields[i],field))return i;
+    /* Pointer equality first: field names and access sites are
+       string literals in the same generated TU, so the compiler's
+       literal pooling makes the common hit a pointer compare
+       instead of a strcmp per preceding field (audit2 runtime:
+       record field loop min -8%). A pointer miss falls back to
+       the exact strcmp scan, so unpooled literals and every
+       error are unchanged. */
+    for(size_t i=0;i<v.as.record->len;++i)
+        if(v.as.record->fields[i]==field||
+           !strcmp(v.as.record->fields[i],field))return i;
     n3g_error("unknown record field");
 }
 N3G_COLD N3GValue n3g_record_get(N3GValue v,const char* field){
@@ -1820,24 +2383,18 @@ N3G_COLD void n3g_record_set(N3GValue v,const char* field,N3GValue value){
  * Not invoked from n3g_malloc because new values could still be unrooted while
  * a constructor is in progress. Roots are GP locals and expression temporaries.
  */
-/* SUPERARE2 blocco 3: pointer->header lookup is an open-addressing
- * hash table built per collection, O(n) expected, replacing the
- * qsort + binary-search index whose n log n sort dominated the
- * pause on allocation-heavy workloads. */
-static size_t n3g_alloc_hash(const void* ptr){
-    uintptr_t x=(uintptr_t)ptr>>4;
-    x^=x>>16;x*=0x9e3779b97f4a7c15ull;x^=x>>29;
-    return (size_t)x;
-}
-static N3GAlloc* n3g_alloc_find(N3GAlloc*const* table,size_t mask,
-                                const void* ptr){
-    size_t i=n3g_alloc_hash(ptr)&mask;
-    while(table[i]){
-        if(n3g_alloc_body(table[i])==ptr)return table[i];
-        i=(i+1)&mask;
-    }
-    return NULL;
-}
+/* Perf-runtime: direct header mark. Every managed body pointer
+ * is header+16 (one malloc, body 16-aligned) and the header
+ * carries n3g_alloc_magic in reserved, so marking is O(1) with
+ * no per-collection hash index to build (calloc + n inserts)
+ * and no probe per live pointer: on csv/json churn the index
+ * build plus probes were most of the collector pause. The
+ * magic+alignment check keeps the old exact-lookup contract:
+ * static singleton strings and fused interior pointers (already
+ * skipped by the caller) are never marked or freed; anything
+ * not carrying the magic is ignored exactly as an index miss
+ * was. A stale pointer to a reused address marks the new block,
+ * same as the index lookup did. */
 typedef struct N3GQueue {N3GValue* items;size_t size,cap;} N3GQueue;
 static void n3g_queue_push(N3GQueue* q,N3GValue v){
     /* Scalar values contain no managed pointers. Skip them rather than
@@ -1853,11 +2410,50 @@ static void n3g_queue_push(N3GQueue* q,N3GValue v){
     }
     q->items[q->size++]=v;
 }
-static int n3g_mark_ptr(N3GAlloc*const* index,size_t mask,const void* ptr){
-    if(!ptr)return 0;
-    N3GAlloc* h=n3g_alloc_find(index,mask,ptr);
-    if(!h || h->mark==n3g_gc_gen)return 0;
+static int n3g_mark_ptr(const void* ptr){
+    if(!ptr||((uintptr_t)ptr&15u))return 0;
+    N3GAlloc* h=(N3GAlloc*)((const char*)ptr-sizeof(N3GAlloc));
+    if(h->reserved!=(const void*)&n3g_alloc_magic)return 0;
+    if(h->mark==n3g_gc_gen)return 0;
     h->mark=n3g_gc_gen;return 1;
+}
+/* Strings: body is str-sizeof(N3GStrHead); interned singleton
+ * strings live in static storage and must not be dereferenced
+ * as managed headers. */
+static int n3g_mark_str(const char* s){
+    uintptr_t x=(uintptr_t)s;
+    if(x-(uintptr_t)n3g_singletons<sizeof(n3g_singletons)||
+       x-(uintptr_t)&n3g_empty_singleton<sizeof(n3g_empty_singleton))
+        return 0;
+    if(!n3g_mark_ptr(s-sizeof(N3GStrHead)))return 0;
+    if(n3g_str_is_rope(s)){
+        /* Rope: children and the cached flat string are reachable
+           only through this node. Depth is O(log total) by the
+           height-balanced join, so recursion is bounded; shared
+           subtrees mark once via the generation check above. */
+        const N3GRope* node=n3g_rope_of(s);
+        n3g_mark_str(node->left);
+        n3g_mark_str(node->right);
+        if(node->flat)n3g_mark_str(node->flat);
+    }
+    return 1;
+}
+/* Perf-runtime: strings are leaves -- mark them at visit time
+ * instead of a queue push/pop round-trip per element (csv rows
+ * are 6 strings + 1 list; the queue traffic was a visible slice
+ * of the pause). Only containers enter the worklist. Marking
+ * order is unobservable: same live set, same sweep. */
+static inline void n3g_gc_visit(N3GQueue* q,N3GValue v){
+    /* Perf-runtime follow-up 11: scalars are the common element of
+     * numeric lists/maps; testing the kind inline here (and in the
+     * container loops below, via this inlined visit) avoids one
+     * out-of-line queue_push call per scalar element -- copy_list
+     * of a 100k numeric list paid 200k such calls per collection
+     * (marking both the source and the copy), 60M over the bench.
+     * Same live set: scalars contain no managed pointers. */
+    if(v.kind<=N3G_BOOLEAN)return;
+    if(v.kind==N3G_STRING){n3g_mark_str(v.as.str);return;}
+    n3g_queue_push(q,v);
 }
 static size_t n3g_gc_collect(void){
 #ifdef N3G_EMBEDDED_ARENA_BYTES
@@ -1882,44 +2478,30 @@ static size_t n3g_gc_collect(void){
     }
     n3g_gc_gen++;
     size_t n=n3g_allocs_len;
-    size_t cap=16;
-    while(cap<n*2){
-        if(cap>SIZE_MAX/2)n3g_error("GC allocation index too large");
-        cap*=2;
-    }
-    if(cap>SIZE_MAX/sizeof(N3GAlloc*))
-        n3g_error("GC allocation index too large");
-    N3GAlloc** index=(N3GAlloc**)calloc(cap,sizeof(*index));
-    if(!index)n3g_error("GC index out of memory");
-    size_t mask=cap-1;
-    for(size_t a=0;a<n;++a){
-        N3GAlloc* h=n3g_allocs[a];
-        size_t i=n3g_alloc_hash(n3g_alloc_body(h))&mask;
-        while(index[i])i=(i+1)&mask;
-        index[i]=h;
-    }
     N3GQueue q={0};
     n3g_queue_push(&q,n3g_program_args);
 #if defined(NOD3_PACK_THREAD)
-    n3g_thread_gc_roots(index,mask,&q);
+    n3g_thread_gc_roots(&q);
 #endif
     for(size_t ci=0;ci<n3g_str_cache_nused;++ci){
         const char* headed=n3g_str_cache[n3g_str_cache_used[ci]].headed;
         if(headed)
-            n3g_mark_ptr(index,mask,headed-sizeof(N3GStrHead));
+            n3g_mark_str(headed);
     }
     for(int frame=0;frame<n3g_call_depth;++frame){
         const N3GFrame* f=&n3g_frames[frame];
-        if(!f->locals&&!f->temps)continue; /* native-only frame */
-        for(int i=0;i<f->nl;++i)n3g_queue_push(&q,f->locals[i]);
-        for(int i=0;i<f->nt;++i)n3g_queue_push(&q,f->temps[i]);
+        if(!f->desc)continue;
+        if(f->locals)
+            for(int i=0;i<f->desc->nl;++i)n3g_gc_visit(&q,f->locals[i]);
+        if(f->temps)
+            for(int i=0;i<f->desc->nt;++i)n3g_gc_visit(&q,f->temps[i]);
     }
     while(q.size){
         N3GValue v=q.items[--q.size];
         switch(v.kind){
-        case N3G_STRING:n3g_mark_ptr(index,mask,v.as.str-sizeof(N3GStrHead));break;
+        case N3G_STRING:n3g_mark_str(v.as.str);break;
         case N3G_LIST:
-            if(n3g_mark_ptr(index,mask,v.as.list)){
+            if(n3g_mark_ptr(v.as.list)){
                 N3GList* l=v.as.list;
                 /* Leva2: fused inline storage needs no mark (it
                    dies with the header); probing the index for an
@@ -1928,35 +2510,35 @@ static size_t n3g_gc_collect(void){
                    dominated the pause (empty_live bench). Only
                    growth-allocated arrays are separate blocks. */
                 if((const char*)l->data!=(const char*)l+sizeof(N3GList))
-                    n3g_mark_ptr(index,mask,l->data);
-                for(size_t i=0;i<l->len;++i)n3g_queue_push(&q,l->data[i]);
+                    n3g_mark_ptr(l->data);
+                for(size_t i=0;i<l->len;++i)n3g_gc_visit(&q,l->data[i]);
             }break;
         case N3G_MAP:
-            if(n3g_mark_ptr(index,mask,v.as.map)){
+            if(n3g_mark_ptr(v.as.map)){
                 N3GMap* m=v.as.map;
                 if((const char*)m->keys!=(const char*)m+sizeof(N3GMap))
-                    n3g_mark_ptr(index,mask,m->keys);
+                    n3g_mark_ptr(m->keys);
                 if((const char*)m->values!=(const char*)m+sizeof(N3GMap)+
                         m->cap*sizeof(const char*))
-                    n3g_mark_ptr(index,mask,m->values);
-                if(m->index)n3g_mark_ptr(index,mask,m->index);
-                for(size_t i=0;i<m->len;++i){n3g_mark_ptr(index,mask,m->keys[i]-sizeof(N3GStrHead));n3g_queue_push(&q,m->values[i]);}
+                    n3g_mark_ptr(m->values);
+                if(m->index)n3g_mark_ptr(m->index);
+                for(size_t i=0;i<m->len;++i){n3g_mark_str(m->keys[i]);n3g_gc_visit(&q,m->values[i]);}
             }break;
         case N3G_RECORD:
-            if(n3g_mark_ptr(index,mask,v.as.record)){
+            if(n3g_mark_ptr(v.as.record)){
                 N3GRecord* r=v.as.record;
                 /* fields/types/values are always fused (Leva2):
                    no separate blocks to mark. */
-                for(size_t i=0;i<r->len;++i)n3g_queue_push(&q,r->values[i]);
+                for(size_t i=0;i<r->len;++i)n3g_gc_visit(&q,r->values[i]);
             }break;
         case N3G_FUNCTION:
-            if(n3g_mark_ptr(index,mask,v.as.function))
-                n3g_queue_push(&q,v.as.function->env);
+            if(n3g_mark_ptr(v.as.function))
+                n3g_gc_visit(&q,v.as.function->env);
             break;
         default:break;
         }
     }
-    free(q.items);free(index);
+    free(q.items);
     /* Sequential compaction: survivors keep their relative order
        and their headers are not touched (generation marks). */
     size_t freed=0,write=0;
@@ -1964,7 +2546,17 @@ static size_t n3g_gc_collect(void){
         N3GAlloc* h=n3g_allocs[a];
         if(h->mark!=n3g_gc_gen){
             freed+=h->bytes;n3g_total_allocation-=h->bytes;
-            free(h); /* header+body are one block */
+            /* Small dead blocks go to the freelist for reuse
+               (bounded retention, see n3g_free_list); the link
+               overwrites the dead header's first word. */
+            int cls=n3g_alloc_class(h->bytes);
+            if(cls>=0&&n3g_free_retained+
+                       n3g_alloc_class_sizes[cls]<=
+                       N3G_FREELIST_MAX_BYTES){
+                *(N3GAlloc**)(void*)h=n3g_free_list[cls];
+                n3g_free_list[cls]=h;
+                n3g_free_retained+=n3g_alloc_class_sizes[cls];
+            }else free(h); /* header+body are one block */
         }else n3g_allocs[write++]=h;
     }
     n3g_allocs_len=write;
@@ -2167,7 +2759,7 @@ static const char* n3g_json_string(N3GJson* p){
  * is allocated (and hashed) once per parse and shared by every
  * map, instead of once per object. The table is collector
  * scratch (plain malloc, freed when the parse ends, not charged
- * like the GC index); interned keys stay alive through the maps
+ * like collector scratch); interned keys stay alive through the maps
  * that reference them, and no GC runs during the parse. This
  * lowers live memory versus the former std parser, which kept a
  * copy per object (declared in bench/cinque_b/REPORT.md). */
@@ -2459,7 +3051,7 @@ static void n3g_jsonw_value(N3GJsonWrite* w,N3GValue v,int depth){
         return;
     }
     case N3G_STRING:
-        n3g_jsonw_string(w,v.as.str,n3g_str_len_c(v.as.str));
+        n3g_jsonw_string(w,n3g_str_flat_c(v.as.str),n3g_str_len_c(v.as.str));
         return;
     case N3G_LIST:{
         n3g_jsonw_bytes(w,"[",1);
@@ -2477,7 +3069,7 @@ static void n3g_jsonw_value(N3GJsonWrite* w,N3GValue v,int depth){
         N3GMap* m=v.as.map;
         for(size_t i=0;i<m->len;++i){
             if(i)n3g_jsonw_bytes(w,",",1);
-            n3g_jsonw_string(w,m->keys[i],n3g_str_len_c(m->keys[i]));
+            n3g_jsonw_string(w,n3g_str_flat_c(m->keys[i]),n3g_str_len_c(m->keys[i]));
             if(w->err)return;
             n3g_jsonw_bytes(w,":",1);
             n3g_jsonw_value(w,m->values[i],depth+1);
@@ -2513,6 +3105,37 @@ N3G_COLD N3GValue n3g_json_write(N3GValue input){
  * replicated exactly here so a NUL-bearing string (reachable via
  * binary TCP receive) behaves identically. One exact copy is the
  * only allocation (the former split pieces charged far more). */
+
+/* Perf-runtime follow-up 11: SWAR case transform over one span.
+ * The counted byte loop did not vectorise at plain -O2 (no
+ * -march): 577k upper transform-only measured 62 ms/200 reps
+ * against 22 ms for this 8-byte form (2.9x), verified byte-for-
+ * byte over all 256 byte values in every lane position. The
+ * range test masks the high bit before adding, so no carry can
+ * cross a lane, and ~x excludes bytes >= 128 whose low 7 bits
+ * would alias a-z/A-Z. Transformed bytes are exactly the byte
+ * loop's; spans are the callers' existing NUL horizons. */
+static inline void n3g_case_span(char* s,size_t base,size_t span,
+                                 int to_upper){
+    const uint64_t add_lo=to_upper?0x1f1f1f1f1f1f1f1full
+                                  :0x3f3f3f3f3f3f3f3full;
+    const uint64_t add_hi=to_upper?0x0505050505050505ull
+                                  :0x2525252525252525ull;
+    size_t i=base;
+    for(;i+8<=span;i+=8){
+        uint64_t w;memcpy(&w,s+i,8);
+        uint64_t y=w&0x7f7f7f7f7f7f7f7full;
+        uint64_t m=(y+add_lo)&~(y+add_hi)&~w&
+                   0x8080808080808080ull;
+        w=to_upper?w-(m>>2):w+(m>>2);
+        memcpy(s+i,&w,8);
+    }
+    for(;i<span;++i){
+        unsigned char c=(unsigned char)s[i];
+        if(to_upper){if(c>='a'&&c<='z')s[i]=(char)(c-'a'+'A');}
+        else if(c>='A'&&c<='Z')s[i]=(char)(c-'A'+'a');
+    }
+}
 N3G_COLD N3GValue n3g_upper(N3GValue a){
     const char* src=n3g_string(a);
     size_t n=n3g_str_len_c(src);
@@ -2526,11 +3149,17 @@ N3G_COLD N3GValue n3g_upper(N3GValue a){
     for(size_t base=0;base<n;base+=32768){
         size_t end=base+32768;
         if(end>n)end=n;
-        for(size_t i=base;i<end;++i){
-            unsigned char c=(unsigned char)s[i];
-            if(!c)break; /* strstr horizon of the old chunk */
-            if(c>='a'&&c<='z')s[i]=(char)(c-'a'+'A');
-        }
+        /* The chunk's strstr horizon (first NUL) via memchr, then
+           a counted loop over the span: the byte-at-a-time break
+           check kept the compiler from vectorising the transform
+           (audit2 runtime: 577k upper min -31%). Transforming
+           while copying instead of memcpy-then-transform was
+           measured slower (strlist profile: the in-place loop
+           vectorises, the copy loop does not), so the copy stays.
+           The transformed bytes are exactly the old form's. */
+        const char* nul=(const char*)memchr(s+base,0,end-base);
+        size_t span=nul?(size_t)(nul-s):end;
+        n3g_case_span(s,base,span,1);
     }
     return n3g_str_wrap(s);
 }
@@ -2587,6 +3216,586 @@ N3G_COLD N3GValue n3g_parse_int_or(N3GValue input,N3GValue fallback){
     if(n3g_parse_int_span((const unsigned char*)s+a,tlen,&v))
         return n3g_num(v);
     return fallback;
+}
+/* Keyed sort: native decorate-sort-undecorate behind std/idiom
+ * sort_by/sort_desc_by (internal primitive __sort_keyed, no new
+ * public builtin). The pure-NOD3 form decorated every element as
+ * a [key, payload] pair list, then copied that list twice for the
+ * merge: at 1M elements the pair lists alone blew the 64 MiB
+ * managed budget ("memory budget exceeded", PC 2026-12-14;
+ * 50k closure-sort 0.90x and 200k 0.58x vs Python sorted(key=)).
+ * Here the decoration is one flat scratch array (key + original
+ * index, plain malloc like collector scratch: not charged to the
+ * managed budget, freed before return, OOM is the defined memory
+ * error) and the only managed allocation is the output list.
+ * Keys are computed by the caller exactly once per element and
+ * must be homogeneous num or str (mixed/other is a defined
+ * error); n<2 returns a copy of xs without validating the key,
+ * matching sort_num's singleton behaviour. Stable both ways:
+ * equal keys keep input order ascending and descending.
+ * Numeric keys: LSD radix sort over the order-preserving bit
+ * transform of the double, so NaN sorts after +inf ascending
+ * (before -inf descending) and -0/+0 are adjacent equals in
+ * input order. Wide passes (4x16-bit, count[65536]) only from
+ * n>=16384: their fixed memset+prefix scan cost ~243us per call
+ * regardless of n (measured 2026-12-14: 20k repeated n=2 sorts
+ * took 4.87s vs 0.009s for string keys). Below that, 8-bit
+ * passes use a stack count[256]; at n<=2048 even that fixed
+ * count[256] memset+prefix scan dominates (~1.8us of a 2.1us
+ * n=2 sort on the VM, vs 0.32us for string keys), so small
+ * numeric sorts use the same stable bottom-up merge as string
+ * keys, over the transformed key (descending already inverted,
+ * -0/+0 already collapsed: stability is identical). At n<=128
+ * the entry and order scratch is stack too (no malloc per
+ * small sort). Crossovers measured 2026-12-14 on the VM:
+ * merge beats radix-8 through n=2048, radix-8 wins at 4096.
+ * Passes above the highest byte where any two transformed keys
+ * differ are skipped (diff = OR of key^first_key): a pass over a
+ * byte that is identical in every key is the identity under a
+ * stable counting sort, so skipping it changes nothing -- equal
+ * keys, -0/+0 included, still keep input order both ways.
+ * String keys: bottom-up merge
+ * sort, byte order (full-length memcmp), as sort_str. No GC runs inside
+ * (collection stays at statement boundaries) and nothing here
+ * calls back into NOD3, so keys/xs in C locals need no roots;
+ * the output list is allocated after the sort and filled with
+ * no intervening allocation. Agent ops: one native call for the
+ * sort (the key closure calls still tick per element), same
+ * declared shift as __json_parse/__csv_next. */
+typedef struct { uint64_t key; uint32_t idx; uint32_t pad; }
+    N3GSortNumEntry;
+typedef struct { const char* key; uint32_t idx; uint32_t pad; }
+    N3GSortStrEntry;
+N3G_COLD N3GValue n3g_sort_keyed(N3GValue keys,N3GValue xs,
+                                 N3GValue desc_value){
+    if(keys.kind!=N3G_LIST||xs.kind!=N3G_LIST)
+        n3g_error("sort_by keys must be all num or all str");
+    double desc_raw=n3g_number(desc_value);
+    if(desc_raw!=0&&desc_raw!=1)
+        n3g_error("sort_by keys must be all num or all str");
+    const int desc=desc_raw==1;
+    const size_t n=xs.as.list->len;
+    if(keys.as.list->len!=n)
+        n3g_error("sort_by key count mismatch");
+    if(n<2){
+        N3GValue out=n3g_list_cap(n);
+        out.as.list->len=n;
+        if(n)out.as.list->data[0]=xs.as.list->data[0];
+        return out;
+    }
+    const int kind=keys.as.list->data[0].kind;
+    if(kind!=N3G_NUMBER&&kind!=N3G_STRING)
+        n3g_error("sort_by keys must be all num or all str");
+    uint32_t order_stack[128];
+    uint32_t* order=n<=128?order_stack
+        :(uint32_t*)malloc(n*sizeof(uint32_t));
+    if(!order)n3g_error("memory budget exceeded");
+    if(kind==N3G_NUMBER){
+        N3GSortNumEntry a_stack[128],b_stack[128];
+        const int wide=n>=16384;
+        N3GSortNumEntry* a=n<=128?a_stack:(N3GSortNumEntry*)malloc(
+            n*sizeof(N3GSortNumEntry));
+        N3GSortNumEntry* b=n<=128?b_stack:(N3GSortNumEntry*)malloc(
+            n*sizeof(N3GSortNumEntry));
+        size_t* count=wide
+            ?(size_t*)malloc(65536*sizeof(size_t)):NULL;
+        if(!a||!b||(wide&&!count)){
+            if(n>128){free(a);free(b);}
+            free(count);
+            if(order!=order_stack)free(order);
+            n3g_error("memory budget exceeded");
+        }
+        uint64_t diff=0;
+        for(size_t i=0;i<n;++i){
+            N3GValue k=keys.as.list->data[i];
+            if(k.kind!=N3G_NUMBER){
+                if(n>128){free(a);free(b);}
+                free(count);
+                if(order!=order_stack)free(order);
+                n3g_error("sort_by keys must be all num or all str");
+            }
+            uint64_t bits;memcpy(&bits,&k.as.number,sizeof(bits));
+            /* Order-preserving transform; -0/+0 collapse to one
+             * key so they stay in input order (stable passes). */
+            uint64_t t=(bits&0x8000000000000000ull)
+                ?~bits:(bits|0x8000000000000000ull);
+            if(k.as.number==0)t=0x8000000000000000ull;
+            a[i].key=desc?~t:t;
+            a[i].idx=(uint32_t)i;a[i].pad=0;
+            diff|=a[i].key^a[0].key;
+        }
+        if(wide){
+            int passes=0;
+            while(diff){++passes;diff>>=16;}
+            for(int pass=0;pass<passes;++pass){
+                memset(count,0,65536*sizeof(size_t));
+                const int shift=pass*16;
+                for(size_t i=0;i<n;++i)
+                    count[(a[i].key>>shift)&0xffffu]++;
+                size_t sum=0;
+                for(int i=0;i<65536;++i){
+                    size_t c=count[i];count[i]=sum;sum+=c;
+                }
+                for(size_t i=0;i<n;++i)
+                    b[count[(a[i].key>>shift)&0xffffu]++]=a[i];
+                N3GSortNumEntry* tmp=a;a=b;b=tmp;
+            }
+        }else if(n<=2048){
+            /* Stable merge; take the left run on equal keys.
+             * The transformed key already encodes direction and
+             * the -0/+0 collapse, so this is the same order the
+             * radix passes produce. */
+            for(size_t width=1;width<n;width*=2){
+                for(size_t lo=0;lo<n;lo+=2*width){
+                    size_t mid=lo+width;if(mid>n)mid=n;
+                    size_t hi=lo+2*width;if(hi>n)hi=n;
+                    size_t x=lo,y=mid,k=lo;
+                    while(k<hi){
+                        int take_left;
+                        if(x>=mid)take_left=0;
+                        else if(y>=hi)take_left=1;
+                        else take_left=a[x].key<=a[y].key;
+                        b[k++]=take_left?a[x++]:a[y++];
+                    }
+                }
+                N3GSortNumEntry* tmp=a;a=b;b=tmp;
+            }
+        }else{
+            int passes=0;
+            while(diff){++passes;diff>>=8;}
+            size_t count8[256];
+            for(int pass=0;pass<passes;++pass){
+                memset(count8,0,sizeof(count8));
+                const int shift=pass*8;
+                for(size_t i=0;i<n;++i)
+                    count8[(a[i].key>>shift)&0xffu]++;
+                size_t sum=0;
+                for(int i=0;i<256;++i){
+                    size_t c=count8[i];count8[i]=sum;sum+=c;
+                }
+                for(size_t i=0;i<n;++i)
+                    b[count8[(a[i].key>>shift)&0xffu]++]=a[i];
+                N3GSortNumEntry* tmp=a;a=b;b=tmp;
+            }
+        }
+        for(size_t i=0;i<n;++i)order[i]=a[i].idx;
+        if(n>128){free(a);free(b);}
+        free(count);
+    }else{
+        N3GSortStrEntry a_stack[128],b_stack[128];
+        N3GSortStrEntry* a=n<=128?a_stack:(N3GSortStrEntry*)malloc(
+            n*sizeof(N3GSortStrEntry));
+        N3GSortStrEntry* b=n<=128?b_stack:(N3GSortStrEntry*)malloc(
+            n*sizeof(N3GSortStrEntry));
+        if(!a||!b){
+            if(n>128){free(a);free(b);}
+            if(order!=order_stack)free(order);
+            n3g_error("memory budget exceeded");
+        }
+        for(size_t i=0;i<n;++i){
+            N3GValue k=keys.as.list->data[i];
+            if(k.kind!=N3G_STRING){
+                if(n>128){free(a);free(b);}
+                if(order!=order_stack)free(order);
+                n3g_error("sort_by keys must be all num or all str");
+            }
+            a[i].key=n3g_str_flat_c(k.as.str);a[i].idx=(uint32_t)i;a[i].pad=0;
+        }
+        for(size_t width=1;width<n;width*=2){
+            for(size_t lo=0;lo<n;lo+=2*width){
+                size_t mid=lo+width;if(mid>n)mid=n;
+                size_t hi=lo+2*width;if(hi>n)hi=n;
+                size_t x=lo,y=mid,k=lo;
+                while(k<hi){
+                    int take_left;
+                    if(x>=mid)take_left=0;
+                    else if(y>=hi)take_left=1;
+                    else{
+                        /* Byte order over the full headed length,
+                           as sort_str and str < : strcmp stopped
+                           at an embedded NUL (reachable via binary
+                           TCP receive), ordering NUL-bearing keys
+                           by their prefix only. Identical for
+                           NUL-free keys. */
+                        size_t la=n3g_str_len_c(a[x].key);
+                        size_t lb=n3g_str_len_c(a[y].key);
+                        int cmp=memcmp(a[x].key,a[y].key,
+                                       la<lb?la:lb);
+                        if(!cmp)cmp=la<lb?-1:la>lb?1:0;
+                        take_left=desc?cmp>=0:cmp<=0;
+                    }
+                    b[k++]=take_left?a[x++]:a[y++];
+                }
+            }
+            N3GSortStrEntry* tmp=a;a=b;b=tmp;
+        }
+        for(size_t i=0;i<n;++i)order[i]=a[i].idx;
+        if(n>128){free(a);free(b);}
+    }
+    N3GValue out=n3g_list_cap(n);
+    out.as.list->len=n;
+    for(size_t i=0;i<n;++i)
+        out.as.list->data[i]=xs.as.list->data[order[i]];
+    if(order!=order_stack)free(order);
+    return out;
+}
+/* Direct forms of the std/text trim/starts_with/ends_with
+ * wrappers (follow-up 10): the frontend inlines a call whose
+ * callee body is exactly the known wrapper
+ * (return __strlist_op(s, nil, nil, 7) and friends) to one of
+ * these, so a short-string call pays neither the wrapper frame
+ * (enter/tick/return, tmp/slot zeroing) nor the kind-multiplexed
+ * n3g_strlist_op dispatch. Values, error messages and their
+ * precedence are the wrapper's, in its order: cancel/depth
+ * (the frame enter), the str parameter checks, the agent ops
+ * tick (the wrapper's statement tick), then the primitive body
+ * (flatten, byte scan, interned copy; nothing to trim returns
+ * the argument itself). Declared shifts, the same class the
+ * native primitive already declared: the wrapper frame is gone
+ * from error traces, and its GC safepoint with it (collection
+ * happens at the next statement boundary; no GC runs inside
+ * these helpers, so in-flight caller temporaries stay rooted
+ * exactly as they were). The wrapper function itself is still
+ * generated and reachable for indirect calls (fn values,
+ * dispatch), which keep the frame. N3G_HOT: plain static inline
+ * left n3g_trim_v outlined at -O2; the affix compare is a byte
+ * loop up to 16 bytes (the memcmp PLT call dominated short
+ * affixes) and memcmp past that. */
+static inline void n3g_text_wrapper_enter(void){
+#if defined(NOD3_PACK_THREAD)
+    n3g_cancel_check();
+#endif
+    if(n3g_call_depth>=256)n3g_error("recursion depth exceeded");
+}
+N3G_HOT N3GValue n3g_trim_v(N3GValue a){
+    n3g_text_wrapper_enter();
+    if(a.kind!=N3G_STRING)
+        n3g_error("type mismatch: expected str");
+    if(n3g_agent_on)n3g_agent_tick();
+    const char* s=a.as.str;
+    size_t n=n3g_str_len_c(s),lo=0,hi=n;
+    if(n3g_str_is_rope(s))s=n3g_str_flat_c(s);
+    while(lo<hi&&(s[lo]==' '||s[lo]=='\t'||s[lo]=='\n'||
+                  s[lo]=='\r'))lo++;
+    while(hi>lo&&(s[hi-1]==' '||s[hi-1]=='\t'||
+                  s[hi-1]=='\n'||s[hi-1]=='\r'))hi--;
+    if(lo==0&&hi==n)return a;
+    return n3g_str_wrap(n3g_copy_len_interned(s+lo,hi-lo));
+}
+N3G_HOT int n3g_starts_with_b(N3GValue a,N3GValue b){
+    n3g_text_wrapper_enter();
+    if(a.kind!=N3G_STRING||b.kind!=N3G_STRING)
+        n3g_error("type mismatch: expected str");
+    if(n3g_agent_on)n3g_agent_tick();
+    const char* s=a.as.str;
+    const char* affix=b.as.str;
+    size_t n=n3g_str_len_c(s),m=n3g_str_len_c(affix);
+    if(n3g_str_is_rope(s))s=n3g_str_flat_c(s);
+    if(n3g_str_is_rope(affix))affix=n3g_str_flat_c(affix);
+    if(m>n)return 0;
+    if(m<=16){for(size_t i=0;i<m;++i)if(s[i]!=affix[i])return 0;
+        return 1;}
+    return !memcmp(s,affix,m);
+}
+N3G_HOT int n3g_ends_with_b(N3GValue a,N3GValue b){
+    n3g_text_wrapper_enter();
+    if(a.kind!=N3G_STRING||b.kind!=N3G_STRING)
+        n3g_error("type mismatch: expected str");
+    if(n3g_agent_on)n3g_agent_tick();
+    const char* s=a.as.str;
+    const char* affix=b.as.str;
+    size_t n=n3g_str_len_c(s),m=n3g_str_len_c(affix);
+    if(n3g_str_is_rope(s))s=n3g_str_flat_c(s);
+    if(n3g_str_is_rope(affix))affix=n3g_str_flat_c(affix);
+    if(m>n)return 0;
+    s+=n-m;
+    if(m<=16){for(size_t i=0;i<m;++i)if(s[i]!=affix[i])return 0;
+        return 1;}
+    return !memcmp(s,affix,m);
+}
+/* String/list ops: native forms behind std/idiom + std/text +
+ * std/list (internal primitive __strlist_op(a, b, c, kind), kind a
+ * compile-time literal like __hash; no new public builtin, the
+ * 100-name surface is unchanged). The pure-NOD3 forms were
+ * interpreted push/get/set loops: copy/take/drop/reverse ran
+ * 0.26-0.65x Python slices, trim/starts_with/ends_with 0.21-0.48x
+ * (a slice allocation + equality scan per call), count_by/
+ * group_by 0.55-0.64x Counter/defaultdict (get+set double hash
+ * lookup per element), replace three C scans plus a piece list
+ * per call. One kind-multiplexed primitive keeps the frontend
+ * registration to one name (the __hash precedent); the std
+ * wrappers keep the public names, signatures and semantics:
+ *   0 part(xs, lo, hi)  new list: lo<=hi xs[lo..hi), lo>hi the
+ *     reversed xs[hi..lo); both bounds clamp to [0, len] first
+ *     (copy/take/drop/pop_list/reverse_list; input untouched)
+ *   1 index_of(xs, value)  first == index or -1
+ *   2 count_by(xs)  map str(x) -> count, first-key order
+ *   3 group_by(keys, vals)  map key -> [vals...], first-key order
+ *   4 index_by(keys, vals)  map key -> val, last wins, first
+ *     position kept (set semantics)
+ *   5 merge_maps(a, b)  new map, base order then override-only
+ *     keys, neither input mutated, values shared shallowly
+ *   6 group_sum(keys, vals)  map key -> vals folded with the
+ *     binary + operator (string values concatenate, exactly as
+ *     the interpreted form's out[k] + row[val] did)
+ *   7 trim(s)  space/tab/LF/CR ends dropped; nothing to trim
+ *     returns s itself, as the std fast path did
+ *   8 starts_with(s, prefix) / 9 ends_with(s, suffix)  byte-exact
+ *     (the slice+compare form compared full headed lengths, NUL
+ *     bytes included; so does the memcmp here)
+ *  10 replace(s, from, to)  non-overlapping left-to-right; empty
+ *     from returns s; matches are searched in the C-string
+ *     horizon of s (before its first NUL) for the C-string prefix
+ *     of from and advance by len(from) -- exactly the contains/
+ *     split/join composition for every input where that form
+ *     terminated; a from starting with NUL hung that form
+ *     (strstr empty-needle loop) and returns s here (declared)
+ *  11 extend(a, b)  new list a then b, inputs untouched
+ *  12 chars(s)  1-byte strings of s (interned singletons)
+ *  13 count_value(xs, value)  how many elements == value
+ * Keys for 3/4/6 arrive already str()-converted by the wrapper
+ * (the closure/row extraction stays interpreted, called once per
+ * element in order, values snapshotted into a flat list so a
+ * key closure mutating xs cannot change grouped values; the
+ * sort_by decoration precedent). One hash lookup per element
+ * (find, then append/increment in place) instead of get+set.
+ * No GC runs inside (collection stays at statement boundaries),
+ * so the map/list under construction in C locals needs no roots;
+ * allocations charge the managed budget as the interpreted form's
+ * did, minus its intermediate piece/key lists. Under intent
+ * agent this is one native call for the ops budget (the former
+ * code charged per interpreted statement; same declared shift as
+ * __sort_keyed/__csv_next). General/freestanding only: PE64 IR79
+ * refuses it by name (no native blob yet, the __sort_keyed class),
+ * so a PE64 program reaching these std wrappers is a compile-time
+ * refusal, declared, not a silent divergence. */
+static inline size_t n3g_part_bound(double v,size_t len){
+    if(!(v>0))return 0;
+    if(v>=(double)len)return len;
+    return (size_t)v;
+}
+N3G_COLD N3GValue n3g_strlist_op(N3GValue a,N3GValue b,N3GValue c,
+                                 int kind){
+    switch(kind){
+    case 0:{ /* part */
+        if(a.kind!=N3G_LIST)n3g_error("type mismatch: expected list");
+        size_t len=a.as.list->len;
+        size_t lo=n3g_part_bound(n3g_number(b),len);
+        size_t hi=n3g_part_bound(n3g_number(c),len);
+        size_t n=lo<=hi?hi-lo:lo-hi;
+        N3GValue out=n3g_list_cap(n);
+        out.as.list->len=n;
+        if(lo<=hi){
+            if(n)memcpy(out.as.list->data,a.as.list->data+lo,
+                        n*sizeof(N3GValue));
+        }else{
+            for(size_t i=0;i<n;++i)
+                out.as.list->data[i]=a.as.list->data[lo-1-i];
+        }
+        return out;
+    }
+    case 11:{ /* extend */
+        if(a.kind!=N3G_LIST||b.kind!=N3G_LIST)
+            n3g_error("type mismatch: expected list");
+        size_t x=a.as.list->len,y=b.as.list->len;
+        if(x+y>1000000u)n3g_error("list too large");
+        N3GValue out=n3g_list_cap(x+y);
+        out.as.list->len=x+y;
+        if(x)memcpy(out.as.list->data,a.as.list->data,
+                    x*sizeof(N3GValue));
+        if(y)memcpy(out.as.list->data+x,b.as.list->data,
+                    y*sizeof(N3GValue));
+        return out;
+    }
+    case 1: case 13:{ /* index_of / count_value */
+        if(a.kind!=N3G_LIST)n3g_error("type mismatch: expected list");
+        size_t n=a.as.list->len;
+        if(kind==1){
+            for(size_t i=0;i<n;++i)
+                if(n3g_equal(a.as.list->data[i],b))
+                    return n3g_num((double)i);
+            return n3g_num(-1);
+        }
+        size_t hits=0;
+        for(size_t i=0;i<n;++i)
+            if(n3g_equal(a.as.list->data[i],b))hits++;
+        return n3g_num((double)hits);
+    }
+    case 2:{ /* count_by */
+        if(a.kind!=N3G_LIST)n3g_error("type mismatch: expected list");
+        size_t n=a.as.list->len;
+        size_t cap=n<4?4:n>1024?1024:n;
+        N3GValue out=n3g_map_cap_indexed(cap);
+        N3GMap* m=out.as.map;
+        for(size_t i=0;i<n;++i){
+            N3GValue x=a.as.list->data[i];
+            const char* k=x.kind==N3G_STRING
+                ?n3g_str_flat_c(x.as.str):n3g_text(x);
+            long at=n3g_map_find(m,k);
+            /* Count is a number by construction and <= n, so the
+             * finite check in n3g_num is unreachable here. */
+            if(at>=0)m->values[at].as.number+=1;
+            else n3g_map_append(m,k,n3g_num(1));
+        }
+        return out;
+    }
+    case 3: case 4: case 6:{ /* group_by / index_by / group_sum */
+        if(a.kind!=N3G_LIST||b.kind!=N3G_LIST)
+            n3g_error("type mismatch: expected list");
+        size_t n=a.as.list->len;
+        if(b.as.list->len!=n)
+            n3g_error("group_by key count mismatch");
+        size_t cap=n<4?4:n>1024?1024:n;
+        N3GValue out=n3g_map_cap_indexed(cap);
+        N3GMap* m=out.as.map;
+        for(size_t i=0;i<n;++i){
+            const char* k=n3g_string(a.as.list->data[i]);
+            N3GValue v=b.as.list->data[i];
+            long at=n3g_map_find(m,k);
+            if(kind==3){
+                if(at>=0){
+                    /* Group list by construction; its length is
+                     * bounded by n (<= the 1M list cap), so the
+                     * kind and too-large checks in n3g_push are
+                     * unreachable. Growth is push's, verbatim. */
+                    N3GList* g=m->values[at].as.list;
+                    if(g->len==g->cap){
+                        size_t gcap=g->cap?g->cap*2:8;
+                        if(gcap>1000000u)gcap=1000000u;
+                        N3GValue* gp=(N3GValue*)n3g_malloc(
+                            gcap*sizeof(N3GValue));
+                        if(g->len)memcpy(gp,g->data,
+                            g->len*sizeof(N3GValue));
+                        g->data=gp;g->cap=gcap;
+                    }
+                    g->data[g->len++]=v;
+                }else{
+                    N3GValue group=n3g_list_cap(4);
+                    group.as.list->data[0]=v;
+                    group.as.list->len=1;
+                    n3g_map_append(m,k,group);
+                }
+            }else if(kind==4){
+                if(at>=0)m->values[at]=v;
+                else n3g_map_append(m,k,v);
+            }else{
+                if(at>=0)
+                    m->values[at]=n3g_binary("+",m->values[at],v);
+                else n3g_map_append(m,k,v);
+            }
+        }
+        return out;
+    }
+    case 5:{ /* merge_maps */
+        if(a.kind!=N3G_MAP||b.kind!=N3G_MAP)
+            n3g_error("type mismatch: expected map");
+        N3GMap* base=a.as.map;N3GMap* over=b.as.map;
+        N3GValue out=n3g_map_cap(base->len+over->len);
+        N3GMap* m=out.as.map;
+        if(base->len){
+            memcpy(m->keys,base->keys,base->len*sizeof(char*));
+            memcpy(m->values,base->values,
+                   base->len*sizeof(N3GValue));
+            m->len=base->len;
+            if(m->len>=N3G_MAP_INDEX_MIN){
+                size_t icap=32;
+                while(m->len*10>icap*7)icap*=2;
+                n3g_map_reindex(m,icap);
+            }
+        }
+        for(size_t i=0;i<over->len;++i){
+            long at=n3g_map_find(m,over->keys[i]);
+            if(at>=0)m->values[at]=over->values[i];
+            else n3g_map_append(m,over->keys[i],over->values[i]);
+        }
+        return out;
+    }
+    case 7:{ /* trim */
+        const char* s=n3g_string(a);
+        size_t n=n3g_str_len_c(s),lo=0,hi=n;
+        while(lo<hi&&(s[lo]==' '||s[lo]=='\t'||s[lo]=='\n'||
+                      s[lo]=='\r'))lo++;
+        while(hi>lo&&(s[hi-1]==' '||s[hi-1]=='\t'||
+                      s[hi-1]=='\n'||s[hi-1]=='\r'))hi--;
+        if(lo==0&&hi==n)return a;
+        return n3g_str_wrap(n3g_copy_len_interned(s+lo,hi-lo));
+    }
+    case 8: case 9:{ /* starts_with / ends_with */
+        const char* s=n3g_string(a);
+        const char* affix=n3g_string(b);
+        size_t n=n3g_str_len_c(s),m=n3g_str_len_c(affix);
+        if(m>n)return n3g_bool(0);
+        return n3g_bool(!memcmp(s+(kind==8?0:n-m),affix,m));
+    }
+    case 10:{ /* replace */
+        const char* s=n3g_string(a);
+        const char* from=n3g_string(b);
+        const char* to=n3g_string(c);
+        size_t flen=n3g_str_len_c(from);
+        if(!flen)return a;
+        size_t needle=0;
+        while(needle<flen&&from[needle])needle++;
+        if(!needle)return a; /* declared: old form hung here */
+        size_t n=n3g_str_len_c(s),tolen=n3g_str_len_c(to);
+        const char* nul=(const char*)memchr(s,0,n);
+        size_t horizon=nul?(size_t)(nul-s):n;
+        /* Count pass: total result length, same walk as fill. */
+        size_t total=0,pos=0,count=0;
+        while(pos<horizon){
+            const char* q=strstr(s+pos,from);
+            if(!q)break;
+            size_t at=(size_t)(q-s);
+            total+=(at-pos)+tolen;
+            count++;
+            pos=at+flen;
+            if(pos>n)pos=n;
+        }
+        if(!count)return a;
+        total+=n-pos;
+        if(total<=1){
+            /* Interned like the join() this replaces. */
+            char one=0;size_t w=0;pos=0;
+            while(pos<horizon&&w<total){
+                const char* q=strstr(s+pos,from);
+                if(!q)break;
+                size_t at=(size_t)(q-s);
+                for(size_t i=pos;i<at&&w<total;++i)one=s[i],w++;
+                for(size_t i=0;i<tolen&&w<total;++i)one=to[i],w++;
+                pos=at+flen;
+                if(pos>n)pos=n;
+            }
+            for(size_t i=pos;i<n&&w<total;++i)one=s[i],w++;
+            return n3g_str_wrap(total?n3g_singleton(
+                (unsigned char)one):n3g_empty_string());
+        }
+        char* out=n3g_str_alloc(total);
+        size_t w=0;pos=0;
+        while(pos<horizon){
+            const char* q=strstr(s+pos,from);
+            if(!q)break;
+            size_t at=(size_t)(q-s);
+            memcpy(out+w,s+pos,at-pos);w+=at-pos;
+            memcpy(out+w,to,tolen);w+=tolen;
+            pos=at+flen;
+            if(pos>n)pos=n;
+        }
+        memcpy(out+w,s+pos,n-pos);
+        return n3g_str_wrap(out);
+    }
+    case 12:{ /* chars */
+        const char* s=n3g_string(a);
+        size_t n=n3g_str_len_c(s);
+        if(n>1000000u)n3g_error("list too large");
+        N3GValue out=n3g_list_cap(n);
+        out.as.list->len=n;
+        for(size_t i=0;i<n;++i)
+            out.as.list->data[i]=n3g_str_wrap(
+                n3g_singleton((unsigned char)s[i]));
+        return out;
+    }
+    default:
+        n3g_error("internal primitive kind");
+    }
 }
 /* CSV streaming: native one-row parser behind std/csv csv_cursor/
  * csv_next and parse_csv (internal primitive __csv_next, no new
@@ -3536,8 +4745,8 @@ static int n3g_resolve_prefix(const char* path,char* out,size_t cap){
 #endif
 N3G_COLD N3GValue n3g_cap_check(N3GValue path,const char*const* roots,int nroots){
     if(path.kind!=N3G_STRING)return path;
-    const char* s=path.as.str;
-    size_t len=strlen(s);
+    const char* s=n3g_str_flat_c(path.as.str);
+    size_t len=n3g_str_len_c(path.as.str);
     if(!len)return n3g_nil();
     if(s[0]=='/'||s[0]=='\\')return n3g_nil();
     if(len>=2&&s[1]==':'&&((s[0]>='a'&&s[0]<='z')||(s[0]>='A'&&s[0]<='Z')))
@@ -3585,7 +4794,7 @@ N3G_COLD N3GValue n3g_cap_check(N3GValue path,const char*const* roots,int nroots
 N3G_COLD N3GValue n3g_cap_check_empty_ok(N3GValue path,
                                          const char*const* roots,
                                          int nroots){
-    if(path.kind==N3G_STRING&&!path.as.str[0])return path;
+    if(path.kind==N3G_STRING&&!n3g_str_len_c(path.as.str))return path;
     return n3g_cap_check(path,roots,nroots);
 }
 #if defined(_WIN32)
@@ -3889,7 +5098,7 @@ N3G_COLD int n3g_run_validate(N3GValue argv,double timeout_ms){
     for(size_t i=0;i<argv.as.list->len;++i){
         N3GValue item=argv.as.list->data[i];
         if(item.kind!=N3G_STRING)return 1;
-        const char* s=item.as.str;
+        const char* s=n3g_str_flat_c(item.as.str);
         if(!i&&!*s)return 1;
         size_t len=strlen(s);
 #if defined(_WIN32)
@@ -3924,7 +5133,7 @@ N3G_COLD N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
     size_t argc=argv.as.list->len;
     char** args=(char**)malloc((argc+1)*sizeof(char*));
     if(!args)n3g_error("out of memory");
-    for(size_t i=0;i<argc;++i)args[i]=(char*)argv.as.list->data[i].as.str;
+    for(size_t i=0;i<argc;++i)args[i]=(char*)n3g_str_flat_c(argv.as.list->data[i].as.str);
     args[argc]=NULL;
     int outpipe[2],errpipe[2];
     if(pipe(outpipe)!=0||pipe(errpipe)!=0){
@@ -4026,7 +5235,7 @@ N3G_COLD N3GValue n3g_try_run(N3GValue argv,double timeout_ms){
     char command[N3G_RUN_MAX_TOTAL+64];
     size_t used=0;
     for(size_t i=0;i<argv.as.list->len;++i){
-        const char* s=argv.as.list->data[i].as.str;
+        const char* s=n3g_str_flat_c(argv.as.list->data[i].as.str);
         size_t len=strlen(s);
         int quote=!len||strchr(s,' ')||strchr(s,'\t');
         if(i)command[used++]=' ';
@@ -5008,8 +6217,43 @@ static inline N3GValue n3g_b_split(N3GValue a,N3GValue b){
      * push growth copies on many-field splits. The count pass is a
      * second strstr scan; it is cheaper than realloc+memcpy of the
      * growing result list and the per-push capacity checks. */
+    if(n==1&&sep[0]){
+        /* Single-byte separator (CSV/log lines): memchr count +
+           fill inside the same C-string horizon strstr searched;
+           the final piece still runs to the full headed length,
+           NUL tail included, exactly as below. */
+        size_t total=n3g_str_len_c(src);
+        const char* nul=(const char*)memchr(src,0,total);
+        size_t horizon=nul?(size_t)(nul-src):total;
+        size_t count=1;
+        for(size_t i=0;i<horizon;){
+            const char* q=(const char*)memchr(src+i,sep[0],
+                                              horizon-i);
+            if(!q)break;
+            count++;i=(size_t)(q-src)+1;
+        }
+        if(count>1000000u)n3g_error("list too large");
+        N3GValue l=n3g_list_cap(count);
+        size_t at=0,start=0;
+        for(size_t i=0;i<horizon;){
+            const char* q=(const char*)memchr(src+i,sep[0],
+                                              horizon-i);
+            if(!q)break;
+            size_t k=(size_t)(q-src);
+            l.as.list->data[at++]=n3g_str_wrap(
+                n3g_copy_len_interned(src+start,k-start));
+            start=k+1;i=k+1;
+        }
+        l.as.list->data[at++]=n3g_str_wrap(
+            n3g_copy_len_interned(src+start,total-start));
+        l.as.list->len=at;return l;
+    }
     size_t count=1;const char* p=src;const char* q;
     while((q=strstr(p,sep))!=NULL){count++;p=q+n;}
+    /* list_cap clamps at the 1M entry cap; without this guard a
+       >1M-piece split wrote past the clamped allocation. The
+       push-built form died as "list too large"; so does this. */
+    if(count>1000000u)n3g_error("list too large");
     N3GValue l=n3g_list_cap(count);p=src;size_t at=0;
     while((q=strstr(p,sep))!=NULL){size_t k=(size_t)(q-p);
         l.as.list->data[at++]=n3g_str_wrap(n3g_copy_len_interned(p,k));
@@ -5036,7 +6280,7 @@ static inline N3GValue n3g_b_join(N3GValue a,N3GValue b){
         for(size_t i=0;i<l->len;++i){
             if(i&&dl)return n3g_str_wrap(n3g_singleton((unsigned char)sep[0]));
             if(n3g_str_len_c(l->data[i].as.str))
-                return n3g_str_wrap(n3g_singleton((unsigned char)l->data[i].as.str[0]));
+                return n3g_str_wrap(n3g_singleton((unsigned char)n3g_str_flat_c(l->data[i].as.str)[0]));
         }
         return n3g_str_wrap(n3g_singleton((unsigned char)sep[0]));
     }
@@ -5044,7 +6288,7 @@ static inline N3GValue n3g_b_join(N3GValue a,N3GValue b){
     for(size_t i=0;i<l->len;++i){
         if(i){memcpy(out+pos,sep,dl);pos+=dl;}
         size_t n=n3g_str_len_c(l->data[i].as.str);
-        memcpy(out+pos,l->data[i].as.str,n);pos+=n;}
+        memcpy(out+pos,n3g_str_flat_c(l->data[i].as.str),n);pos+=n;}
     return n3g_str_wrap(out);
 }
 static inline N3GValue n3g_b_lower(N3GValue a){
@@ -5056,8 +6300,11 @@ static inline N3GValue n3g_b_lower(N3GValue a){
         return n3g_str_wrap(n3g_singleton(c));
     }
     char* s=n3g_copy_len(src,n3g_str_len_c(src));
-    for(char* p=s;*p;++p)
-        if(*p>='A'&&*p<='Z')*p=(char)(*p-'A'+'a');
+    /* Same horizon as the old *p loop: the first NUL ends the
+       transform, the rest is copied raw (upper() instead resumes
+       at the next 32 KiB chunk -- both preserved exactly). */
+    const char* nul=(const char*)memchr(s,0,n3g_str_len_c(src));
+    n3g_case_span(s,0,nul?(size_t)(nul-s):n3g_str_len_c(src),0);
     return n3g_str_wrap(s);
 }
 static inline N3GValue n3g_b_slice(N3GValue a,N3GValue b,N3GValue c){
@@ -5087,6 +6334,7 @@ static inline N3GValue n3g_b_range(N3GValue a,N3GValue b){
     l.as.list->len=(size_t)(to-from);return l;
 }
 static inline N3GValue n3g_b_str(N3GValue a){
+    if(a.kind==N3G_STRING)return a; /* immutable: no copy needed */
     return n3g_str_wrap(n3g_text(a));
 }
 static inline N3GValue n3g_b_type(N3GValue a){
@@ -5103,12 +6351,64 @@ static inline N3GValue n3g_b_now_epoch(void){
 static inline N3GValue n3g_str_concat(N3GValue a,N3GValue b){
     if(a.kind!=N3G_STRING||b.kind!=N3G_STRING)
         return n3g_binary("+",a,b);
-    size_t x=n3g_str_len_c(a.as.str),y=n3g_str_len_c(b.as.str);
-    if(x+y<=1)return n3g_str_wrap(x+y?n3g_singleton((unsigned char)(x?a.as.str[0]:b.as.str[0])):n3g_empty_string());
-    if(x>SIZE_MAX-y-1)n3g_error("string size overflow");
-    char* p=n3g_str_alloc(x+y);
-    memcpy(p,a.as.str,x);memcpy(p+x,b.as.str,y);
-    return n3g_str_wrap(p);
+    return n3g_str_wrap(n3g_concat2_c(a.as.str,b.as.str));
+}
+/* Flattened concat chain (frontend emits these for a+b+c+...
+ * with every operand proved str and already sequenced
+ * left-to-right into GC-rooted slots): one allocation, one
+ * memcpy per part, instead of k-1 prefix copies. Fixed-arity
+ * inline helpers (not varargs): at 16-byte parts the varargs
+ * call + slot copies ate the copy saving (chain8 60 -> 67 ms
+ * measured); inlined, the part array scalarises. A large total
+ * still copies flat once -- the chain result is typically
+ * consumed immediately, unlike the accumulation loop the rope
+ * serves. Chains past 8 operands nest two helpers. */
+static inline N3GValue n3g_concat_parts(int argc,
+                                        const N3GValue* parts){
+    size_t total=0;
+    for(int i=0;i<argc;++i){
+        size_t n=n3g_str_len_c(parts[i].as.str);
+        if(n>0xffffff00u-total)n3g_error("string too large");
+        total+=n;
+    }
+    if(total<=1){
+        for(int i=0;i<argc;++i)
+            if(n3g_str_len_c(parts[i].as.str))
+                return n3g_str_wrap(n3g_singleton((unsigned char)
+                    n3g_str_flat_c(parts[i].as.str)[0]));
+        return n3g_str_wrap(n3g_empty_string());
+    }
+    char* out=n3g_str_alloc(total);size_t pos=0;
+    for(int i=0;i<argc;++i){
+        size_t n=n3g_str_len_c(parts[i].as.str);
+        if(n)memcpy(out+pos,n3g_str_flat_c(parts[i].as.str),n);
+        pos+=n;
+    }
+    return n3g_str_wrap(out);
+}
+static inline N3GValue n3g_str_concat3(N3GValue a,N3GValue b,N3GValue c){
+    const N3GValue parts[3]={a,b,c};
+    return n3g_concat_parts(3,parts);
+}
+static inline N3GValue n3g_str_concat4(N3GValue a,N3GValue b,N3GValue c,N3GValue d){
+    const N3GValue parts[4]={a,b,c,d};
+    return n3g_concat_parts(4,parts);
+}
+static inline N3GValue n3g_str_concat5(N3GValue a,N3GValue b,N3GValue c,N3GValue d,N3GValue e){
+    const N3GValue parts[5]={a,b,c,d,e};
+    return n3g_concat_parts(5,parts);
+}
+static inline N3GValue n3g_str_concat6(N3GValue a,N3GValue b,N3GValue c,N3GValue d,N3GValue e,N3GValue f){
+    const N3GValue parts[6]={a,b,c,d,e,f};
+    return n3g_concat_parts(6,parts);
+}
+static inline N3GValue n3g_str_concat7(N3GValue a,N3GValue b,N3GValue c,N3GValue d,N3GValue e,N3GValue f,N3GValue g){
+    const N3GValue parts[7]={a,b,c,d,e,f,g};
+    return n3g_concat_parts(7,parts);
+}
+static inline N3GValue n3g_str_concat8(N3GValue a,N3GValue b,N3GValue c,N3GValue d,N3GValue e,N3GValue f,N3GValue g,N3GValue h){
+    const N3GValue parts[8]={a,b,c,d,e,f,g,h};
+    return n3g_concat_parts(8,parts);
 }
 static inline int n3g_str_cmp(N3GValue a,N3GValue b){
     if(a.kind!=N3G_STRING||b.kind!=N3G_STRING){
@@ -5118,16 +6418,24 @@ static inline int n3g_str_cmp(N3GValue a,N3GValue b){
     }
     if(a.as.str==b.as.str)return 0;
     {size_t la=n3g_str_len_c(a.as.str),lb=n3g_str_len_c(b.as.str);
-     int c=memcmp(a.as.str,b.as.str,la<lb?la:lb);
+     int c=memcmp(n3g_str_flat_c(a.as.str),n3g_str_flat_c(b.as.str),la<lb?la:lb);
      return c?c:(la<lb?-1:la>lb?1:0);}
 }
 static inline int n3g_str_equal(N3GValue a,N3GValue b){
     if(a.kind!=N3G_STRING||b.kind!=N3G_STRING)
         return n3g_equal(a,b);
-    return a.as.str==b.as.str||
-        (n3g_str_len_c(a.as.str)==n3g_str_len_c(b.as.str)&&
-         n3g_str_hash_c(a.as.str)==n3g_str_hash_c(b.as.str)&&
-         !memcmp(a.as.str,b.as.str,n3g_str_len_c(a.as.str)));
+    if(a.as.str==b.as.str)return 1;
+    size_t n=n3g_str_len_c(a.as.str);
+    if(n!=n3g_str_len_c(b.as.str))return 0;
+    /* Hash pre-check only when both hashes are already cached
+       (map keys): computing them here scanned both strings in
+       full before memcmp scanned them again, and memcmp alone
+       early-exits on the first differing byte. */
+    uint32_t ha=n3g_str_head(a.as.str)->hash;
+    uint32_t hb=n3g_str_head(b.as.str)->hash;
+    if(ha!=N3G_STR_MAGIC&&hb!=N3G_STR_MAGIC&&ha!=hb)return 0;
+    return !memcmp(n3g_str_flat_c(a.as.str),
+                   n3g_str_flat_c(b.as.str),n);
 }
 N3G_COLD N3GValue n3g_b_print(int argc,...){
     va_list va;
@@ -5560,19 +6868,19 @@ N3G_COLD N3GValue n3g_builtin(const char* name,int argc,...){
     }
     if(audit){
         const char* target="";
-        if(argc>0&&args[0].kind==N3G_STRING)target=args[0].as.str;
+        if(argc>0&&args[0].kind==N3G_STRING)target=n3g_str_flat_c(args[0].as.str);
         else if(argc>0&&args[0].kind==N3G_LIST&&args[0].as.list->len>0&&
                 args[0].as.list->data[0].kind==N3G_STRING)
-            target=args[0].as.list->data[0].as.str;
+            target=n3g_str_flat_c(args[0].as.list->data[0].as.str);
         int ok=-1;const char* error=NULL;
         if(result.kind==N3G_MAP){
             for(size_t i=0;i<result.as.map->len;++i){
-                if(!strcmp(result.as.map->keys[i],"ok")&&
+                if(!strcmp(n3g_str_flat_c(result.as.map->keys[i]),"ok")&&
                    result.as.map->values[i].kind==N3G_BOOLEAN)
                     ok=result.as.map->values[i].as.boolean;
-                if(!strcmp(result.as.map->keys[i],"error")&&
+                if(!strcmp(n3g_str_flat_c(result.as.map->keys[i]),"error")&&
                    result.as.map->values[i].kind==N3G_STRING)
-                    error=result.as.map->values[i].as.str;
+                    error=n3g_str_flat_c(result.as.map->values[i].as.str);
             }
         }
         fprintf(n3g_agent_audit,"{\"seq\":%lld,\"op\":",++n3g_agent_seq);
